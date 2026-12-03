@@ -1,0 +1,93 @@
+{
+  "name": "@craft/capability-memory",
+  "version": "0.20.12",
+  "description": "Craft Memory capability: the scoped, Source-pinned, Evidence-checked Memory Ledger",
+  "type": "module",
+  "main": "./dist/capability.js",
+  "exports": {
+    ".": {
+      "types": "./dist/capability.d.ts",
+      "default": "./dist/capability.js"
+    },
+    "./capability": {
+      "types": "./dist/capability.d.ts",
+      "default": "./dist/capability.js"
+    },
+    "./context-feedback-weight": {
+      "types": "./dist/context-feedback-weight.d.ts",
+      "default": "./dist/context-feedback-weight.js"
+    },
+    "./contribution": {
+      "types": "./dist/contribution.d.ts",
+      "default": "./dist/contribution.js"
+    },
+    "./memory-capture": {
+      "types": "./dist/memory-capture.d.ts",
+      "default": "./dist/memory-capture.js"
+    },
+    "./memory-consolidation": {
+      "types": "./dist/memory-consolidation.d.ts",
+      "default": "./dist/memory-consolidation.js"
+    },
+    "./memory-files": {
+      "types": "./dist/memory-files.d.ts",
+      "default": "./dist/memory-files.js"
+    },
+    "./memory-governance": {
+      "types": "./dist/memory-governance.d.ts",
+      "default": "./dist/memory-governance.js"
+    },
+    "./memory-ledger": {
+      "types": "./dist/memory-ledger.d.ts",
+      "default": "./dist/memory-ledger.js"
+    },
+    "./memory-legacy-field": {
+      "types": "./dist/memory-legacy-field.d.ts",
+      "default": "./dist/memory-legacy-field.js"
+    },
+    "./memory-signals-kernel": {
+      "types": "./dist/memory-signals-kernel.d.ts",
+      "default": "./dist/memory-signals-kernel.js"
+    },
+    "./memory-signals": {
+      "types": "./dist/memory-signals.d.ts",
+      "default": "./dist/memory-signals.js"
+    },
+    "./ownership": {
+      "types": "./dist/ownership.d.ts",
+      "default": "./dist/ownership.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "license": "MIT",
+  "types": "./dist/capability.d.ts",
+  "dependencies": {
+    "craft-common-base": "0.20.6",
+    "craft-common-log": "0.20.14",
+    "craft-common-ontology": "0.20.7",
+    "craft-common-store-local": "0.21.3"
+  },
+  "engines": {
+    "node": ">=23"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wdx9413/craft-capability.git"
+  },
+  "homepage": "https://github.com/wdx9413/craft-capability#readme",
+  "bugs": {
+    "url": "https://github.com/wdx9413/craft-capability/issues"
+  }
+}
