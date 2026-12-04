@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { CraftStore, type JsonObject } from "craft-common-store-local/store";
 import { craftPaths } from "craft-common-store-local/paths";
 import { MemoryLedgerKernel } from "../memory-ledger.ts";
+import { MemoryCapture } from "../memory-capture.ts";
 import { MemoryGovernanceKernel } from "../memory-governance.ts";
 import { MemoryConsolidationKernel } from "../memory-consolidation.ts";
 import { memoryProjectId, withMemoryProjectFence, withMemoryRecordFence } from "../memory-project-fence.ts";
@@ -25,7 +26,7 @@ async function fixture() {
   store.create("knowledge_source", "source", { status: "active", trust: "verified", scope: { kind: "global", id: "global" } });
   store.create("evidence", "evidence", { source_type: "human", confidence: "bounded" });
   const ledger = new MemoryLedgerKernel(store);
-  return { root, holder: holder as FencedStore, store, ledger, governance: new MemoryGovernanceKernel(store, ledger), consolidation: new MemoryConsolidationKernel(store) };
+  return { root, paths, holder: holder as FencedStore, store, ledger, governance: new MemoryGovernanceKernel(store, ledger), consolidation: new MemoryConsolidationKernel(store) };
 }
 
 function hasFence(store: CraftStore): boolean { return typeof (store as unknown as Partial<FencedStore>).withProjectLifecycleFence === "function"; }
@@ -92,6 +93,60 @@ test("project governance holds its fence through candidate review and Ledger pub
       assert.equal(f.store.get("memory_candidate", "conflict-a").status, "conflict_pending");
     });
     assert.equal((f.governance.resolveConflict(resolution).candidate as JsonObject).status, "rejected");
+  } finally { f.store.close(); f.holder.close(); await rm(f.root, { recursive: true, force: true }); }
+});
+
+test("user Ledger entries require private owner custody and render to isolated projections", async () => {
+  const f = await fixture();
+  try {
+    const commit = (owner: string, id: string, content: string) => {
+      const scope_envelope = { applicability: { kind: "user", id: owner }, custody: { kind: "user", id: owner },
+        audience: { mode: "private", principal_ids: [owner] }, purpose: "preference", retention: "long_term" };
+      const proposed = f.governance.propose({ candidate_id: `candidate-${id}`, source_id: "source", kind: "preference", scope_kind: "user",
+        scope_id: owner, scope_envelope, content, evidence_ids: ["evidence"], proposal_only: true });
+      assert.equal((proposed.candidate as JsonObject).status, "candidate");
+      f.governance.review({ candidate_id: `candidate-${id}`, decision: "approve", reviewer: owner, reason: "explicit owner review" });
+      return f.governance.remember({ candidate_id: `candidate-${id}` }).memory as JsonObject;
+    };
+    const alice = commit("user:alice", "alice", "Prefer dark mode.");
+    const bob = commit("user:bob", "bob", "Prefer compact mode.");
+    const alicePath = f.ledger.files.pathFor({ kind: "user", id: "user:alice" })!;
+    const bobPath = f.ledger.files.pathFor({ kind: "user", id: "user:bob" })!;
+    const [aliceBody, bobBody] = await Promise.all([readFile(alicePath, "utf8"), readFile(bobPath, "utf8")]);
+    assert.match(aliceBody, new RegExp(String(alice.id), "u"));
+    assert.match(bobBody, new RegExp(String(bob.id), "u"));
+    assert.match(aliceBody, /Prefer dark mode/u);
+    assert.doesNotMatch(aliceBody, /Prefer compact mode/u);
+    assert.match(bobBody, /Prefer compact mode/u);
+    assert.doesNotMatch(bobBody, /Prefer dark mode/u);
+    assert.throws(() => f.governance.propose({ candidate_id: "candidate-public-user", source_id: "source", kind: "preference", scope_kind: "user",
+      scope_id: "user:alice", content: "Must remain private.", evidence_ids: ["evidence"], proposal_only: true }), /private owner custody/u);
+    f.store.close();
+    const reopened = await new CraftStore(f.paths).open();
+    try {
+      const afterRestart = new MemoryLedgerKernel(reopened);
+      const aliceMemories = afterRestart.list({ scope_kind: "user", scope_id: "user:alice", principal_id: "user:alice" }).memories as JsonObject[];
+      const bobMemories = afterRestart.list({ scope_kind: "user", scope_id: "user:bob", principal_id: "user:bob" }).memories as JsonObject[];
+      const deniedAliceMemories = afterRestart.list({ scope_kind: "user", scope_id: "user:alice", principal_id: "user:bob" }).memories as JsonObject[];
+      assert.deepEqual(aliceMemories.map(memory => memory.id), [alice.id]);
+      assert.deepEqual(bobMemories.map(memory => memory.id), [bob.id]);
+      assert.deepEqual(deniedAliceMemories, []);
+    } finally { reopened.close(); }
+  } finally { f.store.close(); f.holder.close(); await rm(f.root, { recursive: true, force: true }); }
+});
+
+test("explicit user statements create only private user-scoped Memory candidates", async () => {
+  const f = await fixture();
+  try {
+    f.store.create("knowledge_source", "builtin.evidence-wiki", { status: "active", trust: "verified", scope: { kind: "global", id: "global" } });
+    const capture = new MemoryCapture(f.governance, () => {}, input => f.store.create("evidence", String(input.evidence_id), input));
+    const result = capture.captureUserStatement({ scope_kind: "user", scope_id: "user:alice", user_scope_id: "user:alice",
+      kind: "preference", content: "Prefer dark mode." });
+    const candidate = result.candidate as JsonObject;
+    assert.deepEqual(candidate.scope, { kind: "user", id: "user:alice" });
+    assert.deepEqual((candidate.scope_envelope as JsonObject).audience, { mode: "private", principal_ids: ["user:alice"] });
+    assert.equal(result.auto_committed, true);
+    assert.throws(() => capture.captureUserStatement({ scope_kind: "user", scope_id: "user:bob", kind: "preference", content: "Prefer dark mode." }), /authorized owner scope/u);
   } finally { f.store.close(); f.holder.close(); await rm(f.root, { recursive: true, force: true }); }
 });
 

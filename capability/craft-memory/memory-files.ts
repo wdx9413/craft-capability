@@ -56,7 +56,12 @@ export class MemoryFileStore {
   }
 
   pathFor(scope: { kind: string; id: string }, projectRoot?: string): string | null {
-    if (scope.kind === "global" || scope.kind === "user") return join(this.store.paths.memoryDir, "memory.md");
+    if (scope.kind === "global") return join(this.store.paths.memoryDir, "memory.md");
+    if (scope.kind === "user") {
+      if (!scope.id.trim()) return null;
+      const owner = createHash("sha256").update(scope.id).digest("hex").slice(0, 32);
+      return join(this.store.paths.memoryDir, "users", owner, "memory.md");
+    }
     if (scope.kind === "session") return join(this.store.sessionStorageRoot(this.store.resolveSessionStorageScopeId(scope.id)), "memory", "memory.md");
     if (scope.kind !== "project") return null;
     const aliases = this.store.list("scope_alias", 10_000, item => item.status === "active" && item.alias_kind === "path"
@@ -95,10 +100,7 @@ export class MemoryFileStore {
       const legacy = legacySessionDirectory(scope.id);
       if (sessionProjectionState(legacy, scope.id, join("/tmp", ".craft_data")) === "owned") legacyDirectory = legacy;
     }
-    const scopes = scope.kind === "global" || scope.kind === "user"
-      ? [{ kind: "global", id: "global" }, ...this.store.list("memory_ledger", 10_000, item => (item.scope as JsonObject | undefined)?.kind === "user", false)
-        .map(item => item.scope as { kind: string; id: string })]
-      : [scope];
+    const scopes = [scope];
     const records = this.store.listScoped("memory_ledger", scopes, 10_000, item => item.status === "active" && this.eligible(item));
     const byScope = new Map<string, JsonObject[]>();
     for (const record of records) {

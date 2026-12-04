@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createHash } from "node:crypto";
+import { MemoryFileStore } from "../memory-files.ts";
 import { contextFeedbackEvidenceCurrent, contextFeedbackWeight, contextFeedbackWeights } from "../context-feedback-weight.ts";
 import { legacyFieldAbsent } from "../memory-legacy-field.ts";
 import { MemorySignalsKernel } from "../memory-signals-kernel.ts";
@@ -43,6 +45,14 @@ test("ownership declares the narrow write surface and the wider projection", () 
   assert.equal(MEMORY_COMPONENT.test("craft_context_resolution"), true);
   assert.equal(MEMORY_COMPONENT.test("other"), false);
   assert.match(MEMORY_COMPONENT_SOURCE, /knowledge_bootstrap_install/u);
+});
+
+test("user Memory projections are isolated from global and other user files", () => {
+  const memory = new MemoryFileStore({ paths: { memoryDir: "/private/craft/memory" } } as never);
+  const digest = createHash("sha256").update("user:alice").digest("hex").slice(0, 32);
+  assert.equal(memory.pathFor({ kind: "global", id: "global" }), "/private/craft/memory/memory.md");
+  assert.equal(memory.pathFor({ kind: "user", id: "user:alice" }), `/private/craft/memory/users/${digest}/memory.md`);
+  assert.notEqual(memory.pathFor({ kind: "user", id: "user:alice" }), memory.pathFor({ kind: "user", id: "user:bob" }));
 });
 
 test("feedback weight is bounded and symmetric", () => {

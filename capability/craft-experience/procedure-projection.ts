@@ -127,10 +127,17 @@ export class ProcedureStore {
       }
       projectExperienceDirectory(this.store, scope, undefined, true);
       const id = `experience_insight_${sourceDigest.slice(-24)}`;
-      const candidate = this.store.create("experience_procedure", id, { ...identity, version: 1,
-        experience_insight_source_digest: sourceDigest, identity_digest: stableDigest(identity) });
+      const contentRef = this.writeInsightMarkdown(id, 1, scope, source.source_digest, fields);
+      const candidate = this.store.create("experience_procedure", id, { ...identity, version: 1, content_ref: contentRef,
+        content_digest: contentRef.digest, experience_insight_source_digest: sourceDigest, identity_digest: stableDigest(identity) });
       return { candidate, idempotent: false };
     }));
+  }
+
+  private writeInsightMarkdown(id: string, version: number, scope: string, sourceId: string, fields: Record<string, string>) {
+    const markdown = `# ${fields.title}\n\n## 适用条件\n\n${fields.applies_when}\n\n## 经验\n\n${fields.insight}\n\n## 不确定性\n\n${fields.uncertainty}`;
+    return this.store.contentStore.writeSync({ kind: "experience", record_id: `${id}-${stableDigest(markdown).slice(-16)}`,
+      version, scope, status: "candidate", sensitivity: "internal", source_id: sourceId, title: fields.title, body: markdown });
   }
 
   /** Save a user-requested, content-limited Candidate from exact Host Trace references. */
@@ -328,9 +335,12 @@ export class ProcedureStore {
           || insightContentUnsafe.test(value)) throw new Error("Insight content is unsafe or oversized");
         fields[key] = value;
       }
+      const source = current.source_ref as JsonObject | undefined;
+      const contentRef = source?.kind === "verified_host_archive" && typeof source.source_digest === "string"
+        ? this.writeInsightMarkdown(String(current.id), Number(current.version) + 1, current.scope, source.source_digest, fields) : undefined;
       const corrected = this.store.updateIfVersion("experience_procedure", String(current.id), Number(current.version), {
         ...payload(current), ...fields, routeable: false, publication_allowed: false, execution_visible: false,
-        corrected_by: "caller_declared" });
+        corrected_by: "caller_declared", ...(contentRef ? { content_ref: contentRef, content_digest: contentRef.digest } : {}) });
       return { candidate: corrected, corrected: true };
     }));
   }

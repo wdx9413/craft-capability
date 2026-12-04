@@ -78,9 +78,10 @@ test("old stores preserve project and global write behavior without claiming fen
   try {
     if ("withProjectWriteFence" in store) { t.skip("installed package already supports project fencing"); return; }
     bindProjectKnowledgeContentDirectory(store);
-    store.create("scope_alias", "project", { scope: { kind: "project", id: "project:craft" }, alias_kind: "path", alias: projectRoot, alias_digest: stableDigest(projectRoot), status: "active" });
-    store.create("knowledge_source", "builtin.evidence-wiki", { scope: { kind: "global", id: "global" }, status: "active", trust: "verified", content_digest: "source-v1" });
-    store.create("evidence", "evidence", { source_type: "program", confidence: "bounded", claim: "Sanitized verification." });
+      const legacyCreate = (store as unknown as { create(kind: string, id: string, value: JsonObject): unknown }).create.bind(store);
+      legacyCreate("scope_alias", "project", { scope: { kind: "project", id: "project:craft" }, alias_kind: "path", alias: projectRoot, alias_digest: stableDigest(projectRoot), status: "active" });
+      legacyCreate("knowledge_source", "builtin.evidence-wiki", { scope: { kind: "global", id: "global" }, status: "active", trust: "verified", content_digest: "source-v1" });
+      legacyCreate("evidence", "evidence", { source_type: "program", confidence: "bounded", claim: "Sanitized verification." });
     const claims = new KnowledgeClaimGovernance(store);
     const project = claims.knowledgeClaimSave({ scope: "project:craft", claim_id: "project-claim", kind: "fact", content: "Project fact is precise.", evidence_ids: ["evidence"] });
     assert.equal((project.claim as JsonObject).id, "project-claim");

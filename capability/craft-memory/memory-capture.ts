@@ -32,11 +32,15 @@ export class MemoryCapture {
   }
   captureUserStatement(args: JsonObject): JsonObject {
     const scopeKind = args.scope_kind ?? (args.project_scope_id ? "project" : args.session_id ? "session" : "global");
-    if (scopeKind !== "project" && scopeKind !== "global") throw new Error("Memory capture requires project or global scope");
-    const scopeId = scopeKind === "project" ? text(args.scope_id ?? args.project_scope_id, "project_scope_id") : "global";
+    if (scopeKind !== "project" && scopeKind !== "global" && scopeKind !== "user") throw new Error("Memory capture requires project, user, or global scope");
+    const scopeId = scopeKind === "project" ? text(args.scope_id ?? args.project_scope_id, "project_scope_id")
+      : scopeKind === "user" ? text(args.scope_id ?? args.user_scope_id, "user_scope_id") : "global";
     if (scopeKind === "global" && args.scope_id !== undefined && args.scope_id !== "global") throw new Error("global Memory scope_id must be global");
     if (scopeKind === "project" && args.project_scope_id !== undefined && args.project_scope_id !== scopeId) throw new Error("project Memory scope does not match project_scope_id");
-    return this.capture({ ...args, scope_kind: scopeKind, scope_id: scopeId }, "explicit-user-statement");
+    if (scopeKind === "user" && args.user_scope_id !== scopeId) throw new Error("User Memory capture requires its authorized owner scope");
+    const scopeEnvelope = scopeKind === "user" ? { applicability: { kind: "user", id: scopeId }, custody: { kind: "user", id: scopeId },
+      audience: { mode: "private", principal_ids: [scopeId] }, purpose: "preference", retention: "long_term" } : args.scope_envelope;
+    return this.capture({ ...args, scope_kind: scopeKind, scope_id: scopeId, ...(scopeEnvelope === undefined ? {} : { scope_envelope: scopeEnvelope }) }, "explicit-user-statement");
   }
 
   /** Host observations enter the project tier; the session is retained as source lineage. */
@@ -194,7 +198,7 @@ export class MemoryCapture {
     // legacy table owns the translation — the same way Knowledge does it.
     validateConcept(mapLegacyKind("memory", kind), content);
     const scopeKind = text(args.scope_kind ?? (args.session_id ? "session" : "user"), "scope_kind");
-    if (!["project", "global"].includes(scopeKind)) throw new Error("Memory capture requires project or global scope");
+    if (!["project", "global", "user"].includes(scopeKind)) throw new Error("Memory capture requires project, user, or global scope");
     const rawScopeId = text(args.scope_id ?? (scopeKind === "session" ? args.session_id : scopeKind === "global" ? "global" : "local"), "scope_id");
     const sessionHost = scopeKind === "session" && args.session_host !== undefined ? text(args.session_host, "session_host") : undefined;
     if (sessionHost) {

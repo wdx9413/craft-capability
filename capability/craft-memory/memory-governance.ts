@@ -113,8 +113,10 @@ export class MemoryGovernanceKernel {
     if (policy.mode === "off") return { candidate: null, conflicts: [], auto_committed: false, status: "disabled", policy };
     const kind = text(args.kind, "kind"); if (!KINDS.has(kind)) throw new Error("memory kind is unsupported");
     const scopeKind = text(args.scope_kind, "scope_kind"); if (!SCOPE_KINDS.has(scopeKind)) throw new Error("scope_kind is unsupported");
-    if (scopeKind !== "project" && scopeKind !== "global") throw new Error("Memory candidate requires project or global scope");
+    if (scopeKind !== "project" && scopeKind !== "global" && scopeKind !== "user") throw new Error("Memory candidate requires project, user, or global scope");
     const scopeId = text(args.scope_id, "scope_id"); const scope = { kind: scopeKind, id: scopeId }; const envelope = scopeEnvelope(args.scope_envelope, scope); const content = noSecret(text(args.content, "content"), "content");
+    if (scopeKind === "user" && (envelope.audience.mode !== "private" || envelope.audience.principal_ids.length !== 1 || envelope.audience.principal_ids[0] !== scopeId
+      || envelope.custody.kind !== "user" || envelope.custody.id !== scopeId)) throw new Error("User Memory requires private owner custody and audience");
     // The proposal path is the main way a memory is written, so it must enforce
     // the same readability contract as direct capture. Without this, a caller
     // could store prose that later readers cannot use.
