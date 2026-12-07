@@ -13,12 +13,12 @@ importers:
     devDependencies:
       '@types/node':
         specifier: ^24.0.0
-        version: 24.19.2
+        version: 24.19.4
       typescript:
         specifier: ^5.8.0
         version: 5.9.3
 
-  capability/craft-codebase:
+  craft-codebase:
     dependencies:
       craft-common-base:
         specifier: 0.20.6
@@ -34,7 +34,7 @@ importers:
         specifier: '>=5.8 <7'
         version: 5.9.3
 
-  capability/craft-context:
+  craft-context:
     dependencies:
       '@craft/capability-knowledge':
         specifier: 0.20.11
@@ -55,13 +55,13 @@ importers:
         specifier: 0.21.3
         version: 0.21.3
 
-  capability/craft-datasec:
+  craft-datasec:
     devDependencies:
       esbuild:
         specifier: ^0.28.2
         version: 0.28.2
 
-  capability/craft-experience:
+  craft-experience:
     dependencies:
       '@craft/capability-knowledge':
         specifier: 0.20.11
@@ -79,7 +79,7 @@ importers:
         specifier: 0.21.3
         version: 0.21.3
 
-  capability/craft-knowledge:
+  craft-knowledge:
     dependencies:
       '@craft/capability-memory':
         specifier: 0.20.12
@@ -97,7 +97,7 @@ importers:
         specifier: 0.21.3
         version: 0.21.3
 
-  capability/craft-memory:
+  craft-memory:
     dependencies:
       craft-common-base:
         specifier: 0.20.6
@@ -112,7 +112,7 @@ importers:
         specifier: 0.21.3
         version: 0.21.3
 
-  capability/craft-notes:
+  craft-notes:
     dependencies:
       craft-common-base:
         specifier: 0.20.6
@@ -124,11 +124,11 @@ importers:
 packages:
 
   '@craft/capability-knowledge@0.20.11':
-    resolution: {integrity: sha512-Pxxq3B4Xyvgcvx/+W2SAoB0H1lYrYTE4jjzthBphtENQWA9DcF3IhGDLr9lP3V2HliMPI6KsZtnK+sEBlIhg5g==}
+    resolution: {integrity: sha512-APM2YDgk9D/Tx9jZ9cJPa7HXUYtCS6WWkp7DuMGH86+U+ub9QAIqOcvPEH0+gKhWSqUwzJtUG79Vf0GEXDHeOg==}
     engines: {node: '>=23'}
 
   '@craft/capability-memory@0.20.12':
-    resolution: {integrity: sha512-kUtUp6cF+A6chsvlHVfLnn0X6sqneRUzZGNSRradxOekoAINy4yCSK0ILyVN/mEUqSetHf30ptoaMlAYcR7e0g==}
+    resolution: {integrity: sha512-xGLqrIXIyLU232PDluiaWSd60j7Xki4xc5/qMO64/nMOYZEGLbHast6kwHk/VQrYsdPYaegkBH86A84j+Mz5bA==}
     engines: {node: '>=23'}
 
   '@esbuild/aix-ppc64@0.28.2':
@@ -287,27 +287,23 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@types/node@24.19.2':
-    resolution: {integrity: sha512-93d49wCWJkCyN87MxLpNN6KXPCwFw7bVUg79mGUV1OS40JGWwVCr8n61DXCSqz7CV6/VfPkb7xec7uP2M+QHWQ==}
-
-  craft-common-base@0.20.5:
-    resolution: {integrity: sha512-r1KgcAWMY3d8XO8m+NVpd+mWH6MMjmC9iw4iy5V0oJwk4pyiWQSZyyJcJqs+wbWMGhuOefCMz2BZHoXUlJvGnw==}
-    engines: {node: '>=23'}
+  '@types/node@24.19.4':
+    resolution: {integrity: sha512-s04odlR3ksJrLu7QLi+pddkWLD0RmSbcP9KuWn2/ozQKAp/YgwBC/6x9kJj8yAzZnGPfxePm7zm7nysVPCRagw==}
 
   craft-common-base@0.20.6:
-    resolution: {integrity: sha512-RHg8Z5YIHS9n4FrUDh+RpB2NICL5z7JKnBYwWEEuGzY6Y6cw8tYGgHpIGvHIIJEXavf4IZYDk6c/ok4+kbYLPA==}
+    resolution: {integrity: sha512-/q7PHR1vMFuErN7couVGz8fjUSkWnaOPdT95K/R5spC6jGnVGEjiPVFoCDiqLFhAL4LYUy5GjTWiQfr826W5wQ==}
     engines: {node: '>=23'}
 
   craft-common-log@0.20.14:
-    resolution: {integrity: sha512-7pALM1us9NdY2Zjk/qsSx1D3AFCSpW2nUwkIrt3qz390BKNmUCazud1WczlUatEv0nJkzLS/LaP9tZGF61I4Ww==}
+    resolution: {integrity: sha512-qFp20/3+wlg5K3w9CwyOA3gXF/5zOYyiSVwKn5xmEqtqwwXd3LKp6tDsCnmbkFUCcsWst5VdLTvVq4YWIVdsWg==}
     engines: {node: '>=23'}
 
   craft-common-ontology@0.20.7:
-    resolution: {integrity: sha512-hP/ZKl/59LdHdsY87doLL8s7LUSlvDjw/1Goz0cmILha07VoaCoDzbh4Fv8OJeb+IcIouGNEMd99stVJrzMmkg==}
+    resolution: {integrity: sha512-kjUS+KCk3uF1JrmzrCfJPoqIYN6tH7KNzxnF/QGJcp3vHgzwY2qunpyKYW19G7auskcpsOHr3rcbIX1WQnc8Nw==}
     engines: {node: '>=23'}
 
   craft-common-store-local@0.21.3:
-    resolution: {integrity: sha512-crv5hg5S+H8XHpMCr/V2riF+Y7J6GUUq61jtUufrkNxLDuUsJvn7O5hy8X3Gc9bS2+c6MIeKPzfMXsiW4M5Q1w==}
+    resolution: {integrity: sha512-EfK7gcx7iBtrDW1zz5Bgjd2OZEI6GGGtbxI43vtr/65rYtEqS6b8Y4jKsLyxpTHAwyBH857uB37UBelBKC+75g==}
     engines: {node: '>=23'}
 
   esbuild@0.28.2:
@@ -418,13 +414,9 @@ snapshots:
   '@esbuild/win32-x64@0.28.2':
     optional: true
 
-  '@types/node@24.19.2':
+  '@types/node@24.19.4':
     dependencies:
       undici-types: 7.24.6
-
-  craft-common-base@0.20.5:
-    dependencies:
-      craft-common-store-local: 0.21.3
 
   craft-common-base@0.20.6:
     dependencies:
@@ -432,7 +424,7 @@ snapshots:
 
   craft-common-log@0.20.14:
     dependencies:
-      craft-common-base: 0.20.5
+      craft-common-base: 0.20.6
       craft-common-store-local: 0.21.3
 
   craft-common-ontology@0.20.7: {}

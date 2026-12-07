@@ -1,0 +1,11 @@
+message User {
+  int64 id = 1;
+  string email = 2;
+  repeated Post posts = 3;
+}
+
+message Post {
+  int64 id = 1;
+  string title = 2;
+  User author = 3;
+}

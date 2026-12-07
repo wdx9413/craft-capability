@@ -1,0 +1,14 @@
+{
+  "name": "craft-super-code",
+  "owner": {
+    "name": "Super Code"
+  },
+  "description": "Super Code pack — lightweight, guarded tiered development flow for software tasks, from classify through retro and learn.",
+  "plugins": [
+    {
+      "name": "craft-super-code",
+      "source": "./",
+      "description": "Super Code pack — lightweight, guarded tiered development flow: classify, grill, model, spec, tickets, tdd, review, retro, learn."
+    }
+  ]
+}

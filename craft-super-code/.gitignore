@@ -1,0 +1,7 @@
+# Research snapshots and local working state are not part of the package.
+.scratch/
+node_modules/
+*.tgz
+
+# Local eval artifacts (not part of the plugin payload)
+outputs/

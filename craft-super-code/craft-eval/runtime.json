@@ -1,0 +1,7 @@
+{
+  "environment_digest": "local-windows-node24",
+  "budget_digest": "local-120s",
+  "host_digest": "script-host",
+  "model_digest": "none",
+  "tools_digest": "node24"
+}

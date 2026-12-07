@@ -1,0 +1,31 @@
+{
+  "skill_name": "sc-orchestrate",
+  "trigger": {
+    "positive": [
+      { "prompt": "把这个大任务并行分给多个 agent 去做", "top_k": 3 },
+      { "prompt": "用 orchestrate 跑这张 ticket graph", "top_k": 1 },
+      { "prompt": "这些 ticket 能并行的并行，帮我编排一下", "top_k": 3 },
+      { "prompt": "分成几个独立工作区同时开工", "top_k": 3 },
+      { "prompt": "调度一批 worker 和 verifier 完成任务", "top_k": 3 }
+    ],
+    "negative": [
+      { "prompt": "把 spec 拆成垂直 tracer ticket", "owner": "sc-tickets" },
+      { "prompt": "在确认的 seam 上做红绿循环", "owner": "sc-tdd" },
+      { "prompt": "判断一下这个任务是什么档位", "owner": "sc-classify" }
+    ]
+  },
+  "evals": [
+    {
+      "id": 1,
+      "kind": "execution",
+      "prompt": "把已确认的 4 张 ticket 编排成并行执行计划，每个 worker 配一个 verifier",
+      "assertions": [
+        "生成 .scratch/<effort>/orchestration/plan.json 并通过 validate",
+        "每个 task 有 id/type/scopedGoal/acceptance，blockedBy 无环",
+        "每个 worker 配了 verifier",
+        "worker 在独立工作区执行并写 handoff",
+        "人做最终合并，agent 未自动合并"
+      ]
+    }
+  ]
+}

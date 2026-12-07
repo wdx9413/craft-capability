@@ -1,5 +1,12 @@
 packages:
-  - capability/*
+  - craft-codebase
+  - craft-context
+  - craft-datasec
+  - craft-usage
+  - craft-experience
+  - craft-knowledge
+  - craft-memory
+  - craft-notes
 linkWorkspacePackages: false
 excludeLinksFromLockfile: false
 autoInstallPeers: false
@@ -14,15 +21,7 @@ minimumReleaseAgeExclude:
   - '@craft/capability-knowledge@0.20.11'
   - '@craft/capability-memory@0.20.12'
   - 'craft-common-store-local@0.21.3'
-  - 'craft-common-store-local@0.21.2'
   - 'craft-common-base@0.20.6'
   - 'craft-common-log@0.20.14'
   - 'craft-common-ontology@0.20.7'
-  - '@craft/capability-memory@0.20.11'
-  - '@craft/capability-knowledge@0.20.10'
-  - 'craft-common-store-local@0.21.1'
-  - 'craft-common-base@0.20.5'
-  - 'craft-common-log@0.20.13'
-  - '@craft/capability-memory@0.20.10'
-  - '@craft/capability-knowledge@0.20.9'
-  - '@craft/capability-datasec@0.2.1'
+  - '@craft/capability-datasec@0.2.2'

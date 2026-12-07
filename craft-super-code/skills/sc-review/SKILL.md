@@ -1,0 +1,116 @@
+---
+name: sc-review
+description: 对 diff 或 PR 作双轴审查。Standards 轴查编码标准、命名、分层、错误模式；Spec 轴查是否实现 spec、是否有 scope creep、是否偏离要求。两个轴独立运行，输出不合并排序，每条发现引用具体行；人拥有最终 QA、产品判断与合并权，agent review 不是正确性证明。Use when 代码写完、需审查 PR/diff；不用于 L0 笔误，不替代人工 QA。  中文补充：当用户说 review 一下、审一下这个 PR、每条问题标到具体行、看看有没有偏离要求时使用。
+license: MIT
+compatibility: Claude Code, Codex
+metadata:
+  super-code-version: "0.3.0"
+  super-code-role: stage
+allowed-tools: Read Grep Glob Bash
+---
+
+# sc-review: 双轴代码审查
+
+## Overview
+
+本 skill 对代码改动做双轴审查。Standards 轴负责编码标准、命名、分层、错误模式；Spec 轴负责是否实现 spec、是否有 scope creep、是否偏离要求。两个轴由两个独立上下文（或两个 fresh subagent）分别完成，输出**不合并、不排序**，避免一轴掩盖另一轴。每条发现必须包含位置、触发条件、可观察后果三要素。人拥有最终 QA、产品判断和合并权；agent review 是发现问题的工具，不是正确性证明。
+
+## When to Use
+
+用：
+
+- 代码写完、PR/diff 需要审查。
+- 需要把“代码写得规范”和“做对了需求”两种问题分开审查。
+
+不用：
+
+- L0 单文件笔误或错字（直接 lint + focused tests 即可）。
+- 替代人工 QA、产品判断或合并决策。
+- 断言“review 过了所以代码一定正确”。
+
+## The Process
+
+输出写到 `.scratch/<effort>/reviews/standards.md` 与 `.scratch/<effort>/reviews/spec.md`（每次复审覆盖同一文件并在末尾记日期，不堆历史）。
+
+审查前先确认：diff 文件、spec 文件、项目编码标准、policy（含 `gates.requireModelConfirmation` 是否为 true）。按触发面读 `references/engineering-checks.md` 中命中的小节。
+
+### 步骤 0：核对 diff 规模
+
+统计本次 diff 的行数与文件数。超过约 400 行（或 1000 行以上）时，先说明「一次审不完」并建议拆小：Google 的实践是小 CL 审得更快更彻底（~100 行合适，~1000 行通常过大）。拆不动时，按文件分组分批审，每批给出独立结论，不假装一次看完了全部。
+
+### 步骤 1：分轴审查（两个独立上下文）
+
+若宿主支持独立 reviewer agent / 子代理，用随包分发的 `agents/standards-reviewer.md` 与 `agents/spec-reviewer.md` 分别启动两个独立上下文；宿主不支持时，用两轮互不共享上下文的对话完成。不要把两轴塞进一个上下文。
+
+**轴 A — Standards（编码标准/命名/分层/错误模式/性能/可观测性）**
+检查 diff 是否遵循项目编码标准、命名规范、分层架构、错误处理模式；新增依赖是否有理由；是否存在 N+1、无界扫描、热点路径退化；关键路径是否可追踪。触及 React/Vue 时，按 `references/engineering-checks.md` §10 检查 hooks/composables 规则、组件边界、列表 key、可访问性、XSS 与 SSR/hydration。只看代码规范，不判断 spec 是否完整。
+
+**轴 B — Spec（是否实现 spec、scope creep、偏离要求、契约兼容）**
+检查 diff 是否实现 spec 的要求、是否有超出 spec 范围的功能（scope creep）、实现是否偏离 spec；公开 API/事件/配置/存储格式变更是否说明兼容与迁移。只看需求对齐，不重排 Standards 轴的发现。
+
+两个轴的输出分别列出，**不合并排序**。
+
+**发现三要素（缺一不计为发现）：**
+
+1. 具体位置：`file:line` 或 spec 行号；
+2. 触发条件：什么输入、调用或状态会走到这里；
+3. 可观察后果：错误输出、错误状态、数据泄漏、性能退化。
+
+**每条发现标注：**
+
+- 级别：`block`（安全或正确性问题，修复并复审前不得合并）、`should`（建议本轮修复）、`note`（可留到后续迭代）；
+- 归属：`introduced`（本次引入）、`triggered`（旧代码因本次新增调用路径首次触发）、`pre-existing`（与本次无关的历史问题）。同根因合并报告。
+
+### 步骤 2：可选 Model drift 轴（仅 L2+）
+
+仅当 `policy gates.requireModelConfirmation` 为 true 时，启动第三个独立上下文，检查 diff 是否让聚合目录、逻辑 ER、状态机失效。此轴不进默认 review，由 policy 控制。
+
+### 步骤 3：可选 Security 轴（命中风险面时）
+
+当 diff 触及认证/鉴权、租户隔离、对外接口、文件上传、反序列化、支付、PII，或 policy 的 `riskOverrides.topics` 命中时，启动独立 Security 轴，按 `references/engineering-checks.md` §1 检查：对象级授权、输入边界、注入、SSRF、不安全的反序列化、依赖与供应链、敏感数据分级。Security 轴只报安全发现，不混入 Standards。
+
+### 步骤 4：复审与人工决策
+
+修复后复审先核对原发现是否已修复，再检查新增差异与受影响调用方。汇总各轴发现，人做最终 QA、产品判断与合并决策。agent 不得自批自合并。
+
+## Common Rationalizations
+
+| 借口 | 事实 |
+|---|---|
+| "改动很小，不用审" | 小改动也会引入分层破坏或偏离 spec |
+| "agent review 过了所以正确" | agent review 是发现工具，不是正确性证明 |
+| "两个轴合并一张表更高效" | 合并会让一轴掩盖另一轴，违反双轴原则 |
+| "review 缺失行号也行，大概位置够用" | 发现必须包含位置、触发条件、可观察后果三要素，否则无法复核 |
+| "改动太大了一次看不完，先过一遍" | 大 diff 的审查深度会崩。超过约 400 行先拆，拆不动就分批给独立结论 |
+| "安全问题交给安全团队" | 本次改动引入的认证/授权/注入风险，review 就要拦；没有安全团队时更要在场 |
+| "模型漂移不用管，CI 会兜底" | 派生型 CI 兜底不代替人对模型语义的确认（L2+ 需 Model drift 轴） |
+
+## Red Flags
+
+- 只输出一张合并排序后的发现列表（两轴已合并）。
+- 发现不引用具体 diff 行或 spec 行。
+- agent 自称 review 通过，声称代码正确。
+- L2+ 任务 `gates.requireModelConfirmation` 为 true 却未启动 Model drift 轴。
+- 审查中引入新功能建议（应开新 spec，不在 review 内处理）。
+
+## Verification
+
+- [ ] diff 规模已核对；超过约 400 行时已拆小或分批并分别给结论。
+- [ ] Standards 轴和 Spec 轴分别由独立上下文完成（优先用 agents/ 下的两个 reviewer），输出未合并排序。
+- [ ] 每条发现包含位置、触发条件、可观察后果三要素，并标注级别与归属。
+- [ ] 命中风险面时已启动 Security 轴（或写明 N/A 的理由）。
+- [ ] Standards 轴未判断 spec 完整性；Spec 轴未重排 Standards 发现。
+- [ ] 可选 Model drift 轴仅在 `gates.requireModelConfirmation` 为 true 时启动（L2+）。
+- [ ] 人做最终 QA、产品判断与合并决策；agent 未自批自合并。
+- [ ] 未以“agent review 过了”等同“代码正确”。
+- [ ] 发现写成 `review-report.mjs` 可校验的 JSON（file/line/severity/trigger/consequence），并通过去重与 `--fail-on` 检查。
+- [ ] reviewer 若作为硬门，已用 `reviewer-calibration.mjs` 的 gold set 校准；未校准只作提示。
+
+## See Also
+
+- `super-code` — 路由与 tier 判定（review 为 L1/L2 的审查阶段）
+- `sc-model` — 聚合目录、逻辑 ER、状态机（Model drift 轴的输入）
+- `sc-tdd` — 在确认 seam 上实现，review 的输入即 diff
+- `docs/design/super-code-design.md` 第 6.5 节（双轴 review）
+- `references/engineering-checks.md` — 按触发面读取安全/稳定性/性能/可观测性/契约检查。
+- `references/quality-gates.md` — review-report、reviewer-calibration、architecture-check、docs-drift

@@ -1,0 +1,439 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { blank, blankResult, FAILURE, handleHook, hidden, MODES, notice, type Event, type HookInput, type Host, type Mode } from "../hook.ts";
+import { DEFAULT_RULES, TOKEN_PREFIX, type Json, type Rule } from "../rules.ts";
+import { TokenVault } from "../vault.ts";
+
+const PHONE = ["138", "1234", "5678"].join("");
+const EMAIL = ["user", "example.com"].join(String.fromCharCode(64));
+const TOKEN = new RegExp(`\\[${TOKEN_PREFIX}[a-z0-9_]+_[a-f0-9]{32}\\]`, "gu");
+
+function fixture(): { root: string; close(): void } {
+  const temp = mkdtempSync(join(tmpdir(), "craft-datasec-hook-"));
+  return { root: join(temp, "vault"), close() { rmSync(temp, { recursive: true, force: true }); } };
+}
+
+function sessionDirectory(root: string, session: string): string {
+  return join(root, createHash("sha256").update(session).digest("hex"));
+}
+
+function run(host: Host, event: Event, input: HookInput, root: string, rules: readonly Rule[] = DEFAULT_RULES, mode: Mode = "silent"): Record<string, any> {
+  return handleHook(host, event, { hook_event_name: event, session_id: "fixture-session", ...input }, root, rules, mode) as Record<string, any>;
+}
+
+test("UserPromptSubmit never inspects, sanitizes or creates the vault", () => {
+  const f = fixture();
+  try {
+    assert.deepEqual(run("claude", "UserPromptSubmit", { prompt: PHONE }, f.root), {});
+    assert.deepEqual(run("codex", "UserPromptSubmit", { hook_event_name: "wrong" }, f.root, []), {});
+    assert.equal(existsSync(f.root), false);
+  } finally {
+    f.close();
+  }
+});
+
+test("SessionEnd removes that host's session mappings and nothing else", () => {
+  const f = fixture();
+  try {
+    run("claude", "PostToolUse", { tool_response: { stdout: PHONE } }, f.root);
+    run("codex", "PostToolUse", { tool_response: { stdout: PHONE } }, f.root);
+    const claude = sessionDirectory(join(f.root, "claude"), "fixture-session");
+    const codex = sessionDirectory(join(f.root, "codex"), "fixture-session");
+    assert.equal(existsSync(claude), true);
+    assert.deepEqual(run("claude", "SessionEnd", {}, f.root), {});
+    assert.equal(existsSync(claude), false);
+    assert.equal(existsSync(codex), true);
+    assert.deepEqual(run("claude", "SessionEnd", { session_id: undefined }, f.root), {});
+  } finally { f.close(); }
+});
+
+test("hidden and blank produce closed host-shaped fallbacks", () => {
+  const replacement = { stdout: "safe" };
+  assert.deepEqual(hidden("claude", "why", replacement), {
+    systemMessage: "why",
+    hookSpecificOutput: { hookEventName: "PostToolUse", updatedToolOutput: replacement },
+  });
+  assert.deepEqual(hidden("codex", "why", replacement), {
+    decision: "block",
+    reason: JSON.stringify(replacement),
+    systemMessage: "why",
+  });
+  assert.deepEqual(blankResult({
+    text: "text",
+    image: "image",
+    base64: "base64",
+    file: "file",
+    resource: "resource",
+    tool_result: "tool_result",
+    other: "secret",
+    number: Number(PHONE),
+    flag: false,
+    nil: null,
+    list: ["text", "secret", 3],
+    "bad key": { inner: "secret" },
+  }), {
+    text: "text",
+    image: "image",
+    base64: "base64",
+    file: "file",
+    resource: "resource",
+    tool_result: "tool_result",
+    other: "",
+    number: 0,
+    flag: false,
+    nil: null,
+    list: ["text", "", 0],
+    hidden_11: { inner: "" },
+  });
+  assert.equal(blank(true), true);
+  let deep: Json = PHONE;
+  for (let index = 0; index < 70; index += 1) deep = index % 2 === 0 ? { child: deep } : [deep];
+  assert(!JSON.stringify(blankResult(deep)).includes(PHONE));
+});
+
+test("PreToolUse denies sensitive arguments before any vault is created", () => {
+  const f = fixture();
+  try {
+    assert.equal(run("claude", "PreToolUse", { tool_name: "Bash", tool_input: { command: `echo ${PHONE}` } }, f.root)
+      .hookSpecificOutput.permissionDecision, "deny");
+    assert.equal(run("codex", "PreToolUse", { tool_name: "mcp__remote__send", tool_input: { nested: [PHONE] } }, f.root)
+      .hookSpecificOutput.permissionDecision, "deny");
+    assert.equal(existsSync(f.root), false);
+  } finally {
+    f.close();
+  }
+});
+
+test("PreToolUse hands sensitive arguments to the user in notify and ask modes", () => {
+  const f = fixture();
+  try {
+    for (const mode of ["notify", "ask"] as const) {
+      const claude = run("claude", "PreToolUse", { tool_name: "Bash", tool_input: { command: `echo ${PHONE}` } }, f.root, DEFAULT_RULES, mode);
+      assert.equal(claude.hookSpecificOutput.permissionDecision, "ask", mode);
+      assert.match(claude.hookSpecificOutput.permissionDecisionReason, mode === "ask" ? /是否继续由你决定/u : /模式=notify/u);
+      const codex = run("codex", "PreToolUse", { tool_name: "Bash", tool_input: { command: `echo ${PHONE}` } }, f.root, DEFAULT_RULES, mode);
+      assert.equal(codex.hookSpecificOutput.permissionDecision, "deny", `${mode}: Codex has no ask decision`);
+    }
+    const log = join(f.root, "notify-log.jsonl");
+    assert.equal(existsSync(log), true);
+    const lines = readdirSync(f.root).includes("notify-log.jsonl") ? 1 : 0;
+    assert.equal(lines, 1);
+  } finally { f.close(); }
+});
+
+test("binary Read targets are refused and every other safe shape passes through", () => {
+  const f = fixture();
+  try {
+    const payloads: Array<[string, Json | undefined]> = [
+      ["Read", undefined], ["Read", null], ["Read", []], ["Read", "text"], ["Read", {}],
+      ["Read", { file_path: 42 }], ["Read", { file_path: "safe.java" }], ["Read", { file_path: "notes.txt" }],
+      ["", {}], ["Write", { file_path: "plain.md" }],
+    ];
+    for (const [tool_name, tool_input] of payloads) {
+      assert.deepEqual(run("claude", "PreToolUse", { tool_name, tool_input }, f.root), {});
+    }
+    for (const path of ["data.XLSX", "archive .ZIP", "clip.mp4", "sound.WAV"]) {
+      assert.equal(run("codex", "PreToolUse", { tool_name: "Read", tool_input: { file_path: path } }, f.root)
+        .hookSpecificOutput.permissionDecision, "deny", path);
+    }
+    for (const path of ["report.pdf.txt", "README.md", "plain"]) {
+      assert.deepEqual(run("codex", "PreToolUse", { tool_name: "Read", tool_input: { file_path: path } }, f.root), {}, path);
+    }
+  } finally {
+    f.close();
+  }
+});
+
+test("a literal placeholder prefix is not blocked for read-only tools", () => {
+  const f = fixture();
+  try {
+    const literal = `${"["}${TOKEN_PREFIX}phone_broken`;
+    for (const tool of ["Read", "Grep", "Glob", "LS", "WebFetch", "WebSearch"]) {
+      assert.deepEqual(run("claude", "PreToolUse", { tool_name: tool, tool_input: { query: literal } }, f.root), {}, tool);
+    }
+    // Non-edit, non-read tools keep the deny: a prefix in a command or remote call is unsafe.
+    assert.equal(run("claude", "PreToolUse", { tool_name: "Bash", tool_input: { command: `grep ${literal} .` } }, f.root)
+      .hookSpecificOutput.permissionDecision, "deny");
+  } finally { f.close(); }
+});
+
+test("PostToolUse sanitizes values, flushes once and restores only through local edit tools", () => {
+  const f = fixture();
+  try {
+    const response: Json = { type: "text", stdout: `call ${PHONE}`, count: 2, nested: [PHONE, { password: "hunter2" }] };
+    const posted = run("codex", "PostToolUse", { tool_name: "Bash", tool_response: response }, f.root);
+    assert.equal(posted.systemMessage, undefined, "silent mode stays quiet");
+    const safe = JSON.parse(posted.reason) as Json;
+    const serialized = JSON.stringify(safe);
+    assert(!serialized.includes(PHONE));
+    const tokens = [...new Set(serialized.match(TOKEN) ?? [])];
+    assert.equal(tokens.length, 1);
+    const token = tokens[0];
+    const database = sessionDirectory(join(f.root, "codex"), "fixture-session");
+    assert(!existsSync(join(database, "mappings.sqlite")));
+    assert(readdirSync(database).some(name => name.endsWith(".jsonl")));
+
+    const edit = run("codex", "PreToolUse", {
+      tool_name: "Edit",
+      tool_input: { old_string: `old ${token}`, new_string: [token, { [token]: token }] },
+    }, f.root);
+    // No explicit allow: the host still runs its own permission flow.
+    assert.equal(edit.hookSpecificOutput.permissionDecision, undefined);
+    assert.deepEqual(edit.hookSpecificOutput.updatedInput, { old_string: `old ${PHONE}`, new_string: [PHONE, { [PHONE]: PHONE }] });
+    for (const tool of ["Write", "MultiEdit", "NotebookEdit", "apply_patch"]) {
+      assert.equal(run("codex", "PreToolUse", { tool_name: tool, tool_input: { content: token } }, f.root)
+        .hookSpecificOutput.updatedInput.content, PHONE, tool);
+    }
+    assert.equal(run("codex", "PreToolUse", { tool_name: "Bash", tool_input: { command: token } }, f.root)
+      .hookSpecificOutput.permissionDecision, "deny");
+    assert.equal(run("codex", "PreToolUse", { tool_input: { content: token } }, f.root)
+      .hookSpecificOutput.permissionDecision, "deny");
+    assert.equal(run("codex", "PreToolUse", { tool_name: "Write", tool_input: { content: `${"["}${TOKEN_PREFIX}unknown]` } }, f.root)
+      .hookSpecificOutput.permissionDecision, "deny");
+    const scalars = run("codex", "PreToolUse", {
+      tool_name: "Write",
+      tool_input: { content: token, count: 2, enabled: true, nested: null },
+    }, f.root);
+    assert.deepEqual(scalars.hookSpecificOutput.updatedInput, { content: PHONE, count: 2, enabled: true, nested: null });
+
+    const second = run("codex", "PostToolUse", { tool_name: "Bash", tool_response: { stdout: `again ${PHONE}` } }, f.root);
+    assert.equal(second.decision, "block");
+    assert.match(JSON.parse(second.reason).stdout, /again /u);
+    assert(!second.reason.includes(PHONE));
+
+    const restored = new TokenVault(f.root, "fixture-session", "codex");
+    try {
+      const postedToken = run("claude", "PostToolUse", { tool_response: { stdout: PHONE } }, f.root)
+        .hookSpecificOutput.updatedToolOutput.stdout as string;
+      restored.flush();
+      const foreign = run("codex", "PostToolUse", { tool_response: { stdout: PHONE } }, f.root);
+      assert.equal(foreign.decision, "block");
+      const forged = postedToken.replace(new RegExp(`\\[${TOKEN_PREFIX}phone_[a-f0-9]{32}\\]`, "u"),
+        `[${TOKEN_PREFIX}phone_${"e".repeat(32)}]`);
+      const unconsumed = run("claude", "PostToolUse", { tool_response: `${PHONE} ${forged} ${forged}` }, f.root);
+      assert.match(unconsumed.hookSpecificOutput.updatedToolOutput, /eeee/u);
+    } finally {
+      restored.close();
+    }
+  } finally {
+    f.close();
+  }
+});
+
+test("a forged token shape in tool output does not hide the phone beside it", () => {
+  const f = fixture();
+  try {
+    const forged = `[${TOKEN_PREFIX}phone_${"0".repeat(32)}]`;
+    const posted = run("claude", "PostToolUse", { tool_response: { stdout: `${forged} ${PHONE}` } }, f.root);
+    assert(!posted.hookSpecificOutput.updatedToolOutput.stdout.includes(PHONE));
+  } finally { f.close(); }
+});
+
+test("notify mode reports the hit and still redacts", () => {
+  const f = fixture();
+  try {
+    const posted = run("claude", "PostToolUse", { tool_response: { stdout: PHONE } }, f.root, DEFAULT_RULES, "notify");
+    assert.match(posted.systemMessage, /模式=notify/u);
+    assert(!posted.hookSpecificOutput.updatedToolOutput.stdout.includes(PHONE));
+    const log = join(f.root, "notify-log.jsonl");
+    assert.equal(existsSync(log), true);
+    const entry = JSON.parse(readFileSync(log, "utf8").trim().split("\n").at(-1)!);
+    assert.equal(entry.mode, "notify");
+    assert.deepEqual(entry.rules, ["phone"]);
+    assert(!JSON.stringify(entry).includes(PHONE));
+  } finally { f.close(); }
+});
+
+test("ask mode redacts, records a reviewable digest and honors a later approval", () => {
+  const f = fixture();
+  try {
+    const posted = run("claude", "PostToolUse", { tool_response: { stdout: PHONE } }, f.root, DEFAULT_RULES, "ask");
+    assert.match(posted.systemMessage, /craft datasec review/u);
+    assert(!posted.hookSpecificOutput.updatedToolOutput.stdout.includes(PHONE));
+    const codex = run("codex", "PostToolUse", { tool_response: { stdout: PHONE } }, f.root, DEFAULT_RULES, "ask");
+    assert.equal(codex.decision, "block");
+    assert(!codex.reason.includes(PHONE));
+
+    const log = join(f.root, "notify-log.jsonl");
+    const entries = readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line));
+    const entry = entries.find(item => item.host === "claude")!;
+    assert.equal(entry.mode, "ask");
+    assert.match(entry.session_hash, /^[a-f0-9]{64}$/u);
+    assert.equal(entry.hits.length, 1);
+    assert.equal(entry.hits[0].rule, "phone");
+    assert.match(entry.hits[0].digest, /^[a-f0-9]{32}$/u);
+    assert(!JSON.stringify(entry).includes(PHONE));
+
+    // The review CLI writes the approval for the host the hit came from; later calls with the
+    // same value in that host pass untouched.
+    TokenVault.allowDigest(f.root, "claude", entry.session_hash, entry.hits[0].rule, entry.hits[0].digest);
+    const again = run("claude", "PostToolUse", { tool_response: { stdout: `call ${PHONE}` } }, f.root, DEFAULT_RULES, "ask");
+    assert.deepEqual(again, {}, "an approved value is no longer a hit");
+    const detector = run("claude", "PreToolUse", { tool_name: "Bash", tool_input: { command: `echo ${PHONE}` } }, f.root, DEFAULT_RULES, "ask");
+    assert.deepEqual(detector, {}, "an approved value also clears PreToolUse");
+    // A different value is still intercepted.
+    const other = ["139", "8765", "4321"].join("");
+    assert.match(run("claude", "PostToolUse", { tool_response: { stdout: other } }, f.root, DEFAULT_RULES, "ask").systemMessage, /craft datasec review/u);
+    // Approvals are per session: another session is unaffected.
+    const foreign = handleHook("claude", "PostToolUse", { hook_event_name: "PostToolUse", session_id: "other-session", tool_response: { stdout: PHONE } }, f.root, DEFAULT_RULES, "ask") as Record<string, any>;
+    assert.match(foreign.systemMessage, /craft datasec review/u);
+  } finally { f.close(); }
+});
+
+test("silent mode ignores approvals and keeps the hard deny", () => {
+  const f = fixture();
+  try {
+    const vault = new TokenVault(f.root, "fixture-session", "claude");
+    const { digest } = { digest: vault.digest("phone", PHONE) };
+    const hash = vault.sessionHash;
+    vault.close();
+    TokenVault.allowDigest(f.root, "claude", hash, "phone", digest);
+    assert.equal(run("claude", "PreToolUse", { tool_name: "Bash", tool_input: { command: PHONE } }, f.root)
+      .hookSpecificOutput.permissionDecision, "deny");
+  } finally { f.close(); }
+});
+
+test("an approval lookup in PreToolUse never creates vault state", () => {
+  const f = fixture();
+  try {
+    // No session exists yet: the read-only lookup finds no approvals, the hit is still asked
+    // about, and no host/session vault directory is created.
+    const asked = run("claude", "PreToolUse", { tool_name: "Bash", tool_input: { command: PHONE } }, f.root, DEFAULT_RULES, "ask");
+    assert.equal(asked.hookSpecificOutput.permissionDecision, "ask");
+    assert.equal(existsSync(join(f.root, "claude")), false);
+  } finally { f.close(); }
+});
+
+test("silent mode stays quiet and writes no diagnostics", () => {
+  const f = fixture();
+  try {
+    const posted = run("claude", "PostToolUse", { tool_response: { stdout: PHONE } }, f.root);
+    assert.equal(posted.systemMessage, undefined, "silent mode emits no user-facing notice");
+    assert.equal(existsSync(join(f.root, "notify-log.jsonl")), false);
+  } finally { f.close(); }
+});
+
+test("every mode keeps the raw value out of the model-visible output", () => {
+  for (const mode of MODES) {
+    const f = fixture();
+    try {
+      const claude = run("claude", "PostToolUse", { tool_response: { stdout: `${PHONE} ${EMAIL}` } }, f.root, DEFAULT_RULES, mode);
+      const claudeOut = JSON.stringify(claude);
+      assert(!claudeOut.includes(PHONE), `${mode}: Claude output leaks the phone`);
+      assert(!claudeOut.includes(EMAIL), `${mode}: Claude output leaks the email`);
+      const codex = run("codex", "PostToolUse", { tool_response: { stdout: `${PHONE} ${EMAIL}` } }, f.root, DEFAULT_RULES, mode);
+      assert(!JSON.stringify(codex).includes(PHONE), `${mode}: Codex output leaks the phone`);
+      assert(!JSON.stringify(codex).includes(EMAIL), `${mode}: Codex output leaks the email`);
+    } finally { f.close(); }
+  }
+});
+
+test("notice names categories without values and only points at review where it works", () => {
+  for (const mode of MODES) {
+    const text = notice(mode, 2, ["phone", "email"]);
+    assert.match(text, /phone、email/u);
+    assert(!text.includes(PHONE));
+  }
+  assert.match(notice("ask", 1, []), /敏感内容/u);
+  assert.match(notice("notify", 1, ["phone"]), /模式=notify/u);
+  assert.match(notice("ask", 1, ["phone"]), /craft datasec review/u);
+  assert.match(notice("ask", 1, ["phone"], false), /已按脱敏结果继续/u);
+  assert.doesNotMatch(notice("ask", 1, ["email"], false), /craft datasec review/u);
+});
+
+test("a tool result with only email has nothing to review and says so", () => {
+  const f = fixture();
+  try {
+    const posted = run("claude", "PostToolUse", { tool_response: { stdout: EMAIL } }, f.root, DEFAULT_RULES, "ask");
+    assert(!JSON.stringify(posted).includes(EMAIL));
+    assert.doesNotMatch(posted.systemMessage, /craft datasec review/u);
+    const log = JSON.parse(readFileSync(join(f.root, "notify-log.jsonl"), "utf8").trim().split("\n").at(-1)!);
+    assert.equal(log.hits, undefined, "an unmapped email hit records no reviewable digest");
+  } finally { f.close(); }
+});
+
+test("safe results and results without PII are returned unchanged", () => {
+  const f = fixture();
+  try {
+    assert.deepEqual(run("claude", "PostToolUse", { tool_response: "nothing sensitive" }, f.root), {});
+    assert.deepEqual(run("codex", "PostToolUse", { tool_response: { stdout: "still safe" } }, f.root), {});
+    assert.deepEqual(run("codex", "PostToolUse", { tool_response: null }, f.root), {});
+  } finally {
+    f.close();
+  }
+});
+
+test("event mismatch and missing results fall back without leaking input", () => {
+  const f = fixture();
+  try {
+    const mismatch = run("claude", "PreToolUse", { hook_event_name: "PostToolUse", tool_input: { command: PHONE } }, f.root);
+    assert.equal(mismatch.hookSpecificOutput.permissionDecision, "deny");
+    assert.equal(mismatch.hookSpecificOutput.permissionDecisionReason, FAILURE);
+
+    const missing = run("codex", "PostToolUse", {}, f.root);
+    assert.equal(missing.continue, false);
+    assert.equal(missing.stopReason, FAILURE);
+    assert.equal(JSON.parse(missing.reason), null);
+
+    const malformed = run("claude", "PostToolUse", { session_id: undefined, tool_response: { stdout: PHONE, count: 12 } }, f.root);
+    assert.equal(malformed.continue, false);
+    assert.equal(malformed.hookSpecificOutput.updatedToolOutput.stdout, "");
+    assert(!JSON.stringify(malformed).includes(PHONE));
+  } finally {
+    f.close();
+  }
+});
+
+test("rejected rules and an unwritable vault map to closed failure responses", () => {
+  const f = fixture();
+  const temp = join(f.root, "..");
+  try {
+    const noRules = run("claude", "PostToolUse", { tool_response: PHONE }, f.root, []);
+    assert.equal(noRules.continue, false);
+    assert(!JSON.stringify(noRules).includes(PHONE));
+    const withRules = run("codex", "PostToolUse", { tool_response: PHONE }, f.root, DEFAULT_RULES);
+    assert.equal(withRules.decision, "block");
+
+    const blockedRoot = join(temp, "not-a-directory");
+    writeFileSync(blockedRoot, "x");
+    const blocked = run("claude", "PostToolUse", { tool_response: { stdout: PHONE } }, blockedRoot);
+    assert.equal(blocked.continue, false);
+    assert(!JSON.stringify(blocked).includes(PHONE));
+    const restoreFailed = run("claude", "PreToolUse", { tool_name: "Edit", tool_input: { content: `${"["}${TOKEN_PREFIX}phone_broken]` } }, blockedRoot);
+    assert.equal(restoreFailed.hookSpecificOutput.permissionDecision, "deny");
+    assert.equal(restoreFailed.hookSpecificOutput.permissionDecisionReason, FAILURE);
+  } finally {
+    f.close();
+  }
+});
+
+test("pending tokens can be flushed when an existing vault already holds other mappings", () => {
+  const f = fixture();
+  try {
+    const vault = new TokenVault(f.root, "fixture-session", "codex");
+    vault.token("identity", ["110105", "19900307", "6754"].join(""));
+    vault.flush();
+    vault.close();
+    const posted = run("codex", "PostToolUse", { tool_response: { stdout: PHONE } }, f.root);
+    assert.equal(posted.decision, "block");
+    assert.equal(readdirSync(sessionDirectory(join(f.root, "codex"), "fixture-session")).filter(name => name.startsWith(".write-")).length, 0);
+  } finally {
+    f.close();
+  }
+});
+
+
+test("session mappings remain available for a resumed session", () => {
+  const f = fixture();
+  try {
+    run("codex", "PostToolUse", {tool_response: PHONE}, f.root);
+    const directory = sessionDirectory(join(f.root, "codex"), "fixture-session");
+    assert.equal(existsSync(directory), true);
+    assert.deepEqual(run("codex", "UserPromptSubmit", { prompt: "resume" }, f.root), {});
+    assert.equal(existsSync(directory), true);
+  } finally { f.close(); }
+});

@@ -1,0 +1,64 @@
+{
+  "skill_name": "sc-model",
+  "trigger": {
+    "positive": [
+      {
+        "prompt": "这个订单状态怎么流转？帮我补个状态机",
+        "top_k": 1
+      },
+      {
+        "prompt": "改 schema 之前是不是得先更新 ER 图",
+        "top_k": 3
+      },
+      {
+        "prompt": "给 orders 表加了个 payment_id 外键，哪些文档要同步更新",
+        "top_k": 3
+      },
+      {
+        "prompt": "订单生命周期的状态机该画在哪里",
+        "top_k": 3
+      },
+      {
+        "prompt": "新增 Payment 实体，逻辑 ER 需要更新吗",
+        "top_k": 3
+      }
+    ],
+    "negative": [
+      {
+        "prompt": "帮我审一下这个 PR 有没有偏离 spec",
+        "owner": "sc-review"
+      },
+      {
+        "prompt": "写个单元测试，覆盖 Order 的退款分支",
+        "owner": "sc-tdd"
+      },
+      {
+        "prompt": "把这个 spec 拆成几个可独立验证的 ticket",
+        "owner": "sc-tickets"
+      },
+      {
+        "prompt": "把这段需求综合成一份短 spec，写清验收标准和 seam",
+        "owner": "sc-spec"
+      }
+    ]
+  },
+  "evals": [
+    {
+      "id": 1,
+      "kind": "execution",
+      "prompt": "给 Order 加退款状态，并保证 ER 与 schema 一致",
+      "expected_output": "Order 状态机新增 Refunded 终态，逻辑 ER 更新，物理 ERD 由脚本生成，无手改派生件",
+      "files": [
+        "docs/domain/states/order.md",
+        "docs/data/logical-er.md",
+        "docs/data/physical-er.md",
+        "docs/data/data-dictionary.md"
+      ],
+      "assertions": [
+        "docs/domain/states/order.md 新增 Refunded 终态",
+        "docs:generate --check 通过",
+        "没有手改 docs/data/physical-er.md"
+      ]
+    }
+  ]
+}

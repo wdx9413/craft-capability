@@ -1,0 +1,30 @@
+{
+  "skill_name": "sc-audit",
+  "trigger": {
+    "positive": [
+      { "prompt": "对这条分支做一次深度审计，看看会不会引入问题", "top_k": 3 },
+      { "prompt": "合并前帮我全面审一下这个 PR", "top_k": 3 },
+      { "prompt": "用 thermos 方式审这个分支", "top_k": 1 },
+      { "prompt": "把风险和代码健康都查一遍", "top_k": 3 },
+      { "prompt": "这条 feature 分支改了 30 个文件，帮我仔细看看", "top_k": 3 }
+    ],
+    "negative": [
+      { "prompt": "帮我审一下这个 PR 有没有偏离 spec", "owner": "sc-review" },
+      { "prompt": "把 Order 退款的测试先写出来，再改实现", "owner": "sc-tdd" },
+      { "prompt": "这个任务算 L1 还是 L2", "owner": "sc-classify" }
+    ]
+  },
+  "evals": [
+    {
+      "id": 1,
+      "kind": "execution",
+      "prompt": "对 feature/checkout-v2 分支做深度审计，base 是 main",
+      "assertions": [
+        "风险轴与健康轴在同一轮并行启动，互不共享上下文",
+        "输出按同根因合并、重叠加权、分歧保留",
+        "每条发现有 file:line、触发条件、可观察后果",
+        "报告写到 .scratch/<effort>/reviews/audit.md"
+      ]
+    }
+  ]
+}

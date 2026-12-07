@@ -1,0 +1,556 @@
+import { readdir, readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import type {
+  ContextCostEvent,
+  HostLogRoots,
+  InstructionInjection,
+  TokenUsage,
+  UnavailableReason,
+  UsageRange,
+} from "./types.ts";
+
+const CRAFT_CONTEXT = "craft-context";
+
+/**
+ * One assistant content block's usage, before de-duplication.
+ *
+ * `plugin` is Claude's native `attributionPlugin`; `craftToolCallIds` lists the
+ * `tool_use` ids of craft-context MCP calls made by this response, so the
+ * matching `tool_result` can later be charged back.
+ */
+export interface ClaudeUsageBlock {
+  readonly id: string;
+  readonly at: string;
+  readonly model: string;
+  readonly usage: TokenUsage;
+  readonly plugin?: string;
+  readonly craftToolCallIds: readonly string[];
+}
+
+export interface ParsedClaude {
+  readonly usage: readonly ClaudeUsageBlock[];
+  /** craft-context hook injections; observed at the injection instant. */
+  readonly contextCosts: readonly ContextCostEvent[];
+  /** Tool-result blocks keyed by the tool_use id they answer. */
+  readonly toolResults: readonly { readonly toolUseId: string; readonly at: string; readonly chars: number }[];
+  readonly instructions: readonly InstructionInjection[];
+}
+
+/** One per-response Codex usage row, before de-duplication. */
+export interface CodexUsageBlock {
+  readonly id: string;
+  readonly at: string;
+  readonly turnId: string;
+  readonly model: string;
+  readonly usage: TokenUsage;
+  /** True when this response's turn called the craft-context MCP server. */
+  readonly craftTurn: boolean;
+}
+
+export interface ParsedCodex {
+  readonly usage: readonly CodexUsageBlock[];
+  readonly instructions: readonly InstructionInjection[];
+}
+
+/**
+ * Resolve the log roots for both hosts.
+ *
+ * Claude transcripts live under `<config>/projects`; Codex rollouts under
+ * `<home>/sessions`. Both honour the host's own override env var.
+ */
+export function resolveHostLogRoots(env: Record<string, string | undefined> = process.env): HostLogRoots {
+  const claudeBase = env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
+  const codexBase = env.CODEX_HOME || join(homedir(), ".codex");
+  return {
+    claude: [join(claudeBase, "projects")],
+    codex: [join(codexBase, "sessions")],
+  };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function asString(value: unknown): string | undefined {
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+function asNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+/** Normalise a model slug: `group/free[1m]` → `group/free`. */
+export function normalizeModel(model: string): string {
+  const bracket = model.indexOf("[");
+  return bracket === -1 ? model : model.slice(0, bracket);
+}
+
+function claudeUsage(raw: unknown): TokenUsage | undefined {
+  if (!isRecord(raw)) return undefined;
+  const details = isRecord(raw.output_tokens_details) ? raw.output_tokens_details : {};
+  return {
+    input_tokens: asNumber(raw.input_tokens),
+    output_tokens: asNumber(raw.output_tokens),
+    cache_read_tokens: asNumber(raw.cache_read_input_tokens),
+    cache_write_tokens: asNumber(raw.cache_creation_input_tokens),
+    reasoning_tokens: asNumber(details.thinking_tokens),
+  };
+}
+
+function codexUsage(raw: unknown): TokenUsage | undefined {
+  if (!isRecord(raw)) return undefined;
+  return {
+    input_tokens: asNumber(raw.input_tokens),
+    output_tokens: asNumber(raw.output_tokens),
+    cache_read_tokens: asNumber(raw.cached_input_tokens),
+    cache_write_tokens: asNumber(raw.cache_write_input_tokens),
+    reasoning_tokens: asNumber(raw.reasoning_output_tokens),
+  };
+}
+
+function parseJsonLine(line: string): Record<string, unknown> | undefined {
+  if (line.trim().length === 0) return undefined;
+  try {
+    const value: unknown = JSON.parse(line);
+    return isRecord(value) ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Is this MCP server the craft-context plugin's server? */
+export function isCraftContextServer(server: string): boolean {
+  return server === CRAFT_CONTEXT || server.startsWith(`plugin:${CRAFT_CONTEXT}:`) || server.includes(CRAFT_CONTEXT);
+}
+
+function contentChars(content: unknown): number {
+  if (typeof content === "string") return content.length;
+  if (!Array.isArray(content)) return 0;
+  let chars = 0;
+  for (const item of content) {
+    if (typeof item === "string") chars += item.length;
+    else if (isRecord(item)) {
+      if (typeof item.text === "string") chars += item.text.length;
+      else if (typeof item.content === "string") chars += item.content.length;
+    }
+  }
+  return chars;
+}
+
+/** Did this hook payload come from craft-context? */
+function injectionFromCraftContext(attachment: Record<string, unknown>): boolean {
+  if (!Array.isArray(attachment.content)) return false;
+  for (const item of attachment.content) {
+    if (typeof item !== "string") continue;
+    const source = /"source"\s*:\s*"([^"]+)"/.exec(item);
+    if (source) return source[1] === CRAFT_CONTEXT;
+    if (item.includes(CRAFT_CONTEXT)) return true;
+  }
+  return false;
+}
+
+/**
+ * Parse one Claude transcript line into a usage / context-cost / instruction
+ * event. Unknown or unusable lines return `undefined`.
+ *
+ * `instructions` lines carry a hidden `extra` array when one attachment lists
+ * several instruction files; `parseClaudeLines` expands it.
+ */
+export function parseClaudeLine(
+  line: string,
+):
+  | { kind: "usage"; block: ClaudeUsageBlock }
+  | { kind: "context"; event: ContextCostEvent }
+  | { kind: "tool_results"; results: readonly { toolUseId: string; at: string; chars: number }[] }
+  | { kind: "instructions"; instructions: InstructionInjection; extra?: InstructionInjection[] }
+  | undefined {
+  const obj = parseJsonLine(line);
+  if (!obj) return undefined;
+
+  if (obj.type === "assistant") {
+    const message = isRecord(obj.message) ? obj.message : {};
+    const model = asString(message.model);
+    if (!model || model === "<synthetic>") return undefined;
+    const usage = claudeUsage(message.usage);
+    if (!usage) return undefined;
+    const id = asString(obj.requestRef) ?? asString(message.id) ?? asString(obj.uuid);
+    const at = asString(obj.timestamp);
+    if (!id || !at) return undefined;
+
+    const plugin = asString(obj.attributionPlugin);
+    const craftToolCallIds: string[] = [];
+    if (Array.isArray(message.content)) {
+      for (const block of message.content) {
+        if (!isRecord(block) || block.type !== "tool_use") continue;
+        const name = asString(block.name) ?? "";
+        const callId = asString(block.id);
+        if (callId && name.includes(CRAFT_CONTEXT)) craftToolCallIds.push(callId);
+      }
+    }
+
+    const result: { -readonly [K in keyof ClaudeUsageBlock]: ClaudeUsageBlock[K] } = {
+      id,
+      at,
+      model: normalizeModel(model),
+      usage,
+      craftToolCallIds,
+    };
+    if (plugin) result.plugin = plugin;
+    return { kind: "usage", block: result };
+  }
+
+  if (obj.type === "user") {
+    const message = isRecord(obj.message) ? obj.message : {};
+    const at = asString(obj.timestamp);
+    if (!at || !Array.isArray(message.content)) return undefined;
+    // Emit tool_results so the reader can join them to craft MCP tool_use ids;
+    // real transcripts do not carry an MCP server on the block.
+    const results: { toolUseId: string; at: string; chars: number }[] = [];
+    for (const block of message.content) {
+      if (!isRecord(block) || block.type !== "tool_result") continue;
+      const toolUseId = asString(block.tool_use_id);
+      if (!toolUseId) continue;
+      results.push({ toolUseId, at, chars: contentChars(block.content) });
+    }
+    return results.length > 0 ? { kind: "tool_results", results } : undefined;
+  }
+
+  if (obj.type !== "attachment" || !isRecord(obj.attachment)) return undefined;
+  const attachment = obj.attachment;
+  const at = asString(obj.timestamp);
+  if (!at) return undefined;
+
+  if (attachment.type === "hook_additional_context") {
+    if (!injectionFromCraftContext(attachment)) return undefined;
+    return { kind: "context", event: { host: "claude", at, kind: "injection", chars: contentChars(attachment.content) } };
+  }
+
+  if (attachment.type === "instructions" && Array.isArray(attachment.files)) {
+    const parsed: InstructionInjection[] = [];
+    for (const raw of attachment.files) {
+      if (!isRecord(raw)) continue;
+      const path = asString(raw.path);
+      if (!path) continue;
+      parsed.push({
+        host: "claude",
+        at,
+        path,
+        kind: asString(raw.type) ?? "Unknown",
+        chars: typeof raw.content === "string" ? raw.content.length : 0,
+      });
+    }
+    if (parsed.length === 0) return undefined;
+    const rest = parsed.slice(1);
+    return rest.length > 0
+      ? ({ kind: "instructions", instructions: parsed[0], extra: rest } as never)
+      : { kind: "instructions", instructions: parsed[0] };
+  }
+
+  return undefined;
+}
+
+/** Parse a whole Claude transcript file's lines. */
+export function parseClaudeLines(lines: readonly string[]): ParsedClaude {
+  const usage: ClaudeUsageBlock[] = [];
+  const contextCosts: ContextCostEvent[] = [];
+  const toolResults: { toolUseId: string; at: string; chars: number }[] = [];
+  const instructions: InstructionInjection[] = [];
+  for (const line of lines) {
+    const event = parseClaudeLine(line);
+    if (!event) continue;
+    if (event.kind === "usage") usage.push(event.block);
+    else if (event.kind === "context") contextCosts.push(event.event);
+    else if (event.kind === "tool_results") toolResults.push(...event.results);
+    else {
+      instructions.push(event.instructions);
+      for (const extra of event.extra ?? []) instructions.push(extra);
+    }
+  }
+  return { usage, contextCosts, toolResults, instructions };
+}
+
+function messageText(payload: Record<string, unknown>): string {
+  if (!Array.isArray(payload.content)) return "";
+  const parts: string[] = [];
+  for (const item of payload.content) {
+    if (isRecord(item) && typeof item.text === "string") parts.push(item.text);
+  }
+  return parts.join("\n");
+}
+
+function turnIdOf(payload: Record<string, unknown>): string | undefined {
+  const meta = isRecord(payload.internal_chat_message_metadata_passthrough)
+    ? payload.internal_chat_message_metadata_passthrough
+    : {};
+  return asString(meta.turn_id);
+}
+
+/**
+ * Parse a whole Codex rollout file's lines.
+ *
+ * Model resolution is two-pass: `token_usage_record` often omits `model`, so
+ * turn ids are first mapped from `turn_context` and then used as a fallback.
+ * Craft signals are observed at their own instants: a craft-context MCP tool
+ * call contributes its turn's tool-result characters (B), an injected receipt
+ * developer message contributes its own characters (B), and the usage rows of
+ * a turn that called the craft-context server are attributed to it (A).
+ */
+export function parseCodexLines(lines: readonly string[]): ParsedCodex {
+  const records: Record<string, unknown>[] = [];
+  const turnModels = new Map<string, string>();
+  for (const line of lines) {
+    const obj = parseJsonLine(line);
+    if (!obj) continue;
+    records.push(obj);
+    if (obj.type === "turn_context" && isRecord(obj.payload)) {
+      const turnId = asString(obj.payload.turn_id);
+      const model = asString(obj.payload.model);
+      if (turnId && model) turnModels.set(turnId, model);
+    }
+  }
+
+  const usage: CodexUsageBlock[] = [];
+  const instructions: InstructionInjection[] = [];
+  /** Turns that called the craft-context MCP server; usage rows inherit this. */
+  const craftTurns = new Set<string>();
+  let currentTurn = "";
+
+  for (const obj of records) {
+    if (obj.type === "turn_context" && isRecord(obj.payload)) {
+      currentTurn = asString(obj.payload.turn_id) ?? currentTurn;
+      continue;
+    }
+
+    if (obj.type === "session_meta" && isRecord(obj.payload)) {
+      const base = isRecord(obj.payload.base_instructions) ? obj.payload.base_instructions : {};
+      const text = typeof base.text === "string" ? base.text : "";
+      if (text.length > 0) {
+        instructions.push({
+          host: "codex",
+          at: asString(obj.timestamp) ?? "",
+          path: "(base_instructions)",
+          kind: "System",
+          chars: text.length,
+        });
+      }
+      continue;
+    }
+
+    if (obj.type === "token_usage_record" && isRecord(obj.payload)) {
+      const payload = obj.payload;
+      const usageRaw = codexUsage(payload.usage);
+      const id = asString(payload.response_id);
+      const at = asString(obj.timestamp);
+      if (!usageRaw || !id || !at) continue;
+      const turnId = asString(payload.turn_id) ?? currentTurn;
+      const rawModel = asString(payload.model) ?? turnModels.get(turnId);
+      usage.push({
+        id,
+        at,
+        turnId,
+        model: rawModel === undefined ? "(unknown)" : normalizeModel(rawModel),
+        usage: usageRaw,
+        craftTurn: false,
+      });
+      continue;
+    }
+
+    if (obj.type === "event_msg" && isRecord(obj.payload) && obj.payload.type === "item_completed") {
+      const item = isRecord(obj.payload.item) ? obj.payload.item : {};
+      if (item.type !== "McpToolCall" || !isCraftContextServer(asString(item.server) ?? "")) continue;
+      const turnId = asString(obj.payload.turn_id) ?? currentTurn;
+      if (turnId.length > 0) craftTurns.add(turnId);
+      const result = isRecord(item.result) ? item.result : {};
+      const text = Array.isArray(result.content)
+        ? result.content.map((part) => (isRecord(part) && typeof part.text === "string" ? part.text : "")).join("\n")
+        : "";
+      const at = asString(obj.timestamp);
+      if (text.length > 0 && at) {
+        // Stamp the tool result at its OWN completion instant, not at the
+        // turn's first response: a turn can span hour/day buckets.
+        instructions.push({
+          host: "codex",
+          at,
+          path: "(craft-context tool_result)",
+          kind: "ToolResult",
+          chars: text.length,
+        });
+      }
+      continue;
+    }
+
+    if (obj.type !== "response_item" || !isRecord(obj.payload)) continue;
+    const payload = obj.payload;
+
+    if (payload.type === "function_call" || payload.type === "custom_tool_call") {
+      const name = asString(payload.name) ?? "";
+      if (name.startsWith("craft_")) {
+        const turnId = turnIdOf(payload) ?? currentTurn;
+        if (turnId.length > 0) craftTurns.add(turnId);
+      }
+      continue;
+    }
+
+    if (payload.type === "message") {
+      const text = messageText(payload);
+      const at = asString(obj.timestamp) ?? "";
+      if (payload.role === "developer") {
+        if (text.includes("context_resolution_")) {
+          instructions.push({
+            host: "codex",
+            at,
+            path: "(craft-context receipt)",
+            kind: "Injection",
+            chars: text.length,
+          });
+        }
+        if (text.includes("<skills_instructions>")) {
+          instructions.push({
+            host: "codex",
+            at,
+            path: "(skills_instructions)",
+            kind: "Skills",
+            chars: text.length,
+          });
+        }
+      } else if (payload.role === "user" && text.startsWith("# AGENTS.md instructions")) {
+        const header = text.slice(0, text.indexOf("\n") === -1 ? text.length : text.indexOf("\n"));
+        const match = /^# AGENTS\.md instructions(?: for (.+))?$/.exec(header);
+        instructions.push({
+          host: "codex",
+          at,
+          path: match?.[1] ?? "(AGENTS.md)",
+          kind: "Project",
+          chars: text.length,
+        });
+      }
+    }
+  }
+
+  // Turn-level attribution (semantic A): every response of a turn that called
+  // the craft-context MCP server counts, regardless of when in the turn the
+  // call happened. This is the documented Codex approximation.
+  return { usage: usage.map((block) => ({ ...block, craftTurn: craftTurns.has(block.turnId) })), instructions };
+}
+
+async function collectJsonlFiles(
+  root: string,
+  unavailable: UnavailableReason[],
+  host: "claude" | "codex",
+): Promise<string[]> {
+  const found: string[] = [];
+  let entries;
+  try {
+    entries = await readdir(root, { withFileTypes: true });
+  } catch (error) {
+    unavailable.push({ host, path: root, reason: `unreadable: ${(error as Error).message}` });
+    return found;
+  }
+  for (const entry of entries) {
+    const path = join(root, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name.endsWith(".jsonl")) {
+        // A transcript half-materialised as a directory is not readable as a
+        // file; let readLines surface the failure instead of recursing.
+        found.push(path);
+        continue;
+      }
+      found.push(...(await collectJsonlFiles(path, unavailable, host)));
+    } else if (entry.name.endsWith(".jsonl")) {
+      found.push(path);
+    } else if (entry.name.endsWith(".jsonl.zst")) {
+      unavailable.push({ host, path, reason: "compressed rollout (.jsonl.zst) is not read" });
+    }
+  }
+  return found;
+}
+
+async function readLines(
+  path: string,
+  unavailable: UnavailableReason[],
+  host: "claude" | "codex",
+): Promise<string[] | undefined> {
+  try {
+    return (await readFile(path, "utf8")).split("\n");
+  } catch (error) {
+    unavailable.push({ host, path, reason: `unreadable: ${(error as Error).message}` });
+    return undefined;
+  }
+}
+
+function rangeBound(value: string | undefined, field: "from" | "to"): number | undefined {
+  if (value === undefined) return undefined;
+  const ms = Date.parse(value);
+  if (Number.isNaN(ms)) throw new RangeError(`usage range ${field} must be an ISO timestamp`);
+  return ms;
+}
+
+function inRange(at: string, fromMs: number | undefined, toMs: number | undefined): boolean {
+  const ms = Date.parse(at);
+  if (Number.isNaN(ms)) return false;
+  if (fromMs !== undefined && ms < fromMs) return false;
+  if (toMs !== undefined && ms > toMs) return false;
+  return true;
+}
+
+export interface HostLogs {
+  readonly claude: ParsedClaude;
+  readonly codex: ParsedCodex;
+  readonly unavailable: readonly UnavailableReason[];
+}
+
+/** Read and parse every host log under the given roots. */
+export async function readHostLogs(roots: HostLogRoots, range?: UsageRange): Promise<HostLogs> {
+  const fromMs = rangeBound(range?.from, "from");
+  const toMs = rangeBound(range?.to, "to");
+  const unavailable: UnavailableReason[] = [];
+
+  const claudeUsage: ClaudeUsageBlock[] = [];
+  const claudeContext: ContextCostEvent[] = [];
+  const claudeInstructions: InstructionInjection[] = [];
+  const claudeToolResults: { toolUseId: string; at: string; chars: number }[] = [];
+  const craftToolIds = new Set<string>();
+  for (const root of roots.claude) {
+    for (const path of await collectJsonlFiles(root, unavailable, "claude")) {
+      const lines = await readLines(path, unavailable, "claude");
+      if (!lines) continue;
+      const parsed = parseClaudeLines(lines);
+      for (const block of parsed.usage) {
+        for (const callId of block.craftToolCallIds) craftToolIds.add(callId);
+        if (inRange(block.at, fromMs, toMs)) claudeUsage.push(block);
+      }
+      for (const event of parsed.contextCosts) if (inRange(event.at, fromMs, toMs)) claudeContext.push(event);
+      for (const result of parsed.toolResults) claudeToolResults.push(result);
+      for (const instruction of parsed.instructions) {
+        if (inRange(instruction.at, fromMs, toMs)) claudeInstructions.push(instruction);
+      }
+    }
+  }
+  // Join tool results with craft MCP tool_use ids into the tool-result signal.
+  for (const result of claudeToolResults) {
+    if (craftToolIds.has(result.toolUseId) && inRange(result.at, fromMs, toMs)) {
+      claudeContext.push({ host: "claude", at: result.at, kind: "tool_result", chars: result.chars });
+    }
+  }
+
+  const codexUsage: CodexUsageBlock[] = [];
+  const codexInstructions: InstructionInjection[] = [];
+  for (const root of roots.codex) {
+    for (const path of await collectJsonlFiles(root, unavailable, "codex")) {
+      const lines = await readLines(path, unavailable, "codex");
+      if (!lines) continue;
+      const parsed = parseCodexLines(lines);
+      for (const block of parsed.usage) if (inRange(block.at, fromMs, toMs)) codexUsage.push(block);
+      for (const instruction of parsed.instructions) {
+        if (inRange(instruction.at, fromMs, toMs)) codexInstructions.push(instruction);
+      }
+    }
+  }
+
+  return {
+    claude: { usage: claudeUsage, contextCosts: claudeContext, toolResults: claudeToolResults, instructions: claudeInstructions },
+    codex: { usage: codexUsage, instructions: codexInstructions },
+    unavailable,
+  };
+}

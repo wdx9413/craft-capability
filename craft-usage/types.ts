@@ -1,0 +1,89 @@
+/**
+ * Host-neutral token-usage records.
+ *
+ * These types are the seam between the host log readers (`transcripts.ts`) and
+ * the aggregation (`aggregate.ts`). They carry no host-specific shape: the
+ * readers normalise Claude and Codex logs into the same record so aggregation
+ * never branches on which host produced a row.
+ */
+
+export type HostName = "claude" | "codex";
+
+/**
+ * Raw per-response usage. Every field is optional: a missing metric is
+ * unknown (reported as `null`), never zero.
+ */
+export interface TokenUsage {
+  readonly input_tokens?: number;
+  readonly output_tokens?: number;
+  readonly cache_read_tokens?: number;
+  readonly cache_write_tokens?: number;
+  readonly reasoning_tokens?: number;
+}
+
+/**
+ * One billed model response after de-duplication.
+ *
+ * `at` is the single attribution instant: for Claude it is the earliest
+ * timestamp among the content blocks that repeat the same usage, so a response
+ * can never be split across two hour/day buckets.
+ */
+export interface UsageRecord {
+  readonly host: HostName;
+  /** Stable de-duplication key: Claude `requestRef`/`message.id`, Codex `response_id`. */
+  readonly id: string;
+  /** UTC ISO timestamp. */
+  readonly at: string;
+  /** Normalised model slug; `(unknown)` when no host record carries one. */
+  readonly model: string;
+  readonly usage: TokenUsage;
+  /** Set when the response is attributed to a plugin (craft-context). */
+  readonly plugin?: string;
+}
+
+/** Which craft-context cost semantics a context event belongs to. */
+export type ContextCostKind = "injection" | "tool_result";
+
+/**
+ * One context injection or tool-result backfeed observed in a host log.
+ *
+ * These carry CHARACTER counts, not tokens: unlike a model response there is
+ * no billed usage row for them, so their token cost is estimated from chars
+ * (see `AggregateOptions.charsPerToken`).
+ */
+export interface ContextCostEvent {
+  readonly host: HostName;
+  readonly at: string;
+  readonly kind: ContextCostKind;
+  readonly chars: number;
+}
+
+/** One instruction-file injection observed in a host log. */
+export interface InstructionInjection {
+  readonly host: HostName;
+  readonly at: string;
+  /** Absolute path of the instruction file, or a synthetic label for system instructions. */
+  readonly path: string;
+  /** `Project` / `AutoMem` / `System` / `Skills` … */
+  readonly kind: string;
+  readonly chars: number;
+}
+
+export interface HostLogRoots {
+  readonly claude: readonly string[];
+  readonly codex: readonly string[];
+}
+
+export interface UsageRange {
+  /** Inclusive lower bound, UTC ISO. Undefined means unbounded. */
+  readonly from?: string;
+  /** Inclusive upper bound, UTC ISO. Undefined means unbounded. */
+  readonly to?: string;
+}
+
+/** A reader failure that must be surfaced, not silently dropped. */
+export interface UnavailableReason {
+  readonly host: HostName;
+  readonly path: string;
+  readonly reason: string;
+}

@@ -1,0 +1,10 @@
+// Unsupported source fixture: generate-docs must reject this, not emit an empty doc.
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Customer {
+  id    BigInt @id @default(autoincrement())
+  email String @unique
+}

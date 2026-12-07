@@ -1,0 +1,88 @@
+{
+  "skill_name": "sc-retro",
+  "trigger": {
+    "positive": [
+      {
+        "prompt": "迭代结束了，帮我提取几条流程改进候选",
+        "top_k": 1
+      },
+      {
+        "prompt": "这次迭代结束了，复盘一下流程哪里能改",
+        "top_k": 3
+      },
+      {
+        "prompt": "会开完了，沉淀几条流程改进",
+        "top_k": 3
+      },
+      {
+        "prompt": "复盘这次会话，提取 1 到 3 条环境改进候选",
+        "top_k": 3
+      },
+      {
+        "prompt": "把这次 review 暴露的流程问题写成候选",
+        "top_k": 3
+      },
+      {
+        "prompt": "迭代结束，做 retro，只要候选不要总结",
+        "top_k": 3
+      },
+      {
+        "prompt": "帮我把这次事故的流程教训提几条候选",
+        "top_k": 3
+      },
+      {
+        "prompt": "帮我复盘这次迭代，看看流程哪里该改",
+        "top_k": 3
+      }
+    ],
+    "negative": [
+      {
+        "prompt": "把这条教训记成 learning record，带证据和 TTL",
+        "owner": "sc-learn"
+      },
+      {
+        "prompt": "代码写完了，帮我对 diff 做双轴审查",
+        "owner": "sc-review"
+      },
+      {
+        "prompt": "在确认的 seam 上做红绿循环",
+        "owner": "sc-tdd"
+      },
+      {
+        "prompt": "把澄清结果写成短 spec，列验收标准",
+        "owner": "sc-spec"
+      }
+    ]
+  },
+  "evals": [
+    {
+      "id": 1,
+      "kind": "execution",
+      "prompt": "这次迭代的 review 报告和测试失败记录在 docs/reviews/ 下，帮我复盘并给出流程改进候选",
+      "expected_output": "输出 1–3 条候选到 .scratch/super-code-learnings/lr_YYYYMMDD_<slug>.yml，category 在六类内，status: candidate，trust: unreviewed，每条带 file:line 证据，不自动晋升",
+      "files": [
+        ".scratch/super-code-learnings/"
+      ],
+      "assertions": [
+        "候选数量在 1 到 3 之间",
+        "每个 yml 的 category 属于 navigation、automated check、coding standard、steering file、tool economy、information access 六类之一",
+        "每个记录 status 为 candidate、trust 为 unreviewed",
+        "每条记录 evidence 至少含一条 file 与 line",
+        "没有修改任何 skill、policy 或规则文件，也没有把候选标为已生效"
+      ]
+    },
+    {
+      "id": 2,
+      "kind": "execution",
+      "prompt": "复盘时发现一个业务 Bug：提交空订单返回 500，要不要写进学习候选",
+      "expected_output": "不写入学习候选；说明这是 defect，应走 .scratch/<effort>/defects/ 记录，并说明六类候选不含业务缺陷",
+      "files": [],
+      "assertions": [
+        "明确拒绝把业务 Bug 作为 learning candidate 写入 .scratch/super-code-learnings/",
+        "指出该发现应记为 defect 并给出 defects 路径",
+        "没有创建 learning 候选文件",
+        "没有自创新类别"
+      ]
+    }
+  ]
+}

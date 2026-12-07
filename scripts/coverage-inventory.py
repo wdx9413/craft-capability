@@ -34,7 +34,7 @@ from pathlib import Path
 from urllib.parse import quote, unquote
 
 ROOT = Path(__file__).resolve().parent.parent
-CAPABILITY = ROOT / "capability"
+CAPABILITY = ROOT
 SKIP_DIRS = {"node_modules", "dist", "tests"}
 SOURCE_SUFFIX = ".ts"
 DECLARATION_SUFFIX = ".d.ts"
@@ -71,7 +71,7 @@ def read_json(path: Path) -> dict:
 
 def inventory() -> list[Package]:
     packages: list[Package] = []
-    for directory in sorted(item for item in CAPABILITY.iterdir() if item.is_dir()):
+    for directory in sorted(item for item in CAPABILITY.iterdir() if item.is_dir() and (item / "package.json").is_file()):
         manifest = directory / "package.json"
         name = read_json(manifest).get("name", directory.name) if manifest.is_file() else directory.name
         sources: list[Path] = []
@@ -548,7 +548,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--package", action="append", default=[], help="limit to package name or directory")
     parser.add_argument("--verbose", action="store_true")
     parser.add_argument("--keep", action="store_true", help="keep the temporary coverage directory")
-    parser.add_argument("--script-entry", default="capability/craft-datasec/rules.ts",
+    parser.add_argument("--script-entry", default="craft-datasec/rules.ts",
                         help="the module the coverage-inventory.py script itself covers")
     args = parser.parse_args(argv)
     packages = inventory()

@@ -1,0 +1,128 @@
+{
+  "schema": "craft-eval.eval.v1",
+  "suite_id": "craft-usage-regression-v1",
+  "version": "1.0.0",
+  "subject_kind": "software",
+  "partition": "held_out",
+  "sanitized": true,
+  "approved_by": "desean",
+  "claim": {
+    "statement": "craft-usage 的单元测试、100% 覆盖率门禁和真实宿主日志只读 smoke 在本机可运行通过",
+    "scope": "确定性本机验证 + 本机真实 Claude/Codex 日志 smoke；不包含跨机器日志格式差异、成本真实性与 tokenizer 真实计数",
+    "limitations": [
+      "chars→token 是 ceil(chars/charsPerToken) 估算，不是 tokenizer 实测",
+      "真实日志 smoke 只打印聚合计数，不验证每个 token 数字的外部真值",
+      "Codex 插件安装已在本机单独验证并清理；本 suite 不改全局 Codex 配置",
+      "craft-eval workspace copy excludes dist/; smoke-real-logs falls back to importing index.ts directly (Node 24 native TS support), so this case does not verify the compiled build"
+    ]
+  },
+  "metrics": {
+    "primary": {
+      "id": "case_pass_rate",
+      "kind": "binary_pass_rate",
+      "direction": "higher_is_better",
+      "minimum_sample": 2
+    },
+    "guardrails": []
+  },
+  "owner": "desean",
+  "source": "craft-usage README §测试 与真实日志 smoke",
+  "expires_at": "2027-12-07",
+  "cases": [
+    {
+      "id": "npm-test",
+      "argv": [
+        "node",
+        "craft-eval/runner.mjs",
+        "--case=npm-test"
+      ],
+      "timeout_s": 120,
+      "expected_behavior": "npm test 67/67 通过且三个核心文件 100% 行/分支/函数覆盖率",
+      "checks": [
+        {
+          "id": "exit",
+          "kind": "exit_code",
+          "equals": 0
+        },
+        {
+          "id": "result-ok",
+          "kind": "json_equals",
+          "path": "outputs/result.json",
+          "key": "ok",
+          "equals": true
+        },
+        {
+          "id": "tests-passed",
+          "kind": "json_equals",
+          "path": "outputs/result.json",
+          "key": "summary.testsPassed",
+          "equals": 67
+        },
+        {
+          "id": "tests-failed",
+          "kind": "json_equals",
+          "path": "outputs/result.json",
+          "key": "summary.testsFailed",
+          "equals": 0
+        },
+        {
+          "id": "coverage-100",
+          "kind": "json_equals",
+          "path": "outputs/result.json",
+          "key": "summary.coverage100",
+          "equals": true
+        }
+      ],
+      "provenance": {
+        "source": "craft-usage npm-test",
+        "reviewed_by": "desean",
+        "independent_of_training": true
+      },
+      "category": "regression",
+      "risk": "medium",
+      "difficulty": "medium"
+    },
+    {
+      "id": "smoke-real-logs",
+      "argv": [
+        "node",
+        "craft-eval/runner.mjs",
+        "--case=smoke-real-logs"
+      ],
+      "timeout_s": 120,
+      "expected_behavior": "本机真实 Claude/Codex 日志可读取并生成 craft.usage-host.v1 报告",
+      "checks": [
+        {
+          "id": "exit",
+          "kind": "exit_code",
+          "equals": 0
+        },
+        {
+          "id": "schema",
+          "kind": "json_equals",
+          "path": "outputs/result.json",
+          "key": "summary.schema",
+          "equals": "craft.usage-host.v1"
+        },
+        {
+          "id": "claude-requests-positive",
+          "kind": "script",
+          "path": "craft-eval/check-claude-positive.mjs"
+        },
+        {
+          "id": "codex-requests-nonnegative",
+          "kind": "script",
+          "path": "craft-eval/check-codex-nonnegative.mjs"
+        }
+      ],
+      "provenance": {
+        "source": "craft-usage smoke-real-logs",
+        "reviewed_by": "desean",
+        "independent_of_training": true
+      },
+      "category": "regression",
+      "risk": "medium",
+      "difficulty": "medium"
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "name": "craft-usage",
+  "version": "0.1.1",
+  "description": "Read-only host token usage accounting for Claude Code and Codex",
+  "keywords": ["usage", "tokens", "claude-code", "codex"],
+  "interface": {
+    "displayName": "Craft Usage",
+    "shortDescription": "Read-only host token usage accounting library",
+    "longDescription": "A zero-runtime-dependency library that computes token usage reports from local Claude Code and Codex transcripts. Exposes pure functions for host log parsing, aggregation, and reporting.",
+    "developerName": "Craft team",
+    "category": "Developer Tools",
+    "capabilities": ["Read"]
+  }
+}

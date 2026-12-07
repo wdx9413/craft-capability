@@ -1,0 +1,40 @@
+{
+  "name": "craft-super-code",
+  "version": "0.3.0",
+  "description": "Lightweight, guarded tiered development flow: classify, grill, model, spec, tickets, tdd, review, audit, loop, orchestrate, retro, learn.",
+  "author": {
+    "name": "Super Code team"
+  },
+  "license": "MIT",
+  "skills": [
+    "./skills/super-code",
+    "./skills/sc-classify",
+    "./skills/sc-grill",
+    "./skills/sc-model",
+    "./skills/sc-spec",
+    "./skills/sc-tickets",
+    "./skills/sc-tdd",
+    "./skills/sc-review",
+    "./skills/sc-audit",
+    "./skills/sc-loop",
+    "./skills/sc-orchestrate",
+    "./skills/sc-retro",
+    "./skills/sc-learn"
+  ],
+  "commands": [
+    "./commands/super-code.md",
+    "./commands/sc-classify.md",
+    "./commands/sc-grill.md",
+    "./commands/sc-model.md",
+    "./commands/sc-spec.md",
+    "./commands/sc-tickets.md",
+    "./commands/sc-tdd.md",
+    "./commands/sc-review.md",
+    "./commands/sc-audit.md",
+    "./commands/sc-loop.md",
+    "./commands/sc-orchestrate.md",
+    "./commands/sc-implement-graph.md",
+    "./commands/sc-retro.md",
+    "./commands/sc-learn.md"
+  ]
+}

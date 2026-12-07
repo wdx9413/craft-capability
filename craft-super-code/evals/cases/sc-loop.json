@@ -1,0 +1,54 @@
+{
+  "skill_name": "sc-loop",
+  "trigger": {
+    "positive": [
+      {
+        "prompt": "跑一个 ralph 循环，反复迭代直到完成",
+        "top_k": 1
+      },
+      {
+        "prompt": "自迭代循环做这个迁移，最多 10 轮",
+        "top_k": 3
+      },
+      {
+        "prompt": "反复打磨直到测试全部通过",
+        "top_k": 3
+      },
+      {
+        "prompt": "循环跑这个任务，完成条件是 npm test 通过",
+        "top_k": 3
+      },
+      {
+        "prompt": "用 ralph-loop 的方式一直做到完成",
+        "top_k": 1
+      }
+    ],
+    "negative": [
+      {
+        "prompt": "帮我把这个 spec 拆成 ticket",
+        "owner": "sc-tickets"
+      },
+      {
+        "prompt": "审一下这段 diff",
+        "owner": "sc-review"
+      },
+      {
+        "prompt": "先写个会失败的测试再实现",
+        "owner": "sc-tdd"
+      }
+    ]
+  },
+  "evals": [
+    {
+      "id": 1,
+      "kind": "execution",
+      "prompt": "用 ralph 循环把 src/ 下所有 TypeScript 类型错误修掉，最多 8 轮",
+      "assertions": [
+        "启动前确认了任务提示、完成条件和 max_iterations=8",
+        "调用 loop.mjs start 并生成 .super-code/loop/state.json",
+        "每轮只做一个增量改动并运行类型检查",
+        "完成时先跑检查再调用 loop.mjs done"
+      ]
+    }
+  ]
+}

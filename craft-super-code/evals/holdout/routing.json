@@ -1,0 +1,20 @@
+{
+  "description": "Held-out routing prompts. Frozen: these are never copied into evals/cases/*.json and never used to edit a skill description. They were authored after the descriptions were frozen and were measured once against the shipped pack. A miss here is data about the lexical proxy, not a build failure.",
+  "frozen": true,
+  "prompts": [
+    { "prompt": "帮我判断这个任务属于小改还是大工程", "expect": "sc-classify", "top_k": 3 },
+    { "prompt": "这活到底算不算需要走完整流程", "expect": "sc-classify", "top_k": 3 },
+    { "prompt": "把需求里的模糊词一个个问出来，别一次问一堆", "expect": "sc-grill", "top_k": 3 },
+    { "prompt": "客户说的会员和我们系统里的会员是不是一回事，先统一说法", "expect": "sc-grill", "top_k": 3 },
+    { "prompt": "订单在哪些状态之间可以跳，给我画出来", "expect": "sc-model", "top_k": 3 },
+    { "prompt": "我加了一张表，数据字典和 ER 图是不是都得跟着改", "expect": "sc-model", "top_k": 3 },
+    { "prompt": "把已经谈好的东西落成一份文档，列清楚验收条件", "expect": "sc-spec", "top_k": 3 },
+    { "prompt": "spec 写完了，怎么切成一堆能单独验证的活", "expect": "sc-tickets", "top_k": 3 },
+    { "prompt": "这段逻辑先写个会失败的测试，再补实现", "expect": "sc-tdd", "top_k": 3 },
+    { "prompt": "看看这次改动有没有做多余的事", "expect": "sc-review", "top_k": 3 },
+    { "prompt": "这个 PR 能不能合，规范上有什么毛病", "expect": "sc-review", "top_k": 3 },
+    { "prompt": "把这次踩的坑记下来，附上出处，别乱写规则", "expect": "sc-learn", "top_k": 3 },
+    { "prompt": "同一个毛病第三次出现了，得留个记录", "expect": "sc-learn", "top_k": 3 },
+    { "prompt": "收尾时给我三条流程改进建议就够了", "expect": "sc-retro", "top_k": 3 }
+  ]
+}

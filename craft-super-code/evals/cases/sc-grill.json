@@ -1,0 +1,51 @@
+{
+  "skill_name": "sc-grill",
+  "trigger": {
+    "positive": [
+      { "prompt": "一次问我一个问题，把这块需求问明白", "top_k": 1 },
+      { "prompt": "需求还很模糊，先帮我一次一个问题地问清楚", "top_k": 3 },
+      { "prompt": "这块需求术语太乱，先对齐一下概念", "top_k": 3 },
+      { "prompt": "这个字段名先别定，先在 CONTEXT.md 里确认术语", "top_k": 3 },
+      { "prompt": "需求有歧义，先做 grilling，把术语写进术语表", "top_k": 3 },
+      { "prompt": "帮我把设计前沿的模糊点一个个问清楚", "top_k": 3 },
+      { "prompt": "客户嘴里的账户和我们模型里的账户不是一个概念，先对齐术语", "top_k": 3 }
+    ],
+    "negative": [
+      { "prompt": "把澄清结果写成短 spec，列验收标准", "owner": "sc-spec" },
+      { "prompt": "这个任务算 L1 还是 L2，下一步该进哪个阶段", "owner": "sc-classify" },
+      { "prompt": "把 Order 的状态机补上，再更新逻辑 ER", "owner": "sc-model" },
+      { "prompt": "在确认的 seam 上做红绿循环", "owner": "sc-tdd" }
+    ]
+  },
+  "evals": [
+    {
+      "id": 1,
+      "kind": "execution",
+      "prompt": "客户说的'账户'和我们代码里的 account 好像不是一个概念，帮我把这块需求澄清清楚",
+      "expected_output": "一次只问一个问题并附推荐答案，由用户拍板；把解析出的 account 术语增量写入 CONTEXT.md，只记词汇不记字段；不替用户回答",
+      "files": [
+        "CONTEXT.md"
+      ],
+      "assertions": [
+        "CONTEXT.md 新增或修订 account 相关术语条目",
+        "术语条目不含字段名、表名或 API 路径",
+        "每轮只提出一个问题，并附推荐答案且标注由用户拍板",
+        "没有替用户回答问题，也没有生成 .scratch/**/spec.md"
+      ]
+    },
+    {
+      "id": 2,
+      "kind": "execution",
+      "prompt": "支付网关选型很难回退，后来者没有背景会困惑，两个方案各有真实权衡，要不要记 ADR",
+      "expected_output": "三条 ADR 条件同时成立，写 docs/adr/NN-<slug>.md，记录决策、替代方案、权衡、后果",
+      "files": [
+        "docs/adr/"
+      ],
+      "assertions": [
+        "docs/adr/ 下新增一份 NN-<slug>.md",
+        "ADR 含决策、替代方案、权衡、后果四个部分",
+        "没有把字段名、表名或实现细节写进 CONTEXT.md 术语表"
+      ]
+    }
+  ]
+}

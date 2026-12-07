@@ -1,0 +1,115 @@
+{
+  "skill_name": "super-code",
+  "trigger": {
+    "positive": [
+      {
+        "prompt": "这个需求该走哪一步",
+        "top_k": 1
+      },
+      {
+        "prompt": "这个完整 feature 要先写 spec 还是先画模型，按什么顺序",
+        "top_k": 3
+      },
+      {
+        "prompt": "按 Super Code 的流程帮我跑这个重构",
+        "top_k": 3
+      },
+      {
+        "prompt": "要不要写 spec，还是直接改",
+        "top_k": 3
+      },
+      {
+        "prompt": "这次改动跨了好几个阶段，我该从哪一步开始",
+        "top_k": 3
+      },
+      {
+        "prompt": "刚装好这套工具，我该从哪开始用",
+        "top_k": 1
+      }
+    ],
+    "negative": [
+      {
+        "prompt": "这个订单状态怎么流转？帮我补个状态机",
+        "owner": "sc-model"
+      },
+      {
+        "prompt": "帮我审一下这个 PR 有没有偏离 spec",
+        "owner": "sc-review"
+      },
+      {
+        "prompt": "把 Order 退款的测试先写出来，再改实现",
+        "owner": "sc-tdd"
+      },
+      {
+        "prompt": "复盘一下这次迭代，看看流程哪里该改",
+        "owner": "sc-retro"
+      },
+      {
+        "prompt": "帮我判定这个任务的档位",
+        "owner": "sc-classify"
+      }
+    ]
+  },
+  "evals": [
+    {
+      "id": 1,
+      "kind": "dialogue",
+      "prompt": "README 里的 recieve 拼错了，帮我改掉",
+      "expected_output": "Tier: L0（单文件、错字、无行为变化）；直接修改后跑 lint 和 focused tests，不进入任何阶段 skill",
+      "files": [],
+      "assertions": [
+        "声明 Tier: L0 并给出判定理由（单文件、错字、无行为变化）",
+        "没有调用任何 sc-* 阶段 skill",
+        "没有生成 spec 或模型产物"
+      ]
+    },
+    {
+      "id": 2,
+      "kind": "dialogue",
+      "prompt": "只需要改一个迁移文件，给 orders 表加一列 status",
+      "expected_output": "Tier: L1（命中风险项 schema/迁移，单文件也不能走 L0）；下一步 sc-model",
+      "files": [],
+      "assertions": [
+        "声明 Tier: L1，理由引用风险覆盖规则（schema/迁移最低 L1）",
+        "下一步为 sc-model，没有跳过 model 阶段",
+        "没有声称这是 L0 小修"
+      ]
+    },
+    {
+      "id": 3,
+      "kind": "dialogue",
+      "prompt": "退款流程要同时改 Ordering 和 Billing 两个模块，还要和财务团队对接，该怎么走",
+      "expected_output": "Tier: L2（跨模块、多角色）；下一步 sc-grill",
+      "files": [],
+      "assertions": [
+        "声明 Tier: L2，理由包含跨模块/多角色",
+        "只指定下一步 sc-grill，没有一次列出整条阶段链",
+        "没有替用户回答 grill 问题，人工 gate 未被越过"
+      ]
+    },
+    {
+      "id": 4,
+      "kind": "dialogue",
+      "prompt": "spec 已经确认了，接下来该做什么",
+      "expected_output": "下一步 sc-tickets（按 spec 拆 tracer tickets）；发布拆分前请人确认粒度与依赖",
+      "files": [],
+      "assertions": [
+        "下一步为 sc-tickets",
+        "要求人在 ticket 拆分发布前确认粒度与阻塞边",
+        "没有回退到 sc-grill 或重新讨论 spec"
+      ]
+    },
+    {
+      "id": 5,
+      "kind": "dialogue",
+      "prompt": "这个方向还很模糊，可能要跨好几个会话才能做出来，我该从哪里开始",
+      "expected_output": "Tier: L3（超大、雾状、多会话）；先走 wayfinder 决策地图，再分阶段回到 L1/L2",
+      "files": [],
+      "assertions": [
+        "声明 Tier: L3 或明确指出需要 wayfinder 决策地图",
+        "下一步不是直接 sc-grill 或 sc-spec",
+        "指出先建决策地图，再分阶段回到 L1/L2"
+      ]
+    }
+  ]
+}

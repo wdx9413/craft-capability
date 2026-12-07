@@ -7,7 +7,9 @@ __pycache__/
 *.orig
 *.rej
 # Generated JS/declarations from local builds; sources are .ts only.
-capability/**/*.js
-capability/**/*.d.ts
-# Junctions to craft-common packages are local wiring, not tracked content.
+# Packages are flattened at the repository root, so the pattern must match there.
+/*/**/*.js
+/*/**/*.d.ts
+# Local wiring to craft-common packages is never tracked content.
 common/
+*.tgz

@@ -1,0 +1,14 @@
+{
+  "name": "craft-usage",
+  "owner": {
+    "name": "Craft team"
+  },
+  "description": "Read-only host token usage accounting for Claude Code and Codex",
+  "plugins": [
+    {
+      "name": "craft-usage",
+      "source": "./",
+      "description": "Read-only host token usage accounting library — metadata-only plugin"
+    }
+  ]
+}

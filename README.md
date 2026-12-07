@@ -4,18 +4,19 @@
 
 | 包 | npm 名 |
 |---|---|
-| `capability/craft-knowledge` | `@craft/capability-knowledge` |
-| `capability/craft-memory` | `@craft/capability-memory` |
-| `capability/craft-experience` | `@craft/capability-experience` |
-| `capability/craft-codebase` | `@craft/capability-codebase` |
-| `capability/craft-datasec` | `@craft/capability-datasec` |
-| `Craft Notes` (`capability/craft-notes`) | `@craft/craft-notes` |
+| `craft-knowledge` | `@craft/capability-knowledge` |
+| `craft-memory` | `@craft/capability-memory` |
+| `craft-experience` | `@craft/capability-experience` |
+| `craft-codebase` | `@craft/capability-codebase` |
+| `craft-datasec` | `@craft/capability-datasec` |
+| `craft-usage` | `@craft/capability-usage` |
+| `Craft Notes` (`craft-notes`) | `@craft/craft-notes` |
 
 `Craft Notes` is the product and package name. Directory locations are one typed
 Note subtype stored as `craft_notes_location`; the old `file_dir_desc` collection
 is copied idempotently on first open so existing user data keeps its IDs and audit fields.
 
-`capability/craft-eval/` 只放指针说明：评测套件是独立仓库 `craft-eval`，不在此发布。
+评测套件是独立仓库 `craft-eval`，不在此仓库发布。
 
 ## 依赖边界
 

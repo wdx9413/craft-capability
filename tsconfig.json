@@ -10,9 +10,23 @@
     "verbatimModuleSyntax": true,
     "forceConsistentCasingInFileNames": true,
     "skipLibCheck": true,
-    "types": ["node"],
+    "types": [
+      "node"
+    ],
     "erasableSyntaxOnly": true
   },
-  "include": ["capability/craft-datasec/**/*.ts", "capability/craft-knowledge/**/*.ts", "capability/craft-memory/**/*.ts", "capability/craft-experience/**/*.ts", "capability/craft-codebase/**/*.ts", "capability/craft-notes/**/*.ts"],
-  "exclude": ["capability/**/dist", "capability/**/node_modules", "capability/**/*.d.ts", "capability/craft-datasec/build.ts"]
+  "include": [
+    "craft-datasec/**/*.ts",
+    "craft-knowledge/**/*.ts",
+    "craft-memory/**/*.ts",
+    "craft-experience/**/*.ts",
+    "craft-codebase/**/*.ts",
+    "craft-notes/**/*.ts"
+  ],
+  "exclude": [
+    "*/dist",
+    "*/node_modules",
+    "*/*.d.ts",
+    "craft-datasec/build.ts"
+  ]
 }

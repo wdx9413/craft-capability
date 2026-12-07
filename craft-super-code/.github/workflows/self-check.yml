@@ -1,0 +1,35 @@
+name: super-code-self-check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  self-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Tier 1 structural lint
+        run: node scripts/validate-skills.mjs
+      - name: Tier 2 training routing
+        run: node scripts/run-evals.mjs --require-cases
+      - name: Tier 2 frozen holdout
+        run: node scripts/run-holdout.mjs --strict-floor --min-rank1 60
+      - name: Fixture tests
+        run: |
+          node scripts/test-detect-stack.mjs
+          node scripts/test-generate-docs.mjs
+          node scripts/test-behavioral-evals.mjs
+          node scripts/test-guard.mjs
+          node scripts/test-init-docs.mjs
+          node scripts/test-loop.mjs
+          node scripts/test-orchestrate.mjs
+          node scripts/test-quality-tools.mjs
+      - name: Behavioral eval plan (no agent)
+        run: node scripts/run-behavioral-evals.mjs --dry-run

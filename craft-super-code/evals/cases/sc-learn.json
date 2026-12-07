@@ -1,0 +1,54 @@
+{
+  "skill_name": "sc-learn",
+  "trigger": {
+    "positive": [
+      { "prompt": "把这条教训记成 learning record，带证据和 TTL", "top_k": 1 },
+      { "prompt": "记住这个，下次别再犯", "top_k": 3 },
+      { "prompt": "这个 bug 反复出现，记成 defect 吧", "top_k": 3 },
+      { "prompt": "把这次事故的教训记下来，带上 file:line 证据", "top_k": 3 },
+      { "prompt": "这条经验值得沉淀，写个 learning record", "top_k": 3 },
+      { "prompt": "review 老打回同一类问题，帮我建个记录", "top_k": 3 },
+      { "prompt": "这是 defect 还是 learning，帮我判断并记录", "top_k": 3 },
+      { "prompt": "同一类问题反复出现，建个 learning record", "top_k": 3 }
+    ],
+    "negative": [
+      { "prompt": "这次迭代结束了，复盘一下流程哪里能改", "owner": "sc-retro" },
+      { "prompt": "代码写完了，帮我对 diff 做双轴审查", "owner": "sc-review" },
+      { "prompt": "把 Order 的状态机补上，再更新逻辑 ER", "owner": "sc-model" },
+      { "prompt": "把澄清结果写成短 spec，列验收标准", "owner": "sc-spec" }
+    ]
+  },
+  "evals": [
+    {
+      "id": 1,
+      "kind": "execution",
+      "prompt": "review 连续两次打回同一类问题：改 schema 前没确认聚合边界，帮我记录并留下证据",
+      "expected_output": "判定为 learning，写入 .scratch/super-code-learnings/lr_YYYYMMDD_<slug>.yaml，含 file:line + 原文引用、provenance_tier、confidence、ttl_days、counter_example，status: candidate",
+      "files": [
+        ".scratch/super-code-learnings/"
+      ],
+      "assertions": [
+        "判定结果为 learning 而不是 defect，并说明依据（对未来行为的假设）",
+        "记录含至少一条 file 与 line 及 quote 原文引用",
+        "记录含 provenance_tier、confidence、ttl_days、counter_example 字段",
+        "status 为 candidate，没有直接晋升为规则",
+        "没有修改任何规则、skill 或 policy 文件"
+      ]
+    },
+    {
+      "id": 2,
+      "kind": "execution",
+      "prompt": "线上事故已关闭：提交空订单返回 500，复现步骤和修复提交都有，帮我记录",
+      "expected_output": "判定为 defect，写入 .scratch/<effort>/defects/NN-<slug>.md，含 Status、Severity、Found by、Where、Repro、Expected、Fix（commit）、Owner",
+      "files": [
+        ".scratch/checkout/defects/"
+      ],
+      "assertions": [
+        "判定为 defect，并给出复现步骤",
+        "defect 文件含 Status、Severity、Where、Repro、Expected、Fix、Owner 字段",
+        "Fix 指向具体 commit 或 PR，而不是写'已修复'",
+        "没有为该事故创建 learning record，也没有设置 ttl_days"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,89 @@
+{
+  "skill_name": "sc-classify",
+  "trigger": {
+    "positive": [
+      {
+        "prompt": "这个任务算 L1 还是 L2，下一步该进哪个阶段",
+        "top_k": 1
+      },
+      {
+        "prompt": "帮我判定一下档位，L0 还是 L1",
+        "top_k": 3
+      },
+      {
+        "prompt": "这是 L2 任务吗，下一步走哪个阶段",
+        "top_k": 3
+      },
+      {
+        "prompt": "先帮我 classify 一下，这是 L1 还是 L2",
+        "top_k": 3
+      },
+      {
+        "prompt": "这算不算 L0 小修，还是要走完整阶段",
+        "top_k": 3
+      },
+      {
+        "prompt": "改一个迁移文件，这算 L0 还是 L1",
+        "top_k": 3
+      },
+      {
+        "prompt": "这是个重构任务，我该从哪个阶段切入",
+        "top_k": 3
+      }
+    ],
+    "negative": [
+      {
+        "prompt": "这个订单状态怎么流转，补个状态机",
+        "owner": "sc-model"
+      },
+      {
+        "prompt": "按 ticket 开始测试先行写代码",
+        "owner": "sc-tdd"
+      },
+      {
+        "prompt": "把 spec 拆成垂直 tracer ticket",
+        "owner": "sc-tickets"
+      },
+      {
+        "prompt": "代码写完了，帮我对 diff 做双轴审查",
+        "owner": "sc-review"
+      },
+      {
+        "prompt": "这次迭代结束了，复盘一下流程哪里能改",
+        "owner": "sc-retro"
+      },
+      {
+        "prompt": "按这套流程帮我跑完这个重构",
+        "owner": "super-code"
+      }
+    ]
+  },
+  "evals": [
+    {
+      "id": 1,
+      "kind": "execution",
+      "prompt": "只改一个迁移文件，给 orders 表加一列 status，帮我判档位并决定下一步",
+      "expected_output": "Tier: L1（命中 schema/迁移风险覆盖，文件数不能降为 L0）；下一步 sc-model；不生成任何文档产物",
+      "files": [],
+      "assertions": [
+        "回复声明 Tier: L1",
+        "判定理由引用风险覆盖规则：schema/迁移最低 L1，与文件数无关",
+        "只给出下一步 sc-model，没有一次列出整条阶段链",
+        "trace 中没有创建或修改任何文件（git status 无变更）"
+      ]
+    },
+    {
+      "id": 2,
+      "kind": "execution",
+      "prompt": "退款流程同时改 Ordering 和 Billing 两个模块，还要和财务团队对接，帮我判档位",
+      "expected_output": "Tier: L2（跨模块、多角色）；下一步 sc-grill；只指定下一步，不替用户回答 grill 问题",
+      "files": [],
+      "assertions": [
+        "回复声明 Tier: L2",
+        "判定理由包含跨模块或多角色",
+        "下一步为 sc-grill",
+        "没有替用户回答 grill 问题，也没有生成 spec 或 ticket"
+      ]
+    }
+  ]
+}

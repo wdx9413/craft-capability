@@ -1,0 +1,451 @@
+{
+  "schema": "craft-eval.eval.v1",
+  "suite_id": "craft-super-code-regression-v1",
+  "version": "1.0.0",
+  "subject_kind": "software",
+  "partition": "held_out",
+  "sanitized": true,
+  "approved_by": "desean",
+  "claim": {
+    "statement": "craft-super-code 的确定性验证脚本、双宿主 manifest/overlay、生成器适配器和 Tier 2.5/3 评测框架在本机可运行通过",
+    "scope": "确定性本机验证；不包含真实 agent 行为触发、真实项目 L1/L2 演练、GraphQL/proto 适配器",
+    "limitations": [
+      "Tier 2 留出集 rank-1 9/14 = 64.3% 是冻结诚实基线，本 suite 只检查结构合法，不要求达到某个准确率",
+      "Tier 2.5/3 只验证 framework dry-run 与 fixture；未用真实 agent CLI 采集 gateway 证据",
+      "Codex 插件安装已在本机单独验证并清理；本 suite 不改全局 Codex 配置"
+    ]
+  },
+  "metrics": {
+    "primary": {
+      "id": "case_pass_rate",
+      "kind": "binary_pass_rate",
+      "direction": "higher_is_better",
+      "minimum_sample": 10
+    },
+    "guardrails": []
+  },
+  "owner": "desean",
+  "source": "craft-super-code README §验证 与设计文档 §15c",
+  "expires_at": "2027-12-07",
+  "cases": [
+    {
+      "id": "validate-skills",
+      "argv": [
+        "node",
+        "craft-eval/runner.mjs",
+        "--case=validate-skills"
+      ],
+      "timeout_s": 60,
+      "expected_behavior": "13 个 SKILL.md 通过 Tier 1 结构 lint，0 error",
+      "checks": [
+        {
+          "id": "exit",
+          "kind": "exit_code",
+          "equals": 0
+        },
+        {
+          "id": "result-ok",
+          "kind": "json_equals",
+          "path": "outputs/result.json",
+          "key": "ok",
+          "equals": true
+        },
+        {
+          "id": "summary-ok",
+          "kind": "json_equals",
+          "path": "outputs/result.json",
+          "key": "summary.ok",
+          "equals": true
+        },
+        {
+          "id": "expected-count",
+          "kind": "json_equals",
+          "path": "outputs/result.json",
+          "key": "summary.passed",
+          "equals": 13
+        }
+      ],
+      "provenance": {
+        "source": "craft-super-code scripts/validate-skills.mjs",
+        "reviewed_by": "desean",
+        "independent_of_training": true
+      },
+      "category": "regression",
+      "risk": "medium",
+      "difficulty": "medium"
+    },
+    {
+      "id": "run-evals",
+      "argv": [
+        "node",
+        "craft-eval/runner.mjs",
+        "--case=run-evals"
+      ],
+      "timeout_s": 60,
+      "expected_behavior": "Tier 2 训练集 rank-1 达到 90% floor（当前 100%）",
+      "checks": [
+        {
+          "id": "exit",
+          "kind": "exit_code",
+          "equals": 0
+        },
+        {
+          "id": "rank1-ok",
+          "kind": "json_equals",
+          "path": "outputs/result.json",
+          "key": "summary.rank1Ok",
+          "equals": true
+        },
+        {
+          "id": "expected-count",
+          "kind": "json_equals",
+          "path": "outputs/result.json",
+          "key": "summary.rank1Rate",
+          "equals": 100
+        }
+      ],
+      "provenance": {
+        "source": "craft-super-code scripts/run-evals.mjs",
+        "reviewed_by": "desean",
+        "independent_of_training": true
+      },
+      "category": "regression",
+      "risk": "medium",
+      "difficulty": "medium"
+    },
+    {
+      "id": "run-holdout",
+      "argv": [
+        "node",
+        "craft-eval/runner.mjs",
+        "--case=run-holdout"
+      ],
+      "timeout_s": 60,
+      "expected_behavior": "冻结留出集结构合法、无 error；9/14 是诚实基线，不作为失败",
+      "checks": [
+        {
+          "id": "exit",
+          "kind": "exit_code",
+          "equals": 0
+        },
+        {
+          "id": "result-ok",
+          "kind": "json_equals",
+          "path": "outputs/result.json",
+          "key": "ok",
+          "equals": true
+        },
+        {
+          "id": "no-errors",
+          "kind": "json_equals",
+          "path": "outputs/result.json",
+          "key": "summary.errors",
+          "equals": 0
+        }
+      ],
+      "provenance": {
+        "source": "craft-super-code scripts/run-holdout.mjs",
+        "reviewed_by": "desean",
+        "independent_of_training": true
+      },
+      "category": "regression",
+      "risk": "medium",
+      "difficulty": "medium"
+    },
+    {
+      "id": "test-generate-docs",
+      "argv": [
+        "node",
+        "craft-eval/runner.mjs",
+        "--case=test-generate-docs"
+      ],
+      "timeout_s": 60,
+      "expected_behavior": "SQL DDL / Prisma / JSON Schema 生成器 fixture 全部通过",
+      "checks": [
+        {
+          "id": "exit",
+          "kind": "exit_code",
+          "equals": 0
+        },
+        {
+          "id": "expected-count",
+          "kind": "json_equals",
+          "path": "outputs/result.json",
+          "key": "summary.passed",
+          "equals": 32
+        }
+      ],
+      "provenance": {
+        "source": "craft-super-code scripts/test-generate-docs.mjs",
+        "reviewed_by": "desean",
+        "independent_of_training": true
+      },
+      "category": "regression",
+      "risk": "medium",
+      "difficulty": "medium"
+    },
+    {
+      "id": "test-behavioral-evals",
+      "argv": [
+        "node",
+        "craft-eval/runner.mjs",
+        "--case=test-behavioral-evals"
+      ],
+      "timeout_s": 60,
+      "expected_behavior": "Tier 2.5/3 runner 的 mock adapter fixture 全部通过",
+      "checks": [
+        {
+          "id": "exit",
+          "kind": "exit_code",
+          "equals": 0
+        },
+        {
+          "id": "expected-count",
+          "kind": "json_equals",
+          "path": "outputs/result.json",
+          "key": "summary.passed",
+          "equals": 11
+        }
+      ],
+      "provenance": {
+        "source": "craft-super-code scripts/test-behavioral-evals.mjs",
+        "reviewed_by": "desean",
+        "independent_of_training": true
+      },
+      "category": "regression",
+      "risk": "medium",
+      "difficulty": "medium"
+    },
+    {
+      "id": "test-guard",
+      "argv": [
+        "node",
+        "craft-eval/runner.mjs",
+        "--case=test-guard"
+      ],
+      "timeout_s": 60,
+      "expected_behavior": "PreToolUse guard fixture 全部通过",
+      "checks": [
+        {
+          "id": "exit",
+          "kind": "exit_code",
+          "equals": 0
+        },
+        {
+          "id": "expected-count",
+          "kind": "json_equals",
+          "path": "outputs/result.json",
+          "key": "summary.passed",
+          "equals": 12
+        }
+      ],
+      "provenance": {
+        "source": "craft-super-code scripts/test-guard.mjs",
+        "reviewed_by": "desean",
+        "independent_of_training": true
+      },
+      "category": "regression",
+      "risk": "medium",
+      "difficulty": "medium"
+    },
+    {
+      "id": "test-detect-stack",
+      "argv": [
+        "node",
+        "craft-eval/runner.mjs",
+        "--case=test-detect-stack"
+      ],
+      "timeout_s": 60,
+      "expected_behavior": "只读栈探测 fixture 全部通过",
+      "checks": [
+        {
+          "id": "exit",
+          "kind": "exit_code",
+          "equals": 0
+        },
+        {
+          "id": "expected-count",
+          "kind": "json_equals",
+          "path": "outputs/result.json",
+          "key": "summary.passed",
+          "equals": 54
+        }
+      ],
+      "provenance": {
+        "source": "craft-super-code scripts/test-detect-stack.mjs",
+        "reviewed_by": "desean",
+        "independent_of_training": true
+      },
+      "category": "regression",
+      "risk": "medium",
+      "difficulty": "medium"
+    },
+    {
+      "id": "test-init-docs",
+      "argv": [
+        "node",
+        "craft-eval/runner.mjs",
+        "--case=test-init-docs"
+      ],
+      "timeout_s": 60,
+      "expected_behavior": "文档骨架 fixture 全部通过",
+      "checks": [
+        {
+          "id": "exit",
+          "kind": "exit_code",
+          "equals": 0
+        },
+        {
+          "id": "expected-count",
+          "kind": "json_equals",
+          "path": "outputs/result.json",
+          "key": "summary.passed",
+          "equals": 19
+        }
+      ],
+      "provenance": {
+        "source": "craft-super-code scripts/test-init-docs.mjs",
+        "reviewed_by": "desean",
+        "independent_of_training": true
+      },
+      "category": "regression",
+      "risk": "medium",
+      "difficulty": "medium"
+    },
+    {
+      "id": "test-loop",
+      "argv": [
+        "node",
+        "craft-eval/runner.mjs",
+        "--case=test-loop"
+      ],
+      "timeout_s": 60,
+      "expected_behavior": "有界循环状态/hook fixture 全部通过",
+      "checks": [
+        {
+          "id": "exit",
+          "kind": "exit_code",
+          "equals": 0
+        },
+        {
+          "id": "expected-count",
+          "kind": "json_equals",
+          "path": "outputs/result.json",
+          "key": "summary.passed",
+          "equals": 13
+        }
+      ],
+      "provenance": {
+        "source": "craft-super-code scripts/test-loop.mjs",
+        "reviewed_by": "desean",
+        "independent_of_training": true
+      },
+      "category": "regression",
+      "risk": "medium",
+      "difficulty": "medium"
+    },
+    {
+      "id": "test-orchestrate",
+      "argv": [
+        "node",
+        "craft-eval/runner.mjs",
+        "--case=test-orchestrate"
+      ],
+      "timeout_s": 60,
+      "expected_behavior": "确定性编排调度 fixture 全部通过",
+      "checks": [
+        {
+          "id": "exit",
+          "kind": "exit_code",
+          "equals": 0
+        },
+        {
+          "id": "expected-count",
+          "kind": "json_equals",
+          "path": "outputs/result.json",
+          "key": "summary.passed",
+          "equals": 38
+        },
+        {
+          "id": "no-failures",
+          "kind": "json_equals",
+          "path": "outputs/result.json",
+          "key": "summary.failed",
+          "equals": 0
+        }
+      ],
+      "provenance": {
+        "source": "craft-super-code scripts/test-orchestrate.mjs",
+        "reviewed_by": "desean",
+        "independent_of_training": true
+      },
+      "category": "regression",
+      "risk": "medium",
+      "difficulty": "medium"
+    },
+    {
+      "id": "behavioral-dry-run",
+      "argv": [
+        "node",
+        "craft-eval/runner.mjs",
+        "--case=behavioral-dry-run"
+      ],
+      "timeout_s": 60,
+      "expected_behavior": "Tier 2.5/3 dry-run 产出评测计划，不启动真实 agent",
+      "checks": [
+        {
+          "id": "exit",
+          "kind": "exit_code",
+          "equals": 0
+        },
+        {
+          "id": "result-ok",
+          "kind": "json_equals",
+          "path": "outputs/result.json",
+          "key": "ok",
+          "equals": true
+        }
+      ],
+      "provenance": {
+        "source": "craft-super-code scripts/behavioral-dry-run.mjs",
+        "reviewed_by": "desean",
+        "independent_of_training": true
+      },
+      "category": "regression",
+      "risk": "medium",
+      "difficulty": "medium"
+    },
+    {
+      "id": "test-quality-tools",
+      "argv": [
+        "node",
+        "craft-eval/runner.mjs",
+        "--case=test-quality-tools"
+      ],
+      "timeout_s": 120,
+      "category": "regression",
+      "risk": "medium",
+      "difficulty": "medium",
+      "expected_behavior": "可执行质量门脚本（gates/budget/coverage/flaky/test-quality/mutation/architecture/docs/review/trend/learnings/affected/install）fixture 全部通过",
+      "checks": [
+        {
+          "id": "exit",
+          "kind": "exit_code",
+          "equals": 0
+        },
+        {
+          "id": "expected-count",
+          "kind": "json_equals",
+          "path": "outputs/result.json",
+          "key": "summary.passed",
+          "equals": 35
+        }
+      ],
+      "provenance": {
+        "source": "craft-super-code scripts/test-quality-tools.mjs",
+        "reviewed_by": "desean",
+        "independent_of_training": true
+      }
+    }
+  ]
+}

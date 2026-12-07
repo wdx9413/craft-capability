@@ -1,0 +1,44 @@
+{
+  "name": "@craft/capability-usage",
+  "version": "0.1.1",
+  "description": "Read-only host token usage accounting for Claude Code and Codex: per-model, per-plugin and instruction-file cost over a time range",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./transcripts": {
+      "types": "./dist/transcripts.d.ts",
+      "default": "./dist/transcripts.js"
+    },
+    "./aggregate": {
+      "types": "./dist/aggregate.d.ts",
+      "default": "./dist/aggregate.js"
+    },
+    "./report": {
+      "types": "./dist/report.d.ts",
+      "default": "./dist/report.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --experimental-strip-types --test --experimental-test-coverage --test-coverage-lines=100 --test-coverage-functions=100 --test-coverage-branches=100 --test-coverage-include=transcripts.ts --test-coverage-include=aggregate.ts --test-coverage-include=report.ts tests/transcripts.test.ts tests/aggregate.test.ts tests/report.test.ts tests/smoke-args.test.ts"
+  },
+  "engines": {
+    "node": ">=23"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wdx9413/craft-capability.git"
+  },
+  "homepage": "https://github.com/wdx9413/craft-capability#readme",
+  "bugs": {
+    "url": "https://github.com/wdx9413/craft-capability/issues"
+  },
+  "license": "MIT"
+}

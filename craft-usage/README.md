@@ -1,0 +1,55 @@
+# @craft/capability-usage
+
+只读的宿主 token 用量统计能力包：从 Claude Code 与 Codex 的本地日志计算三类口径。
+
+- 作为 npm 库：`@craft/capability-usage`，零运行时依赖（仅 `node:` 内建模块），可被 Craft 内核通过 npm 依赖。
+- 作为宿主 plugin：仓库内提供 `.claude-plugin/plugin.json` 与 `.codex-plugin/plugin.json`，metadata-only（无 commands/skills/hooks），核心价值仍是通过 npm 导出 API。
+- 纯函数 + 可注入 `env` / `tzOffsetMinutes` / `charsPerToken`，便于单测。
+- 不打开 Craft store、不写宿主日志、无网络。
+
+## 安装
+
+```bash
+# Claude Code 2.1.275+
+/plugin marketplace add <owner>/<repo>
+/plugin install craft-usage --marketplace <owner>/<repo>
+
+# Codex（manifest 已提供）
+codex plugin marketplace add <owner>/<repo>
+codex plugin add craft-usage@<marketplace>
+```
+
+## 用法
+
+```ts
+import { readHostLogs, resolveHostLogRoots, buildUsageReport } from "@craft/capability-usage";
+
+const logs = await readHostLogs(resolveHostLogRoots(process.env), { from: "2026-12-01T00:00:00Z" });
+const report = buildUsageReport({ logs, tzOffsetMinutes: -480 }); // craft.usage-host.v1
+```
+
+## 口径
+
+1. `overview`：总览 + 按模型（input / output / cacheRead / cacheWrite / reasoning），天 + 本地小时。
+2. `craft_context`：`by_model`（A 归因响应 token）+ `by_cost`（B 注入 / C 工具结果的字符→token 估算）。
+3. `instructions`：指令文件每次注入的字符量与估算 token。
+
+## 正确性约束
+
+- Claude 同一 `requestRef` 的多 block 重复 usage 按最早时间戳去重，未去重会虚高约一倍。
+- Codex 只累加 `token_usage_record.payload.usage`；`turn_token_usage` / `thread_token_usage` 是累计值，绝不跨轮相加。
+- 分桶按本地时区（`tzOffsetMinutes` 使用 JS `getTimezoneOffset()` 约定，UTC+8 为 `-480`）。
+- 缺失字段为 `null` 并进入 `unavailable_metrics`，不填 0。
+- 指令文件与注入成本是字符估算（`ceil(chars / charsPerToken)`），不是真实 tokenizer 计数。
+
+## 测试
+
+独立评测执行器（craft-eval）已为本包建立 regression suite：`craft-eval/{suite,subject,runtime}.json` + `runner.mjs` + 两个 grade script，覆盖 `npm test` 与真实日志 smoke。本机结果（2026-12-07）：`validate valid (2 cases)`、`audit passed`、`run 2/2 passed`。`craft-eval/` 为开发资产，随 plugin 根目录分发；`outputs/` 已 gitignore。
+
+```bash
+npm test   # 67 tests；三个核心文件 100% 行/分支/函数覆盖率
+npm run build
+node scripts/smoke-real-logs.mjs --from "2026-12-01T00:00:00Z"  # 只读真实日志 smoke，只打印聚合计数
+```
+
+本机真实日志 smoke（2026-12-07）：`schema=craft.usage-host.v1`，Claude 13459 requests / 4 days，Codex 254 requests / 5 days，0 unavailable sources。

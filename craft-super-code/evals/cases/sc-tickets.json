@@ -1,0 +1,90 @@
+{
+  "skill_name": "sc-tickets",
+  "trigger": {
+    "positive": [
+      {
+        "prompt": "把 spec 拆成垂直 tracer ticket",
+        "top_k": 1
+      },
+      {
+        "prompt": "spec 确认了，帮我拆成 ticket",
+        "top_k": 3
+      },
+      {
+        "prompt": "拆成 ticket，依赖和边界写清楚",
+        "top_k": 3
+      },
+      {
+        "prompt": "spec 和 seam 都确认了，拆票吧",
+        "top_k": 3
+      },
+      {
+        "prompt": "每个 ticket 要能单独 demo，帮我拆一下",
+        "top_k": 3
+      },
+      {
+        "prompt": "宽重构按 expand-contract 拆成票",
+        "top_k": 3
+      },
+      {
+        "prompt": "拆票的时候把依赖关系标一下，谁先谁后",
+        "top_k": 3
+      }
+    ],
+    "negative": [
+      {
+        "prompt": "在确认的 seam 上做红绿循环",
+        "owner": "sc-tdd"
+      },
+      {
+        "prompt": "把澄清结果写成短 spec，列验收标准",
+        "owner": "sc-spec"
+      },
+      {
+        "prompt": "把 Order 的状态机补上，再更新逻辑 ER",
+        "owner": "sc-model"
+      },
+      {
+        "prompt": "一次问我一个问题，把这块需求问明白",
+        "owner": "sc-grill"
+      },
+      {
+        "prompt": "这些票能并行的并行，帮我编排一下",
+        "owner": "sc-orchestrate"
+      }
+    ]
+  },
+  "evals": [
+    {
+      "id": 1,
+      "kind": "execution",
+      "prompt": "把 .scratch/export-orders/spec.md 拆成垂直 tracer ticket，发布前先给我看拆分方案",
+      "expected_output": "在 .scratch/export-orders/issues/ 下从 01 开始一条 ticket 一个文件，字段齐全，blocked-by 无环，用户确认粒度后才落盘",
+      "files": [
+        ".scratch/export-orders/issues/"
+      ],
+      "assertions": [
+        "issues/ 下每个 ticket 一个文件，文件名匹配 ^[0-9]{2}-[a-z0-9-]+\\.md$，从 01 开始",
+        "每条 ticket 含 target、acceptance、seam、blocked-by、not-do 五个字段",
+        "blocked-by 无环，且引用的编号都存在",
+        "trace 中先向用户展示拆分方案并等待确认，确认后才写入 issues/",
+        "没有生成任何实现代码"
+      ]
+    },
+    {
+      "id": 2,
+      "kind": "execution",
+      "prompt": "这次是宽重构，要把旧的价格计算整体换掉，帮我拆票",
+      "expected_output": "按 expand-contract 拆为加新形式、批量迁移、删除旧形式三阶段 ticket，每票可单独 demo，blocked-by 反映阶段顺序",
+      "files": [
+        ".scratch/price-refactor/issues/"
+      ],
+      "assertions": [
+        "ticket 按 expand-contract 拆为加新形式、批量迁移、删除旧形式三个阶段",
+        "每条 ticket 可单独 demo，没有按 controller/service 分层拆",
+        "blocked-by 反映阶段先后且无环",
+        "没有把整个重构塞进一条 ticket"
+      ]
+    }
+  ]
+}

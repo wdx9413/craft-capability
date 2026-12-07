@@ -1,0 +1,10 @@
+{
+  "name": "craft-usage",
+  "version": "0.1.1",
+  "description": "Read-only host token usage accounting for Claude Code and Codex",
+  "author": {
+    "name": "Craft team"
+  },
+  "license": "MIT",
+  "commands": []
+}
