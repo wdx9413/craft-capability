@@ -4,7 +4,7 @@
 
 把一次研发任务路由到合适的流程阶段，并用**可校验的文档产物**代替「AI 每次都重新发明模型」。轻量、分档、带显式人工门禁。
 
-当前状态：**可安装的 skill 包 + Claude Code / Codex 双宿主 plugin（v0.3.0）**。13 个 skill、14 个 slash command、hooks、校验脚本、两级词法评测、Tier 2.5/3 行为评测框架、工程检查基线（按触发加载）都已就位并通过本机验证。生成器已支持 SQL DDL / Prisma / JSON Schema / GraphQL / proto；Codex 插件安装已在本机验证通过；已在 `craft-usage` 真实代码副本上完成一次 L1 演练。真实项目规模与多项目 retro 验证仍在「还没做」中。
+当前状态：**可安装的 skill 包 + Claude Code / Codex 双宿主 plugin（v0.4.0）**。13 个 skill、14 个 slash command、hooks、校验脚本、两级词法评测、Tier 2.5/3 行为评测框架、工程检查基线（按触发加载）都已就位并通过本机验证。生成器已支持 SQL DDL / Prisma / JSON Schema / GraphQL / proto；Codex 插件安装已在本机验证通过；已在 `craft-usage` 真实代码副本上完成一次 L1 演练。真实项目规模与多项目 retro 验证仍在「还没做」中。
 
 ## 安装
 

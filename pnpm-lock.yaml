@@ -121,6 +121,8 @@ importers:
         specifier: 0.21.3
         version: 0.21.3
 
+  craft-usage: {}
+
 packages:
 
   '@craft/capability-knowledge@0.20.11':

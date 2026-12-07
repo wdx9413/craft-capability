@@ -1,6 +1,6 @@
 {
   "name": "@craft/capability-memory",
-  "version": "0.20.12",
+  "version": "0.25.0",
   "description": "Craft Memory capability: the scoped, Source-pinned, Evidence-checked Memory Ledger",
   "type": "module",
   "main": "./dist/capability.js",
@@ -66,10 +66,10 @@
   "license": "MIT",
   "types": "./dist/capability.d.ts",
   "dependencies": {
-    "craft-common-base": "0.20.6",
-    "craft-common-log": "0.20.14",
-    "craft-common-ontology": "0.20.7",
-    "craft-common-store-local": "0.21.3"
+    "craft-common-base": "0.24.0",
+    "craft-common-log": "0.24.0",
+    "craft-common-ontology": "0.24.0",
+    "craft-common-store-local": "0.24.0"
   },
   "engines": {
     "node": ">=23"

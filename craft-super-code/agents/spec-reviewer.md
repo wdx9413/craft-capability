@@ -1,11 +1,7 @@
 ---
 name: spec-reviewer
 description: Reviews a diff against the confirmed spec — whether the change implements it, whether it drifted, and whether it added scope nobody asked for. Use as one of the two independent Super Code review axes. Does not judge coding style.
-allowed-tools: Read Grep Glob Bash
-metadata:
-  super-code:
-    role: reviewer
-    axis: spec
+tools: Read, Grep, Glob, Bash
 ---
 
 # Spec Reviewer（需求对齐轴）

@@ -1,11 +1,7 @@
 ---
 name: health-reviewer
 description: Audits a branch or PR for maintainability, structure, file-size growth, duplication, abstraction leaks, naming, and testability. Use as one of the two parallel Super Code audit axes. Does not judge correctness or security.
-allowed-tools: Read Grep Glob Bash
-metadata:
-  super-code:
-    role: reviewer
-    axis: health
+tools: Read, Grep, Glob, Bash
 ---
 
 # Health Reviewer（健康轴）

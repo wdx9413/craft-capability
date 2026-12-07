@@ -1,6 +1,6 @@
 {
   "name": "@craft/capability-context",
-  "version": "0.21.2",
+  "version": "0.25.0",
   "description": "Craft Context capability: scenario-agnostic self-evolution state and orchestration over Knowledge, Memory, Experience and Notes",
   "type": "module",
   "main": "./dist/index.js",
@@ -21,12 +21,12 @@
     "./package.json": "./package.json"
   },
   "dependencies": {
-    "@craft/capability-knowledge": "0.20.11",
-    "craft-common-base": "0.20.6",
-    "craft-common-log": "0.20.14",
-    "craft-common-ontology": "0.20.7",
-    "craft-common-store-local": "0.21.3",
-    "@craft/capability-memory": "0.20.12"
+    "@craft/capability-knowledge": "0.24.0",
+    "craft-common-base": "0.24.0",
+    "craft-common-log": "0.24.0",
+    "craft-common-ontology": "0.24.0",
+    "craft-common-store-local": "0.24.0",
+    "@craft/capability-memory": "0.24.0"
   },
   "engines": {
     "node": ">=23"

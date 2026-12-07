@@ -27,13 +27,13 @@
  * file move — which is the point of keeping the ownership declaration honest rather than
  * aspirational.
  *
- * So the ledger writes and the derived signals are owned; three families are not, for two
- * reasons: the shared read side belongs to no capability, and the consolidation family is a
- * separate kernel this package does not assemble.
+ * So the ledger writes, the read side and the derived signals are owned; two families are not,
+ * for two reasons: the shared context verbs belong to no capability, and the consolidation
+ * family is a separate kernel this package does not assemble.
  */
 
 /** Tool families the Memory package's kernels implement. */
-export const MEMORY_FAMILIES = "craft_memory_(?:ledger_(?:remember|get|list|transition|compat_bind)|decay_get|hybrid_scores|usage_record|capture_propose|capture_observed_fact|promotion_preview|candidate_(?:propose|review)|policy_(?:get|save)|ledger_remember_approved|conflict_(?:list|resolve)|expiry_sweep|session_finalize|governance)\\b";
+export const MEMORY_FAMILIES = "craft_memory_(?:ledger_(?:remember|get|list|transition|compat_bind)|recall|decay_get|hybrid_scores|usage_record|capture_propose|capture_observed_fact|promotion_preview|candidate_(?:propose|review)|policy_(?:get|save)|ledger_remember_approved|conflict_(?:list|resolve)|expiry_sweep|session_finalize|governance)\\b";
 
 /**
  * The frozen memory name space, used by `component-context`.

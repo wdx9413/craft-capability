@@ -1,11 +1,7 @@
 ---
 name: standards-reviewer
 description: Reviews a diff against the project's coding standards, naming, layering, error patterns, and the floor in CONSTRAINTS.md. Use as one of the two independent Super Code review axes. Does not judge whether the diff implements the spec.
-allowed-tools: Read Grep Glob Bash
-metadata:
-  super-code:
-    role: reviewer
-    axis: standards
+tools: Read, Grep, Glob, Bash
 ---
 
 # Standards Reviewer（编码标准轴）
