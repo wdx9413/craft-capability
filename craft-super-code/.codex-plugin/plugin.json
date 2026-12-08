@@ -1,6 +1,6 @@
 {
   "name": "craft-super-code",
-  "version": "0.25.0",
+  "version": "0.27.0",
   "description": "Lightweight, guarded tiered development flow: classify, grill, model, spec, tickets, tdd, review, audit, loop, orchestrate, retro, learn.",
   "keywords": [
     "development-workflow",

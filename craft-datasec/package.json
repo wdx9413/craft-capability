@@ -1,6 +1,6 @@
 {
   "name": "@craft/capability-datasec",
-  "version": "0.25.0",
+  "version": "0.27.0",
   "description": "Independent local text redaction hooks for Claude Code and Codex",
   "type": "module",
   "main": "./dist/rules.js",

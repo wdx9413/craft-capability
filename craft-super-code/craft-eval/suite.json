@@ -407,7 +407,7 @@
         }
       ],
       "provenance": {
-        "source": "craft-super-code scripts/behavioral-dry-run.mjs",
+        "source": "craft-super-code scripts/run-behavioral-evals.mjs",
         "reviewed_by": "desean",
         "independent_of_training": true
       },

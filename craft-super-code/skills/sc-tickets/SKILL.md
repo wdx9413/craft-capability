@@ -98,4 +98,4 @@ allowed-tools: Read Grep Glob Write Edit
 - `super-code` — 路由与 ticket 阶段的入口
 - `sc-spec` — ticket 的输入，seam 在此确认
 - `sc-tdd` — 在确认的 seam 上按 ticket 红绿循环
-- `docs/agents/issue-tracker.md` — 本地 Markdown 票据约定
+- 使用方项目的 `docs/agents/issue-tracker.md`（如存在）— 本地 Markdown 票据约定；不是本包自带文件

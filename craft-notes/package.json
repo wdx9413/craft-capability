@@ -1,6 +1,6 @@
 {
   "name": "@craft/craft-notes",
-  "version": "0.25.0",
+  "version": "0.27.0",
   "description": "Craft Notes: an evolving registry of human-readable notes for directories across devices",
   "type": "module",
   "main": "./dist/index.js",

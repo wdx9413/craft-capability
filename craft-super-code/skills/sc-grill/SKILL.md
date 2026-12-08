@@ -125,5 +125,5 @@ ADR 只在“难逆 + 令人惊讶 + 真正有权衡”三条同时满足时才�
 - `super-code` — 路由与 tier 判定，在 classify 之后调用本 skill
 - `sc-model` — 领域与结构文档，消费本 skill 的术语增量
 - `sc-spec` — 短 spec + seam 建议，在模型确认后调用
-- `docs/agents/domain.md` — 仓库域文档使用约定
-- `docs/agents/issue-tracker.md` — 本地问题追踪，grill 的决策可落为 ticket
+- 使用方项目的 `docs/agents/domain.md`（如存在）— 仓库域文档使用约定；不是本包自带文件
+- 使用方项目的 `docs/agents/issue-tracker.md`（如存在）— 本地问题追踪，grill 的决策可落为 ticket

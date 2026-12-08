@@ -1,6 +1,6 @@
 {
   "name": "@craft/capability-memory",
-  "version": "0.25.0",
+  "version": "0.27.0",
   "description": "Craft Memory capability: the scoped, Source-pinned, Evidence-checked Memory Ledger",
   "type": "module",
   "main": "./dist/capability.js",
