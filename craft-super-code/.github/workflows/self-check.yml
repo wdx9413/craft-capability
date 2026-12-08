@@ -29,6 +29,7 @@ jobs:
           node scripts/test-guard.mjs
           node scripts/test-init-docs.mjs
           node scripts/test-loop.mjs
+          node scripts/test-loop-parity.mjs
           node scripts/test-orchestrate.mjs
           node scripts/test-quality-tools.mjs
       - name: Behavioral eval plan (no agent)

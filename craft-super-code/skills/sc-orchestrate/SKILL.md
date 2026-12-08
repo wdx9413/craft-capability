@@ -159,5 +159,5 @@ node scripts/orchestrate.mjs claim --workspace <ws> --task <id> --owner <worker-
 - `sc-review` / `sc-audit` — 集成分支的最终审查
 - `sc-implement-graph` — 本 skill 的实现式别名命令
 - `scripts/orchestrate.mjs` — 调度脚本
-- Craft 的 `craft-common-base/workflow-graph` — 图载体的公共实现（依赖 DAG + feedback edge + human gate）；本 skill 的 ticket graph 语义与它一致，依赖无环、循环必须有界
+- Craft 的 `craft-common-base/workflow-graph` — 图载体的公共实现（依赖 DAG + feedback edge + human gate）。本 skill 的 ticket graph 遵守同一组规则（依赖无环、循环必须有界），但 `orchestrate.mjs` **不使用**该载体：运行态由本 skill 自己的 plan / 租约文件管理。两者只在规则层一致，不是同一实现
 - `references/quality-gates.md` — monorepo 用 `affected-packages.mjs` 先圈定受影响包，再拆 worker

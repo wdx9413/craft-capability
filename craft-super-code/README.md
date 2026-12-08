@@ -114,6 +114,7 @@ node scripts/test-guard.mjs           # hook fixture 测试
 node scripts/test-detect-stack.mjs    # 栈探测 fixture 测试
 node scripts/test-init-docs.mjs       # 文档骨架 fixture 测试
 node scripts/test-loop.mjs            # 循环状态/hook fixture 测试
+node scripts/test-loop-parity.mjs     # loop.mjs 侧的中立用例表 replay 测试
 node scripts/test-orchestrate.mjs     # 编排调度 fixture 测试
 node scripts/run-behavioral-evals.mjs --dry-run   # Tier 2.5/3 评测计划（无需 agent）
 node scripts/test-behavioral-evals.mjs # 行为评测运行器 fixture 测试

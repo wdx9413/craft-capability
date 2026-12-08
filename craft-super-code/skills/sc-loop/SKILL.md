@@ -98,9 +98,23 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/loop.mjs" start --root . \
 - [ ] 完成时先跑检查再 `loop.mjs done`
 - [ ] 报告了迭代次数、每轮改动、最终检查结果
 
+## 与图载体的语义关系
+
+`references/loop-parity-cases.json` 是一张**中立用例表**：同一批语义用例，本 skill 的 loop.mjs 逐条 replay；graph 侧的映射规则记录在表里，但 graph 适配器尚未实现，所以表目前只有 loop 侧的执行证据。表分两层——`shared`（两层共有，只覆盖「有界迭代」）与 `loop-only`（仅 loop.mjs 有：三态终止原因、退出码类别、文本保留）。graph 侧不需要满足 `loop-only`，也不需要满足 `shared` 之外的任何 loop 行为。
+
+本 skill 的 replay 测试：
+
+```bash
+node scripts/test-loop-parity.mjs    # 逐条 replay 用例表
+```
+
+改动 `loop.mjs` 的终止条件、预算边界或退出码后必须重跑它。
+
 ## See Also
 
 - `hooks/loop.mjs` — Stop hook，只在状态文件存在时生效
 - `scripts/loop.mjs` — 状态管理（start/status/next/tick/done/stop）
+- `scripts/test-loop-parity.mjs` — replay 测试（node:test）：把 `references/loop-parity-cases.json` 的用例逐条跑在 `loop.mjs` 上
+- `references/loop-parity-cases.json` — 中立用例表：本 skill 的 loop.mjs replay 的语义用例；graph 侧映射规则已记录，适配器尚未实现
 - `sc-tdd` — 循环里的每个增量仍应 test-first
-- Craft 的 `craft-common-base/workflow-graph` — 图载体的公共实现（loop/retry/human gate 均有界，`max_attempts ≤ 100`）；本 skill 的 `max_iterations` 语义与它一致
+- Craft 的 `craft-common-base/workflow-graph` — 图载体的公共实现（loop/retry/human gate 均有界，反馈边 `max_attempts ≤ 50`）。它与本 skill **不是同一套状态机**：只有「有界迭代」这一层等价，且轮数预算的忠实映射是 `max_attempts = M - 1`（`M = 1` 在图侧没有合法编码）。两边上限同为 50，但计的不是同一件事（反馈边遍历次数 vs 本 skill 的轮数）；缺省预算，以及「预算用尽 / 声明完成 / 取消」三态终止词汇都不同。共有层与仅 loop.mjs 有的期望分别记在用例表的 `shared` / `loop-only` 两层里

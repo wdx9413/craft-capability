@@ -34,6 +34,8 @@
 | retro | `sc-retro` | 选择是否晋升 | learning candidates |
 | learn | `sc-learn` | 批准晋升 | defect / learning record |
 
+loop 阶段的有界迭代语义与 Craft 图载体的关系，见中立用例表 [`loop-parity-cases.json`](loop-parity-cases.json)：`loop.mjs` 逐条 replay 这批用例，分 `shared`（两层共有）与 `loop-only`（仅 loop.mjs 有）两层；graph 侧的映射规则记录在表里，适配器尚未实现。loop 侧的 replay 测试是 `scripts/test-loop-parity.mjs`。
+
 ## 工程检查
 
 `sc-spec` 与 `sc-review` 按本次改动的触发面读 [`engineering-checks.md`](engineering-checks.md) 的对应小节（安全 / 稳定性 / 性能 / 可观测性 / 契约 / 迁移 / 测试有效性），不要通读。未命中的小节在 spec 里写 `N/A: <理由>`。

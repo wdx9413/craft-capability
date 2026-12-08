@@ -1,0 +1,1118 @@
+{
+  "schema": "craft.loop-parity-cases/1",
+  "version": 1,
+  "title": "有界迭代 · 中立用例表",
+  "purpose": "同一批语义用例由两个承载者各自 replay：craft-common-base 的 graph 载体（纯函数图）与 craft-super-code 的 loop.mjs（扁平计数器状态机）。两边只在「有界迭代」这一层保证等价；其余期望明确标注为仅 loop.mjs 具备，graph 载体不需要满足，也不应被要求满足。",
+  "neutrality": "expect 里的判定名与说明刻意不使用任何一方的字段名（不用 maxIterations / max_attempts / exhausted / tick / done 这类词）。承载者特有的映射集中在 carriers 段。",
+  "layers": {
+    "shared": "两层共有：两个承载者都必须满足的期望。",
+    "loop-only": "仅 loop.mjs 有：graph 载体没有对应词汇或机制，不需要满足。"
+  },
+  "vocabulary": {
+    "steps": {
+      "begin": "开始一次运行：给定任务文本、可选的完成条件、显式或缺省的预算。",
+      "advance": "推进一轮：运行再执行一轮重复工作。",
+      "complete_the_work": "声明工作已完成。",
+      "cancel": "取消运行。",
+      "ask_status": "查询运行当前状态。",
+      "ask_next_action": "查询宿主下一步该做什么。"
+    },
+    "observations": {
+      "run_exists": "存在一次运行。",
+      "run_active": "运行仍可推进。",
+      "run_stopped": "运行已终止，不会再推进。",
+      "rounds": "已执行的轮数（一次重复工作单元 = 一轮）。",
+      "budget": "运行被允许的轮数上限。",
+      "termination_reason": "终止原因，取值 none / budget_reached / completion_declared / cancelled。",
+      "next_action": "宿主下一步，取值 advance / stop。",
+      "exit_class": "请求结果类别，取值 ok / no_action / usage_error。",
+      "task_text": "被保留的任务文本。",
+      "completion_condition": "被保留的完成条件（可以不存在）。"
+    },
+    "checks": {
+      "run_refused_or_bounded": "开始请求要么被拒绝，要么得到一个可观察的有限预算；不得在无预算状态下推进。",
+      "start_refused": "开始请求被拒绝（非法输入）。",
+      "no_run_created": "被拒绝的开始请求不留下任何运行。",
+      "budget_equals": "运行被允许的轮数上限等于给定值。",
+      "rounds_exactly": "已执行轮数恰好等于给定值。",
+      "rounds_at_most": "已执行轮数不超过给定值。",
+      "run_stopped": "运行已终止，不再推进。",
+      "run_active": "运行仍可推进。",
+      "no_progress_after_stop": "运行终止之后再请求推进，轮数不再增加。",
+      "terminal_classification_stable": "运行终止之后再请求推进，终止分类不变。",
+      "counter_monotonic": "轮数只增不减；运行仍可推进时，每推进一次恰好加一。",
+      "deterministic_replay": "同样的步骤序列重放一次，观察到的结果完全相同。",
+      "finished_before_budget": "运行在预算用完之前就终止。",
+      "termination_reason_is": "终止原因等于给定取值。",
+      "termination_reasons_distinct": "同一张表里不同场景观察到的终止原因两两不同。",
+      "status_reports_absence": "在没有运行时查询状态，报告「没有运行」。",
+      "next_action_is": "宿主下一步等于给定取值。",
+      "exit_class_is": "该场景最后一次请求的结果类别等于给定取值。",
+      "task_text_verbatim": "任务文本被原样保留。",
+      "completion_condition_verbatim": "完成条件被原样保留。",
+      "completion_condition_absent": "未声明完成条件时，运行里没有完成条件。",
+      "advance_is_inert_without_run": "没有运行时请求推进，不创建任何东西，也不报错。",
+      "default_budget_is": "未显式声明预算时，使用的缺省预算等于给定值。"
+    }
+  },
+  "carriers": {
+    "loop": {
+      "note": "扁平计数器状态机。承载者是本仓 scripts/loop.mjs；本仓的 replay 测试逐条跑这张表。",
+      "budget": {
+        "unit": "round",
+        "default": 10,
+        "ceiling": 50,
+        "omitted_means": "使用缺省预算"
+      },
+      "exit_classes": [
+        {
+          "code": 0,
+          "class": "ok"
+        },
+        {
+          "code": 1,
+          "class": "no_action"
+        },
+        {
+          "code": 2,
+          "class": "usage_error"
+        }
+      ],
+      "status_to_reason": {
+        "running": null,
+        "exhausted": "budget_reached",
+        "done": "completion_declared",
+        "stopped": "cancelled"
+      }
+    },
+    "graph": {
+      "note": "纯函数图载体。承载者是 craft-common-base/src/workflow-graph.ts。本仓的 replay 测试只跑 loop.mjs 一侧；graph 侧适配器尚未实现，下面的预算与缺口只是映射说明，不是已执行的证据。",
+      "budget": {
+        "unit": "loop-body completion",
+        "native_ceiling_attempts": 50,
+        "ceiling_rounds": 51,
+        "encoding": "轮数预算 R 编码为反馈边上的 max_attempts = R - 1；R = 1 时 max_attempts = 0 非法，没有合法编码"
+      },
+      "known_gaps": [
+        "没有与「显式声明完成」对应的动作：完成由图自然收敛（没有可运行节点）表达",
+        "condition 边只声明谓词名；谓词由调用方观察并通过 predicate_results 传入，图本身不判定",
+        "反馈边必须显式声明预算，否则整个图被拒绝；loop 侧缺省 10 轮"
+      ]
+    }
+  },
+  "notes": [
+    "偏移：graph 的 max_attempts = N 买到 N+1 次执行；loop 的 maxIterations = M 买到 M 次执行。忠实映射是 max_attempts = M - 1；M = 1 时 max_attempts = 0 非法，所以 SH-06（单轮预算）对 graph 不可编码，适配器应报「不适用」而不是判失败。",
+    "上限：graph 最多 50 次反馈边遍历（≈51 轮），loop 最多 50 轮。共有层只有「超过承载者自身上限会被拒绝」这一条，具体数字属于各承载者的编码。",
+    "缺省值不同：graph 的反馈边必须显式声明预算（否则拒绝整个图），loop 缺省 10 轮。缺省值不属于共有层。",
+    "终止词汇不同：loop 有「预算用尽 / 声明完成 / 取消」三种原因；graph 只有运行状态（running/waiting/completed/failed/cancelled），不暴露原因码。所以原因级判定只属于 loop-only。",
+    "condition 分支：graph 有 condition 边但没有判定器，loop 没有分支概念。两侧都不在共有层。",
+    "本表只描述可观察行为，不规定内部实现；判定名是两侧适配器都要实现的最小公共词汇。"
+  ],
+  "cases": [
+    {
+      "id": "SH-01",
+      "layer": "shared",
+      "title": "不会产生无界运行",
+      "intent": "给定一次没有显式声明预算的开始请求。期望：要么请求被拒绝，要么得到一次预算有限且可观察的运行；任何情况下都不能在没有上界的状态下推进。",
+      "runs": [
+        {
+          "name": "budget-omitted",
+          "given": {
+            "round_budget": "omitted",
+            "task_text": "把测试修到全绿"
+          },
+          "steps": [
+            {
+              "step": "begin"
+            }
+          ],
+          "expect": [
+            {
+              "check": "run_refused_or_bounded",
+              "prose": "请求被拒绝，或运行带着一个有限预算建立起来"
+            }
+          ]
+        }
+      ],
+      "expect": []
+    },
+    {
+      "id": "SH-02",
+      "layer": "shared",
+      "title": "非法预算被拒绝",
+      "intent": "给定一个不是正整数的预算（零、负数、小数、非数字）。期望：开始请求被拒绝，并且不留下任何运行。",
+      "runs": [
+        {
+          "name": "zero",
+          "given": {
+            "round_budget": 0,
+            "task_text": "把测试修到全绿"
+          },
+          "steps": [
+            {
+              "step": "begin"
+            }
+          ],
+          "expect": [
+            {
+              "check": "start_refused",
+              "prose": "开始请求被拒绝"
+            },
+            {
+              "check": "no_run_created",
+              "prose": "拒绝后没有留下运行"
+            }
+          ]
+        },
+        {
+          "name": "negative",
+          "given": {
+            "round_budget": -1,
+            "task_text": "把测试修到全绿"
+          },
+          "steps": [
+            {
+              "step": "begin"
+            }
+          ],
+          "expect": [
+            {
+              "check": "start_refused",
+              "prose": "开始请求被拒绝"
+            },
+            {
+              "check": "no_run_created",
+              "prose": "拒绝后没有留下运行"
+            }
+          ]
+        },
+        {
+          "name": "fractional",
+          "given": {
+            "round_budget": 2.5,
+            "task_text": "把测试修到全绿"
+          },
+          "steps": [
+            {
+              "step": "begin"
+            }
+          ],
+          "expect": [
+            {
+              "check": "start_refused",
+              "prose": "开始请求被拒绝"
+            },
+            {
+              "check": "no_run_created",
+              "prose": "拒绝后没有留下运行"
+            }
+          ]
+        },
+        {
+          "name": "non-numeric",
+          "given": {
+            "round_budget": "abc",
+            "task_text": "把测试修到全绿"
+          },
+          "steps": [
+            {
+              "step": "begin"
+            }
+          ],
+          "expect": [
+            {
+              "check": "start_refused",
+              "prose": "开始请求被拒绝"
+            },
+            {
+              "check": "no_run_created",
+              "prose": "拒绝后没有留下运行"
+            }
+          ]
+        }
+      ],
+      "expect": []
+    },
+    {
+      "id": "SH-03",
+      "layer": "shared",
+      "title": "超过承载者自身上限的预算被拒绝",
+      "intent": "给定一个比承载者自身支持的上限更大的预算。期望：开始请求被拒绝，并且不留下任何运行。（共有的是「超出自己上限就拒绝」这条性质，具体上限数字属于各承载者的编码。）",
+      "runs": [
+        {
+          "name": "above-ceiling",
+          "given": {
+            "round_budget": "above_ceiling",
+            "task_text": "把测试修到全绿"
+          },
+          "steps": [
+            {
+              "step": "begin"
+            }
+          ],
+          "expect": [
+            {
+              "check": "start_refused",
+              "prose": "开始请求被拒绝"
+            },
+            {
+              "check": "no_run_created",
+              "prose": "拒绝后没有留下运行"
+            }
+          ]
+        }
+      ],
+      "expect": []
+    },
+    {
+      "id": "SH-04",
+      "layer": "shared",
+      "title": "承载者自身上限内的预算被接受",
+      "intent": "给定一个恰好等于承载者自身上限的预算。期望：请求被接受，运行建立起来，预算等于该上限且仍可推进。",
+      "runs": [
+        {
+          "name": "at-ceiling",
+          "given": {
+            "round_budget": "at_ceiling",
+            "task_text": "把测试修到全绿"
+          },
+          "steps": [
+            {
+              "step": "begin"
+            }
+          ],
+          "expect": [
+            {
+              "check": "budget_equals",
+              "value": 50,
+              "prose": "预算等于承载者声明的上限"
+            },
+            {
+              "check": "run_active",
+              "prose": "运行仍可推进"
+            }
+          ]
+        }
+      ],
+      "expect": []
+    },
+    {
+      "id": "SH-05",
+      "layer": "shared",
+      "title": "预算用尽时恰好执行对应轮数并停止",
+      "intent": "给定预算 3。期望：运行恰好执行 3 轮，然后终止，不再前进。",
+      "runs": [
+        {
+          "name": "budget-3",
+          "given": {
+            "round_budget": 3,
+            "task_text": "把测试修到全绿",
+            "completion_condition": "ALL GREEN"
+          },
+          "steps": [
+            {
+              "step": "begin"
+            },
+            {
+              "step": "advance"
+            },
+            {
+              "step": "advance"
+            },
+            {
+              "step": "advance"
+            }
+          ],
+          "expect": [
+            {
+              "check": "rounds_exactly",
+              "value": 3,
+              "prose": "恰好执行了 3 轮"
+            },
+            {
+              "check": "run_stopped",
+              "prose": "第 3 轮之后运行终止"
+            }
+          ]
+        }
+      ],
+      "expect": []
+    },
+    {
+      "id": "SH-06",
+      "layer": "shared",
+      "title": "单轮预算恰好执行一轮并停止",
+      "intent": "给定预算 1。期望：运行恰好执行 1 轮，然后终止，不再前进。",
+      "graph_encoding": {
+        "representable": false,
+        "why": "graph 侧的单轮预算需要 max_attempts = 0，超出该载体允许的最小值 1，没有合法编码；适配器应报「不适用」而不是判失败。"
+      },
+      "runs": [
+        {
+          "name": "budget-1",
+          "given": {
+            "round_budget": 1,
+            "task_text": "把测试修到全绿"
+          },
+          "steps": [
+            {
+              "step": "begin"
+            },
+            {
+              "step": "advance"
+            }
+          ],
+          "expect": [
+            {
+              "check": "rounds_exactly",
+              "value": 1,
+              "prose": "恰好执行了 1 轮"
+            },
+            {
+              "check": "run_stopped",
+              "prose": "第 1 轮之后运行终止"
+            }
+          ]
+        }
+      ],
+      "expect": []
+    },
+    {
+      "id": "SH-07",
+      "layer": "shared",
+      "title": "终止之后不再前进",
+      "intent": "给定预算 3，然后反复请求推进直到超过预算。期望：轮数停在 3，终止之后再请求推进不会产生新的轮次。",
+      "runs": [
+        {
+          "name": "over-advance",
+          "given": {
+            "round_budget": 3,
+            "task_text": "把测试修到全绿"
+          },
+          "steps": [
+            {
+              "step": "begin"
+            },
+            {
+              "step": "advance"
+            },
+            {
+              "step": "advance"
+            },
+            {
+              "step": "advance"
+            },
+            {
+              "step": "advance"
+            },
+            {
+              "step": "advance"
+            }
+          ],
+          "expect": [
+            {
+              "check": "rounds_exactly",
+              "value": 3,
+              "prose": "轮数停在 3"
+            },
+            {
+              "check": "no_progress_after_stop",
+              "prose": "终止之后继续请求推进不再增加轮数"
+            }
+          ]
+        }
+      ],
+      "expect": []
+    },
+    {
+      "id": "SH-08",
+      "layer": "shared",
+      "title": "轮数计数单调",
+      "intent": "给定预算 3 并连续请求推进。期望：轮数只增不减；运行仍可推进时每推进一次恰好加一；终止之后再推进则不再变化。",
+      "runs": [
+        {
+          "name": "monotonic",
+          "given": {
+            "round_budget": 3,
+            "task_text": "把测试修到全绿"
+          },
+          "steps": [
+            {
+              "step": "begin"
+            },
+            {
+              "step": "advance"
+            },
+            {
+              "step": "advance"
+            },
+            {
+              "step": "advance"
+            },
+            {
+              "step": "advance"
+            }
+          ],
+          "expect": [
+            {
+              "check": "counter_monotonic",
+              "prose": "轮数只增不减，且活跃期间每次恰好加一"
+            }
+          ]
+        }
+      ],
+      "expect": []
+    },
+    {
+      "id": "SH-09",
+      "layer": "shared",
+      "title": "终止分类在后续请求下保持稳定",
+      "intent": "给定预算 2，先推进到终止，再继续请求推进。期望：终止分类不变——终止之后推进不会把运行改判成别的状态。",
+      "runs": [
+        {
+          "name": "stable",
+          "given": {
+            "round_budget": 2,
+            "task_text": "把测试修到全绿"
+          },
+          "steps": [
+            {
+              "step": "begin"
+            },
+            {
+              "step": "advance"
+            },
+            {
+              "step": "advance"
+            },
+            {
+              "step": "advance"
+            },
+            {
+              "step": "advance"
+            }
+          ],
+          "expect": [
+            {
+              "check": "terminal_classification_stable",
+              "prose": "终止分类保持不变"
+            }
+          ]
+        }
+      ],
+      "expect": []
+    },
+    {
+      "id": "SH-10",
+      "layer": "shared",
+      "title": "同样的步骤重放得到同样的观察",
+      "intent": "给定预算 3 的完整推进序列。期望：重放一次得到的观察与第一次完全相同（轮数、终止分类、结果类别、宿主下一步都一样）。",
+      "runs": [
+        {
+          "name": "replay",
+          "given": {
+            "round_budget": 3,
+            "task_text": "把测试修到全绿"
+          },
+          "steps": [
+            {
+              "step": "begin"
+            },
+            {
+              "step": "advance"
+            },
+            {
+              "step": "advance"
+            },
+            {
+              "step": "advance"
+            }
+          ],
+          "expect": [
+            {
+              "check": "deterministic_replay",
+              "prose": "重放得到完全相同的观察"
+            }
+          ]
+        }
+      ],
+      "expect": []
+    },
+    {
+      "id": "SH-11",
+      "layer": "shared",
+      "title": "反复推进不会超过预算",
+      "intent": "给定预算 3，但请求推进的次数远超预算。期望：实际执行轮数仍然是 3，不多不少。",
+      "runs": [
+        {
+          "name": "bounded",
+          "given": {
+            "round_budget": 3,
+            "task_text": "把测试修到全绿"
+          },
+          "steps": [
+            {
+              "step": "begin"
+            },
+            {
+              "step": "advance"
+            },
+            {
+              "step": "advance"
+            },
+            {
+              "step": "advance"
+            },
+            {
+              "step": "advance"
+            },
+            {
+              "step": "advance"
+            },
+            {
+              "step": "advance"
+            },
+            {
+              "step": "advance"
+            },
+            {
+              "step": "advance"
+            }
+          ],
+          "expect": [
+            {
+              "check": "rounds_exactly",
+              "value": 3,
+              "prose": "轮数仍然恰好是 3"
+            },
+            {
+              "check": "rounds_at_most",
+              "value": 3,
+              "prose": "轮数没有超过预算"
+            }
+          ]
+        }
+      ],
+      "expect": []
+    },
+    {
+      "id": "SH-12",
+      "layer": "shared",
+      "title": "工作提前完成会结束运行",
+      "intent": "给定预算 5，但在预算用完之前声明工作已完成。期望：运行终止，并且终止发生在预算用完之前。",
+      "runs": [
+        {
+          "name": "early-finish",
+          "given": {
+            "round_budget": 5,
+            "task_text": "把测试修到全绿",
+            "completion_condition": "ALL GREEN"
+          },
+          "steps": [
+            {
+              "step": "begin"
+            },
+            {
+              "step": "complete_the_work"
+            }
+          ],
+          "expect": [
+            {
+              "check": "run_stopped",
+              "prose": "运行终止"
+            },
+            {
+              "check": "finished_before_budget",
+              "prose": "终止发生在预算用完之前"
+            }
+          ]
+        }
+      ],
+      "expect": []
+    },
+    {
+      "id": "LO-01",
+      "layer": "loop-only",
+      "title": "三种可区分的终止原因",
+      "intent": "同样的有界循环，三种结束方式各自留下可区分的终止分类：预算用尽、声明完成、取消。这是 loop 侧独有的终止词汇；graph 侧不暴露原因码，因此这一条只属于 loop。",
+      "runs": [
+        {
+          "name": "budget",
+          "given": {
+            "round_budget": 2,
+            "task_text": "把测试修到全绿"
+          },
+          "steps": [
+            {
+              "step": "begin"
+            },
+            {
+              "step": "advance"
+            },
+            {
+              "step": "advance"
+            }
+          ],
+          "expect": [
+            {
+              "check": "termination_reason_is",
+              "value": "budget_reached",
+              "prose": "终止原因是预算用尽"
+            }
+          ]
+        },
+        {
+          "name": "completion",
+          "given": {
+            "round_budget": 5,
+            "task_text": "把测试修到全绿"
+          },
+          "steps": [
+            {
+              "step": "begin"
+            },
+            {
+              "step": "complete_the_work"
+            }
+          ],
+          "expect": [
+            {
+              "check": "termination_reason_is",
+              "value": "completion_declared",
+              "prose": "终止原因是声明完成"
+            }
+          ]
+        },
+        {
+          "name": "cancel",
+          "given": {
+            "round_budget": 5,
+            "task_text": "把测试修到全绿"
+          },
+          "steps": [
+            {
+              "step": "begin"
+            },
+            {
+              "step": "cancel"
+            }
+          ],
+          "expect": [
+            {
+              "check": "termination_reason_is",
+              "value": "cancelled",
+              "prose": "终止原因是取消"
+            }
+          ]
+        }
+      ],
+      "expect": [
+        {
+          "check": "termination_reasons_distinct",
+          "prose": "三种终止原因两两不同"
+        }
+      ]
+    },
+    {
+      "id": "LO-02",
+      "layer": "loop-only",
+      "title": "声明完成会立刻结束运行",
+      "intent": "给定预算 5，在第 1 轮之后声明工作已完成。期望：运行立刻终止，终止原因是「声明完成」，而且终止发生在预算用完之前。",
+      "runs": [
+        {
+          "name": "complete-early",
+          "given": {
+            "round_budget": 5,
+            "task_text": "把测试修到全绿"
+          },
+          "steps": [
+            {
+              "step": "begin"
+            },
+            {
+              "step": "complete_the_work"
+            }
+          ],
+          "expect": [
+            {
+              "check": "run_stopped",
+              "prose": "运行终止"
+            },
+            {
+              "check": "termination_reason_is",
+              "value": "completion_declared",
+              "prose": "终止原因是声明完成"
+            },
+            {
+              "check": "finished_before_budget",
+              "prose": "终止发生在预算用完之前"
+            }
+          ]
+        }
+      ],
+      "expect": []
+    },
+    {
+      "id": "LO-03",
+      "layer": "loop-only",
+      "title": "取消会立刻结束运行",
+      "intent": "给定预算 5，然后取消运行。期望：运行立刻终止，终止原因是「取消」。",
+      "runs": [
+        {
+          "name": "cancel-early",
+          "given": {
+            "round_budget": 5,
+            "task_text": "把测试修到全绿"
+          },
+          "steps": [
+            {
+              "step": "begin"
+            },
+            {
+              "step": "cancel"
+            }
+          ],
+          "expect": [
+            {
+              "check": "run_stopped",
+              "prose": "运行终止"
+            },
+            {
+              "check": "termination_reason_is",
+              "value": "cancelled",
+              "prose": "终止原因是取消"
+            }
+          ]
+        }
+      ],
+      "expect": []
+    },
+    {
+      "id": "LO-04",
+      "layer": "loop-only",
+      "title": "没有运行时查询状态报告「没有运行」",
+      "intent": "在没有任何运行的情况下查询状态。期望：报告「没有运行」，并且以「无可操作对象」的结果类别返回，而不是当作成功。",
+      "runs": [
+        {
+          "name": "status-without-run",
+          "given": {},
+          "steps": [
+            {
+              "step": "ask_status"
+            }
+          ],
+          "expect": [
+            {
+              "check": "status_reports_absence",
+              "prose": "报告没有运行"
+            }
+          ]
+        }
+      ],
+      "expect": []
+    },
+    {
+      "id": "LO-05",
+      "layer": "loop-only",
+      "title": "宿主下一步随运行状态变化",
+      "intent": "同一个运行，运行中与终止后各问一次「下一步做什么」。期望：运行中回答「继续」，终止后回答「停止」，并且终止后的那次以「无可操作对象」的结果类别返回。",
+      "runs": [
+        {
+          "name": "while-active",
+          "given": {
+            "round_budget": 3,
+            "task_text": "把测试修到全绿"
+          },
+          "steps": [
+            {
+              "step": "begin"
+            },
+            {
+              "step": "ask_next_action"
+            }
+          ],
+          "expect": [
+            {
+              "check": "next_action_is",
+              "value": "advance",
+              "prose": "运行中宿主应继续"
+            },
+            {
+              "check": "exit_class_is",
+              "value": "ok",
+              "prose": "该请求被正常接受"
+            }
+          ]
+        },
+        {
+          "name": "after-stop",
+          "given": {
+            "round_budget": 3,
+            "task_text": "把测试修到全绿"
+          },
+          "steps": [
+            {
+              "step": "begin"
+            },
+            {
+              "step": "advance"
+            },
+            {
+              "step": "advance"
+            },
+            {
+              "step": "advance"
+            },
+            {
+              "step": "ask_next_action"
+            }
+          ],
+          "expect": [
+            {
+              "check": "next_action_is",
+              "value": "stop",
+              "prose": "终止后宿主应停止"
+            },
+            {
+              "check": "exit_class_is",
+              "value": "no_action",
+              "prose": "该请求以「无可操作对象」返回"
+            }
+          ]
+        }
+      ],
+      "expect": []
+    },
+    {
+      "id": "LO-06",
+      "layer": "loop-only",
+      "title": "请求结果分三类",
+      "intent": "同一个承载者处理三类请求：正常请求、没有可操作对象的请求、格式非法的请求。期望：三类可区分——正常请求成功，没有对象时返回「无可操作对象」，格式非法时返回「用法错误」。",
+      "runs": [
+        {
+          "name": "accepted",
+          "given": {
+            "round_budget": 2,
+            "task_text": "把测试修到全绿"
+          },
+          "steps": [
+            {
+              "step": "begin"
+            }
+          ],
+          "expect": [
+            {
+              "check": "exit_class_is",
+              "value": "ok",
+              "prose": "正常请求被接受"
+            }
+          ]
+        },
+        {
+          "name": "nothing-to-act-on",
+          "given": {},
+          "steps": [
+            {
+              "step": "ask_status"
+            }
+          ],
+          "expect": [
+            {
+              "check": "exit_class_is",
+              "value": "no_action",
+              "prose": "没有对象时返回「无可操作对象」"
+            }
+          ]
+        },
+        {
+          "name": "malformed",
+          "given": {
+            "task_text": null
+          },
+          "steps": [
+            {
+              "step": "begin"
+            }
+          ],
+          "expect": [
+            {
+              "check": "exit_class_is",
+              "value": "usage_error",
+              "prose": "格式非法的请求返回「用法错误」"
+            }
+          ]
+        }
+      ],
+      "expect": []
+    },
+    {
+      "id": "LO-07",
+      "layer": "loop-only",
+      "title": "任务文本被原样保留",
+      "intent": "给定一段任务文本并开始运行，推进一轮。期望：任务文本在运行里被原样保留，不被截断、不被改写。",
+      "runs": [
+        {
+          "name": "verbatim",
+          "given": {
+            "round_budget": 3,
+            "task_text": "把测试修到全绿，并写进 CHANGELOG"
+          },
+          "steps": [
+            {
+              "step": "begin"
+            },
+            {
+              "step": "advance"
+            }
+          ],
+          "expect": [
+            {
+              "check": "task_text_verbatim",
+              "prose": "任务文本原样保留"
+            }
+          ]
+        }
+      ],
+      "expect": []
+    },
+    {
+      "id": "LO-08",
+      "layer": "loop-only",
+      "title": "完成条件被原样保留且可省略",
+      "intent": "分别声明和不声明完成条件。期望：声明时完成条件原样保留；不声明时运行里没有完成条件（而不是空串或占位符）。",
+      "runs": [
+        {
+          "name": "declared",
+          "given": {
+            "round_budget": 2,
+            "task_text": "把测试修到全绿",
+            "completion_condition": "ALL GREEN"
+          },
+          "steps": [
+            {
+              "step": "begin"
+            }
+          ],
+          "expect": [
+            {
+              "check": "completion_condition_verbatim",
+              "prose": "完成条件原样保留"
+            }
+          ]
+        },
+        {
+          "name": "omitted",
+          "given": {
+            "round_budget": 2,
+            "task_text": "把测试修到全绿"
+          },
+          "steps": [
+            {
+              "step": "begin"
+            }
+          ],
+          "expect": [
+            {
+              "check": "completion_condition_absent",
+              "prose": "没有声明时运行里没有完成条件"
+            }
+          ]
+        }
+      ],
+      "expect": []
+    },
+    {
+      "id": "LO-09",
+      "layer": "loop-only",
+      "title": "没有运行时推进不产生任何东西",
+      "intent": "在没有任何运行的情况下请求推进。期望：不创建任何运行，也不报错。",
+      "runs": [
+        {
+          "name": "advance-without-run",
+          "given": {},
+          "steps": [
+            {
+              "step": "advance"
+            }
+          ],
+          "expect": [
+            {
+              "check": "advance_is_inert_without_run",
+              "prose": "推进既不创建运行也不报错"
+            }
+          ]
+        }
+      ],
+      "expect": []
+    },
+    {
+      "id": "LO-10",
+      "layer": "loop-only",
+      "title": "没有运行时声明完成或取消报告「没有运行」",
+      "intent": "在没有任何运行的情况下分别声明完成、取消。期望：两次都以「无可操作对象」的结果类别返回，不假装成功。",
+      "runs": [
+        {
+          "name": "complete-without-run",
+          "given": {},
+          "steps": [
+            {
+              "step": "complete_the_work"
+            }
+          ],
+          "expect": [
+            {
+              "check": "exit_class_is",
+              "value": "no_action",
+              "prose": "声明完成返回「无可操作对象」"
+            }
+          ]
+        },
+        {
+          "name": "cancel-without-run",
+          "given": {},
+          "steps": [
+            {
+              "step": "cancel"
+            }
+          ],
+          "expect": [
+            {
+              "check": "exit_class_is",
+              "value": "no_action",
+              "prose": "取消返回「无可操作对象」"
+            }
+          ]
+        }
+      ],
+      "expect": []
+    },
+    {
+      "id": "LO-11",
+      "layer": "loop-only",
+      "title": "缺省预算有限且等于文档声明的缺省值",
+      "intent": "不给预算就开始运行。期望：使用的是承载者声明的缺省预算（10 轮），而不是无限或任意值。这条只属于 loop：graph 侧没有显式预算时直接拒绝整个图。",
+      "runs": [
+        {
+          "name": "default",
+          "given": {
+            "round_budget": "omitted",
+            "task_text": "把测试修到全绿"
+          },
+          "steps": [
+            {
+              "step": "begin"
+            }
+          ],
+          "expect": [
+            {
+              "check": "default_budget_is",
+              "value": 10,
+              "prose": "缺省预算是 10 轮"
+            }
+          ]
+        }
+      ],
+      "expect": []
+    }
+  ]
+}
