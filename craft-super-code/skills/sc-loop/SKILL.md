@@ -103,3 +103,4 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/loop.mjs" start --root . \
 - `hooks/loop.mjs` — Stop hook，只在状态文件存在时生效
 - `scripts/loop.mjs` — 状态管理（start/status/next/tick/done/stop）
 - `sc-tdd` — 循环里的每个增量仍应 test-first
+- Craft 的 `craft-common-base/workflow-graph` — 图载体的公共实现（loop/retry/human gate 均有界，`max_attempts ≤ 100`）；本 skill 的 `max_iterations` 语义与它一致
