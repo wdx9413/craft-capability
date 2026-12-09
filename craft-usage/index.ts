@@ -1,15 +1,18 @@
 export type {
   ContextCostEvent,
   ContextCostKind,
+  CraftPlugin,
   HostLogRoots,
   HostName,
   InstructionInjection,
+  PluginIdentity,
   TokenUsage,
   UnavailableReason,
   UsageRange,
   UsageRecord,
 } from "./types.ts";
 export {
+  isCraftCodebaseServer,
   isCraftContextServer,
   normalizeModel,
   parseClaudeLine,
@@ -25,7 +28,9 @@ export {
 } from "./transcripts.ts";
 export {
   addUsage,
+  aggregateCodebaseCost,
   aggregateContextCost,
+  aggregateCraftCodebase,
   aggregateCraftContext,
   aggregateInstructions,
   aggregateOverview,

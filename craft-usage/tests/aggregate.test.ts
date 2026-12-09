@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   addUsage,
+  aggregateCodebaseCost,
   aggregateContextCost,
+  aggregateCraftCodebase,
   aggregateCraftContext,
   aggregateInstructions,
   aggregateOverview,
@@ -42,6 +44,33 @@ test("dedupeClaude keeps attribution that appears on a later duplicate block", (
   assert.equal(records.length, 1);
   assert.equal(records[0].plugin, "craft-context");
   assert.equal(records[0].at, "2026-12-06T10:00:00Z");
+});
+
+test("dedupeClaude carries per-response craftBuckets into plugins", () => {
+  const records = dedupeClaude([
+    claudeBlock({ id: "cb", at: "2026-12-06T10:00:00Z", craftBuckets: ["craft-codebase"] }),
+    claudeBlock({ id: "both", at: "2026-12-06T10:00:00Z", craftBuckets: ["craft-context", "craft-codebase"] }),
+    claudeBlock({ id: "plain", at: "2026-12-06T10:00:00Z", craftBuckets: [] }),
+  ]);
+  const byId = new Map(records.map((r) => [r.id, r]));
+  assert.deepEqual(byId.get("cb")?.plugins, ["craft-codebase"]);
+  assert.deepEqual(byId.get("both")?.plugins, ["craft-context", "craft-codebase"]);
+  assert.equal(byId.get("plain")?.plugins, undefined);
+});
+
+test("dedupeCodex derives plugins from craftBuckets or the legacy codebase flag", () => {
+  const records = dedupeCodex([
+    codexBlock({ id: "cb", at: "2026-12-06T10:00:00Z", craftBuckets: ["craft-codebase"] }),
+    codexBlock({ id: "flag", at: "2026-12-06T10:00:00Z", craftCodebaseTurn: true }),
+    codexBlock({ id: "both", at: "2026-12-06T10:00:00Z", craftTurn: true, craftCodebaseTurn: true }),
+    codexBlock({ id: "plain", at: "2026-12-06T10:00:00Z" }),
+  ]);
+  const byId = new Map(records.map((r) => [r.id, r]));
+  assert.deepEqual(byId.get("cb")?.plugins, ["craft-codebase"]);
+  assert.deepEqual(byId.get("flag")?.plugins, ["craft-codebase"]);
+  assert.deepEqual(byId.get("both")?.plugins, ["craft-codebase", "craft-context"]);
+  assert.equal(byId.get("both")?.plugin, "craft-context");
+  assert.equal(byId.get("plain")?.plugins, undefined);
 });
 
 test("naive summation of duplicate blocks inflates usage and dedupe converges to the true total", () => {
@@ -149,6 +178,65 @@ test("aggregateCraftContext only keeps craft-attributed records", () => {
   assert.equal(rows.length, 1);
   assert.equal(rows[0].requests, 1);
   assert.equal(rows[0].tokens.output_tokens, 4);
+});
+
+test("aggregateCraftCodebase keeps codebase-attributed records and honors plugins over legacy plugin", () => {
+  const records: UsageRecord[] = [
+    { host: "claude", id: "plain", at: "2026-12-06T10:00:00Z", model: "m", usage: { output_tokens: 3 } },
+    { host: "claude", id: "codebase", at: "2026-12-06T10:00:00Z", model: "m", usage: { output_tokens: 4 }, plugin: "craft-codebase" },
+    { host: "codex", id: "codex-codebase", at: "2026-12-06T10:30:00Z", model: "m", usage: { output_tokens: 5 }, plugins: ["craft-codebase"] },
+    // plugins is authoritative: legacy plugin says context, plugins says codebase.
+    { host: "codex", id: "authoritative", at: "2026-12-06T11:00:00Z", model: "m", usage: { output_tokens: 6 }, plugin: "craft-context", plugins: ["craft-codebase"] },
+    { host: "claude", id: "other", at: "2026-12-06T10:00:00Z", model: "m", usage: {}, plugin: "other" },
+  ];
+  const rows = aggregateCraftCodebase(records, { tzOffsetMinutes: 0, granularity: "hour", charsPerToken: 3.5 });
+  const byBucket = new Map(rows.map((row) => [row.bucket, row]));
+  assert.equal(byBucket.get("2026-12-06T10")?.requests, 2);
+  assert.equal(byBucket.get("2026-12-06T10")?.tokens.output_tokens, 9);
+  assert.equal(byBucket.get("2026-12-06T11")?.requests, 1);
+  assert.equal(byBucket.get("2026-12-06T11")?.tokens.output_tokens, 6);
+  // craft-context records never leak into the codebase bucket.
+  assert.ok(!rows.some((row) => row.bucket === "2026-12-06T09"));
+});
+
+test("a both-attributed record appears in both craft buckets", () => {
+  const shared: UsageRecord = {
+    host: "claude",
+    id: "shared",
+    at: "2026-12-06T10:00:00Z",
+    model: "m",
+    usage: { input_tokens: 7, output_tokens: 3 },
+    plugins: ["craft-context", "craft-codebase"],
+  };
+  const options = { tzOffsetMinutes: 0, granularity: "day" as const, charsPerToken: 3.5 };
+  const contextRows = aggregateCraftContext([shared], options);
+  const codebaseRows = aggregateCraftCodebase([shared], options);
+  assert.equal(contextRows.length, 1);
+  assert.equal(codebaseRows.length, 1);
+  assert.deepEqual(contextRows[0].tokens, codebaseRows[0].tokens);
+  assert.equal(contextRows[0].requests, 1);
+  assert.equal(codebaseRows[0].requests, 1);
+  assert.equal(contextRows[0].tokens.input_tokens, 7);
+});
+
+test("aggregateCodebaseCost routes plugin-tagged events only and groups by bucket, kind and host", () => {
+  const events: ContextCostEvent[] = [
+    { host: "claude", at: "2026-12-06T10:00:00Z", kind: "injection", chars: 70, plugin: "craft-codebase" },
+    { host: "claude", at: "2026-12-06T10:10:00Z", kind: "injection", chars: 7, plugin: "craft-codebase" },
+    { host: "codex", at: "2026-12-06T10:20:00Z", kind: "tool_result", chars: 350, plugin: "craft-codebase" },
+    { host: "claude", at: "2026-12-06T10:30:00Z", kind: "injection", chars: 700 },
+    { host: "claude", at: "2026-12-06T10:40:00Z", kind: "injection", chars: 700, plugin: "craft-context" },
+    { host: "claude", at: "2026-12-07T10:00:00Z", kind: "injection", chars: 35, plugin: "craft-codebase" },
+  ];
+  const rows = aggregateCodebaseCost(events, { tzOffsetMinutes: 0, granularity: "day", charsPerToken: 3.5 });
+  assert.equal(rows.length, 3);
+  const injection = rows.find((r) => r.kind === "injection" && r.bucket === "2026-12-06");
+  assert.deepEqual(injection, { bucket: "2026-12-06", kind: "injection", host: "claude", count: 2, chars: 77, tokens: 22 });
+  const toolResult = rows.find((r) => r.kind === "tool_result");
+  assert.deepEqual(toolResult, { bucket: "2026-12-06", kind: "tool_result", host: "codex", count: 1, chars: 350, tokens: 100 });
+  assert.deepEqual(rows.find((r) => r.bucket === "2026-12-07"), {
+    bucket: "2026-12-07", kind: "injection", host: "claude", count: 1, chars: 35, tokens: 10,
+  });
 });
 
 test("aggregateContextCost estimates tokens from chars per kind and host", () => {

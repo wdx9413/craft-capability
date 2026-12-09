@@ -7,6 +7,20 @@ import type {
 } from "./types.ts";
 
 const CRAFT_CONTEXT = "craft-context";
+const CRAFT_CODEBASE = "craft-codebase";
+
+/**
+ * Is this record attributed to a given Craft bucket?
+ *
+ * `plugins` (when present) is authoritative and may contain multiple
+ * identities: one response can be attributed to both craft-context and
+ * craft-codebase, so bucket membership is non-exclusive. Legacy records fall
+ * back to the single `plugin` field.
+ */
+function attributedTo(record: UsageRecord, identity: string): boolean {
+  if (record.plugins) return record.plugins.includes(identity);
+  return record.plugin === identity;
+}
 
 /** The five token dimensions, in report column order. */
 export const METRIC_KEYS = [
@@ -62,6 +76,9 @@ export function dedupeClaude(blocks: readonly ClaudeUsageBlock[]): UsageRecord[]
     // Attribution can sit on any block of the same response (usually all of
     // them); keep the first non-empty value instead of only the earliest one.
     const plugin = group.find((block) => block.plugin)?.plugin;
+    const buckets = new Set<string>();
+    for (const block of group) for (const bucket of block.craftBuckets ?? []) buckets.add(bucket);
+    if (buckets.size === 0 && plugin) buckets.add(plugin);
     const record: { -readonly [K in keyof UsageRecord]: UsageRecord[K] } = {
       host: "claude",
       id,
@@ -70,6 +87,7 @@ export function dedupeClaude(blocks: readonly ClaudeUsageBlock[]): UsageRecord[]
       usage: first.usage,
     };
     if (plugin) record.plugin = plugin;
+    if (buckets.size > 0) record.plugins = [...buckets];
     records.push(record);
   }
   return records;
@@ -88,7 +106,19 @@ export function dedupeCodex(blocks: readonly CodexUsageBlock[]): UsageRecord[] {
       model: block.model,
       usage: block.usage,
     };
-    if (block.craftTurn) record.plugin = CRAFT_CONTEXT;
+    const typedBuckets = block.craftBuckets ?? [];
+    const buckets = new Set<string>(typedBuckets);
+    if (buckets.size === 0) {
+      if (block.craftCodebaseTurn) buckets.add(CRAFT_CODEBASE);
+      if (block.craftTurn) buckets.add(CRAFT_CONTEXT);
+    }
+    if (buckets.size > 0) record.plugins = [...buckets];
+    // Legacy single-attribution field. Only claim craft-context when context is
+    // one of the attributed buckets; a codebase-only turn must not be labelled
+    // context merely because `craft_codebase_*` also matches the legacy
+    // `craft_*` prefix that sets `craftTurn`.
+    if (buckets.has(CRAFT_CONTEXT)) record.plugin = CRAFT_CONTEXT;
+    else if (buckets.has(CRAFT_CODEBASE)) record.plugin = CRAFT_CODEBASE;
     records.push(record);
   }
   return records;
@@ -167,7 +197,17 @@ export function aggregateOverview(records: readonly UsageRecord[], options: Aggr
 export function aggregateCraftContext(records: readonly UsageRecord[], options: AggregateOptions): TokenRow[] {
   const rows: MutableTokenRow[] = [];
   for (const record of records) {
-    if (record.plugin !== CRAFT_CONTEXT) continue;
+    if (!attributedTo(record, CRAFT_CONTEXT)) continue;
+    addToTokenRow(rows, bucketKey(record.at, options.tzOffsetMinutes, options.granularity), record.model, record.usage);
+  }
+  return rows;
+}
+
+/** Aggregate craft-codebase RESPONSE tokens per bucket and model (semantic A). */
+export function aggregateCraftCodebase(records: readonly UsageRecord[], options: AggregateOptions): TokenRow[] {
+  const rows: MutableTokenRow[] = [];
+  for (const record of records) {
+    if (!attributedTo(record, CRAFT_CODEBASE)) continue;
     addToTokenRow(rows, bucketKey(record.at, options.tzOffsetMinutes, options.granularity), record.model, record.usage);
   }
   return rows;
@@ -194,6 +234,39 @@ export function aggregateContextCost(
 ): ContextRow[] {
   const rows: MutableContextRow[] = [];
   for (const event of events) {
+    // An event explicitly attributed to craft-codebase is not a craft-context
+    // cost; legacy events without a plugin keep their craft-context default.
+    if (event.plugin === CRAFT_CODEBASE) continue;
+    const bucket = bucketKey(event.at, options.tzOffsetMinutes, options.granularity);
+    const tokens = Math.ceil(event.chars / options.charsPerToken);
+    const existing = rows.find(
+      (row) => row.bucket === bucket && row.kind === event.kind && row.host === event.host,
+    );
+    if (existing) {
+      existing.count += 1;
+      existing.chars += event.chars;
+      existing.tokens += tokens;
+    } else {
+      rows.push({ bucket, kind: event.kind, host: event.host, count: 1, chars: event.chars, tokens });
+    }
+  }
+  return rows;
+}
+
+/**
+ * Aggregate craft-codebase injection/tool-result cost per bucket (semantics B/C).
+ *
+ * Same character-to-token estimate as `aggregateContextCost`, but only for
+ * events explicitly attributed to craft-codebase. Legacy events without a
+ * `plugin` stay in the craft-context bucket, so existing numbers are unchanged.
+ */
+export function aggregateCodebaseCost(
+  events: readonly ContextCostEvent[],
+  options: AggregateOptions,
+): ContextRow[] {
+  const rows: MutableContextRow[] = [];
+  for (const event of events) {
+    if (event.plugin !== CRAFT_CODEBASE) continue;
     const bucket = bucketKey(event.at, options.tzOffsetMinutes, options.granularity);
     const tokens = Math.ceil(event.chars / options.charsPerToken);
     const existing = rows.find(

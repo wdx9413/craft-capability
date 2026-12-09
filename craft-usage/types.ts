@@ -10,6 +10,21 @@
 export type HostName = "claude" | "codex";
 
 /**
+ * Craft plugin identities that have a dedicated usage bucket.
+ *
+ * `craft-context` is the legacy bucket; `craft-codebase` separates MCP calls
+ * made to the craft-codebase server. Other/legacy `attributionPlugin` strings
+ * are still accepted via `PluginIdentity` below.
+ */
+export type CraftPlugin = "craft-context" | "craft-codebase";
+
+/**
+ * Any plugin identity found in a host log: one of the canonical Craft plugins
+ * or an opaque legacy/third-party string.
+ */
+export type PluginIdentity = CraftPlugin | (string & {});
+
+/**
  * Raw per-response usage. Every field is optional: a missing metric is
  * unknown (reported as `null`), never zero.
  */
@@ -37,8 +52,15 @@ export interface UsageRecord {
   /** Normalised model slug; `(unknown)` when no host record carries one. */
   readonly model: string;
   readonly usage: TokenUsage;
-  /** Set when the response is attributed to a plugin (craft-context). */
-  readonly plugin?: string;
+  /** Legacy single-attribution field, set when the response belongs to one plugin. */
+  readonly plugin?: PluginIdentity;
+  /**
+   * All plugin identities this response was attributed to. A single response
+   * that called both craft-context and craft-codebase lists both here. Absent
+   * for un-attributed responses; consumers should treat `plugins` (when present)
+   * as authoritative and fall back to `plugin` for legacy records.
+   */
+  readonly plugins?: readonly PluginIdentity[];
 }
 
 /** Which craft-context cost semantics a context event belongs to. */
@@ -56,6 +78,12 @@ export interface ContextCostEvent {
   readonly at: string;
   readonly kind: ContextCostKind;
   readonly chars: number;
+  /**
+   * Plugin that owns this injection/tool-result. When present, the event must
+   * be bucketed under that plugin (e.g. `craft-codebase`) rather than hoisted
+   * into craft_context. Absent means legacy craft-context attribution.
+   */
+  readonly plugin?: PluginIdentity;
 }
 
 /** One instruction-file injection observed in a host log. */

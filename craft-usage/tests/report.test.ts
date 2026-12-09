@@ -103,6 +103,58 @@ test("buildUsageReport computes coverage, overview, craft context and instructio
   assert.deepEqual(report.unavailable_sources, []);
 });
 
+test("buildUsageReport separates craft_codebase from craft_context while preserving craft_context values", () => {
+  const claudeContextPlugin = claudeBlock({ id: "c1", at: "2026-12-06T10:00:00Z", plugin: "craft-context" });
+  const claudeCodebase = claudeBlock({ id: "c2", at: "2026-12-06T10:00:00Z", plugin: "craft-codebase" });
+  const codexBoth = codexBlock({ id: "x1", at: "2026-12-06T11:00:00Z", craftCodebaseTurn: true, craftTurn: true });
+  const codexPlain = codexBlock({ id: "x2", at: "2026-12-06T11:30:00Z" });
+  const report = buildUsageReport({
+    logs: logs({
+      claudeUsage: [claudeContextPlugin, claudeCodebase],
+      claudeContext: [
+        { host: "claude", at: "2026-12-06T10:00:00Z", kind: "injection", chars: 70, plugin: "craft-context" },
+        { host: "claude", at: "2026-12-06T10:05:00Z", kind: "injection", chars: 35, plugin: "craft-codebase" },
+        { host: "codex", at: "2026-12-06T11:00:00Z", kind: "tool_result", chars: 700, plugin: "craft-codebase" },
+      ],
+      codexUsage: [codexBoth, codexPlain],
+    }),
+    tzOffsetMinutes: -480,
+  });
+
+  assert.equal(report.schema, USAGE_REPORT_SCHEMA);
+  // craft_context keeps its own response plus the dual-attributed Codex response;
+  // the codebase-only response and codebase-tagged cost events stay out of it.
+  assert.equal(report.craft_context.daily.by_model.length, 1);
+  assert.equal(report.craft_context.daily.by_model[0].requests, 2);
+  assert.equal(report.craft_context.daily.by_model[0].tokens.input_tokens, 300);
+  assert.deepEqual(report.craft_context.daily.by_cost, [
+    { bucket: "2026-12-06", kind: "injection", host: "claude", count: 1, chars: 70, tokens: 20 },
+  ]);
+  assert.equal(report.craft_context.hourly.by_model.length, 2);
+  assert.deepEqual(report.craft_context.hourly.by_model.map((row) => [row.bucket, row.requests]), [
+    ["2026-12-06T18", 1],
+    ["2026-12-06T19", 1],
+  ]);
+  assert.deepEqual(report.craft_context.hourly.by_cost, [
+    { bucket: "2026-12-06T18", kind: "injection", host: "claude", count: 1, chars: 70, tokens: 20 },
+  ]);
+
+  // craft_codebase: Claude codebase response + the dual-attributed Codex response.
+  assert.equal(report.craft_codebase.daily.by_model.length, 1);
+  assert.equal(report.craft_codebase.daily.by_model[0].requests, 2);
+  assert.equal(report.craft_codebase.daily.by_model[0].tokens.input_tokens, 100 + 200);
+  assert.equal(report.craft_codebase.hourly.by_model.length, 2);
+  assert.deepEqual(report.craft_codebase.hourly.by_model.map((row) => [row.bucket, row.requests]), [
+    ["2026-12-06T18", 1],
+    ["2026-12-06T19", 1],
+  ]);
+  assert.deepEqual(report.craft_codebase.daily.by_cost, [
+    { bucket: "2026-12-06", kind: "injection", host: "claude", count: 1, chars: 35, tokens: 10 },
+    { bucket: "2026-12-06", kind: "tool_result", host: "codex", count: 1, chars: 700, tokens: 200 },
+  ]);
+  assert.equal(report.craft_codebase.hourly.by_cost.length, 2);
+});
+
 test("buildUsageReport supports host filtering and unknown-model Codex rows", () => {
   const report = buildUsageReport({
     logs: logs({

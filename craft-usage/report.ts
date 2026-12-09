@@ -1,5 +1,7 @@
 import {
+  aggregateCodebaseCost,
   aggregateContextCost,
+  aggregateCraftCodebase,
   aggregateCraftContext,
   aggregateInstructions,
   aggregateOverview,
@@ -52,6 +54,11 @@ export interface UsageReport {
   readonly overview: { readonly daily: readonly TokenRow[]; readonly hourly: readonly TokenRow[] };
   /** ② craft-context: response tokens (A) + injection/tool-result chars→tokens (B/C). */
   readonly craft_context: {
+    readonly daily: { readonly by_model: readonly TokenRow[]; readonly by_cost: readonly ContextRow[] };
+    readonly hourly: { readonly by_model: readonly TokenRow[]; readonly by_cost: readonly ContextRow[] };
+  };
+  /** ④ craft-codebase: response tokens (A) + injection/tool-result chars→tokens (B/C). */
+  readonly craft_codebase: {
     readonly daily: { readonly by_model: readonly TokenRow[]; readonly by_cost: readonly ContextRow[] };
     readonly hourly: { readonly by_model: readonly TokenRow[]; readonly by_cost: readonly ContextRow[] };
   };
@@ -167,6 +174,16 @@ export function buildUsageReport(input: UsageReportInput): UsageReport {
       hourly: {
         by_model: aggregateCraftContext(records, hourOptions),
         by_cost: aggregateContextCost(contextCosts, hourOptions),
+      },
+    },
+    craft_codebase: {
+      daily: {
+        by_model: aggregateCraftCodebase(records, dayOptions),
+        by_cost: aggregateCodebaseCost(contextCosts, dayOptions),
+      },
+      hourly: {
+        by_model: aggregateCraftCodebase(records, hourOptions),
+        by_cost: aggregateCodebaseCost(contextCosts, hourOptions),
       },
     },
     instructions: {

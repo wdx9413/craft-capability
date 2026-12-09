@@ -11,13 +11,26 @@ import type {
 } from "./types.ts";
 
 const CRAFT_CONTEXT = "craft-context";
+export const CRAFT_CODEBASE = "craft-codebase";
+
+/** Which craft capability bucket a signal belongs to. */
+export type CraftBucket = typeof CRAFT_CONTEXT | typeof CRAFT_CODEBASE;
+
+/**
+ * A context-cost event carrying its craft bucket. The optional `bucket` keeps
+ * existing `{ host, at, kind, chars }` events structurally unchanged.
+ */
+export interface CraftContextCostEvent extends ContextCostEvent {
+  readonly bucket?: CraftBucket;
+}
 
 /**
  * One assistant content block's usage, before de-duplication.
  *
  * `plugin` is Claude's native `attributionPlugin`; `craftToolCallIds` lists the
  * `tool_use` ids of craft-context MCP calls made by this response, so the
- * matching `tool_result` can later be charged back.
+ * matching `tool_result` can later be charged back. `craftCodebaseToolCallIds`
+ * does the same for craft-codebase MCP calls.
  */
 export interface ClaudeUsageBlock {
   readonly id: string;
@@ -26,6 +39,9 @@ export interface ClaudeUsageBlock {
   readonly usage: TokenUsage;
   readonly plugin?: string;
   readonly craftToolCallIds: readonly string[];
+  readonly craftCodebaseToolCallIds: readonly string[];
+  /** Craft buckets this response made MCP calls to. */
+  readonly craftBuckets: readonly CraftBucket[];
 }
 
 export interface ParsedClaude {
@@ -44,8 +60,12 @@ export interface CodexUsageBlock {
   readonly turnId: string;
   readonly model: string;
   readonly usage: TokenUsage;
-  /** True when this response's turn called the craft-context MCP server. */
+  /** True when this response's turn called any craft MCP server (legacy signal). */
   readonly craftTurn: boolean;
+  /** True when this response's turn called the craft-codebase MCP server. */
+  readonly craftCodebaseTurn: boolean;
+  /** Craft buckets this turn called; empty when none. */
+  readonly craftBuckets: readonly CraftBucket[];
 }
 
 export interface ParsedCodex {
@@ -124,6 +144,11 @@ export function isCraftContextServer(server: string): boolean {
   return server === CRAFT_CONTEXT || server.startsWith(`plugin:${CRAFT_CONTEXT}:`) || server.includes(CRAFT_CONTEXT);
 }
 
+/** Is this MCP server the craft-codebase plugin's server? */
+export function isCraftCodebaseServer(server: string): boolean {
+  return server === CRAFT_CODEBASE || server.startsWith(`plugin:${CRAFT_CODEBASE}:`);
+}
+
 function contentChars(content: unknown): number {
   if (typeof content === "string") return content.length;
   if (!Array.isArray(content)) return 0;
@@ -180,21 +205,29 @@ export function parseClaudeLine(
 
     const plugin = asString(obj.attributionPlugin);
     const craftToolCallIds: string[] = [];
+    const craftCodebaseToolCallIds: string[] = [];
     if (Array.isArray(message.content)) {
       for (const block of message.content) {
         if (!isRecord(block) || block.type !== "tool_use") continue;
         const name = asString(block.name) ?? "";
         const callId = asString(block.id);
-        if (callId && name.includes(CRAFT_CONTEXT)) craftToolCallIds.push(callId);
+        if (!callId) continue;
+        if (name.includes(CRAFT_CONTEXT)) craftToolCallIds.push(callId);
+        if (name.startsWith(`mcp__plugin_${CRAFT_CODEBASE}_${CRAFT_CODEBASE}__`)) craftCodebaseToolCallIds.push(callId);
       }
     }
 
+    const craftBuckets: CraftBucket[] = [];
+    if (craftToolCallIds.length > 0) craftBuckets.push(CRAFT_CONTEXT);
+    if (craftCodebaseToolCallIds.length > 0) craftBuckets.push(CRAFT_CODEBASE);
     const result: { -readonly [K in keyof ClaudeUsageBlock]: ClaudeUsageBlock[K] } = {
       id,
       at,
       model: normalizeModel(model),
       usage,
       craftToolCallIds,
+      craftCodebaseToolCallIds,
+      craftBuckets,
     };
     if (plugin) result.plugin = plugin;
     return { kind: "usage", block: result };
@@ -291,10 +324,12 @@ function turnIdOf(payload: Record<string, unknown>): string | undefined {
  *
  * Model resolution is two-pass: `token_usage_record` often omits `model`, so
  * turn ids are first mapped from `turn_context` and then used as a fallback.
- * Craft signals are observed at their own instants: a craft-context MCP tool
- * call contributes its turn's tool-result characters (B), an injected receipt
+ * Craft signals are observed at their own instants: a craft MCP tool call
+ * contributes its turn's tool-result characters (B), an injected receipt
  * developer message contributes its own characters (B), and the usage rows of
- * a turn that called the craft-context server are attributed to it (A).
+ * a turn that called a craft server are attributed to it (A). The legacy
+ * `craftTurn` flag still means "any craft_* call"; `craftCodebaseTurn` and
+ * `craftBuckets` provide the distinct codebase attribution.
  */
 export function parseCodexLines(lines: readonly string[]): ParsedCodex {
   const records: Record<string, unknown>[] = [];
@@ -312,8 +347,12 @@ export function parseCodexLines(lines: readonly string[]): ParsedCodex {
 
   const usage: CodexUsageBlock[] = [];
   const instructions: InstructionInjection[] = [];
-  /** Turns that called the craft-context MCP server; usage rows inherit this. */
+  /** Legacy "any craft_* call" flag; usage rows inherit this. */
   const craftTurns = new Set<string>();
+  /** Turns that called craft-context specifically. */
+  const craftContextTurns = new Set<string>();
+  /** Turns that called craft-codebase specifically. */
+  const craftCodebaseTurns = new Set<string>();
   let currentTurn = "";
 
   for (const obj of records) {
@@ -352,15 +391,24 @@ export function parseCodexLines(lines: readonly string[]): ParsedCodex {
         model: rawModel === undefined ? "(unknown)" : normalizeModel(rawModel),
         usage: usageRaw,
         craftTurn: false,
+        craftCodebaseTurn: false,
+        craftBuckets: [],
       });
       continue;
     }
 
     if (obj.type === "event_msg" && isRecord(obj.payload) && obj.payload.type === "item_completed") {
       const item = isRecord(obj.payload.item) ? obj.payload.item : {};
-      if (item.type !== "McpToolCall" || !isCraftContextServer(asString(item.server) ?? "")) continue;
+      const server = asString(item.server) ?? "";
+      const contextCall = isCraftContextServer(server);
+      const codebaseCall = isCraftCodebaseServer(server);
+      if (item.type !== "McpToolCall" || (!contextCall && !codebaseCall)) continue;
       const turnId = asString(obj.payload.turn_id) ?? currentTurn;
-      if (turnId.length > 0) craftTurns.add(turnId);
+      if (turnId.length > 0) {
+        craftTurns.add(turnId);
+        if (contextCall) craftContextTurns.add(turnId);
+        if (codebaseCall) craftCodebaseTurns.add(turnId);
+      }
       const result = isRecord(item.result) ? item.result : {};
       const text = Array.isArray(result.content)
         ? result.content.map((part) => (isRecord(part) && typeof part.text === "string" ? part.text : "")).join("\n")
@@ -372,7 +420,7 @@ export function parseCodexLines(lines: readonly string[]): ParsedCodex {
         instructions.push({
           host: "codex",
           at,
-          path: "(craft-context tool_result)",
+          path: codebaseCall ? "(craft-codebase tool_result)" : "(craft-context tool_result)",
           kind: "ToolResult",
           chars: text.length,
         });
@@ -387,7 +435,11 @@ export function parseCodexLines(lines: readonly string[]): ParsedCodex {
       const name = asString(payload.name) ?? "";
       if (name.startsWith("craft_")) {
         const turnId = turnIdOf(payload) ?? currentTurn;
-        if (turnId.length > 0) craftTurns.add(turnId);
+        if (turnId.length > 0) {
+          craftTurns.add(turnId);
+          if (name.startsWith("craft_codebase_")) craftCodebaseTurns.add(turnId);
+          else craftContextTurns.add(turnId);
+        }
       }
       continue;
     }
@@ -429,9 +481,25 @@ export function parseCodexLines(lines: readonly string[]): ParsedCodex {
   }
 
   // Turn-level attribution (semantic A): every response of a turn that called
-  // the craft-context MCP server counts, regardless of when in the turn the
-  // call happened. This is the documented Codex approximation.
-  return { usage: usage.map((block) => ({ ...block, craftTurn: craftTurns.has(block.turnId) })), instructions };
+  // a craft MCP server counts, regardless of when in the turn the call
+  // happened. This is the documented Codex approximation. `craftTurn` keeps
+  // its legacy "any craft_* call" meaning; the new fields carry bucket identity.
+  return {
+    usage: usage.map((block) => {
+      const hasContext = craftContextTurns.has(block.turnId);
+      const hasCodebase = craftCodebaseTurns.has(block.turnId);
+      const craftBuckets: CraftBucket[] = [];
+      if (hasContext) craftBuckets.push(CRAFT_CONTEXT);
+      if (hasCodebase) craftBuckets.push(CRAFT_CODEBASE);
+      return {
+        ...block,
+        craftTurn: craftTurns.has(block.turnId),
+        craftCodebaseTurn: hasCodebase,
+        craftBuckets,
+      };
+    }),
+    instructions,
+  };
 }
 
 async function collectJsonlFiles(
@@ -507,10 +575,11 @@ export async function readHostLogs(roots: HostLogRoots, range?: UsageRange): Pro
   const unavailable: UnavailableReason[] = [];
 
   const claudeUsage: ClaudeUsageBlock[] = [];
-  const claudeContext: ContextCostEvent[] = [];
+  const claudeContext: CraftContextCostEvent[] = [];
   const claudeInstructions: InstructionInjection[] = [];
   const claudeToolResults: { toolUseId: string; at: string; chars: number }[] = [];
   const craftToolIds = new Set<string>();
+  const craftCodebaseToolIds = new Set<string>();
   for (const root of roots.claude) {
     for (const path of await collectJsonlFiles(root, unavailable, "claude")) {
       const lines = await readLines(path, unavailable, "claude");
@@ -518,6 +587,7 @@ export async function readHostLogs(roots: HostLogRoots, range?: UsageRange): Pro
       const parsed = parseClaudeLines(lines);
       for (const block of parsed.usage) {
         for (const callId of block.craftToolCallIds) craftToolIds.add(callId);
+        for (const callId of block.craftCodebaseToolCallIds) craftCodebaseToolIds.add(callId);
         if (inRange(block.at, fromMs, toMs)) claudeUsage.push(block);
       }
       for (const event of parsed.contextCosts) if (inRange(event.at, fromMs, toMs)) claudeContext.push(event);
@@ -528,8 +598,19 @@ export async function readHostLogs(roots: HostLogRoots, range?: UsageRange): Pro
     }
   }
   // Join tool results with craft MCP tool_use ids into the tool-result signal.
+  // Existing craft-context events keep their exact shape; codebase events carry
+  // a `plugin` marker (matching ContextCostEvent) so downstream aggregation can
+  // separate the two buckets.
   for (const result of claudeToolResults) {
-    if (craftToolIds.has(result.toolUseId) && inRange(result.at, fromMs, toMs)) {
+    if (craftCodebaseToolIds.has(result.toolUseId) && inRange(result.at, fromMs, toMs)) {
+      claudeContext.push({
+        host: "claude",
+        at: result.at,
+        kind: "tool_result",
+        chars: result.chars,
+        plugin: CRAFT_CODEBASE,
+      });
+    } else if (craftToolIds.has(result.toolUseId) && inRange(result.at, fromMs, toMs)) {
       claudeContext.push({ host: "claude", at: result.at, kind: "tool_result", chars: result.chars });
     }
   }

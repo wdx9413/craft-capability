@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import {
+  isCraftCodebaseServer,
   isCraftContextServer,
   normalizeModel,
   parseClaudeLine,
@@ -39,6 +40,44 @@ async function tempRoot(): Promise<string> {
   return dir;
 }
 
+/** Codex MCP server completion for a craft-codebase call (inline: fixture file is out of scope). */
+function codexCodebaseMcpToolCall(timestamp: string, turnId: string, callId: string, resultText: string, server = "craft-codebase"): string {
+  return JSON.stringify({
+    timestamp,
+    type: "event_msg",
+    payload: {
+      type: "item_completed",
+      turn_id: turnId,
+      item: {
+        type: "McpToolCall",
+        id: callId,
+        server,
+        tool: "craft_codebase_symbol_find",
+        status: "completed",
+        result: { content: [{ type: "text", text: resultText }] },
+      },
+    },
+  });
+}
+
+/** Claude assistant line with a craft-codebase MCP tool_use block. */
+function claudeCodebaseAssistantLine(requestRef: string, timestamp: string, toolUseId: string, model = "group/free[1m]"): string {
+  return JSON.stringify({
+    type: "assistant",
+    requestRef,
+    uuid: `uuid-${requestRef}`,
+    timestamp,
+    sessionId: "sess-1",
+    message: {
+      id: `msg_${requestRef}`,
+      model,
+      role: "assistant",
+      content: [{ type: "tool_use", id: toolUseId, name: "mcp__plugin_craft-codebase_craft-codebase__craft_codebase_symbol_find", input: {} }],
+      usage: { input_tokens: 100, output_tokens: 10, cache_read_input_tokens: 500, cache_creation_input_tokens: 5, output_tokens_details: { thinking_tokens: 4 } },
+    },
+  });
+}
+
 test("resolveHostLogRoots honours host env overrides", () => {
   const roots = resolveHostLogRoots({ CLAUDE_CONFIG_DIR: "C:/claude", CODEX_HOME: "C:/codex" });
   assert.deepEqual(roots, { claude: [join("C:/claude", "projects")], codex: [join("C:/codex", "sessions")] });
@@ -61,6 +100,14 @@ test("isCraftContextServer accepts plugin-prefixed and bare names", () => {
   assert.equal(isCraftContextServer("craft-context"), true);
   assert.equal(isCraftContextServer("plugin:craft-context:craft-context"), true);
   assert.equal(isCraftContextServer("anysearch"), false);
+});
+
+test("isCraftCodebaseServer recognizes bare and plugin-prefixed craft-codebase names only", () => {
+  assert.equal(isCraftCodebaseServer("craft-codebase"), true);
+  assert.equal(isCraftCodebaseServer("plugin:craft-codebase:craft-codebase"), true);
+  assert.equal(isCraftCodebaseServer("craft-context"), false);
+  assert.equal(isCraftCodebaseServer("plugin:craft-context:craft-context"), false);
+  assert.equal(isCraftCodebaseServer("anysearch"), false);
 });
 
 test("parseClaudeLine reads usage, attribution and craft tool_use ids", () => {
@@ -185,6 +232,22 @@ test("readHostLogs joins only craft MCP tool results into the tool-result signal
   assert.deepEqual(toolResults, [{ host: "claude", at: "2026-12-06T10:01:00Z", kind: "tool_result", chars: 111 }]);
 });
 
+test("readHostLogs filters range-excluded tool results before craft-id joining", async () => {
+  const root = await tempRoot();
+  await writeFile(
+    join(root, "s.jsonl"),
+    [
+      claudeCodebaseAssistantLine("cb-req", "2026-12-06T10:00:00Z", "cb-call"),
+      claudeToolResultLine("2026-12-05T10:00:00Z", "cb-call", "a".repeat(111), "craft-codebase"),
+      claudeToolResultLine("2026-12-06T10:01:00Z", "cb-call", "b".repeat(222), "craft-codebase"),
+    ].join("\n"),
+  );
+  const logs = await readHostLogs({ claude: [root], codex: [] }, { from: "2026-12-06T00:00:00Z" });
+  assert.deepEqual(logs.claude.contextCosts, [
+    { host: "claude", at: "2026-12-06T10:01:00Z", kind: "tool_result", chars: 222, plugin: "craft-codebase" },
+  ]);
+});
+
 test("parseClaudeLine skips non-tool_use content blocks and unnamed tools", () => {
   const line = JSON.stringify({
     type: "assistant",
@@ -239,10 +302,125 @@ test("parseCodexLines resolves model from turn_context and carries craft signals
   assert.ok(kinds.includes("ToolResult"));
 });
 
+test("parseCodexLines attributes craft_codebase function calls to codebase turns only", () => {
+  const lines = [
+    codexTurnContext("2026-12-06T09:00:00Z", "turn-codebase", "group/free"),
+    // A response before the call still inherits codebase attribution (turn-level approximation).
+    codexTokenUsageRecord("2026-12-06T09:00:01Z", { responseId: "resp-before", turnId: "turn-codebase", usage: { input_tokens: 10 } }),
+    codexFunctionCall("2026-12-06T09:00:02Z", "craft_codebase_symbol_find", "call-codebase", "turn-codebase"),
+    codexTokenUsageRecord("2026-12-06T09:00:03Z", { responseId: "resp-after", turnId: "turn-codebase", usage: { input_tokens: 20 } }),
+    codexTurnContext("2026-12-06T09:05:00Z", "turn-plain", "group/free"),
+    codexTokenUsageRecord("2026-12-06T09:05:01Z", { responseId: "resp-plain", turnId: "turn-plain", usage: { input_tokens: 5 } }),
+  ];
+  const parsed = parseCodexLines(lines);
+  const byId = new Map(parsed.usage.map((block) => [block.id, block]));
+  assert.equal(byId.get("resp-before")?.craftCodebaseTurn, true);
+  assert.equal(byId.get("resp-after")?.craftCodebaseTurn, true);
+  assert.equal(byId.get("resp-plain")?.craftCodebaseTurn, false);
+});
+
+test("parseCodexLines recognizes craft-codebase MCP servers in both name forms", () => {
+  const parsed = parseCodexLines([
+    codexCodebaseMcpToolCall("2026-12-06T09:00:00Z", "turn-bare", "call-bare", "bare result", "craft-codebase"),
+    codexTokenUsageRecord("2026-12-06T09:00:01Z", { responseId: "resp-bare", turnId: "turn-bare", usage: { input_tokens: 10 } }),
+    codexCodebaseMcpToolCall("2026-12-06T09:10:00Z", "turn-plugin", "call-plugin", "plugin result", "plugin:craft-codebase:craft-codebase"),
+    codexTokenUsageRecord("2026-12-06T09:10:01Z", { responseId: "resp-plugin", turnId: "turn-plugin", usage: { input_tokens: 20 } }),
+    codexMcpToolCall("2026-12-06T09:20:00Z", "turn-context", "call-context", "context result"),
+    codexTokenUsageRecord("2026-12-06T09:20:01Z", { responseId: "resp-context", turnId: "turn-context", usage: { input_tokens: 5 } }),
+  ]);
+  const byId = new Map(parsed.usage.map((block) => [block.id, block]));
+  assert.equal(byId.get("resp-bare")?.craftCodebaseTurn, true);
+  assert.equal(byId.get("resp-plugin")?.craftCodebaseTurn, true);
+  // craft-context MCP calls must not leak into the codebase bucket.
+  assert.equal(byId.get("resp-context")?.craftTurn, true);
+  assert.equal(byId.get("resp-context")?.craftCodebaseTurn, false);
+  const toolResults = parsed.instructions.filter((i) => i.kind === "ToolResult");
+  assert.equal(toolResults.length, 3);
+  assert.deepEqual(toolResults.map((i) => i.path), [
+    "(craft-codebase tool_result)",
+    "(craft-codebase tool_result)",
+    "(craft-context tool_result)",
+  ]);
+  assert.deepEqual(toolResults.slice(0, 2).map((i) => i.chars), ["bare result".length, "plugin result".length]);
+});
+
+test("parseCodexLines exposes per-bucket craftBuckets on each response", () => {
+  const parsed = parseCodexLines([
+    codexTurnContext("2026-12-06T09:00:00Z", "turn-context", "group/free"),
+    codexFunctionCall("2026-12-06T09:00:01Z", "craft_context_open", "call-context", "turn-context"),
+    codexTokenUsageRecord("2026-12-06T09:00:02Z", { responseId: "resp-context", turnId: "turn-context", usage: { input_tokens: 1 } }),
+    codexTurnContext("2026-12-06T09:05:00Z", "turn-codebase", "group/free"),
+    codexFunctionCall("2026-12-06T09:05:01Z", "craft_codebase_symbol_find", "call-codebase", "turn-codebase"),
+    codexTokenUsageRecord("2026-12-06T09:05:02Z", { responseId: "resp-codebase", turnId: "turn-codebase", usage: { input_tokens: 2 } }),
+    codexTurnContext("2026-12-06T09:10:00Z", "turn-both", "group/free"),
+    codexFunctionCall("2026-12-06T09:10:01Z", "craft_context_open", "call-both-context", "turn-both"),
+    codexFunctionCall("2026-12-06T09:10:02Z", "craft_codebase_symbol_find", "call-both-codebase", "turn-both"),
+    codexTokenUsageRecord("2026-12-06T09:10:03Z", { responseId: "resp-both", turnId: "turn-both", usage: { input_tokens: 3 } }),
+    codexTurnContext("2026-12-06T09:15:00Z", "turn-plain", "group/free"),
+    codexTokenUsageRecord("2026-12-06T09:15:01Z", { responseId: "resp-plain", turnId: "turn-plain", usage: { input_tokens: 4 } }),
+  ]);
+  const byId = new Map(parsed.usage.map((block) => [block.id, block]));
+  assert.deepEqual(byId.get("resp-context")?.craftBuckets, ["craft-context"]);
+  assert.deepEqual(byId.get("resp-codebase")?.craftBuckets, ["craft-codebase"]);
+  assert.deepEqual(byId.get("resp-both")?.craftBuckets, ["craft-context", "craft-codebase"]);
+  assert.deepEqual(byId.get("resp-plain")?.craftBuckets, []);
+});
+
+test("parseCodexLines can attribute one response to both craft buckets", () => {
+  const parsed = parseCodexLines([
+    codexTurnContext("2026-12-06T09:00:00Z", "turn-both", "group/free"),
+    codexTokenUsageRecord("2026-12-06T09:00:01Z", { responseId: "resp-both", turnId: "turn-both", usage: { input_tokens: 42 } }),
+    codexFunctionCall("2026-12-06T09:00:02Z", "craft_context_open", "call-context", "turn-both"),
+    codexFunctionCall("2026-12-06T09:00:03Z", "craft_codebase_symbol_find", "call-codebase", "turn-both"),
+  ]);
+  const block = parsed.usage[0];
+  assert.equal(block.craftTurn, true);
+  assert.equal(block.craftCodebaseTurn, true);
+  assert.deepEqual(block.craftBuckets, ["craft-context", "craft-codebase"]);
+});
+
+test("parseClaudeLine records craft-codebase tool_use ids separately from craft-context", () => {
+  const codebaseEvent = parseClaudeLine(claudeCodebaseAssistantLine("cb-1", "2026-12-06T10:00:00Z", "cb-call"));
+  assert.equal(codebaseEvent?.kind, "usage");
+  if (codebaseEvent?.kind !== "usage") return;
+  assert.deepEqual(codebaseEvent.block.craftCodebaseToolCallIds, ["cb-call"]);
+  assert.deepEqual(codebaseEvent.block.craftToolCallIds, []);
+  assert.deepEqual(codebaseEvent.block.craftBuckets, ["craft-codebase"]);
+
+  const contextEvent = parseClaudeLine(
+    claudeAssistantLine({ requestRef: "ctx-1", timestamp: "2026-12-06T10:01:00Z", toolUseId: "ctx-call" }),
+  );
+  assert.equal(contextEvent?.kind, "usage");
+  if (contextEvent?.kind !== "usage") return;
+  assert.deepEqual(contextEvent.block.craftToolCallIds, ["ctx-call"]);
+  assert.deepEqual(contextEvent.block.craftCodebaseToolCallIds, []);
+  assert.deepEqual(contextEvent.block.craftBuckets, ["craft-context"]);
+});
+
+test("readHostLogs joins craft-codebase tool results into codebase-attributed cost events", async () => {
+  const root = await tempRoot();
+  await writeFile(
+    join(root, "s.jsonl"),
+    [
+      claudeCodebaseAssistantLine("cb-req", "2026-12-06T10:00:00Z", "cb-call"),
+      claudeAssistantLine({ requestRef: "ctx-req", timestamp: "2026-12-06T10:00:30Z", toolUseId: "ctx-call" }),
+      claudeToolResultLine("2026-12-06T10:01:00Z", "cb-call", "a".repeat(111), "plugin:craft-codebase:craft-codebase"),
+      claudeToolResultLine("2026-12-06T10:02:00Z", "ctx-call", "b".repeat(222), "plugin:craft-context:craft-context"),
+      claudeToolResultLine("2026-12-06T10:03:00Z", "bash-call", "c".repeat(999), "anysearch"),
+    ].join("\n"),
+  );
+  const logs = await readHostLogs({ claude: [root], codex: [] });
+  const codebase = logs.claude.contextCosts.filter((event) => event.plugin === "craft-codebase");
+  const context = logs.claude.contextCosts.filter((event) => event.plugin === undefined);
+  assert.deepEqual(codebase, [{ host: "claude", at: "2026-12-06T10:01:00Z", kind: "tool_result", chars: 111, plugin: "craft-codebase" }]);
+  // Existing craft-context events keep their exact shape (backward compatible).
+  assert.deepEqual(context, [{ host: "claude", at: "2026-12-06T10:02:00Z", kind: "tool_result", chars: 222 }]);
+});
+
 test("parseCodexLines attributes craft calls only to their own turn", () => {
   const lines = [
     codexTurnContext("2026-12-06T09:00:00Z", "turn-1", "group/free"),
-    codexFunctionCall("2026-12-06T09:00:01Z", "craft_codebase_callers_find", "call-a", "turn-1"),
+    codexFunctionCall("2026-12-06T09:00:01Z", "craft_context_open", "call-a", "turn-1"),
     codexTokenUsageRecord("2026-12-06T09:00:02Z", { responseId: "resp-1", turnId: "turn-1" }),
     codexTurnContext("2026-12-06T09:05:00Z", "turn-2", "group/free"),
     codexTokenUsageRecord("2026-12-06T09:05:01Z", { responseId: "resp-2", turnId: "turn-2" }),
@@ -526,7 +704,7 @@ test("parseCodexLines attributes every response of a craft turn and none of a pl
     codexTokenUsageRecord("2026-12-06T09:00:01Z", { responseId: "resp-1", turnId: "turn-1", usage: { input_tokens: 100 } }),
     // The craft call happens mid-turn; the earlier response still belongs to
     // the craft turn (documented turn-level approximation).
-    codexFunctionCall("2026-12-06T09:00:02Z", "craft_codebase_callers_find", "call-a", "turn-1"),
+    codexFunctionCall("2026-12-06T09:00:02Z", "craft_context_open", "call-a", "turn-1"),
     codexTokenUsageRecord("2026-12-06T09:00:03Z", { responseId: "resp-2", turnId: "turn-1", usage: { input_tokens: 200 } }),
     codexTurnContext("2026-12-06T09:05:00Z", "turn-2", "group/free"),
     codexTokenUsageRecord("2026-12-06T09:05:01Z", { responseId: "resp-3", turnId: "turn-2", usage: { input_tokens: 50 } }),
