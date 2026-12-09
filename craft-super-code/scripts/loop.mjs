@@ -27,10 +27,13 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { closeMcp, loopStart, loopTick } from '../hooks/loop-tick-bridge.mjs';
 
 const DEFAULT_MAX = 10;
 const HARD_MAX = 50;
 const STATE_PATH = ['.super-code', 'loop', 'state.json'];
+const PLUGIN_VERSION = '0.27.0';
 
 class UsageError extends Error {}
 
@@ -75,15 +78,17 @@ function now() {
   return new Date().toISOString();
 }
 
-export function start(root, { prompt, max, promise }) {
+export async function start(root, { prompt, max, promise }) {
   if (!prompt || !String(prompt).trim()) throw new UsageError('--prompt is required');
   const maxIterations = Number(max ?? DEFAULT_MAX);
   if (!Number.isInteger(maxIterations) || maxIterations < 1) {
     throw new UsageError('--max must be an integer >= 1');
   }
   if (maxIterations > HARD_MAX) throw new UsageError(`--max cannot exceed ${HARD_MAX}`);
+  const runId = loopRunId(root, { prompt: String(prompt), max: maxIterations });
   const state = {
     schema: 1,
+    runId,
     prompt: String(prompt),
     iteration: 0,
     maxIterations,
@@ -92,37 +97,80 @@ export function start(root, { prompt, max, promise }) {
     startedAt: now(),
     updatedAt: now(),
   };
+  // Start the graph run via MCP. If MCP is unavailable, keep local state as a
+  // graceful degradation but mark the state so the hook can fail open.
+  try {
+    await loopStart({ runId, workflowId: `loop_graph_${runId.slice(7, 19)}`, maxIterations, root: path.resolve(root) });
+  } catch (e) {
+    state.graphStartFailed = `${e instanceof Error ? e.message : String(e)}`;
+  }
   writeState(root, state);
   return state;
 }
 
-/** Advance one iteration. Returns { action, state }. */
-export function tick(root) {
+/** Compute the deterministic run id for a loop root + prompt combination. */
+function loopRunId(root, { prompt, max }) {
+  const identity = `loop:${path.resolve(root)}:${PLUGIN_VERSION}:${String(prompt)}:${Number(max)}`;
+  return `sha256:${createHash("sha256").update(identity).digest("hex")}`;
+}
+
+/** Advance one iteration through the workflow graph via craft_loop_tick MCP.
+ * Returns { action, state, runId }. state is the loop state.json projection.
+ */
+export async function tick(root) {
   const state = readState(root);
   if (!state || state.status !== 'running') return { action: 'stop', state };
   state.iteration += 1;
   state.updatedAt = now();
+
+  const runId = state.runId ?? loopRunId(root, { prompt: state.prompt, max: state.maxIterations });
+
+  let mcpResult;
+  try {
+    mcpResult = await loopTick({ runId, action: 'tick', root });
+  } catch (e) {
+    // MCP bridge failure: fail-closed but keep state consistent so the hook
+    // can still block on the local count.
+    state.status = 'running';
+    writeState(root, state);
+    return { action: 'stop', state, reason: `mcp_tick_failed: ${e instanceof Error ? e.message : String(e)}`, runId };
+  }
+
   if (state.iteration >= state.maxIterations) {
     state.status = 'exhausted';
     writeState(root, state);
-    return { action: 'stop', reason: 'max_iterations reached', state };
+    return { action: 'stop', reason: 'max_iterations reached', state, runId };
   }
   writeState(root, state);
-  return { action: 'continue', state };
+  return { action: 'continue', state, runId };
 }
 
-export function done(root) {
+/** Declare completion through the graph: drive craft_loop_tick with action done. */
+export async function done(root) {
   const state = readState(root);
   if (!state) return null;
+  const runId = state.runId ?? loopRunId(root, { prompt: state.prompt, max: state.maxIterations });
+  try {
+    await loopTick({ runId, action: 'done', root });
+  } catch (e) {
+    // Best effort: still mark done locally so the hook unblocks.
+  }
   state.status = 'done';
   state.updatedAt = now();
   writeState(root, state);
   return state;
 }
 
-export function stop(root) {
+/** Cancel through the graph: drive craft_loop_tick with action stop. */
+export async function stop(root) {
   const state = readState(root);
   if (!state) return null;
+  const runId = state.runId ?? loopRunId(root, { prompt: state.prompt, max: state.maxIterations });
+  try {
+    await loopTick({ runId, action: 'stop', root });
+  } catch (e) {
+    // Best effort.
+  }
   state.status = 'stopped';
   state.updatedAt = now();
   writeState(root, state);
@@ -163,7 +211,7 @@ function parseArgs(argv) {
   return args;
 }
 
-export function main(argv = process.argv.slice(2)) {
+export async function main(argv = process.argv.slice(2)) {
   const args = parseArgs(argv);
   if (args.command === 'help' || args.command === undefined) {
     console.log(usage());
@@ -173,7 +221,7 @@ export function main(argv = process.argv.slice(2)) {
 
   switch (args.command) {
     case 'start': {
-      const state = start(root, args);
+      const state = await start(root, args);
       console.log(JSON.stringify(state, null, 2));
       return 0;
     }
@@ -192,17 +240,17 @@ export function main(argv = process.argv.slice(2)) {
       return 0;
     }
     case 'tick': {
-      const result = tick(root);
+      const result = await tick(root);
       console.log(JSON.stringify(result, null, 2));
       return 0;
     }
     case 'done': {
-      const state = done(root);
+      const state = await done(root);
       console.log(state ? JSON.stringify(state, null, 2) : 'no active loop');
       return state ? 0 : 1;
     }
     case 'stop': {
-      const state = stop(root);
+      const state = await stop(root);
       console.log(state ? JSON.stringify(state, null, 2) : 'no active loop');
       return state ? 0 : 1;
     }
@@ -215,15 +263,18 @@ import { fileURLToPath } from 'node:url';
 const invokedDirectly =
   Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (invokedDirectly) {
-  try {
-    process.exitCode = main();
-  } catch (err) {
-    if (err instanceof UsageError) {
-      console.error(`loop: ${err.message}\n`);
-      console.error(usage());
-      process.exit(2);
-    }
-    console.error(`loop: unexpected error: ${err && err.stack ? err.stack : err}`);
-    process.exit(2);
-  }
+  main().then(
+    (code) => { process.exitCode = code; return closeMcp(); },
+    (err) => {
+      if (err instanceof UsageError) {
+        console.error(`loop: ${err.message}\n`);
+        console.error(usage());
+        process.exitCode = 2;
+      } else {
+        console.error(`loop: unexpected error: ${err && err.stack ? err.stack : err}`);
+        process.exitCode = 2;
+      }
+      return closeMcp();
+    },
+  ).catch(() => { /* best-effort MCP shutdown */ });
 }

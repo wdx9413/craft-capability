@@ -80,12 +80,9 @@ function main() {
     const noState = runHook({ hook_event_name: 'Stop', cwd: empty });
     record('hook does nothing without state', noState.json.continue === true);
 
-    // Hook: running -> block with prompt
+    // Hook: running -> block with prompt (use a real start so runId + graph exist)
     const loopDir = path.join(tmp, '.super-code', 'loop');
-    fs.writeFileSync(
-      path.join(loopDir, 'state.json'),
-      JSON.stringify({ schema: 1, prompt: '继续做', iteration: 0, maxIterations: 5, completionPromise: null, status: 'running', startedAt: '', updatedAt: '' }),
-    );
+    run(['start', '--root', tmp, '--prompt', '继续做', '--max', '5']);
     const blocked = runHook({ hook_event_name: 'Stop', cwd: tmp });
     record('hook blocks an active loop', blocked.json.decision === 'block', JSON.stringify(blocked.json));
     record('hook reason contains the prompt', String(blocked.json.reason || '').includes('继续做'));
