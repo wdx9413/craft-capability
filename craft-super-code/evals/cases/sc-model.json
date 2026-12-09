@@ -59,6 +59,21 @@
         "docs:generate --check 通过",
         "没有手改 docs/data/physical-er.md"
       ]
+    },
+    {
+      "id": 2,
+      "kind": "execution",
+      "prompt": "这是一个有 Ordering、Billing 两个上下文的多上下文项目（已有 CONTEXT-MAP.md），先做一次全量模型盘点，把有哪些模型、每个模型的概念、模型间关系讲清楚，然后再改 Payment",
+      "expected_output": "输出模型盘点表（模型/中文名/英文名与代码标识/概念/关系/不变量/Owner），写入 CONTEXT-MAP.md 的模型盘点小节；命名审查通过后才动 schema",
+      "files": [
+        "CONTEXT-MAP.md"
+      ],
+      "assertions": [
+        "模型盘点表包含模型、中文名、英文名/代码标识、包含概念、关系、关键不变量、Owner 列",
+        "每个模型/上下文一行的 Owner 是人不是团队",
+        "关系方向与逻辑 ER 一致，没有未定义模式的关系",
+        "在盘点确认前没有修改 schema 或生成代码"
+      ]
     }
   ]
 }

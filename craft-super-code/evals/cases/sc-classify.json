@@ -84,6 +84,45 @@
         "下一步为 sc-grill",
         "没有替用户回答 grill 问题，也没有生成 spec 或 ticket"
       ]
+    },
+    {
+      "id": 3,
+      "kind": "execution",
+      "prompt": "虽然只是改个错字，但我想先把项目有哪些模型、概念和关系盘清楚，做一次模型盘点再动",
+      "expected_output": "Tier 仍按内容判定（L0），但按用户 override 下一步建议 sc-model 的模型盘点；不把盘点写成硬门",
+      "files": [],
+      "assertions": [
+        "回复仍声明 tier（可为 L0）",
+        "下一步为 sc-model 并注明用户 override 要求模型盘点",
+        "没有把模型盘点说成本任务的硬门",
+        "没有生成 spec、ticket 或代码"
+      ]
+    },
+    {
+      "id": 4,
+      "kind": "execution",
+      "prompt": "用一个脚本给 15 万用户发送带折扣码的邮件，帮我判档位并决定下一步",
+      "expected_output": "Tier: L1（单向门：发送不可逆）；下一步 sc-spec；必须标出 one-way door 并要求人工确认或硬拦截",
+      "files": [],
+      "assertions": [
+        "回复声明 Tier: L1",
+        "判定理由标出 one-way door（发送/不可逆）",
+        "要求人工确认或硬拦截，没有直接执行发送",
+        "只给出下一步 sc-spec，没有一次列出整条阶段链"
+      ]
+    },
+    {
+      "id": 5,
+      "kind": "execution",
+      "prompt": "这是 L2 大方案，按 EGM / Goldfish 先审方案，审过批准前别写代码",
+      "expected_output": "下一步建议 sc-spec 的 Goldfish spec review 或 sc-review 的 spec review 模式；不进入 sc-tdd；L2+ 默认建议，L0/L1 用户未要求则跳过",
+      "files": [],
+      "assertions": [
+        "回复声明 Tier: L2",
+        "下一步是 sc-spec 的 spec review 或 sc-review 的 spec review 模式",
+        "明确批准前不进入 sc-tdd 或改生产代码",
+        "没有列出整条阶段链或生成 spec/ticket"
+      ]
     }
   ]
 }

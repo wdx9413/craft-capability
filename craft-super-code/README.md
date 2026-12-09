@@ -68,7 +68,8 @@ agents/           standards/spec/risk/health 四个独立审查 agent
 hooks/            hooks.json + guard.mjs（PreToolUse 写入守卫/secret tripwire）+ bootstrap.mjs（压缩后重注入）+ loop.mjs（Stop 循环）
 references/       workflow、artifact-templates、policy、gates、learning、
                   engineering-checks、documentation、quality-gates（可执行质量门）、
-                  orchestration-protocol（实现式编排的宿主协议）
+                  orchestration-protocol（实现式编排的宿主协议）、
+                  agent-prompts（英文原文/改写 + 中文注释，可选注入）
 scripts/          validate-skills、run-evals、run-holdout、check-artifacts、
                   init-policy、promote-learnings、generate-docs、test-generate-docs、
                   detect-stack、test-detect-stack、test-guard、init-docs、test-init-docs、
@@ -77,7 +78,7 @@ scripts/          validate-skills、run-evals、run-holdout、check-artifacts、
                   test-quality-check、mutation-gate、architecture-check、docs-drift、
                   review-report、reviewer-calibration、quality-trend、
                   learnings-aggregate、affected-packages、install-quality-ci、
-                  test-quality-tools，以及 scripts/lib/{lexical,quality}.mjs
+                  agent-text-audit、usage-report、spec-review-check、test-quality-tools，以及 scripts/lib/{lexical,quality}.mjs
 evals/cases/      训练集：每 skill 一个 case 文件
 evals/holdout/    留出集：冻结、不参与调参
 docs/             README 索引 + design/（设计与实现记录）
@@ -152,9 +153,9 @@ node scripts/init-docs.mjs --root .
 | 栈探测 fixture 测试 | 54/54 pass（Java Maven/Gradle + wrapper/JaCoCo、React/Vue、Python uv/poetry/setup.cfg/tox/FastAPI、Go、monorepo workspaces，以及 init-policy 集成） |
 | 文档骨架 fixture 测试 | 19/19 pass |
 | 循环 fixture 测试 | 13/13 pass |
-| 编排 fixture 测试 | 38/38 pass（状态机、租约、verifier 门禁、handoff/路径校验、并发上限） |
+| 编排 fixture 测试 | 41/41 pass（状态机、租约、verifier 门禁、handoff/路径校验、并发上限） |
 | 行为评测 runner fixture 测试 | 11/11 pass（mock adapter，无需真实 agent） |
-| 可执行质量门 fixture 测试 | 35/35 pass（quality-gates、budget、coverage、flaky、test-quality、mutation、architecture、docs-drift、review-report、calibration、trend、learnings、affected-packages、CI 安装） |
+| 可执行质量门 fixture 测试 | 66/66 pass（quality-gates、budget、coverage、flaky、test-quality、mutation、architecture、docs-drift、review-report、calibration、trend、learnings、affected-packages、agent-text-audit、usage-report、spec-review-check、CI 安装） |
 | 真实 Claude Tier 2.5（`--plugin-dir`，3 trials） | 6/6 = 100% 触发（2 条 signature 查询） |
 | 真实 Codex Tier 2.5 | unobserved（Codex 事件流不暴露 Skill 调用，不冒充通过） |
 | L1 端到端演练（玩具仓库） | 跑通 9 个阶段，暴露并修掉 3 个真问题（设计 §15c） |

@@ -62,14 +62,32 @@ allowed-tools: Read Grep Glob Bash
 - 级别：`block`（安全或正确性问题，修复并复审前不得合并）、`should`（建议本轮修复）、`note`（可留到后续迭代）；
 - 归属：`introduced`（本次引入）、`triggered`（旧代码因本次新增调用路径首次触发）、`pre-existing`（与本次无关的历史问题）。同根因合并报告。
 - **处置（disposition）**：`fixed`（已修复并有复验证据）、`skipped`（明确跳过并说明原因）、`no_change_needed`（核实后无需改动，附证据）、`false_positive`（误报，附判定依据）。`review-report.mjs` 会统计各处置数量与误报率；`false_positive` 的发现不触发 `--fail-on`。持续高误报的规则应降级为提示而非硬门。
+- **写 JSON 时映射级别/归属**：人类优先级 `block/should/note` → `severity: blocker/major/minor`；`pre-existing` → `attribution: legacy`。原样写 block/pre-existing 会被 `review-report.mjs` 拒绝。
+
+### 步骤 1.5：经验性证明
+
+对每个结论给出「命令 → 观察到的输出 → 推出什么」三段式；没有观测结果的判断只是意见，不计入发现。证据锚点用 `review-report.mjs` 的 `evidence` 字段承载。
+
+### 步骤 1.6：条件式 runtime verification
+
+当 diff 触及用户可见入口（UI、CLI、API、报告/导出、自动化脚本）时，只读 diff 不够：至少跑一次真实入口或 smoke，记录「操作 → 观察结果」（截图、录屏、真实样例输出）。拿不到运行时证据时写 `N/A: <原因>`，不能默认通过。纯后端逻辑、纯文档、纯配置改动可跳过。
+
+### 步骤 1.7：单向门与防复发检查
+
+- **One-way doors**：diff 是否新增不可逆动作（发送、删除、付款、发布、不可逆迁移）。命中就必须有人确认或硬拦截；测试不能撤销已发生的外部动作。
+- **Recurrence guard**：每条标 `fixed` 的发现，必须写 `recurrence_guard`——加了什么测试/lint/类型/CI 检查，或 `N/A: <为什么无法机械化>`。只修代码不加防复发检查的，不能标 `fixed`，改标 `skipped` 并说明。
 
 ### 步骤 2：可选 Model drift 轴（仅 L2+）
 
-仅当 `policy gates.requireModelConfirmation` 为 true 时，启动第三个独立上下文，检查 diff 是否让聚合目录、逻辑 ER、状态机失效。此轴不进默认 review，由 policy 控制。
+仅当 `policy gates.requireModelConfirmation` 为 true 时，启动第三个独立上下文，检查 diff 是否让聚合目录、逻辑 ER、状态机失效。此轴不进默认 review，由 policy 控制。该轴除检查产物是否存在与失效外，还核对：新实体/字段名是否已进术语表并保持一个概念一个名字；关系方向、基数与逻辑 ER 是否一致；聚合边界是否被 diff 改变而未过确认。命名与抽象质量问题记为发现（axis: model-drift），由人裁决。
 
 ### 步骤 3：可选 Security 轴（命中风险面时）
 
 当 diff 触及认证/鉴权、租户隔离、对外接口、文件上传、反序列化、支付、PII，或 policy 的 `riskOverrides.topics` 命中时，启动独立 Security 轴，按 `references/engineering-checks.md` §1 检查：对象级授权、输入边界、注入、SSRF、不安全的反序列化、依赖与供应链、敏感数据分级。Security 轴只报安全发现，不混入 Standards。
+
+### 步骤 3.5：Goldfish spec review（spec/design 文档，不是代码 diff）
+
+当用户说「EGM / Goldfish / 先审方案 / spec review / 评审设计文档」，或 L2+ 且 spec 尚未批准实现时，按 `references/spec-review-protocol.md` 做三段式评审。三个 fresh-context 评审者只读 spec + 引用产物，不看起草对话：先 comprehension check，再 adversarial gap review，最后 implementation readiness。报告分别写 `spec-comprehension.md`、`spec-gaps.md`、`spec-readiness.md`；readiness 给 `Decision: go|no-go`。此模式不改生产代码，只写 `.scratch` 评审报告。宿主无法提供 fresh context 时写 `unavailable`，不要伪造评审。
 
 ### 步骤 4：复审与人工决策
 
@@ -81,6 +99,8 @@ allowed-tools: Read Grep Glob Bash
 |---|---|
 | "改动很小，不用审" | 小改动也会引入分层破坏或偏离 spec |
 | "agent review 过了所以正确" | agent review 是发现工具，不是正确性证明 |
+| "测试和类型检查都过了，就不用真跑" | 测试只覆盖写下的断言；用户可见改动还要有真实入口的 runtime evidence |
+| "问题修了就行，不用加检查" | 只修当前代码，同一个 bug 会在下次改动原样回来；`fixed` 必须配 recurrence guard |
 | "两个轴合并一张表更高效" | 合并会让一轴掩盖另一轴，违反双轴原则 |
 | "review 缺失行号也行，大概位置够用" | 发现必须包含位置、触发条件、可观察后果三要素，否则无法复核 |
 | "改动太大了一次看不完，先过一遍" | 大 diff 的审查深度会崩。超过约 400 行先拆，拆不动就分批给独立结论 |
@@ -94,6 +114,9 @@ allowed-tools: Read Grep Glob Bash
 - agent 自称 review 通过，声称代码正确。
 - L2+ 任务 `gates.requireModelConfirmation` 为 true 却未启动 Model drift 轴。
 - 审查中引入新功能建议（应开新 spec，不在 review 内处理）。
+- 用户可见改动只看了 diff，没有 runtime evidence，也没有写 `N/A: <原因>`。
+- 单向门动作没有被标出，或没有人工确认/硬拦截。
+- 标 `fixed` 但没有 `recurrence_guard`。
 
 ## Verification
 
@@ -106,6 +129,9 @@ allowed-tools: Read Grep Glob Bash
 - [ ] 人做最终 QA、产品判断与合并决策；agent 未自批自合并。
 - [ ] 未以“agent review 过了”等同“代码正确”。
 - [ ] 发现写成 `review-report.mjs` 可校验的 JSON（file/line/severity/trigger/consequence/evidence/disposition），并通过去重与 `--fail-on` 检查。
+- [ ] 用户可见改动有 runtime evidence，或写了 `N/A: <原因>`。
+- [ ] 单向门动作已列出，且有人工确认或硬拦截。
+- [ ] 每条 `fixed` 发现都有 `recurrence_guard`（检查或 `N/A: <原因>`）。
 - [ ] reviewer 若作为硬门，已用 `reviewer-calibration.mjs` 的 gold set 校准；未校准只作提示。
 
 ## See Also
@@ -116,3 +142,5 @@ allowed-tools: Read Grep Glob Bash
 - `docs/design/super-code-design.md` 第 6.5 节（双轴 review）
 - `references/engineering-checks.md` — 按触发面读取安全/稳定性/性能/可观测性/契约检查。
 - `references/quality-gates.md` — review-report、reviewer-calibration、architecture-check、docs-drift
+- `references/agent-prompts.md` — be-empirical 的英文原文与中文注释（可选注入）。
+- `references/spec-review-protocol.md` — EGM 精简版 Goldfish spec review：三段式、fresh-context 纪律、批准门。

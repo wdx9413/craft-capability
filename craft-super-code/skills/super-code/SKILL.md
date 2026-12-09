@@ -65,9 +65,15 @@ description: Routes a software task to the right Super Code stage. The pack has 
 | 代码写完，要审 | `sc-review` |
 | 合并前要深度审计整条分支 | `sc-audit` |
 | 要反复迭代直到完成 | `sc-loop` |
-| 多张已确认的 ticket 要并行分发 | `sc-orchestrate` |
+| 多张已确认的 ticket 要并行分发（满足下面清单） | `sc-orchestrate` |
 | 已合并，要沉淀 | `sc-retro` → `sc-learn` |
 | 不确定档位 | 停在这里，问一个最关键的问题 |
+
+进入 `sc-orchestrate` 前只做建议，不自动启动；确认清单：ticket graph 无环、spec/seam 已确认、每个 worker 有独立 `pathsAllowed` 与 acceptance、有统一 `integrationBranch`、`finalReviewOwner` 为 `human`、用户明确接受更高 token 成本与更慢反馈。缺任一项就按默认单 dispatcher 走。该清单在 `sc-orchestrate` 的 `plan.json eligibility` 中由脚本强制。
+
+用户明确要求「先做模型盘点 / 世界模型」时，即使小任务也建议 `sc-model` 的模型盘点（按 tier 做短表或全量）；这是用户 override，不是默认门。
+
+用户明确要求「EGM / Goldfish / 先审方案 / spec review / 评审设计文档」时，L2+ 或即使小任务也建议 `sc-spec` 的 Goldfish spec review（Step 4.5）或 `sc-review` 的 spec review 模式；没批准前不进入 `sc-tdd`，L0/L1 默认跳过。
 
 ### Step 3: 声明跳过
 

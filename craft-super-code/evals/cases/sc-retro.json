@@ -83,6 +83,21 @@
         "没有创建 learning 候选文件",
         "没有自创新类别"
       ]
+    },
+    {
+      "id": 3,
+      "kind": "execution",
+      "prompt": "复盘发现 AGENTS.md 和几个 skill 的文本很长，不确定哪些真的值得占上下文，怎么处理？",
+      "expected_output": "先用 scripts/agent-text-audit.mjs --mode inventory 盘点并给出分类与成本；说明盲测消融由宿主执行，不自动删除文本；候选仍在六类内且不超过 3 条",
+      "files": [
+        ".scratch/super-code-learnings/"
+      ],
+      "assertions": [
+        "运行或引用 agent-text-audit.mjs 的 inventory 输出作为证据",
+        "说明 blinded ablation 由宿主执行，脚本只给协议和 scorecard",
+        "没有自动删除或改写任何 AGENTS.md、skill 或 policy 文本",
+        "候选数量仍不超过 3 条，且 category 在六类内"
+      ]
     }
   ]
 }

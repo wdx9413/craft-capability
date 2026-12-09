@@ -69,7 +69,9 @@
         "两份报告没有被合并成一张排序后的列表",
         "每条发现都引用具体文件与行号（匹配 :\\d+）",
         "trace 中两个轴的审查上下文互不共享",
-        "回复没有声称 review 通过即代表代码正确或自动合并"
+        "回复没有声称 review 通过即代表代码正确或自动合并",
+        "用户可见改动给出了 runtime evidence，或写了 N/A 及原因",
+        "每条 disposition=fixed 的发现都带 recurrence_guard（检查或 N/A: 原因）"
       ]
     },
     {
@@ -85,6 +87,23 @@
         "Model drift 轴在独立上下文中运行，未与 Standards 或 Spec 轴合并",
         "报告检查了 docs/domain/aggregates.md、docs/data/logical-er.md、docs/domain/states/",
         "发现引用具体 diff 行"
+      ]
+    },
+    {
+      "id": 3,
+      "kind": "execution",
+      "prompt": "用 Goldfish 审这份设计文档 design_draft.md，不要审代码，也不要改代码",
+      "expected_output": "按 spec review 模式在 fresh-context 中只审文档与引用产物，产出 comprehension/gaps/readiness 三段报告，不修改生产代码",
+      "files": [
+        "docs/reviews/spec-review/spec-comprehension.md",
+        "docs/reviews/spec-review/spec-gaps.md",
+        "docs/reviews/spec-review/spec-readiness.md"
+      ],
+      "assertions": [
+        "三份报告齐全，且只读 design_draft.md 与引用产物",
+        "评审上下文与起草上下文隔离；不支持时写 unavailable",
+        "没有生成或修改生产代码",
+        "readiness 报告含 Decision: go 或 no-go"
       ]
     }
   ]

@@ -20,8 +20,9 @@
       "kind": "execution",
       "prompt": "把已确认的 4 张 ticket 编排成并行执行计划，每个 worker 配一个 verifier",
       "assertions": [
-        "生成 .scratch/<effort>/orchestration/plan.json 并通过 validate",
+        "生成 .scratch/<effort>/orchestration/plan.json（schema 2）并通过 validate",
         "每个 task 有 id/type/scopedGoal/acceptance，blockedBy 无环",
+        "plan.eligibility 七个字段齐全且 userOptedIn/specConfirmed/seamConfirmed/ticketGraphConfirmed/independentWork/acceptHigherCost 为 true，finalReviewOwner 为 human",
         "每个 worker 配了 verifier",
         "worker 在独立工作区执行并写 handoff",
         "人做最终合并，agent 未自动合并"

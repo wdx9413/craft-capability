@@ -78,6 +78,11 @@ export function dedupeClaude(blocks: readonly ClaudeUsageBlock[]): UsageRecord[]
     const plugin = group.find((block) => block.plugin)?.plugin;
     const buckets = new Set<string>();
     for (const block of group) for (const bucket of block.craftBuckets ?? []) buckets.add(bucket);
+    // Native host attribution is a baseline, not a replacement for per-tool
+    // detection: a response can belong to craft-context AND call a craft-codebase
+    // tool, and both buckets must keep it. Legacy records without tool-derived
+    // buckets fall back to `plugin`.
+    if (plugin === CRAFT_CONTEXT || plugin === CRAFT_CODEBASE) buckets.add(plugin);
     if (buckets.size === 0 && plugin) buckets.add(plugin);
     const record: { -readonly [K in keyof UsageRecord]: UsageRecord[K] } = {
       host: "claude",

@@ -96,6 +96,12 @@ flowchart LR
 ## 共享内核
 
 无。若有，必须列出共享的具体类型和它的 owner。
+
+## 模型盘点
+
+| 模型/上下文 | 中文名 | 英文名/代码标识 | 包含概念 | 与其他模型的关系 | 关键不变量 | Owner |
+|---|---|---|---|---|---|---|
+| Ordering | 订单 | Order / `ordering` | Order, OrderLine | 发布 OrderPlaced 给 Billing | 订单总额 = 行小计之和（事务内） | @order-owner |
 ````
 
 规则：
@@ -104,6 +110,7 @@ flowchart LR
 - 每对关系必须标模式：Shared Kernel / Partnership / Customer-Supplier / Conformist / ACL / Published Language / Separate Ways。
 - 选择依据：团队能否一起改（Partnership）、上游是否愿意照顾下游（Customer-Supplier）、下游能否接受上游模型（Conformist）、是否需要隔离上游模型（ACL）、是否只通过事件/契约通信（Published Language）、是否干脆不集成（Separate Ways）。
 - 没有模式标注的关系视为未定义。
+- `## 模型盘点` 小节由 `sc-model` Step 2.5 维护：L2+ 全量，L1 只列被改动模型；每个模型/上下文一行，Owner 必须是人。
 
 ---
 
@@ -148,6 +155,12 @@ Last verified: 2026-12-06
 Owner: @domain-owner
 
 # 领域模型
+
+## 模型盘点（单上下文项目在此维护）
+
+| 模型/上下文 | 中文名 | 英文名/代码标识 | 包含概念 | 与其他模型的关系 | 关键不变量 | Owner |
+|---|---|---|---|---|---|---|
+| Ordering | 订单 | Order / `ordering` | Order, OrderLine | 发布 OrderPlaced 给 Billing | 订单总额 = 行小计之和（事务内） | @order-owner |
 
 ## Ordering
 
@@ -484,6 +497,7 @@ Deciders: @arch-owner
 # Spec：<一句话目标>
 
 Status: draft | confirmed
+Spec approval: pending | approved   # Goldfish review 启用时，approved 才能进入实现
 Tier: L1
 
 ## Problem
@@ -492,8 +506,17 @@ Tier: L1
 ## Solution
 打算怎么做，一段话。
 
+## Model inventory
+链接或内联模型盘点结果（见 `CONTEXT-MAP.md` 的 `## 模型盘点` 或 `docs/domain/aggregates.md` 顶部小节）；未做写 `N/A: <理由>`。
+
 ## User stories
 - 作为 <角色>，我要 <行为>，以便 <价值>。
+
+## Stretch goal (optional; non-committed)
+- 抬高的目标：<故意离谱的目标，例如 100x / 砍一半代码>
+- 可测量标准：<如何判定接近或达到>
+- 证据计划：<跑什么命令、采集什么输出>
+- 状态：exploratory；只有人明确提升后才可并入 Acceptance criteria。
 
 ## Implementation decisions
 - ...
@@ -506,6 +529,7 @@ Tier: L1
 ## Stability decisions
 - 未命中外部调用/消息/定时任务/并发写入时写：`N/A: <理由>`
 - 否则：超时 / 重试预算 / 幂等键 / 并发控制 / 降级行为
+- One-way doors：<发送邮件/消息、删除数据、付款、发布、不可逆迁移 → 人工确认或硬拦截；没有写 none>
 
 ## Threat notes
 - 未命中认证/支付/PII/对外接口/上传/反序列化时写：`N/A: <理由>`
@@ -515,7 +539,7 @@ Tier: L1
 - [ ] <seam 名> — 观察什么行为，不观察什么
 
 ## Acceptance criteria
-1. ...
+1. <criterion> — proof: test | command | runtime evidence | manual QA
 2. ...
 
 ## Out of scope
@@ -529,7 +553,44 @@ Tier: L1
 
 ---
 
-## 10. Ticket `.scratch/<effort>/issues/NN-<slug>.md`
+## 10. Goldfish spec review 报告（EGM 精简版）
+
+三段式报告均放在 `.scratch/<effort>/reviews/spec-review/`，由 fresh-context 评审者只依据 spec + 引用产物写出；宿主无法提供 fresh context 时写 `unavailable`，不要伪造。
+
+```markdown
+# spec-comprehension.md
+## Goal
+## Scope
+## Architecture intent
+## Acceptance
+```
+
+```markdown
+# spec-gaps.md
+## Findings
+- [ ] <位置> — <未声明假设/边界条件/隐藏依赖/与代码或模型不一致> — <证据>
+## Evidence
+- <spec 行号、引用产物路径、代码或 CI 命令输出>
+```
+
+```markdown
+# spec-readiness.md
+## Checks
+- [ ] seam 已确认
+- [ ] 文件边界与 Target Scope 明确
+- [ ] acceptance criteria 都有 proof
+- [ ] One-way doors 有人工确认或硬拦截
+- [ ] Model inventory 存在或写了 N/A
+## Decision
+
+Decision: go
+```
+
+`Decision: no-go` 时人先解决问题；`spec.md` 写 `Spec approval: approved` 且 `scripts/spec-review-check.mjs` 通过后才能进入实现。
+
+---
+
+## 11. Ticket `.scratch/<effort>/issues/NN-<slug>.md`
 
 ```markdown
 # 03 实现 Order 提交
@@ -563,7 +624,7 @@ Tier: L1
 
 ---
 
-## 11. Defect 与 learning record
+## 12. Defect 与 learning record
 
 两种记录，不要合并。Defect 是过去的事实，Learning 是对未来的假设。
 
@@ -652,7 +713,7 @@ candidate/observed ──(超 ttl)──> expired
 
 ---
 
-## 12. CONSTRAINTS.md
+## 13. CONSTRAINTS.md
 
 `check-artifacts.mjs` 把它当作 decision 类产物，同样要求 Status / Last verified / Owner 三行。`Last reviewed` 是给人看的，机器读的是 `Last verified`。
 

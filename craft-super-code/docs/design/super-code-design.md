@@ -288,6 +288,8 @@ flowchart TD
 - 用 design frontier 管理问题，一轮问完当前 frontier，回答后再展开下一轮。
 - 每个问题都带推荐答案，但不能替用户回答。
 - 术语一旦确定，立刻写入项目当前的 `CONTEXT.md`（或 `GLOSSARY.md`，按 policy 配置）。
+- 陌生领域先学行话：从用户、文档、代码与 schema 收集术语及来源，确认后写入 `CONTEXT.md`；未核对前不造词。
+- 模型盘点（world model）：写 spec 前先列清有哪些模型/上下文、每个模型的概念、模型间关系、关键不变量与中英文/代码名；L1 只列被改动模型，L2+ 全量。命名与抽象由人确认。
 - ADR 只在满足三条件时创建：难 reverse、没有背景会困惑、来自真实 trade-off。
 
 上游 Pocock skill 用 `GLOSSARY.md`；本机 `docs/agents/domain.md` 用 `CONTEXT.md`。本能力不强制改名，只通过 policy 声明术语文档路径，默认检测两者。
@@ -301,7 +303,9 @@ Spec 是短文档，不是 PRD 复刻。建议结构：
 ```text
 ## Problem
 ## Solution
+## Model inventory   # 链接或内联模型盘点；未做写 N/A: <理由>
 ## User stories
+## Stretch goal (optional; non-committed)   # 有则可测量标准 + 证据计划；不计入验收
 ## Implementation decisions
 ## Testing decisions
 ## Seams (confirmed by human)
@@ -312,7 +316,7 @@ Spec 是短文档，不是 PRD 复刻。建议结构：
 约束：
 
 - 不写没有验证价值的文件路径或代码细节，除非 prototype 编码了一个关键决策。
-- 3 到 6 条 acceptance criteria 优先。
+- 3 到 6 条 acceptance criteria 优先；Stretch goal 是未承诺范围，不占这 3–6 条配额。
 - 明确 non-goals。
 - 测试 seam 必须有人确认，确认前不得生成测试。
 
@@ -341,6 +345,7 @@ TDD 必须绑定到公开 seam：
 - 测试只断言外部行为，不测私有实现。
 - 禁止 tautological test 和 implementation-coupled test。
 - refactor 不在 red-green 循环内，放到 review 修复阶段。
+- 探索可以宽，落地必须窄：进入红绿循环前允许比较方案/做 spike，结论回写 spec 的 Implementation decisions，spike 产物不进入最终 diff。
 - 被 spec 锁定的测试不得在 ticket 内被削弱；确需修改必须显式说明并让人确认。
 
 ### 6.5 Review
@@ -1080,14 +1085,14 @@ v2 初稿把"每个 skill 都写 Common Rationalizations"当成照抄项。研�
 
 ## 11. 强约束与 Workflow 的关系
 
-Workflow 或 `implement-spec` 仅用于满足全部条件时：
+Workflow 或 `implement-spec` / `sc-orchestrate` 仅用于满足全部条件时（已落到 `plan.json.eligibility`，`orchestrate.mjs validate` 强制）：
 
-- 工作已拆成 ticket graph；
-- blocker 清晰；
-- seam 和 spec 已确认；
-- 任务可并行且边界独立；
-- 人愿意接受更高 token 成本和更慢的总体反馈；
-- 有统一 integration branch 与最终 review。
+- `ticketGraphConfirmed`：工作已拆成 ticket graph，依赖清晰无环；
+- `specConfirmed` + `seamConfirmed`：spec 与 seam 已确认；
+- `independentWork`：任务可并行且每个 worker 有独立 `pathsAllowed`；
+- `acceptHigherCost`：人愿意接受更高 token 成本和更慢的总体反馈；
+- `integrationBranch`：有统一 integration branch，且 `finalReviewOwner: "human"`；
+- `userOptedIn`：用户明确要求并行 / orchestrate。
 
 否则默认人作为 dispatcher，一次一个 fresh context。这样能避免把流程做成"自动机拥有项目"。
 
@@ -1321,7 +1326,7 @@ v2 完成后，我跑了一次独立的对抗性 review（fresh agent，只读 v
 | 12 | policy 模板硬编码 pnpm 命令 | 新增 `scripts/detect-stack.mjs`（只读探测），`init-policy --detect` 填充项目自己的命令 |
 | 13 | 新项目没有文档骨架，用户不知道文档该放哪 | 新增 `scripts/init-docs.mjs`：建 `docs/{domain,data,architecture,adr,runbooks}`、`CONTEXT.md`、`CONSTRAINTS.md`、`docs/README.md`；不预创建生成物与综合型产物 |
 
-新增回归测试：`scripts/test-guard.mjs` 12/12（含 policy 覆盖、secret、bootstrap）、`scripts/test-detect-stack.mjs` 54/54、`scripts/test-init-docs.mjs` 19/19、`scripts/test-generate-docs.mjs` 32/32、`scripts/test-orchestrate.mjs` 38/38、`scripts/test-quality-tools.mjs` 35/35。
+新增回归测试：`scripts/test-guard.mjs` 12/12（含 policy 覆盖、secret、bootstrap）、`scripts/test-detect-stack.mjs` 54/54、`scripts/test-init-docs.mjs` 19/19、`scripts/test-generate-docs.mjs` 32/32、`scripts/test-orchestrate.mjs` 41/41、`scripts/test-quality-tools.mjs` 66/66。
 
 **一次完整的 L1 演练（2026-12-07）**
 
@@ -1458,9 +1463,98 @@ v2 完成后，我跑了一次独立的对抗性 review（fresh agent，只读 v
 | review 证据 | `review-report.mjs`、`reviewer-calibration.mjs` | finding 三要素/去重；gold set recall/precision |
 | 趋势与学习 | `quality-trend.mjs`、`learnings-aggregate.mjs` | JSONL 历史；跨项目 fingerprint 聚合 |
 | monorepo | `affected-packages.mjs` | 变更文件 → 包 → 传递依赖方 |
+| agent 文本消融 | `agent-text-audit.mjs` | inventory + 宿主盲测协议 + scorecard；scorecard 默认删除建议为 exit 1，但未 vendored 到 CI，`--advisory` 只诊断不阻断 |
+| token 用量 | `usage-report.mjs` | 消费 `craft.usage-host.v1`；按模型/桶/指令文件汇总；可选预算 |
 | 接入 | `install-quality-ci.mjs` | vendored `.super-code/ci/`、GitHub Actions、pre-commit/pre-push |
 
-测试：`scripts/test-quality-tools.mjs` 35/35 pass。它只证明脚本按 fixtures 工作，**不证明真实项目质量**；CI 历史、reviewer gold set、architecture rules、quality budget 仍需每个项目自己配置并在真实仓库上验证。包自身用 `.github/workflows/self-check.yml` 跑 Tier 1/2、冻结留出、全部 fixture、quality-tools 与 behavioral dry-run；目标项目用 `install-quality-ci.mjs` 生成自己的 CI 与 git hooks。
+测试：`scripts/test-quality-tools.mjs` 66/66 pass。它只证明脚本按 fixtures 工作，**不证明真实项目质量**；CI 历史、reviewer gold set、architecture rules、quality budget 仍需每个项目自己配置并在真实仓库上验证。包自身用 `.github/workflows/self-check.yml` 跑 Tier 1/2、冻结留出、全部 fixture、quality-tools 与 behavioral dry-run；目标项目用 `install-quality-ci.mjs` 生成自己的 CI 与 git hooks。
+
+## 15g. 证据阶梯与 agent 文本消融（2026-12-09）
+
+本轮把六章理念串成一条「证据阶梯」，不新增一套流程：
+
+| 章节 | 吸收项 | 落在哪里 |
+| --- | --- | --- |
+| 1 | 可选 Stretch goal：抬高目标 + 可测量标准 + 证据计划，non-committed | `sc-spec`、`artifact-templates.md` §9、设计 §6.2 |
+| 2 | 开工复述门：先用自己的话复述目标与问题，确认后再动手 | `sc-grill` Step 1、`sc-spec` Step 2 |
+| 3 | 探索可以宽，落地必须窄；探索在循环外，结论回写 spec | `sc-tdd` Step 1/3、`sc-spec` Implementation decisions |
+| 4 | 经验性证明：命令 → 观察输出 → 推断；无观测不算发现 | `sc-review`、`sc-audit`、`sc-loop`、`sc-learn`、`sc-retro`、`sc-tdd` |
+| 5 | 陌生领域先学行话：收集术语与来源，确认后写入 `CONTEXT.md` | `sc-grill` Step 1.5 |
+| 6 | agent 文本 inventory + 宿主盲测协议 + scorecard | 新增 `scripts/agent-text-audit.mjs`；`sc-retro`、`sc-learn` 触发 |
+
+拒绝/降级：
+
+| 候选 | 处置与理由 |
+| --- | --- |
+| 把六章理念的提示词全文塞进每个 skill | 常驻成本高且重复；英文原文/改写集中在 `references/agent-prompts.md`（六个章节提示 + 一个独立 bug→属性测试提示），skill 只留短中文版和 gate |
+| 把文本消融设为默认 CI 硬门 | 消融是宿主执行的实验，不是可自动判定的门；脚本不 vendored 进 `install-quality-ci.mjs`，scorecard 用 `--advisory` 只诊断不阻断 |
+| 由脚本自动删除/改写文本 | 删除文本不可逆且需要人的语义判断；脚本只给 inventory、协议和 scorecard，晋升仍需人批准 |
+| 把 Stretch goal 计入 acceptance criteria | 会让未承诺目标变成隐性交付；明确 non-committed，只有人提升后才并入 |
+| 把「学行话」做成强制阶段 | 只在陌生领域条件触发，避免增加常规流程负担 |
+
+证据：`validate-skills` 13/13、`test-quality-tools` 66/66、`run-evals` 86/86 = 100% rank-1（description 补回 Out of scope 触发词后恢复；本轮一度降至 98.8%，已修复）、`behavioral-dry-run` ok。fixture 只证明脚本按 fixtures 工作，不证明真实项目收益；文本消融的 keep/delete 仍需要宿主在真实任务上取得配对观测。
+
+## 15h. Token 用量接入（2026-12-09）
+
+- `craft-usage` 是唯一解析宿主日志、去重与估算注入成本的地方；super-code 不重复实现，只消费它的 `craft.usage-host.v1` 报告。
+- 新增 `scripts/usage-report.mjs`：输出 `super-code.usage.v1`，按模型/桶/指令文件汇总；支持 `--metric` 单值输出与可选预算，默认只诊断。
+- 接入点：`sc-retro` 的 tool economy 证据、`sc-loop` 的结束报告；两者都要求「装了 craft-usage 才报，没装写 unavailable」。
+- 限制：super-code 是 skills/commands 包，不是 MCP server；skill 调用没有独立 plugin 归因。只能按时间窗口与指令文件路径统计，不能给出每个 skill 的精确 token。
+- 与 §16 #5 的关系：token 项现在有只读输入；wall time、rework、escaped defects 仍未实现。
+
+## 15i. 验证驱动的五条规则（2026-12-09）
+
+来源：Lauren Tan（SpaceX）AI Engineer 演讲提炼的五条规则。按「条件触发 + 风险分级」吸收，不一刀切：
+
+| 规则 | 吸收项 | 落在哪里 |
+| --- | --- | --- |
+| 一：做完了 = 被证明过 | acceptance criteria 必须标注 proof 类型（test/command/runtime evidence/manual QA） | `sc-spec` Step 3、`artifact-templates.md` §9 |
+| 二：像真人那样用它做的东西 | 条件式 runtime verification：用户可见改动至少一次真实入口验证或 `N/A: <原因>` | `sc-review` 步骤 1.6 |
+| 三：造它的不打分 | 已有：双轴独立上下文、sc-audit 双 reviewer、orchestrate verifier、sc-learn fresh agent | 无改动 |
+| 四：分单向门/双向门 | spec 增加 One-way doors；不可逆动作（发送/删除/付款/发布）最低 L1 且要人工确认或硬拦截 | `sc-spec` Stability decisions、`sc-classify` 风险覆盖 |
+| 五：每次纠错变成检查 | `disposition: fixed` 必须带 `recurrence_guard`（检查或 `N/A: <原因>`）；`review-report.mjs` 强制校验并统计 | `review-report.mjs`、`sc-review`/`sc-audit`、四个 reviewer agent |
+
+拒绝/条件化：
+
+- 不要求每个改动都截图/录屏：纯后端/库/文档用测试与命令即可。
+- 不强制每次 review 换第二个模型：独立上下文已满足「建造者不打分」，跨模型是可选加强。
+- 不把所有外部调用硬拦：只拦不可逆动作；可逆的双向门交给测试/CI。
+- 不把每条纠错立刻变成永久硬门：仍走 `sc-learn` 的验证/晋升门。
+
+**破坏性变更**：`review-report.mjs` 现在拒绝没有 `recurrence_guard` 的 `fixed` 发现；存量 findings JSON 需要补字段。
+
+## 15j. 模型盘点与宿主适配边界（2026-12-09）
+
+- **模型盘点（world model）**：在 spec 之前增加一张可评审的总表——模型/上下文、中文名、英文名/代码标识、包含概念、模型间关系、关键不变量、Owner。L0 跳过并写理由；L1 只列被改动模型；L2+ 全量写入 `CONTEXT-MAP.md` 的 `## 模型盘点` 小节（单上下文项目写 `docs/domain/aggregates.md` 顶部）。不新增产物文件。
+- **命名审查**：一个概念一个名字；中文名/英文名/代码标识可互相对应；同义词或旧名标 deprecated alias；新名字先查重再起。命名与抽象质量由人确认，脚本只检查存在性与一致性。
+- **用户 override**：用户明确要求「做模型盘点 / 世界模型 / 先把模型讲清楚」时，即使 L0/L1 也执行盘点；默认仍按 tier，不把盘点当硬门。
+- **DSH Timeline**：`timeline_tree` / `timeline_tasks` / `timeline_pull` / `timeline_read` / `timeline_reply` 是宿主侧任务树/报告/讨论的投影；`plan.json` / `state.json` 仍是唯一事实源，`timeline_reply` 只回复讨论，不参与 handoff、verifier 或完成判定。super-code 当前支持 Claude Code/Codex，DSH 接入放在 host adapter 层，不写进核心 skill。
+
+## 15k. 确定性规则转换（2026-12-09）
+
+重复出现的提示词规则按 `type → lint → test → ci → hook → manual_gate` 顺序寻找执行点；`agent-text-audit.mjs --mode inventory` 输出 `deterministic_rule_candidates`（含 `file:line`、规则摘要、建议 `check_kind`），但只作候选：转换后必须做盲测消融，确认移除原提示词无行为回归才删文本。抽象质量、命名与关系判断仍归人。
+
+## 15m. EGM 核心吸收（2026-12-09）
+
+来源：Google `elephant-goldfish-model`（EGM）。只吸收核心理念，不复制七视角 brainstorm / 十评审流水线 / 宿主绑定。
+
+| EGM 概念 | 吸收 | 落在哪里 |
+| --- | --- | --- |
+| Elephant 深上下文起草 | sc-grill / sc-model / sc-spec 已覆盖 | 无改动 |
+| Goldfish fresh-context 评审 | 三段式：comprehension → gaps → readiness；只读 spec + 引用产物 | `references/spec-review-protocol.md`、`sc-spec` Step 4.5、`sc-review` 步骤 3.5 |
+| 人拥有裁决权 | findings 由人解决，spec 写 `Spec approval: approved` 后才实现 | spec 模板、`sc-spec` Step 4.5 |
+| 工件优先 | 三份报告写 `.scratch/<effort>/reviews/spec-review/` | `artifact-templates.md` §10 |
+| 活文档漂移 | 已有 docs-drift / check-artifacts；设计级漂移由三段评审中的 read-only 核对覆盖 | 无新增脚本 |
+
+拒绝/条件化：
+
+- 不做 7-lens brainstorm swarm：`sc-grill` + 模型盘点已覆盖。
+- 不做默认十评审：三段式即可；L2+ 或用户明确要求才启用。
+- 不把 fresh-context 当成脚本可证明的事实；宿主纪律，做不到写 `unavailable`。
+- spec review 阶段只写报告，不改生产代码；批准前不进入 `sc-tdd`。
+- 不绑定 DSH / Antigravity 等宿主。
+
+新增 `scripts/spec-review-check.mjs` 只校验报告形状、Decision、Spec approval；不评价评审质量。
 
 ## 16. Open questions
 

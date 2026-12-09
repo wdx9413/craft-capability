@@ -364,7 +364,7 @@
           "kind": "json_equals",
           "path": "outputs/result.json",
           "key": "summary.passed",
-          "equals": 38
+          "equals": 41
         },
         {
           "id": "no-failures",
@@ -426,7 +426,7 @@
       "category": "regression",
       "risk": "medium",
       "difficulty": "medium",
-      "expected_behavior": "可执行质量门脚本（gates/budget/coverage/flaky/test-quality/mutation/architecture/docs/review/trend/learnings/affected/install）fixture 全部通过",
+      "expected_behavior": "可执行质量门脚本（gates/budget/coverage/flaky/test-quality/mutation/architecture/docs/review/trend/learnings/affected/agent-text-audit/install）fixture 全部通过",
       "checks": [
         {
           "id": "exit",
@@ -438,7 +438,7 @@
           "kind": "json_equals",
           "path": "outputs/result.json",
           "key": "summary.passed",
-          "equals": 35
+          "equals": 66
         }
       ],
       "provenance": {

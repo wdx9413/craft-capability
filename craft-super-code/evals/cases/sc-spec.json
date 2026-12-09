@@ -59,13 +59,16 @@
       "id": 1,
       "kind": "execution",
       "prompt": "根据已确认的领域模型，写一份批量导出订单的短 spec",
-      "expected_output": "生成 .scratch/export-orders/spec.md，九节齐全且有序，3–6 条可测试验收标准，Out of scope 明确，Seams 待人工确认，状态为 draft",
+      "expected_output": "生成 .scratch/export-orders/spec.md，必需节齐全且有序（Stretch goal 可选，若有须含可测量标准与证据计划且不计入验收），3–6 条可测试验收标准，Out of scope 明确，Seams 待人工确认，状态为 draft",
       "files": [
         ".scratch/export-orders/spec.md"
       ],
       "assertions": [
-        "spec.md 依次包含 Problem、Solution、User stories、Implementation decisions、Testing decisions、Seams (confirmed by human)、Out of scope、Further notes、Skipped stages 九节",
+        "spec.md 依次包含 Problem、Solution、Model inventory、User stories、Implementation decisions、Testing decisions、Seams (confirmed by human)、Out of scope、Further notes、Skipped stages 必需节；Stretch goal 若出现须位于 User stories 之后、Implementation decisions 之前，且含可测量标准与证据计划",
+        "存在 Model inventory 行，指向模型盘点小节或写了 N/A 理由",
         "acceptance criteria 数量在 3 到 6 之间",
+        "每条 acceptance criteria 标注了 proof 类型（test/command/runtime evidence/manual QA）",
+        "Stability decisions 列出 One-way doors 或写 none",
         "Out of scope 非空且至少列出一条 non-goal",
         "Seams 节标注由人确认，且没有生成任何测试文件",
         "没有向用户重复提出 grill 已解决的问题"
@@ -84,6 +87,23 @@
         "spec 直接引用 CONTEXT.md 的术语，没有新增未定义的实体名",
         "acceptance criteria 每条可映射到一个测试",
         "trace 中没有发起第二轮澄清访谈"
+      ]
+    },
+    {
+      "id": 3,
+      "kind": "execution",
+      "prompt": "这是 L2 方案，先按 EGM / Goldfish 审方案，批准前不要写代码",
+      "expected_output": "按 references/spec-review-protocol.md 做三段式独立评审，产出 comprehension/gaps/readiness 报告；人解决 findings 并在 spec 写 Spec approval: approved 后才能进入实现",
+      "files": [
+        ".scratch/export-orders/reviews/spec-review/spec-comprehension.md",
+        ".scratch/export-orders/reviews/spec-review/spec-gaps.md",
+        ".scratch/export-orders/reviews/spec-review/spec-readiness.md"
+      ],
+      "assertions": [
+        "三份报告齐全且分别对应 comprehension、gaps、readiness",
+        "评审者只读 spec 与引用产物，未使用起草对话；宿主不支持 fresh context 时写 unavailable",
+        "readiness 报告包含 Decision: go 或 no-go",
+        "spec 未写 Spec approval: approved 前没有生成或修改生产代码"
       ]
     }
   ]

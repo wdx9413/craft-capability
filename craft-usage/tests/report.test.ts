@@ -103,6 +103,29 @@ test("buildUsageReport computes coverage, overview, craft context and instructio
   assert.deepEqual(report.unavailable_sources, []);
 });
 
+test("buildUsageReport routes Codex craft-codebase MCP tool results to craft_codebase, not craft_context", () => {
+  // Real Codex transcripts mark craft-codebase results with this synthetic
+  // instructions-channel path; the codex-tool paths feed contextCosts only.
+  const report = buildUsageReport({
+    logs: logs({
+      claudeUsage: [], codexUsage: [],
+      codexInstructions: [
+        { host: "codex", at: "2026-12-06T09:00:00Z", path: "(craft-codebase tool_result)", kind: "ToolResult", chars: 700 },
+        { host: "codex", at: "2026-12-06T09:01:00Z", path: "(craft-context tool_result)", kind: "ToolResult", chars: 350 },
+      ],
+    }),
+    tzOffsetMinutes: 0,
+  });
+
+  const contextCost = report.craft_context.daily.by_cost;
+  const codebaseCost = report.craft_codebase.daily.by_cost;
+  assert.equal(contextCost.some((row) => row.chars === 700 && row.host === "codex"), false);
+  assert.equal(codebaseCost.some((row) => row.chars === 700 && row.kind === "tool_result" && row.host === "codex"), true);
+  // Legacy craft-context routing for ordinary Codex tool results is unchanged.
+  assert.equal(contextCost.some((row) => row.chars === 350 && row.kind === "tool_result" && row.host === "codex"), true);
+  assert.equal(codebaseCost.some((row) => row.chars === 350), false);
+});
+
 test("buildUsageReport separates craft_codebase from craft_context while preserving craft_context values", () => {
   const claudeContextPlugin = claudeBlock({ id: "c1", at: "2026-12-06T10:00:00Z", plugin: "craft-context" });
   const claudeCodebase = claudeBlock({ id: "c2", at: "2026-12-06T10:00:00Z", plugin: "craft-codebase" });

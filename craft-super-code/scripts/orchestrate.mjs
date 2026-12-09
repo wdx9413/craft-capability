@@ -8,6 +8,10 @@
  * or a human) does the spawning. That split keeps the state machine testable
  * and avoids locking the pack to one vendor's agent SDK.
  *
+ * `validate`/`init` enforce the ultracode-style opt-in in
+ * `plan.eligibility` (spec/seam/ticket graph confirmed, independent work,
+ * accepted cost, integration branch, final review owned by a human).
+ *
  * Workspace layout:
  *   <workspace>/plan.json
  *   <workspace>/state.json
@@ -45,6 +49,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 const STATE_SCHEMA = 2;
+const PLAN_SCHEMA = 2;
 const TASK_TYPES = new Set(['worker', 'verifier', 'planner', 'merger']);
 const DEFAULT_LEASE_SECONDS = 900;
 const LOCK_STALE_MS = 30_000;
@@ -126,6 +131,7 @@ function validatePlan(plan) {
   if (!plan || typeof plan !== 'object' || Array.isArray(plan)) {
     return { errors: ['plan must be an object'], warnings };
   }
+  if (plan.schema !== PLAN_SCHEMA) errors.push(`plan.schema must be ${PLAN_SCHEMA}`);
   if (typeof plan.goal !== 'string' || !plan.goal.trim()) errors.push('plan.goal is required');
   if (plan.baseBranch !== undefined && (typeof plan.baseBranch !== 'string' || !plan.baseBranch.trim())) {
     errors.push('plan.baseBranch must be a non-empty string when present');
@@ -135,6 +141,25 @@ function validatePlan(plan) {
   }
   if (plan.maxConcurrency !== undefined && (!Number.isInteger(plan.maxConcurrency) || plan.maxConcurrency < 1)) {
     errors.push('plan.maxConcurrency must be an integer >= 1 when present');
+  }
+  // Ultracode-style orchestration is opt-in. These are the machine-checkable
+  // part of design §11; human decisions still remain human gates.
+  const eligibility = plan.eligibility && typeof plan.eligibility === 'object' && !Array.isArray(plan.eligibility)
+    ? plan.eligibility
+    : {};
+  if (eligibility.userOptedIn !== true) {
+    errors.push('plan.eligibility.userOptedIn must be true (orchestration is opt-in)');
+  }
+  if (eligibility.specConfirmed !== true) errors.push('plan.eligibility.specConfirmed must be true');
+  if (eligibility.seamConfirmed !== true) errors.push('plan.eligibility.seamConfirmed must be true');
+  if (eligibility.ticketGraphConfirmed !== true) errors.push('plan.eligibility.ticketGraphConfirmed must be true');
+  if (eligibility.independentWork !== true) errors.push('plan.eligibility.independentWork must be true');
+  if (eligibility.acceptHigherCost !== true) errors.push('plan.eligibility.acceptHigherCost must be true');
+  if (eligibility.finalReviewOwner !== 'human') {
+    errors.push('plan.eligibility.finalReviewOwner must be "human"');
+  }
+  if (typeof plan.integrationBranch !== 'string' || !plan.integrationBranch.trim()) {
+    errors.push('plan.integrationBranch is required for orchestration');
   }
   if (!Array.isArray(plan.tasks) || plan.tasks.length === 0) {
     return { errors: [...errors, 'plan.tasks must be a non-empty array'], warnings };

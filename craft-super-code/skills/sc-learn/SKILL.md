@@ -55,6 +55,10 @@ Defect 保持简单；learning 需要 provenance 和衰减。这是本 skill 唯
 
 写不出复现步骤的，先记为 learning 的 `observed`，不要伪装成 defect。
 
+**bug → 不变量**：记录 defect 时顺手提取它破坏的不变量。对每条不变量，要么给出属性测试或证明，要么给出一个具体反例；两者都没有时只记录 `observed`，不写成规则。
+
+**要实证**：每条 finding / 候选都写「命令 → 观察到的输出 → 推出什么」；没有可观察输出的写 `observed`，不要包装成结论。
+
 ### Step 2a: 写 defect
 
 路径：`.scratch/<effort>/defects/NN-<slug>.md`
@@ -168,6 +172,8 @@ superseded_by: null
 | `memory` | 留在 `verified`，进检索不进规则 |
 | `drop` | `revoked`，写 `reason` |
 
+流程/上下文类候选先跑 `scripts/agent-text-audit.mjs --mode inventory --root . --json` 做 inventory；若候选是「删/改 AGENTS.md、skill 文本」，先按脚本输出的盲测协议让宿主实测，再用 `scripts/agent-text-audit.mjs --mode scorecard --input <scores.json> --json` 生成 scorecard。没有消融证据的文本改动不得晋升为 `in-policy`。
+
 ## 状态机
 
 ```text
@@ -210,7 +216,9 @@ candidate/observed ──(超 ttl)──> expired
 ## Verification
 
 - [ ] 每条记录明确是 defect 还是 learning
+- [ ] 每条 finding / 候选带「命令 → 观察到的输出 → 推出什么」；无输出证据的停在 `observed`
 - [ ] defect 有可复现步骤、位置、owner
+- [ ] defect 提取的不变量有属性测试/证明或具体反例；两者都没有的停在 `observed`
 - [ ] learning 有至少一条 `file:line` + 原文引用
 - [ ] `provenance_tier` 与 `confidence` 不矛盾
 - [ ] 状态与状态机一致，没有跳过门
@@ -223,6 +231,8 @@ candidate/observed ──(超 ttl)──> expired
 
 - `sc-retro` — 产出 learning 候选的上游
 - `sc-review` — 产出 defect 与 review 证据
-- `references/artifact-templates.md` §11 — 两种记录的完整模板
+- `references/artifact-templates.md` §12 — 两种记录的完整模板
 - 设计文档 §9 — provenance、晋升门、覆盖台账
 - `references/quality-gates.md` — learnings-aggregate、promote-learnings
+- `scripts/agent-text-audit.mjs` — 文本 inventory、盲测协议与消融 scorecard
+- `references/agent-prompts.md` — bug → property test / 文档消融的英文原文与中文注释（可选注入）。

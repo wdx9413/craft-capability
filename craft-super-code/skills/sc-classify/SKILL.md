@@ -76,6 +76,14 @@ allowed-tools: Read Grep Glob Bash
 
 例如：只改 1 个文件，但该文件是迁移脚本，直接判 L1，不得降为 L0。
 
+**单向门（不可逆动作）同样抬档：** 改动新增发送邮件/消息、删除数据、付款、发布、不可逆迁移等外部动作时，最低 L1，并在判定理由里标出「one-way door」，要求人工确认或硬拦截。可逆的双向门（能撤回的改动、原型试错）交给测试/CI 自动处理，不抬档。
+
+**Ultracode 式编排资格（只建议，不自动启动）：** 当任务满足全部条件——ticket graph 已确认且无环、spec/seam 已确认、任务可拆成独立 `pathsAllowed`、已有或能建立统一 `integrationBranch`、`finalReviewOwner` 为 `human`、用户明确接受更高 token 成本与更慢反馈——判定理由里加一句「可考虑 `sc-orchestrate`」，并仍由人确认。任何条件缺失就走默认单 dispatcher，不把重型编排当默认路线。
+
+**Goldfish spec review（用户强制 / L2+ 建议）：** 用户说「EGM / Goldfish / 先审方案 / spec review / 评审设计文档」时，下一步建议 `sc-spec` 的 Goldfish spec review（Step 4.5）或 `sc-review` 的 spec review 模式；L2+ 未明确要求时也建议考虑。默认 L0/L1 跳过，审批前不进入 `sc-tdd`。
+
+**模型盘点 override（用户强制）：** 用户说「做模型盘点 / 世界模型 / 先把模型讲清楚」时，即使任务判为 L0/L1，下一步也建议 `sc-model` 并注明用户要求了盘点；默认仍按 tier，不把盘点当硬门。
+
 **形式化验证提示（新增维度）：** 当改动触及状态机、并发控制、租约/锁或分布式一致性时，判定理由里要写明哪些不变量适合用确定性检查或模型检查表达（例如「终态不可重开」「反馈边预算不超过上限」「取消之后不再推进」）。若项目已有 TLA+/Kani/Verus/类型状态机设施，优先复用；没有则不强行引入新工具，改为用可执行断言把这些不变量固化到测试里。形式化验证只覆盖已写明的 spec，不能替代对 spec 本身是否符合现实的人工判断。
 
 ### Step 3: 选阶段并说明理由
@@ -125,6 +133,7 @@ Skipped: sc-tickets（单 ticket，无需拆）, sc-model（无实体变更）
 - 没有说明档位就直接开始写代码。
 - 一次列出了五个以上阶段（应只选下一步）。
 - 触碰 `schema/**`、迁移、auth、权限、外部 API 契约、`infra/**`、不可信输入或 PII，却被判为 L0。
+- 新增不可逆动作（发送/删除/付款/发布）却没有标出 one-way door，也没有要求人工确认。
 - 替用户回答了 grill 的问题，或替用户确认了 seam。
 - 跳过了某个阶段却没写原因。
 - 把阶段 skill 写成了另一个 router（阶段 skill 不应再路由到别的阶段）。
@@ -135,8 +144,10 @@ Skipped: sc-tickets（单 ticket，无需拆）, sc-model（无实体变更）
 - [ ] 已读取 CONTEXT.md、docs/adr/、tests、CI 等仓库状态，未向用户问已有答案
 - [ ] 只指定了下一步，没有列出整条链
 - [ ] 触碰受保护路径（schema/迁移/auth/权限/外部契约/infra/PII/不可信输入）时，档位不低于 L1
+- [ ] 不可逆动作（发送/删除/付款/发布）已标为 one-way door，档位不低于 L1
 - [ ] 跳过的阶段都写了原因并记录在 `Skipped stages`
 - [ ] 需要人决策的 gate 没有被越过
+- [ ] 编排资格只在全部条件满足时建议，未自动启动 `sc-orchestrate`
 - [ ] 未与已安装的同名 skill 抢命令（所有阶段用 `sc-` 前缀）
 
 ## See Also

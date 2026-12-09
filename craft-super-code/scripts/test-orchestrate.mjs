@@ -36,11 +36,25 @@ function run(args) {
   }
 }
 
-function writePlan(dir, plan) {
+function writePlan(dir, plan, overrides) {
   fs.mkdirSync(dir, { recursive: true });
   const p = path.join(dir, 'plan.json');
-  fs.writeFileSync(p, JSON.stringify(plan, null, 2));
+  fs.writeFileSync(p, JSON.stringify(withEligibility({ ...plan, ...(overrides || {}) }), null, 2));
   return p;
+}
+
+const ELIGIBILITY = {
+  userOptedIn: true,
+  specConfirmed: true,
+  seamConfirmed: true,
+  ticketGraphConfirmed: true,
+  independentWork: true,
+  acceptHigherCost: true,
+  finalReviewOwner: 'human',
+};
+
+function withEligibility(plan) {
+  return { schema: 2, ...plan, eligibility: { ...ELIGIBILITY, ...(plan.eligibility || {}) } };
 }
 
 function writeHandoff(ws, id) {
@@ -66,7 +80,7 @@ function main() {
   };
 
   const goodPlan = {
-    schema: 1,
+    schema: 2,
     goal: '加退款状态',
     baseBranch: 'main',
     integrationBranch: 'feature/refund',
@@ -170,7 +184,9 @@ function main() {
 
     // Render sanitizes ids.
     const renderPlan = writePlan(path.join(tmp, 'render'), {
+      schema: 2,
       goal: 'x',
+      integrationBranch: 'feature/render',
       tasks: [{ id: 'T1 weird"id', type: 'worker', scopedGoal: 'x', acceptance: ['y'], blockedBy: [] }],
     });
     const renderWs = path.join(tmp, 'render', 'ws');
@@ -217,6 +233,28 @@ function main() {
       tasks: [{ id: 'A', type: 'worker', scopedGoal: 'x', acceptance: ['y'], blockedBy: [] }],
     });
     record('empty baseBranch rejected', run(['validate', '--plan', badBasePath]).code === 1);
+
+    // Eligibility gates (ultracode-style opt-in).
+    const badEligibilityPath = writePlan(path.join(tmp, 'badeligibility'), {
+      goal: 'x',
+      integrationBranch: 'feature/x',
+      tasks: [{ id: 'A', type: 'worker', scopedGoal: 'x', acceptance: ['y'], blockedBy: [] }],
+    }, { eligibility: { userOptedIn: false } });
+    const badEligibility = run(['validate', '--plan', badEligibilityPath]);
+    record('orchestration eligibility is opt-in', badEligibility.code === 1 && badEligibility.stdout.includes('userOptedIn'), badEligibility.stdout);
+    const noIntegrationPath = writePlan(path.join(tmp, 'nointegration'), {
+      goal: 'x',
+      tasks: [{ id: 'A', type: 'worker', scopedGoal: 'x', acceptance: ['y'], blockedBy: [] }],
+    });
+    record('integrationBranch is required', run(['validate', '--plan', noIntegrationPath]).code === 1);
+
+    const legacySchemaPath = writePlan(path.join(tmp, 'legacyschema'), {
+      schema: 1,
+      goal: 'x',
+      integrationBranch: 'feature/x',
+      tasks: [{ id: 'A', type: 'worker', scopedGoal: 'x', acceptance: ['y'], blockedBy: [] }],
+    });
+    record('legacy schema-1 plans are rejected', run(['validate', '--plan', legacySchemaPath]).code === 1 && run(['validate', '--plan', legacySchemaPath]).stdout.includes('plan.schema'), legacySchemaPath);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

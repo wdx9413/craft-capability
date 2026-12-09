@@ -6,7 +6,7 @@ compatibility: Claude Code, Codex; read-only review
 metadata:
   super-code-version: "0.3.0"
   super-code-role: stage
-allowed-tools: Read Grep Glob Edit
+allowed-tools: Read Grep Glob Edit Bash
 ---
 
 # sc-retro: 会议复盘与学习候选
@@ -37,7 +37,17 @@ allowed-tools: Read Grep Glob Edit
 
 ### Step 1: 收集会议证据
 
-读取会议的可核对来源：review 报告、PR body、diff、测试失败记录、故障日志。不要凭记忆复盘，每条候选必须至少带一条 `file:line` 引用或可观察的现场描述。
+读取会议的可核对来源：review 报告、PR body、diff、测试失败记录、故障日志。不要凭记忆复盘，每条候选必须至少带一条 `file:line` 引用或可观察的现场描述。写候选时附「命令 → 观察到的输出 → 推出什么」；没有输出证据的不要写成结论。
+
+### Step 1.5: Token 用量（装了 craft-usage 时）
+
+若宿主装了 craft-usage，调用 `craft_usage_host_report`（`from`/`to` 覆盖本次会话），把返回的 `craft.usage-host.v1` 存到 `.scratch/<effort>/usage-host.json`，再运行：
+
+```bash
+node "${CLAUDE_PLUGIN_ROOT}/scripts/usage-report.mjs" --input .scratch/<effort>/usage-host.json --json
+```
+
+把 token 总量、按模型分布与指令注入成本作为 `tool economy` 候选的证据。不要把它当成每个 skill 的精确归因；token 数 ≠ 成本，指令注入是字符估算。未装 craft-usage 时写 `unavailable`，不要估造。
 
 ### Step 2: 分类候选
 
@@ -51,6 +61,10 @@ allowed-tools: Read Grep Glob Edit
 | steering file | AGENTS.md / CODING_STANDARDS.md 需精简或拆分 | 导航指令不再改变行为，或文件过大冗余 |
 | tool economy | 昂贵工具调用可被精简 | 会议里出现可合并的重复或高 token 成本的工具调用 |
 | information access | 关键信息对 agent 不可见 | 需要的日志、第三方服务只读权限、构建产物缺失 |
+
+### Step 2.5：文档消融审计（命中 steering file / automated check 时）
+
+当候选涉及 AGENTS.md / skill 文本是否值得占上下文，或某条指令本可写成 lint/test 时，运行 `scripts/agent-text-audit.mjs --mode inventory --root . --json` 做 inventory；把输出作为证据，不要凭感觉判断文本价值。盲测消融由宿主按脚本输出的协议执行，本 skill 不自动删除文本。
 
 ### Step 3: 写入学习候选
 
@@ -119,6 +133,9 @@ superseded_by: null
 ## Verification
 
 - [ ] 会议已结束，证据可核对（review 报告 / diff / 日志）
+- [ ] 装了 craft-usage 时已附本次会话的 token 用量；未装写 `unavailable`，未估造
+- [ ] 每条候选带「命令 → 观察到的输出 → 推出什么」；无输出证据的不写成结论
+- [ ] 命中 steering file / automated check 时已跑 `agent-text-audit.mjs` inventory，盲测由宿主执行
 - [ ] 每条候选带至少一条 `file:line` 或可观察的现场描述
 - [ ] 每条候选的 `category` 在六类之内
 - [ ] 候选数量 ≤ 3，按严重性降序
@@ -135,3 +152,5 @@ superseded_by: null
 - `docs/design/super-code-design.md` 第 9 章（defect 与 learning、晋升状态机、覆盖台账）
 - `references/artifact-templates.md` — 学习记录模板
 - `references/quality-gates.md` — learnings-aggregate（跨项目重复、过期、晋升候选）
+- `scripts/agent-text-audit.mjs` — 面向 agent 文本的 inventory 与消融 scorecard
+- `references/agent-prompts.md` — 文档消融审计的英文原文与四步协议（可选注入）。

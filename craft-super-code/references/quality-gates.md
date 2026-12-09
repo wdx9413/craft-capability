@@ -16,6 +16,9 @@
 | `docs-drift.mjs` | 断链、`Last verified` 过期、缺 Status/Owner | 断链；`--strict` 时含过期 |
 | `review-report.mjs` | 校验 review finding 三要素、去重、按 severity 汇总 | 字段非法或 `--fail-on` 命中 |
 | `reviewer-calibration.mjs` | 用 gold set 计算 reviewer 的 recall/precision | 低于阈值 |
+| `agent-text-audit.mjs` | 盘点 agent-facing 文本、输出盲测协议、给消融结果打分 | scorecard 出现 `delete` 建议时为 1；加 `--advisory` 只诊断不阻断 |
+| `usage-report.mjs` | 消费 `craft.usage-host.v1`，汇总 token、按模型/桶、指令注入成本；可选预算 | 预算超限时为 1；加 `--advisory` 只诊断不阻断 |
+| `spec-review-check.mjs` | 校验 Goldfish spec review 三份报告、readiness 决定与 spec 批准状态 | 缺报告/结构不全/no-go/未批准 |
 | `quality-trend.mjs` | 把 quality 报告追加到 JSONL 并看趋势 | 报告/历史非法 |
 | `learnings-aggregate.mjs` | 跨项目聚合 learning record、重复 fingerprint、过期候选 | `--strict` 时重复或过期 |
 | `affected-packages.mjs` | monorepo 变更文件 → 包 → 传递依赖方 | 无 workspaces 时 exit 2 |
@@ -125,11 +128,63 @@ node scripts/review-report.mjs --input findings.json --fail-on blocker --output 
 node scripts/reviewer-calibration.mjs --gold gold.json --reviewer reviewer.json
 ```
 
-Finding 必填：`file`、`severity`（blocker/major/minor）、`trigger`、`consequence`；建议 `line`、`axis`、`attribution`。
+Finding 必填：`file`、`severity`（blocker/major/minor）、`trigger`、`consequence`、`evidence`（命令 + 观察结果，或 digest）；`disposition: fixed` 时另需 `recurrence_guard`；建议 `line`、`axis`、`attribution`（introduced/triggered/legacy）。`sc-review` 里的 block/should/note 是人类优先级标签，写进 `review-report.mjs` 时分别映射为 blocker/major/minor；pre-existing 映射为 legacy。
 
 - 同一 `file:line:trigger` 只保留最高 severity。
+- `disposition: fixed` 必须带 `recurrence_guard`：一个具体检查（测试/lint/类型/CI）或 `N/A: <原因>`；只修代码不加防复发检查的不能标 `fixed`。
+- `summary.recurrence_guards` 统计 `present / explained_na / missing`，便于看「修复有没有变成检查」。
 - reviewer 未通过 gold set 校准前，不能把它的“通过”当硬门。
 - `review-report` 只证明发现格式与去重，不证明 review 正确。
+
+## 8.1 面向 agent 的文本消融
+
+```bash
+node scripts/agent-text-audit.mjs --mode inventory --root . --json
+node scripts/agent-text-audit.mjs --mode scorecard --input ablation-scores.json --advisory --json
+```
+
+- inventory 扫 `AGENTS.md` / `CLAUDE.md` / `SKILL.md` / commands / references / docs，输出分类、token 估算与 `keep / condense / convert-to-code / delete / ablate` 建议。
+- **盲测消融由宿主执行**：脚本只给四步协议，不跑 A/B，不替用户删文本。协议要求同题、同模型、同预算、隐藏对照，且不让被评 agent 自评。
+- scorecard 输入为成对的 `with_text` / `without_text` 成功率与 token 数；`gain >= --min-gain` 且样本数达标才建议 `keep`，否则 `delete`，样本不足为 `ablate`。
+- 这是 retro/learn 的诊断输入，不是默认合并门；文本晋升仍要人批准。
+
+## 8.2 Token 用量（消费 craft-usage）
+
+```bash
+# 先由 craft-usage 的 craft_usage_host_report 取得 craft.usage-host.v1，保存为 JSON
+node scripts/usage-report.mjs --input usage-host.json --json
+node scripts/usage-report.mjs --input usage-host.json --metric total_tokens
+```
+
+- super-code **不解析宿主日志**：去重、缓存口径、字符估算都留在 craft-usage，本脚本只消费它的报告。
+- 输出 `super-code.usage.v1`：总 token、按模型/桶、指令注入成本，以及 `super_code` 子集（按 `craft-super-code` / `skills/sc-*` / `commands/sc-*` 路径过滤）。
+- 可选 `--max-total-tokens` / `--max-output-tokens` / `--max-instruction-tokens` / `--max-super-code-instruction-tokens`；默认只诊断，`--advisory` 时不阻断。
+- `--metric` 输出单个数字，可直接配 `quality-budget.mjs` 的 `extract: {"kind":"number"}`。
+- **口径**：token 数 ≠ 成本（cacheRead 约 0.1x）；指令注入是 `ceil(chars/chars_per_token)` 估算；super-code 的 skill 调用没有独立 plugin 归因，不能给出每个 skill 的精确 token。
+
+## 8.3 确定性规则转换
+
+重复出现的提示词规则应按顺序寻找执行点，而不是继续往 AGENTS.md / skill 里加字：
+
+1. 能否用类型/编译期约束表达？→ `type`
+2. 能否用 lint / 静态检查表达？→ `lint`
+3. 能否用测试 / 属性测试表达？→ `test`
+4. 能否用 CI / 脚本门表达？→ `ci`
+5. 能否用 hook 拦截？→ `hook`
+6. 都不行 → `manual_gate`，并记录为什么必须由人判断
+
+`agent-text-audit.mjs --mode inventory` 会给出 `deterministic_rule_candidates`（含 `file:line`、规则摘要、建议 `check_kind`），但这只是候选：转换后要做盲测消融，确认移除原提示词不会造成行为回归，才删文本。判定「抽象好不好、命名对不对、关系是否合理」仍属于人。
+
+## 8.4 Goldfish spec review
+
+```bash
+node scripts/spec-review-check.mjs --spec .scratch/<effort>/spec.md \
+  --reviews .scratch/<effort>/reviews/spec-review --json
+```
+
+- 协议见 `references/spec-review-protocol.md`：comprehension → gaps → readiness 三段式，fresh-context 由宿主保证。
+- 脚本只验证报告形状、`Decision: go/no-go` 与 `Spec approval: approved`，不证明评审质量或 fresh context。
+- L2+ / 用户要求 EGM、Goldfish、先审方案时启用；批准前不进入 `sc-tdd`。
 
 ## 9. 趋势与学习
 

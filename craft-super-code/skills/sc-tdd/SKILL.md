@@ -32,6 +32,8 @@ description: Discipline skill for test-driven development on confirmed public se
 
 **选择标准：** seam 应是真实调用方已经在用的入口（公开 API、HTTP handler、消息消费者、CLI），不是为测试新造的内部门面。找不到这样的边界时停下，把「缺公共入口」作为设计问题升级回 spec，而不是创建一个只为测试存在的接口。
 
+**探索在循环外。** 进入红绿循环前，允许比较多个方案或做 spike；探索结论回写 spec 的 Implementation decisions，spike 产物不进入最终 diff。循环内只做当前切片的最小实现。
+
 ### Step 2: 红 — 写失败测试
 
 针对当前垂直切片，写一条通过公共 seam 调用、断言外部行为的测试。运行它，确认失败（红）。测试不得：
@@ -46,11 +48,15 @@ description: Discipline skill for test-driven development on confirmed public se
 
 期望值必须来自独立事实源：已知正确的字面量、已验证的示例、spec。
 
+**bug → 属性测试**：每修一个 bug，都把它转成一条针对公共 seam 的属性测试：找出被破坏的不变量，要么证明它在所有可达输入上成立，要么给出一个具体反例。找不到可表达的不变量时，给出「该 bug 是具体输入错误、没有可推广不变量」的具体反例式说明（精确输入 + 期望/实际结果），不要只写一句无法属性化的理由。
+
 **前端（React/Vue）。** 组件测试用 React Testing Library / Vue Test Utils，断言用户可见行为（角色、文本、可访问名称、键盘交互），不测内部 state、hooks 调用次数或组件实例；按 `references/engineering-checks.md` §10 检查 hooks/composables 规则与可访问性。
 
 ### Step 3: 绿 — 写最小实现
 
 只写足够让该测试通过的代码。不预判后续测试，不加投机特性。运行该测试及相关 focused 检查，全部通过。
+
+**最小改动 ≠ 最小思考。** 方案探索已在循环外完成；进入循环后只写让当前测试通过的最小实现，既不欠交付，也不加投机特性。
 
 ### Step 4: 重复，一个切片一次
 
@@ -74,6 +80,7 @@ description: Discipline skill for test-driven development on confirmed public se
 | "测试红了就行" | 红于 import/setup 错误不等于红于新断言。红得不对等于没红 |
 | "一次把所有测试都写了，再写实现" | 批量测试验证的是想象中的行为，对真实变更迟钝，且提前锁定了测试结构 |
 | "重构就在红绿循环里一起做" | 循环内掺入重构，测试失败时分不清是实现错了还是重构错了 |
+| "既然允许探索，就把想到的方案都实现" | 探索发生在写代码前；落地只写让当前测试通过的最小实现 |
 | "spec 锁定的测试太严，先跳过再改" | spec-locked 测试不得削弱，改必须显式说明并经人确认 |
 
 ## Red Flags
@@ -83,6 +90,7 @@ description: Discipline skill for test-driven development on confirmed public se
 - 测试用与代码相同逻辑计算期望值（tautological）。
 - 循环内同时做重构和实现。
 - 一个循环改了多个行为点（不是垂直切片）。
+- 方案探索结论未回写 spec，或 spike 代码混入最终 diff。
 - spec-locked 测试被 `.skip`、删断言或改简单，且没有人确认。
 - 测试先于 seam 确认，或 seam 在 spec 中未列出。
 
@@ -90,11 +98,13 @@ description: Discipline skill for test-driven development on confirmed public se
 
 - [ ] seam 已在 spec 的 `Seams` 一节列出并由人确认，且是真实调用方在用的入口。
 - [ ] 每条测试只通过公共 seam 调用，断言外部行为。
+- [ ] 若有已修 bug：已转成属性测试，或给出精确输入 + 期望/实际结果的具体反例式说明。
 - [ ] 无测试断言私有方法、内部字段或实现细节。
 - [ ] 无 tautological 测试（期望值来自独立事实源）。
 - [ ] 每条测试的红色来自新断言本身，不是 import/setup/编译错误。
 - [ ] 无 implementation-coupled 测试（不 mock 内部协作者）；替身只用于系统边界。
 - [ ] 每个循环只处理一个垂直切片。
+- [ ] 若做过方案探索：spec 的 Implementation decisions 记录了被否方案及理由，spike 产物未进入最终 diff。
 - [ ] 红绿循环期间未做重构。
 - [ ] spec-locked 测试未被削弱；如有修改，已显式说明并由人确认。
 - [ ] 完整测试套件通过，focused 检查无失败。
@@ -108,3 +118,4 @@ description: Discipline skill for test-driven development on confirmed public se
 - `sc-review` — 重构与两轴 review，在 sc-tdd 之后进行
 - `sc-retro` — 将 TDD 过程中的问题沉淀为学习记录
 - `references/quality-gates.md` — coverage-gate、test-quality-check、quality-gates
+- `references/agent-prompts.md` — bug → property test / 方案探索的英文原文或改写 + 中文注释（可选注入）。

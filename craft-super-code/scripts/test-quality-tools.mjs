@@ -4,7 +4,8 @@
  *
  * Covers: quality-gates, quality-budget, coverage-gate, flaky-quarantine,
  * test-quality-check, mutation-gate, architecture-check, docs-drift,
- * review-report, quality-trend and install-quality-ci.
+ * review-report, quality-trend and install-quality-ci. Also covers the
+ * agent-text-audit inventory / blinded-ablation scorecard.
  */
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -27,6 +28,9 @@ const scripts = {
   learnings: path.join(here, "learnings-aggregate.mjs"),
   calibration: path.join(here, "reviewer-calibration.mjs"),
   affected: path.join(here, "affected-packages.mjs"),
+  textAudit: path.join(here, "agent-text-audit.mjs"),
+  usage: path.join(here, "usage-report.mjs"),
+  specReview: path.join(here, "spec-review-check.mjs"),
   install: path.join(here, "install-quality-ci.mjs"),
 };
 
@@ -174,6 +178,22 @@ function main() {
     write(path.join(reviewRoot, "bad.json"), JSON.stringify([{ file: "x", severity: "major" }]));
     record("review-report rejects missing trigger/consequence", run(scripts.review, ["--input", path.join(reviewRoot, "bad.json")], reviewRoot).code === 1);
 
+    const guardBase = { file: "src/a.ts", line: 1, severity: "major", trigger: "null deref", consequence: "crash", evidence: "node --test: FAIL" };
+    write(path.join(reviewRoot, "guard-ok.json"), JSON.stringify([{ ...guardBase, disposition: "fixed", recurrence_guard: "added test tests/a.test.ts:42" }]));
+    const guardOk = JSON.parse(run(scripts.review, ["--input", path.join(reviewRoot, "guard-ok.json"), "--json"], reviewRoot).stdout);
+    record("review-report accepts a fixed finding with a recurrence guard", guardOk.ok === true && guardOk.summary.recurrence_guards.present === 1, JSON.stringify(guardOk.summary));
+    write(path.join(reviewRoot, "guard-na.json"), JSON.stringify([{ ...guardBase, disposition: "fixed", recurrence_guard: "N/A: one-off data backfill" }]));
+    const guardNa = JSON.parse(run(scripts.review, ["--input", path.join(reviewRoot, "guard-na.json"), "--json"], reviewRoot).stdout);
+    record("review-report accepts an explained N/A recurrence guard", guardNa.ok === true && guardNa.summary.recurrence_guards.explained_na === 1, JSON.stringify(guardNa.summary));
+    write(path.join(reviewRoot, "guard-missing.json"), JSON.stringify([{ ...guardBase, disposition: "fixed" }]));
+    const guardMissing = run(scripts.review, ["--input", path.join(reviewRoot, "guard-missing.json"), "--json"], reviewRoot);
+    record("review-report rejects fixed without a recurrence guard", guardMissing.code === 1 && guardMissing.stdout.includes("recurrence_guard"), guardMissing.stdout.slice(0, 200));
+    write(path.join(reviewRoot, "guard-bare-na.json"), JSON.stringify([{ ...guardBase, disposition: "fixed", recurrence_guard: "N/A" }]));
+    record("review-report rejects a bare N/A recurrence guard", run(scripts.review, ["--input", path.join(reviewRoot, "guard-bare-na.json")], reviewRoot).code === 1);
+    write(path.join(reviewRoot, "guard-skipped.json"), JSON.stringify([{ ...guardBase, disposition: "skipped" }]));
+    const guardSkipped = JSON.parse(run(scripts.review, ["--input", path.join(reviewRoot, "guard-skipped.json"), "--json"], reviewRoot).stdout);
+    record("review-report does not require a guard for non-fixed findings", guardSkipped.ok === true && guardSkipped.summary.recurrence_guards.missing === 1, JSON.stringify(guardSkipped.summary));
+
     // --- quality-trend -----------------------------------------------------
     const trendRoot = path.join(tmp, "trend");
     write(path.join(trendRoot, "report.json"), JSON.stringify({
@@ -217,6 +237,131 @@ function main() {
     const affectedJson = JSON.parse(affected.stdout);
     record("affected-packages maps a changed file", affectedJson.changed_packages.some((entry) => entry.name === "a"), affected.stdout.slice(0, 300));
     record("affected-packages includes transitive dependents", ["a", "b", "c"].every((name) => affectedJson.affected_packages.includes(name)), JSON.stringify(affectedJson.affected_packages));
+
+    // --- agent-text-audit --------------------------------------------------
+    const textRoot = path.join(tmp, "agent-text");
+    write(path.join(textRoot, "AGENTS.md"), "Status: current\nOwner: test\n\n## Navigation\nSee docs.\n");
+    write(path.join(textRoot, "README.md"), "# Project\n- one\n- two\n");
+    write(path.join(textRoot, "skills", "a", "SKILL.md"), "---\nname: a\ndescription: Test skill\n---\n\n# a\n\n## Overview\nUse it.\n\n## Verification\n- [ ] run tests\n");
+    write(path.join(textRoot, "node_modules", "ignored.md"), "- must be ignored\n");
+    write(path.join(textRoot, ".scratch", "notes.md"), "- scratch note\n");
+    write(path.join(textRoot, "docs", "README.md"), "# Docs\n");
+    const inventory = run(scripts.textAudit, ["--mode", "inventory", "--root", textRoot, "--json"], textRoot);
+    const inventoryJson = JSON.parse(inventory.stdout);
+    record("agent-text-audit inventory normalizes paths and ignores vendored dirs", inventory.code === 0 && inventoryJson.summary.scanned === 4 && inventoryJson.items.every((item) => !item.file.includes("\\") && !item.file.includes("node_modules") && !item.file.includes(".scratch")), inventory.stdout.slice(0, 300));
+
+    const globAll = run(scripts.textAudit, ["--mode", "inventory", "--root", textRoot, "--include", "**/*.md", "--json"], textRoot);
+    const globAllJson = JSON.parse(globAll.stdout);
+    record("agent-text-audit **/*.md matches root and nested, honors excludes", globAllJson.items.some((item) => item.file === "README.md") && globAllJson.items.some((item) => item.file === "docs/README.md") && !globAllJson.items.some((item) => item.file.includes(".scratch")), globAll.stdout.slice(0, 300));
+    const windowsGlob = run(scripts.textAudit, ["--mode", "inventory", "--root", textRoot, "--include", ".\\skills\\**\\SKILL.md", "--json"], textRoot);
+    record("agent-text-audit normalizes Windows-style include globs", JSON.parse(windowsGlob.stdout).summary.scanned === 1, windowsGlob.stdout.slice(0, 300));
+    const noTrailing = path.join(textRoot, "no-newline.md");
+    fs.writeFileSync(noTrailing, "## Verification\n- [ ] run tests");
+    const noTrailingRun = JSON.parse(run(scripts.textAudit, ["--mode", "inventory", "--root", textRoot, "--include", "no-newline.md", "--json"], textRoot).stdout);
+    record("agent-text-audit keeps the final block without a trailing newline", noTrailingRun.items[0]?.blocks === 1 && noTrailingRun.items[0]?.lines === 2, JSON.stringify(noTrailingRun.items[0]));
+    record("agent-text-audit emits a host-run ablation protocol", inventoryJson.ablation_protocol?.executed_by === "host" && inventoryJson.ablation_protocol.stage_range === "2-4" && inventoryJson.ablation_protocol.steps.length >= 4, JSON.stringify(inventoryJson.ablation_protocol));
+    const rulesFile = path.join(textRoot, "rules.md");
+    write(rulesFile, "- 必须用 lint 检查 import 顺序\n- 禁止直接修改 schema 字段类型；类型必须用 TypeScript 约束\n");
+    const rulesRun = JSON.parse(run(scripts.textAudit, ["--mode", "inventory", "--root", textRoot, "--include", "rules.md", "--json"], textRoot).stdout);
+    record("agent-text-audit emits deterministic rule candidates with check kinds", rulesRun.deterministic_rule_candidates.length === 2 && rulesRun.deterministic_rule_candidates.some((candidate) => candidate.check_kind === "lint") && rulesRun.deterministic_rule_candidates.some((candidate) => candidate.check_kind === "type"), JSON.stringify(rulesRun.deterministic_rule_candidates));
+    const scoresPath = path.join(textRoot, "scores.json");
+    write(scoresPath, JSON.stringify({ observations: [
+      { item: "AGENTS.md", with_text: { samples: 3, successes: 3, tokens: 100 }, without_text: { samples: 3, successes: 2, tokens: 90 } },
+      { item: "README.md", with_text: { samples: 3, successes: 2, tokens: 200 }, without_text: { samples: 3, successes: 2, tokens: 200 } },
+      { item: "skills/a/SKILL.md", with_text: { samples: 2, successes: 2, tokens: 50 }, without_text: { samples: 2, successes: 2, tokens: 50 } },
+    ] }));
+    const scorecard = run(scripts.textAudit, ["--mode", "scorecard", "--input", scoresPath, "--json"], textRoot);
+    const scorecardJson = JSON.parse(scorecard.stdout);
+    record("agent-text-audit scorecard keeps/ablates/deletes by gain and samples", scorecard.code === 1 && scorecardJson.items.find((item) => item.item === "AGENTS.md").recommendation === "keep" && scorecardJson.items.find((item) => item.item === "README.md").recommendation === "delete" && scorecardJson.items.find((item) => item.item === "skills/a/SKILL.md").recommendation === "ablate", scorecard.stdout.slice(0, 300));
+    write(scoresPath, JSON.stringify({ observations: [{ item: "x", with_text: { samples: 3, successes: 4, tokens: 1 }, without_text: { samples: 3, successes: 1, tokens: 1 } }] }));
+    record("agent-text-audit rejects invalid observation shapes", run(scripts.textAudit, ["--mode", "scorecard", "--input", scoresPath, "--json"], textRoot).code === 1);
+    write(scoresPath, JSON.stringify({ observations: [
+      { item: "spoof", with_text: { samples: 10, successes: 6, tokens: 100, success_rate: 0 }, without_text: { samples: 10, successes: 3, tokens: 100, success_rate: 1 } },
+    ] }));
+    const spoof = JSON.parse(run(scripts.textAudit, ["--mode", "scorecard", "--input", scoresPath, "--json"], textRoot).stdout);
+    record("agent-text-audit computes success_rate instead of trusting input", spoof.items[0].with_text.success_rate === 0.6 && spoof.items[0].without_text.success_rate === 0.3 && spoof.items[0].gain === 0.3, JSON.stringify(spoof.items[0]));
+    write(scoresPath, JSON.stringify({ observations: [
+      { item: "round", with_text: { samples: 1000000, successes: 269999, tokens: 1 }, without_text: { samples: 1000000, successes: 250000, tokens: 1 } },
+    ] }));
+    const rounding = JSON.parse(run(scripts.textAudit, ["--mode", "scorecard", "--input", scoresPath, "--json"], textRoot).stdout);
+    record("agent-text-audit compares raw gain before rounding", rounding.items[0].recommendation === "delete" && rounding.items[0].gain === 0.02, JSON.stringify(rounding.items[0]));
+    write(scoresPath, JSON.stringify({ observations: [
+      { item: "dup", with_text: { samples: 3, successes: 3, tokens: 1 }, without_text: { samples: 3, successes: 2, tokens: 1 } },
+      { item: "dup", with_text: { samples: 3, successes: 3, tokens: 1 }, without_text: { samples: 3, successes: 2, tokens: 1 } },
+    ] }));
+    const duplicate = JSON.parse(run(scripts.textAudit, ["--mode", "scorecard", "--input", scoresPath, "--json"], textRoot).stdout);
+    record("agent-text-audit drops duplicate observations from counts", duplicate.summary.scored === 0 && duplicate.summary.counts.keep === 0 && duplicate.errors.length === 1, JSON.stringify(duplicate.summary));
+    write(scoresPath, JSON.stringify({ observations: [
+      { item: "delete-me", with_text: { samples: 3, successes: 2, tokens: 1 }, without_text: { samples: 3, successes: 3, tokens: 1 } },
+    ] }));
+    record("agent-text-audit --advisory keeps a delete scorecard advisory", run(scripts.textAudit, ["--mode", "scorecard", "--input", scoresPath, "--advisory", "--json"], textRoot).code === 0);
+    record("agent-text-audit requires --input for scorecard mode", run(scripts.textAudit, ["--mode", "scorecard", "--json"], textRoot).code === 2);
+    const outputPath = path.join(textRoot, "audit.json");
+    record("agent-text-audit --output writes a normalized report", run(scripts.textAudit, ["--mode", "inventory", "--root", textRoot, "--output", outputPath], textRoot).code === 0 && JSON.parse(fs.readFileSync(outputPath, "utf8")).schema === "super-code.agent-text-audit.v1");
+
+    // --- usage-report ------------------------------------------------------
+    const usageRoot = path.join(tmp, "usage");
+    const bs = String.fromCharCode(92);
+    const usageFixture = {
+      schema: "craft.usage-host.v1",
+      tz_offset_minutes: -480,
+      chars_per_token: 3.5,
+      coverage: {
+        claude: { from: "2026-12-08T00:00:00Z", to: "2026-12-09T00:00:00Z", requests: 4, days: 2 },
+        codex: { from: null, to: null, requests: 0, days: 0 },
+      },
+      overview: {
+        daily: [
+          { bucket: "2026-12-08", model: "model-a", requests: 2, tokens: { input_tokens: 100, output_tokens: 50, cache_read_tokens: 1000, cache_write_tokens: 200, reasoning_tokens: null } },
+          { bucket: "2026-12-09", model: "model-b", requests: 2, tokens: { input_tokens: 200, output_tokens: 80, cache_read_tokens: null, cache_write_tokens: null, reasoning_tokens: 10 } },
+        ],
+        hourly: [],
+      },
+      instructions: {
+        daily: [
+          { bucket: "2026-12-08", path: "C:/work/craft-super-code/skills/sc-tdd/SKILL.md", kind: "Skills", count: 1, chars: 700, tokens: 200 },
+          { bucket: "2026-12-08", path: `C:${bs}work${bs}craft-super-code${bs}references${bs}quality-gates.md`, kind: "Skills", count: 1, chars: 350, tokens: 100 },
+          { bucket: "2026-12-08", path: "C:/work/project/AGENTS.md", kind: "Project", count: 1, chars: 700, tokens: 200 },
+        ],
+        hourly: [],
+      },
+      unavailable_metrics: [],
+      unavailable_sources: [],
+    };
+    const usagePath = path.join(usageRoot, "usage-host.json");
+    write(usagePath, JSON.stringify(usageFixture));
+    const usage = run(scripts.usage, ["--input", usagePath, "--json"], usageRoot);
+    const usageJson = JSON.parse(usage.stdout);
+    record("usage-report aggregates totals, models, and super-code instruction cost", usage.code === 0 && usageJson.summary.total_tokens === 1640 && usageJson.summary.requests === 4 && usageJson.summary.by_model.length === 2 && usageJson.instructions.super_code.tokens === 300 && usageJson.instructions.super_code.files.length === 2, usage.stdout.slice(0, 300));
+    record("usage-report --metric prints one number", run(scripts.usage, ["--input", usagePath, "--metric", "total_tokens"], usageRoot).stdout.trim() === "1640");
+    record("usage-report filters by bucket range", run(scripts.usage, ["--input", usagePath, "--from", "2026-12-09", "--metric", "total_tokens"], usageRoot).stdout.trim() === "290");
+    record("usage-report fails a budget and --advisory keeps it advisory", run(scripts.usage, ["--input", usagePath, "--max-total-tokens", "1000"], usageRoot).code === 1 && run(scripts.usage, ["--input", usagePath, "--max-total-tokens", "1000", "--advisory"], usageRoot).code === 0);
+    write(path.join(usageRoot, "bad.json"), JSON.stringify({ schema: "wrong" }));
+    record("usage-report rejects an invalid schema", run(scripts.usage, ["--input", path.join(usageRoot, "bad.json")], usageRoot).code === 2);
+    record("usage-report requires --input", run(scripts.usage, [], usageRoot).code === 2);
+    const usageOutput = path.join(usageRoot, "normalized.json");
+    record("usage-report --output writes a normalized report", run(scripts.usage, ["--input", usagePath, "--output", usageOutput], usageRoot).code === 0 && JSON.parse(fs.readFileSync(usageOutput, "utf8")).schema === "super-code.usage.v1");
+
+    // --- spec-review-check -------------------------------------------------
+    const specRoot = path.join(tmp, "spec-review");
+    const specPath = path.join(specRoot, "spec.md");
+    const reviewsDir = path.join(specRoot, "reviews", "spec-review");
+    const writeReviews = (approved, decision) => {
+      write(specPath, `# Spec\n\nStatus: confirmed\n${approved ? "Spec approval: approved\n" : "Spec approval: pending\n"}\n`);
+      write(path.join(reviewsDir, "spec-comprehension.md"), "# Comprehension\n\n## Goal\nx\n\n## Scope\nx\n\n## Architecture intent\nx\n\n## Acceptance\nx\n");
+      write(path.join(reviewsDir, "spec-gaps.md"), "# Gaps\n\n## Findings\n- none\n\n## Evidence\n- none\n");
+      write(path.join(reviewsDir, "spec-readiness.md"), `# Readiness\n\n## Checks\n- [x] seam\n\n## Decision\n\nDecision: ${decision}\n`);
+    };
+    writeReviews(true, "go");
+    record("spec-review-check passes on approved go artifacts", run(scripts.specReview, ["--spec", specPath, "--reviews", reviewsDir, "--json"], specRoot).code === 0);
+    writeReviews(false, "go");
+    record("spec-review-check rejects unapproved spec", run(scripts.specReview, ["--spec", specPath, "--reviews", reviewsDir], specRoot).code === 1);
+    writeReviews(true, "no-go");
+    record("spec-review-check rejects no-go decision", run(scripts.specReview, ["--spec", specPath, "--reviews", reviewsDir], specRoot).code === 1);
+    writeReviews(true, "go");
+    fs.rmSync(path.join(reviewsDir, "spec-gaps.md"));
+    record("spec-review-check rejects missing reports", run(scripts.specReview, ["--spec", specPath, "--reviews", reviewsDir], specRoot).code === 1);
+    record("spec-review-check requires --spec and --reviews", run(scripts.specReview, [], specRoot).code === 2);
 
     // --- install-quality-ci ------------------------------------------------
     const installRoot = path.join(tmp, "install");

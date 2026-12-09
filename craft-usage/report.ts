@@ -142,6 +142,9 @@ export function buildUsageReport(input: UsageReportInput): UsageReport {
         at: instruction.at,
         kind: (instruction.kind === "ToolResult" ? "tool_result" : "injection") as "tool_result" | "injection",
         chars: instruction.chars,
+        // The parser marks craft-codebase MCP results with a synthetic path;
+        // keep those costs out of the legacy craft-context bucket.
+        ...(instruction.path === "(craft-codebase tool_result)" ? { plugin: "craft-codebase" } : {}),
       })),
   ].filter((event) => host === "both" || event.host === host);
   const instructions = [

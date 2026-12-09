@@ -8,11 +8,20 @@
 
 ```json
 {
-  "schema": 1,
+  "schema": 2,
   "goal": "<用户目标原文>",
   "baseBranch": "main",
   "integrationBranch": "feature/<effort>",
   "maxConcurrency": 3,
+  "eligibility": {
+    "userOptedIn": true,
+    "specConfirmed": true,
+    "seamConfirmed": true,
+    "ticketGraphConfirmed": true,
+    "independentWork": true,
+    "acceptHigherCost": true,
+    "finalReviewOwner": "human"
+  },
   "tasks": [
     {
       "id": "T1",
@@ -44,6 +53,8 @@
 
 规则：
 
+- `schema` 必须是 `2`；schema 1 的旧计划会被 `validate` 拒绝（本轮新增 `eligibility` 与必填 `integrationBranch`，属破坏性契约变更）。
+- `eligibility` 七项必须齐全且为 `true`（`finalReviewOwner` 为 `"human"`）；这是 opt-in 硬门，不是建议。
 - `type` 只能是 `worker | verifier | planner | merger`。
 - `verifier` 必须声明 `verifies`；`merger` 必须声明 `merges`。
 - `blockedBy` 必须无环；依赖只有在**目标与它的所有 verifier 都 done** 后才算满足。

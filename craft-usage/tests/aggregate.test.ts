@@ -58,6 +58,29 @@ test("dedupeClaude carries per-response craftBuckets into plugins", () => {
   assert.equal(byId.get("plain")?.plugins, undefined);
 });
 
+test("dedupeClaude keeps native attribution alongside per-tool detected buckets", () => {
+  // A craft-context session that calls a craft-codebase MCP tool must keep
+  // BOTH buckets; tool detection must not erase session-level attribution.
+  const records = dedupeClaude([
+    claudeBlock({
+      id: "mixed", at: "2026-12-06T10:00:00Z",
+      plugin: "craft-context", craftBuckets: ["craft-codebase"],
+    }),
+    claudeBlock({
+      id: "context-tool", at: "2026-12-06T10:00:00Z",
+      plugin: "craft-context", craftBuckets: ["craft-context"],
+    }),
+    claudeBlock({
+      id: "codebase-tool", at: "2026-12-06T10:00:00Z",
+      plugin: "craft-codebase", craftBuckets: ["craft-codebase"],
+    }),
+  ]);
+  const byId = new Map(records.map((r) => [r.id, r]));
+  assert.deepEqual(byId.get("mixed")?.plugins?.sort(), ["craft-codebase", "craft-context"]);
+  assert.deepEqual(byId.get("context-tool")?.plugins, ["craft-context"]);
+  assert.deepEqual(byId.get("codebase-tool")?.plugins, ["craft-codebase"]);
+});
+
 test("dedupeCodex derives plugins from craftBuckets or the legacy codebase flag", () => {
   const records = dedupeCodex([
     codexBlock({ id: "cb", at: "2026-12-06T10:00:00Z", craftBuckets: ["craft-codebase"] }),

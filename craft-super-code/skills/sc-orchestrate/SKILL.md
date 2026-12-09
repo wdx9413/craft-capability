@@ -39,11 +39,20 @@ description: 把已确认的执行计划变成并行编排：planner 写 plan.js
 
 ```json
 {
-  "schema": 1,
+  "schema": 2,
   "goal": "<用户目标原文>",
   "baseBranch": "main",
   "integrationBranch": "feature/<effort>",
   "maxConcurrency": 3,
+  "eligibility": {
+    "userOptedIn": true,
+    "specConfirmed": true,
+    "seamConfirmed": true,
+    "ticketGraphConfirmed": true,
+    "independentWork": true,
+    "acceptHigherCost": true,
+    "finalReviewOwner": "human"
+  },
   "tasks": [
     {
       "id": "T1",
@@ -75,6 +84,9 @@ description: 把已确认的执行计划变成并行编排：planner 写 plan.js
 
 规则：
 
+- `schema` 必须是 `2`；schema 1 的旧计划会被拒绝。
+- `eligibility` 是 ultracode 式编排的**显式确认门**，缺任一字段或为 `false` 时 `validate` 拒绝；`finalReviewOwner` 必须是 `human`。
+- `integrationBranch` 必填。
 - `type` 只能是 `worker | verifier | planner | merger`；verifier 必须 `verifies`，merger 必须 `merges`。
 - 每个 task 必须有 `id`、`type`、`scopedGoal`、`acceptance`。
 - `blockedBy` 引用必须存在且无环。
@@ -161,3 +173,4 @@ node scripts/orchestrate.mjs claim --workspace <ws> --task <id> --owner <worker-
 - `scripts/orchestrate.mjs` — 调度脚本
 - Craft 的 `craft-common-base/workflow-graph` — 图载体的公共实现（依赖 DAG + feedback edge + human gate）。本 skill 的 ticket graph 遵守同一组规则（依赖无环、循环必须有界），但 `orchestrate.mjs` **不使用**该载体：运行态由本 skill 自己的 plan / 租约文件管理。两者只在规则层一致，不是同一实现
 - `references/quality-gates.md` — monorepo 用 `affected-packages.mjs` 先圈定受影响包，再拆 worker
+- DSH Timeline（`timeline_tree` / `timeline_tasks` / `timeline_pull` / `timeline_read` / `timeline_reply`）— 宿主侧任务树/报告/讨论的投影；`plan.json`/`state.json` 仍是唯一事实源，Timeline 只展示，`timeline_reply` 只回复讨论，不参与 handoff、verifier 或完成判定

@@ -8,6 +8,7 @@
 | [文档规范](../references/documentation.md) | 中文/英文分工、文档放哪里、推荐目录树 |
 | [工程检查基线](../references/engineering-checks.md) | 按触发面加载的安全/稳定性/性能/可观测性/契约/迁移/测试检查 |
 | [产物模板](../references/artifact-templates.md) | 21 类产物的模板 |
+| [证据阶梯提示词](../references/agent-prompts.md) | 六章理念 + 独立提示词的英文原文/改写 + 中文注释，按阶段可选注入 |
 
 ## 给使用者的三个入口
 

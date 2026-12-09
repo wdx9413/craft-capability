@@ -33,7 +33,7 @@ tools: Read, Grep, Glob, Bash
 3. 可观察后果；
 4. **证据锚点**：能证明偏离的可复现命令+结果、spec 原文引用、或验收项的实际输出。主观判断不是发现。
 
-每条还要标 **级别**（`block` / `should` / `note`）和 **归属**（`introduced` / `triggered` / `pre-existing`），并建议 `disposition`。即使全部映射得上，也要附上设计覆盖表，让人看到确实查过。
+每条还要标 **级别**（`block` / `should` / `note`）和 **归属**（`introduced` / `triggered` / `pre-existing`），并建议 `disposition`；`fixed` 必须附 `recurrence_guard`（具体检查或 `N/A: <原因>`）。即使全部映射得上，也要附上设计覆盖表，让人看到确实查过。
 
 不要与 standards 轴合并，不要跨轴排序。
 

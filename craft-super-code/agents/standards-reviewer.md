@@ -36,7 +36,7 @@ tools: Read, Grep, Glob, Bash
 3. 可观察后果：错误输出、错误状态、数据泄漏、性能退化；
 4. **证据锚点**：你实际跑过的命令 + 观察到的结果（如 `node --test tests/x.test.ts: FAIL`），或 digest / lint 错误原文。主观感觉和风格偏好不是发现，不要上报。
 
-每条还要标 **级别**（`block` / `should` / `note`）和 **归属**：`introduced`（本次引入）、`triggered`（旧代码因新调用路径首次触发）、`pre-existing`（与本次无关）。每条也建议一个 `disposition`（`fixed` / `skipped` / `no_change_needed` / `false_positive`）。同根因合并。
+每条还要标 **级别**（`block` / `should` / `note`）和 **归属**：`introduced`（本次引入）、`triggered`（旧代码因新调用路径首次触发）、`pre-existing`（与本次无关）。每条也建议一个 `disposition`（`fixed` / `skipped` / `no_change_needed` / `false_positive`）；`fixed` 必须附 `recurrence_guard`——一个具体检查（测试/lint/类型/CI）或 `N/A: <为什么无法机械化>`。同根因合并。
 
 不要与 spec 轴合并，不要跨轴排序。
 
