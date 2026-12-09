@@ -50,16 +50,18 @@ allowed-tools: Read Grep Glob Bash
 
 两个轴的输出分别列出，**不合并排序**。
 
-**发现三要素（缺一不计为发现）：**
+**发现四要素（缺一不计为发现）：**
 
 1. 具体位置：`file:line` 或 spec 行号；
 2. 触发条件：什么输入、调用或状态会走到这里；
-3. 可观察后果：错误输出、错误状态、数据泄漏、性能退化。
+3. 可观察后果：错误输出、错误状态、数据泄漏、性能退化；
+4. **证据锚点**：可复现的命令 + 观察到的结果（`node --test tests/x.test.ts: FAIL ...`），或文件 digest、覆盖率数字、类型检查错误原文。**主观感觉、风格偏好、"这里看起来不对"不是发现。**
 
 **每条发现标注：**
 
 - 级别：`block`（安全或正确性问题，修复并复审前不得合并）、`should`（建议本轮修复）、`note`（可留到后续迭代）；
 - 归属：`introduced`（本次引入）、`triggered`（旧代码因本次新增调用路径首次触发）、`pre-existing`（与本次无关的历史问题）。同根因合并报告。
+- **处置（disposition）**：`fixed`（已修复并有复验证据）、`skipped`（明确跳过并说明原因）、`no_change_needed`（核实后无需改动，附证据）、`false_positive`（误报，附判定依据）。`review-report.mjs` 会统计各处置数量与误报率；`false_positive` 的发现不触发 `--fail-on`。持续高误报的规则应降级为提示而非硬门。
 
 ### 步骤 2：可选 Model drift 轴（仅 L2+）
 
@@ -97,13 +99,13 @@ allowed-tools: Read Grep Glob Bash
 
 - [ ] diff 规模已核对；超过约 400 行时已拆小或分批并分别给结论。
 - [ ] Standards 轴和 Spec 轴分别由独立上下文完成（优先用 agents/ 下的两个 reviewer），输出未合并排序。
-- [ ] 每条发现包含位置、触发条件、可观察后果三要素，并标注级别与归属。
+- [ ] 每条发现包含位置、触发条件、可观察后果、证据锚点四要素，并标注级别、归属与处置（disposition）。
 - [ ] 命中风险面时已启动 Security 轴（或写明 N/A 的理由）。
 - [ ] Standards 轴未判断 spec 完整性；Spec 轴未重排 Standards 发现。
 - [ ] 可选 Model drift 轴仅在 `gates.requireModelConfirmation` 为 true 时启动（L2+）。
 - [ ] 人做最终 QA、产品判断与合并决策；agent 未自批自合并。
 - [ ] 未以“agent review 过了”等同“代码正确”。
-- [ ] 发现写成 `review-report.mjs` 可校验的 JSON（file/line/severity/trigger/consequence），并通过去重与 `--fail-on` 检查。
+- [ ] 发现写成 `review-report.mjs` 可校验的 JSON（file/line/severity/trigger/consequence/evidence/disposition），并通过去重与 `--fail-on` 检查。
 - [ ] reviewer 若作为硬门，已用 `reviewer-calibration.mjs` 的 gold set 校准；未校准只作提示。
 
 ## See Also

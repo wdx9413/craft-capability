@@ -30,8 +30,9 @@ tools: Read, Grep, Glob, Bash
 
 1. `file:line`；
 2. 触发条件（什么改动/维护场景会碰到它）；
-3. 可观察后果（维护成本、误改风险、测试脆弱性）。
+3. 可观察后果（维护成本、误改风险、测试脆弱性）；
+4. **证据锚点**：具体调用链、重复代码块位置、文件大小/digest 数字等可核对事实。风格偏好不算发现。
 
-标级别 `block` / `should` / `note`，标归属 `introduced` / `triggered` / `pre-existing`。同根因合并。
+标级别 `block` / `should` / `note`，标归属 `introduced` / `triggered` / `pre-existing`，并建议 `disposition`。同根因合并。
 
 没发现问题就写「no health findings」——不要为了显得有用而制造问题。

@@ -29,13 +29,14 @@ tools: Read, Grep, Glob, Bash
 
 ## 输出
 
-只输出发现。每条发现必须有三部分，缺任一部分不算发现：
+只输出发现。每条发现必须有四部分，缺任一部分不算发现：
 
 1. `file:line`（或 spec 行号）；
 2. 触发条件：什么输入、调用或状态会走到这里；
-3. 可观察后果：错误输出、错误状态、数据泄漏、性能退化。
+3. 可观察后果：错误输出、错误状态、数据泄漏、性能退化；
+4. **证据锚点**：你实际跑过的命令 + 观察到的结果（如 `node --test tests/x.test.ts: FAIL`），或 digest / lint 错误原文。主观感觉和风格偏好不是发现，不要上报。
 
-每条还要标 **级别**（`block` / `should` / `note`）和 **归属**：`introduced`（本次引入）、`triggered`（旧代码因新调用路径首次触发）、`pre-existing`（与本次无关）。同根因合并。
+每条还要标 **级别**（`block` / `should` / `note`）和 **归属**：`introduced`（本次引入）、`triggered`（旧代码因新调用路径首次触发）、`pre-existing`（与本次无关）。每条也建议一个 `disposition`（`fixed` / `skipped` / `no_change_needed` / `false_positive`）。同根因合并。
 
 不要与 spec 轴合并，不要跨轴排序。
 

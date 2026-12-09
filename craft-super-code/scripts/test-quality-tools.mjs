@@ -163,9 +163,9 @@ function main() {
     // --- review-report -----------------------------------------------------
     const reviewRoot = path.join(tmp, "review");
     write(path.join(reviewRoot, "findings.json"), JSON.stringify([
-      { file: "src/a.ts", line: 3, severity: "major", trigger: "null deref", consequence: "crash", axis: "standards" },
-      { file: "src/a.ts", line: 3, severity: "minor", trigger: "null deref", consequence: "crash", axis: "standards" },
-      { file: "src/b.ts", severity: "blocker", trigger: "auth bypass", consequence: "data leak", axis: "security" },
+      { file: "src/a.ts", line: 3, severity: "major", trigger: "null deref", consequence: "crash", axis: "standards", evidence: "node --test tests/a.test.ts: FAIL TypeError" },
+      { file: "src/a.ts", line: 3, severity: "minor", trigger: "null deref", consequence: "crash", axis: "standards", evidence: "node --test tests/a.test.ts: FAIL TypeError" },
+      { file: "src/b.ts", severity: "blocker", trigger: "auth bypass", consequence: "data leak", axis: "security", evidence: "npm test -- auth: FAIL 1 test" },
     ]));
     const review = run(scripts.review, ["--input", path.join(reviewRoot, "findings.json"), "--json"], reviewRoot);
     const reviewJson = JSON.parse(review.stdout);

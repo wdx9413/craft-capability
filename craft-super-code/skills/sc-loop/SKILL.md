@@ -49,7 +49,12 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/loop.mjs" start --root . \
   --prompt "<任务提示>" --max 10 --promise "<完成条件>"
 ```
 
-确认状态文件 `.super-code/loop/state.json` 已生成。
+启动时会做两件事：
+
+1. 通过 `craft_loop_tick` MCP 工具在 Craft 图内核里创建并启动一个 `body` 循环图（`run_id` 由 root + 版本 + prompt + max 确定性派生）；
+2. 写入 `.super-code/loop/state.json` 作为**只读投影**，其中含 `runId`。
+
+确认状态文件含 `runId` 且 `status=running`。如果 `graphStartFailed` 字段出现，说明 MCP 不可用：此时只靠本地计数兜底，必须告知用户图状态未建立。
 
 ### Step 3: 工作，每轮做一件事
 
@@ -64,9 +69,9 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/loop.mjs" start --root . \
 
 ### Step 4: 完成或停止
 
-- 完成条件真的满足：`node scripts/loop.mjs done --root .`，然后结束。
-- 用户要求停止 / 发现方向错误：`node scripts/loop.mjs stop --root .`。
-- 达到上限：hook 自动停止并把状态标为 `exhausted`；向用户报告剩余未完成项。
+- 完成条件真的满足（**先跑完成条件命令，保留输出作为证据**）：`node scripts/loop.mjs done --root .`，然后结束。`done` 会通过 `craft_loop_tick` 把图收敛到完成分支；未运行检查就声明完成等于伪造验收。
+- 用户要求停止 / 发现方向错误：`node scripts/loop.mjs stop --root .`（同样通过 MCP 取消图 run）。
+- 达到上限：hook 自动停止，图状态为 `exhausted`，本地投影标为 `exhausted`；向用户报告剩余未完成项。
 
 ### Step 5: 报告
 
@@ -100,21 +105,21 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/loop.mjs" start --root . \
 
 ## 与图载体的语义关系
 
-`references/loop-parity-cases.json` 是一张**中立用例表**：同一批语义用例，本 skill 的 loop.mjs 逐条 replay；graph 侧的映射规则记录在表里，但 graph 适配器尚未实现，所以表目前只有 loop 侧的执行证据。表分两层——`shared`（两层共有，只覆盖「有界迭代」）与 `loop-only`（仅 loop.mjs 有：三态终止原因、退出码类别、文本保留）。graph 侧不需要满足 `loop-only`，也不需要满足 `shared` 之外的任何 loop 行为。
+`references/loop-parity-cases.json` 是一张**中立用例表**：同一批语义用例由 loop.mjs 逐条 replay。现在 `loop.mjs` 的 `start/tick/done/stop` 已通过 `craft_loop_tick` MCP 工具把状态变更落到 Craft 的 workflow graph 上，`.super-code/loop/state.json` 只作只读投影。表分两层——`shared`（两层共有，只覆盖「有界迭代」）与 `loop-only`（仅 loop 侧有：三态终止原因、退出码类别、文本保留）。图内核不要求满足 `loop-only`。
 
 本 skill 的 replay 测试：
 
 ```bash
-node scripts/test-loop-parity.mjs    # 逐条 replay 用例表
+node scripts/test-loop-parity.mjs    # 逐条 replay 用例表（现在通过 MCP bridge）
 ```
 
-改动 `loop.mjs` 的终止条件、预算边界或退出码后必须重跑它。
+改动 `loop.mjs` 的终止条件、预算边界、退出码或 MCP 桥接后必须重跑它。
 
 ## See Also
 
-- `hooks/loop.mjs` — Stop hook，只在状态文件存在时生效
-- `scripts/loop.mjs` — 状态管理（start/status/next/tick/done/stop）
-- `scripts/test-loop-parity.mjs` — replay 测试（node:test）：把 `references/loop-parity-cases.json` 的用例逐条跑在 `loop.mjs` 上
-- `references/loop-parity-cases.json` — 中立用例表：本 skill 的 loop.mjs replay 的语义用例；graph 侧映射规则已记录，适配器尚未实现
+- `hooks/loop.mjs` — Stop hook，通过 MCP bridge 驱动 graph；`hooks/loop-tick-bridge.mjs` 是 stdio MCP 桥
+- `scripts/loop.mjs` — 状态管理（start/status/next/tick/done/stop），start/tick/done/stop 通过 MCP 改图状态
+- `scripts/test-loop-parity.mjs` — replay 测试（node:test）：把 `references/loop-parity-cases.json` 的用例逐条跑在 `loop.mjs` 上（现在走 MCP bridge）
+- `references/loop-parity-cases.json` — 中立用例表：loop.mjs replay 的语义用例；图映射已通过 `craft_loop_tick` 落地
 - `sc-tdd` — 循环里的每个增量仍应 test-first
-- Craft 的 `craft-common-base/workflow-graph` — 图载体的公共实现（loop/retry/human gate 均有界，反馈边 `max_attempts ≤ 50`）。它与本 skill **不是同一套状态机**：只有「有界迭代」这一层等价，且轮数预算的忠实映射是 `max_attempts = M - 1`（`M = 1` 在图侧没有合法编码）。两边上限同为 50，但计的不是同一件事（反馈边遍历次数 vs 本 skill 的轮数）；缺省预算，以及「预算用尽 / 声明完成 / 取消」三态终止词汇都不同。共有层与仅 loop.mjs 有的期望分别记在用例表的 `shared` / `loop-only` 两层里
+- Craft 的 `craft-common-base/workflow-graph` — 图载体的公共实现（loop/retry/human gate 均有界，反馈边 `max_attempts ≤ 50`）。本 skill 的 loop 通过 `craft_loop_tick` MCP 使用这个图内核作为唯一状态机；`state.json` 只是只读投影。轮数预算映射为 `max_iterations=M`，loop 边 `max_attempts=M-1`（`M=1` 用无 loop 边的专用图形状）。终止原因与退出码是 loop 投影层的词汇。共有层与仅 loop 侧有的期望分别记在用例表的 `shared` / `loop-only` 两层里

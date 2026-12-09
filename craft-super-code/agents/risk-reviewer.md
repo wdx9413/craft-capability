@@ -28,8 +28,9 @@ tools: Read, Grep, Glob, Bash
 
 1. `file:line`；
 2. 触发条件（什么输入/调用/状态）；
-3. 可观察后果（错误输出、数据泄漏、崩溃、性能退化）。
+3. 可观察后果（错误输出、数据泄漏、崩溃、性能退化）；
+4. **证据锚点**：可复现命令+失败结果、最小复现、或确定性检查输出。只说「这里可能有问题」不算发现。
 
-标级别 `block` / `should` / `note`，标归属 `introduced` / `triggered` / `pre-existing`。同根因合并。
+标级别 `block` / `should` / `note`，标归属 `introduced` / `triggered` / `pre-existing`，并建议 `disposition`。同根因合并。
 
 没发现问题就写「no risk findings」——不要编造。
