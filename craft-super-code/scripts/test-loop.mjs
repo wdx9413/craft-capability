@@ -75,6 +75,19 @@ function main() {
     const t3 = JSON.parse(run(['tick', '--root', tmp]).stdout);
     record('tick at max stops and marks exhausted', t3.action === 'stop' && t3.state.status === 'exhausted', JSON.stringify(t3));
 
+    // MCP bridge unavailable: the local iteration cap must still be enforced.
+    // Point the bridge at a missing binary and tick to the limit.
+    const downRoot = fs.mkdtempSync(path.join(tmp, 'mcp-down-'));
+    const runDown = (args) => execFileSync(process.execPath, [loop, ...args], {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, CRAFT_MCP_BIN: path.join(tmp, 'missing-craft-mcp.cjs') },
+    });
+    runDown(['start', '--root', downRoot, '--prompt', 'bridge down', '--max', '2']);
+    const d1 = JSON.parse(runDown(['tick', '--root', downRoot]));
+    record('mcp down still continues below max', d1.action === 'continue' && d1.state.iteration === 1, JSON.stringify(d1));
+    const d2 = JSON.parse(runDown(['tick', '--root', downRoot]));
+    record('mcp down stops at max and marks exhausted', d2.action === 'stop' && d2.state.status === 'exhausted', JSON.stringify(d2));
+
     // Hook: no state -> continue
     const empty = fs.mkdtempSync(path.join(tmp, 'empty-'));
     const noState = runHook({ hook_event_name: 'Stop', cwd: empty });

@@ -18,13 +18,54 @@
  */
 
 import { spawn } from "node:child_process";
+import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const CRAFT_MCP = path.resolve(
-  process.env.CRAFT_MCP_BIN ??
+/**
+ * Locate the Craft MCP server that owns `craft_loop_tick`.
+ *
+ * `CRAFT_MCP_BIN` wins outright. Otherwise resolve from this file's own
+ * location, not the caller's cwd: an installed plugin runs with the Host's
+ * working directory, where `./craft/dist/bin/craft-mcp.js` does not exist.
+ * The candidates cover the marketplace checkout, the per-Host plugin caches
+ * (which insert a version directory), and the two dev-checkout layouts.
+ */
+function resolveCraftMcp() {
+  if (process.env.CRAFT_MCP_BIN) return process.env.CRAFT_MCP_BIN;
+  const here = path.dirname(fileURLToPath(import.meta.url)); // <plugin>/hooks
+  const pluginRoot = path.resolve(here, "..");
+  const candidates = [
+    // Marketplace checkout / Antigravity: all plugins are direct siblings.
+    path.join(pluginRoot, "..", "craft-context", "dist", "plugin", "craft-mcp.cjs"),
+    // Claude/Codex plugin caches: <root>/<plugin>/<version>/dist/plugin/...
+    ...versionedSiblingCandidates(pluginRoot),
+    // Dev checkout: craft/plugins/craft-super-code -> craft/dist/bin for the
+    // in-repo plugin, or craft-capability/craft-super-code -> ../craft for the
+    // authored pack.
+    path.join(pluginRoot, "..", "..", "dist", "bin", "craft-mcp.js"),
+    path.join(pluginRoot, "..", "..", "craft", "dist", "bin", "craft-mcp.js"),
+    // Last resort: the historical cwd-relative layout.
     path.join(process.cwd(), "craft", "dist", "bin", "craft-mcp.js"),
-);
+  ];
+  return candidates.find((candidate) => existsSync(candidate)) ?? candidates[0];
+}
+
+function versionedSiblingCandidates(pluginRoot) {
+  // pluginRoot = <marketplace>/<plugin>/<version>; siblings share the version dir's parent.
+  const marketplaceRoot = path.resolve(pluginRoot, "..", "..");
+  const contextRoot = path.join(marketplaceRoot, "craft-context");
+  if (!existsSync(contextRoot)) return [];
+  try {
+    return readdirSync(contextRoot, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => path.join(contextRoot, entry.name, "dist", "plugin", "craft-mcp.cjs"));
+  } catch {
+    return [];
+  }
+}
+
+const CRAFT_MCP = path.resolve(resolveCraftMcp());
 
 const SURFACE = process.env.CRAFT_MCP_SURFACE ?? "full";
 

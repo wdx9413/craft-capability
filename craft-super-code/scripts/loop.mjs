@@ -129,11 +129,17 @@ export async function tick(root) {
   try {
     mcpResult = await loopTick({ runId, action: 'tick', root });
   } catch (e) {
-    // MCP bridge failure: fail-closed but keep state consistent so the hook
-    // can still block on the local count.
+    // MCP bridge failure: still enforce the local iteration cap. Without this
+    // the hook fails open on every tick and a loop whose bridge is down runs
+    // past max_iterations forever.
+    if (state.iteration >= state.maxIterations) {
+      state.status = 'exhausted';
+      writeState(root, state);
+      return { action: 'stop', reason: 'max_iterations reached (mcp bridge unavailable)', state, runId };
+    }
     state.status = 'running';
     writeState(root, state);
-    return { action: 'stop', state, reason: `mcp_tick_failed: ${e instanceof Error ? e.message : String(e)}`, runId };
+    return { action: 'continue', state, reason: `mcp_tick_failed: ${e instanceof Error ? e.message : String(e)}`, runId };
   }
 
   if (state.iteration >= state.maxIterations) {
