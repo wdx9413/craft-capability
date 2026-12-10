@@ -6,6 +6,7 @@ import {
   aggregateContextCost,
   aggregateCraftCodebase,
   aggregateCraftContext,
+  aggregateCraftSuperCode,
   aggregateInstructions,
   aggregateOverview,
   bucketKey,
@@ -296,4 +297,41 @@ test("hourly aggregation splits same-day responses into hour buckets", () => {
   ];
   const rows = aggregateOverview(records, { tzOffsetMinutes: 0, granularity: "hour", charsPerToken: 3.5 });
   assert.deepEqual(rows.map((r) => r.bucket), ["2026-12-06T09", "2026-12-06T10"]);
+});
+
+
+
+
+test("dedupeClaude promotes a native craft-context plugin attribution", () => {
+  const records = dedupeClaude([
+    claudeBlock({ id: "ctx-native", at: "2026-12-06T10:00:00Z", plugin: "craft-context", craftBuckets: [] }),
+  ]);
+  assert.deepEqual(records[0]?.plugins, ["craft-context"]);
+});
+
+test("dedupeClaude promotes a native craft-super-code plugin attribution", () => {
+  const records = dedupeClaude([
+    claudeBlock({ id: "sc-native", at: "2026-12-06T10:00:00Z", plugin: "craft-super-code", craftBuckets: [] }),
+  ]);
+  assert.deepEqual(records[0]?.plugins, ["craft-super-code"]);
+});
+
+test("dedupeClaude keeps craft-super-code skill attribution alongside other buckets", () => {
+  const records = dedupeClaude([
+    claudeBlock({ id: "sc", at: "2026-12-06T10:00:00Z", plugin: "craft-super-code", craftBuckets: [] }),
+    claudeBlock({ id: "sc-mixed", at: "2026-12-06T10:00:00Z", plugin: "craft-super-code", craftBuckets: ["craft-context"] }),
+  ]);
+  const byId = new Map(records.map((record) => [record.id, record]));
+  assert.deepEqual(byId.get("sc")?.plugins?.sort(), ["craft-super-code"]);
+  assert.deepEqual(byId.get("sc-mixed")?.plugins?.sort(), ["craft-context", "craft-super-code"]);
+});
+
+test("aggregateCraftSuperCode keeps only super-code-attributed response tokens", () => {
+  const options = { tzOffsetMinutes: 0, granularity: "daily" as const };
+  const rows = aggregateCraftSuperCode([
+    { host: "claude", id: "a", at: "2026-12-06T10:00:00Z", model: "m", usage: { input_tokens: 1 }, plugins: ["craft-super-code"] },
+    { host: "claude", id: "b", at: "2026-12-06T10:00:00Z", model: "m", usage: { input_tokens: 1 }, plugins: ["craft-context"] },
+    { host: "claude", id: "c", at: "2026-12-06T10:00:00Z", model: "m", usage: { input_tokens: 1 }, plugin: "craft-super-code" },
+  ], options);
+  assert.equal(rows[0]?.tokens.input_tokens, 2);
 });

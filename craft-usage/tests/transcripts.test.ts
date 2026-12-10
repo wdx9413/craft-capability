@@ -110,6 +110,20 @@ test("isCraftCodebaseServer recognizes bare and plugin-prefixed craft-codebase n
   assert.equal(isCraftCodebaseServer("anysearch"), false);
 });
 
+
+test("parseClaudeLine attributes craft-super-code skills and subagents", () => {
+  for (const fields of [
+    { attributionPlugin: "craft-super-code" },
+    { attributionSkill: "craft-super-code:sc-review" },
+    { attributionSkill: "craft-super-code" },
+  ]) {
+    const event = parseClaudeLine(claudeAssistantLine({ requestRef: "req-sc", timestamp: "2026-12-06T10:00:00.000Z", ...fields }));
+    assert.equal(event?.kind, "usage");
+    if (event?.kind !== "usage") return;
+    assert.ok(event.block.craftBuckets.includes("craft-super-code"), JSON.stringify(fields));
+  }
+});
+
 test("parseClaudeLine reads usage, attribution and craft tool_use ids", () => {
   const event = parseClaudeLine(
     claudeAssistantLine({

@@ -12,9 +12,10 @@ import type {
 
 const CRAFT_CONTEXT = "craft-context";
 export const CRAFT_CODEBASE = "craft-codebase";
+const CRAFT_SUPER_CODE = "craft-super-code";
 
 /** Which craft capability bucket a signal belongs to. */
-export type CraftBucket = typeof CRAFT_CONTEXT | typeof CRAFT_CODEBASE;
+export type CraftBucket = typeof CRAFT_CONTEXT | typeof CRAFT_CODEBASE | typeof CRAFT_SUPER_CODE;
 
 /**
  * A context-cost event carrying its craft bucket. The optional `bucket` keeps
@@ -204,6 +205,7 @@ export function parseClaudeLine(
     if (!id || !at) return undefined;
 
     const plugin = asString(obj.attributionPlugin);
+    const attributionSkill = asString(obj.attributionSkill);
     const craftToolCallIds: string[] = [];
     const craftCodebaseToolCallIds: string[] = [];
     if (Array.isArray(message.content)) {
@@ -220,6 +222,9 @@ export function parseClaudeLine(
     const craftBuckets: CraftBucket[] = [];
     if (craftToolCallIds.length > 0) craftBuckets.push(CRAFT_CONTEXT);
     if (craftCodebaseToolCallIds.length > 0) craftBuckets.push(CRAFT_CODEBASE);
+    // Super Code Skill/subagent turns are attributed by the host through
+    // attributionSkill even though they call no craft MCP server.
+    if (plugin === CRAFT_SUPER_CODE || (attributionSkill && attributionSkill.startsWith("craft-super-code"))) craftBuckets.push(CRAFT_SUPER_CODE);
     const result: { -readonly [K in keyof ClaudeUsageBlock]: ClaudeUsageBlock[K] } = {
       id,
       at,

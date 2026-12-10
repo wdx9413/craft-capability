@@ -8,6 +8,7 @@ import type {
 
 const CRAFT_CONTEXT = "craft-context";
 const CRAFT_CODEBASE = "craft-codebase";
+const CRAFT_SUPER_CODE = "craft-super-code";
 
 /**
  * Is this record attributed to a given Craft bucket?
@@ -82,7 +83,7 @@ export function dedupeClaude(blocks: readonly ClaudeUsageBlock[]): UsageRecord[]
     // detection: a response can belong to craft-context AND call a craft-codebase
     // tool, and both buckets must keep it. Legacy records without tool-derived
     // buckets fall back to `plugin`.
-    if (plugin === CRAFT_CONTEXT || plugin === CRAFT_CODEBASE) buckets.add(plugin);
+    if (plugin === CRAFT_CONTEXT || plugin === CRAFT_CODEBASE || plugin === CRAFT_SUPER_CODE) buckets.add(plugin);
     if (buckets.size === 0 && plugin) buckets.add(plugin);
     const record: { -readonly [K in keyof UsageRecord]: UsageRecord[K] } = {
       host: "claude",
@@ -213,6 +214,17 @@ export function aggregateCraftCodebase(records: readonly UsageRecord[], options:
   const rows: MutableTokenRow[] = [];
   for (const record of records) {
     if (!attributedTo(record, CRAFT_CODEBASE)) continue;
+    addToTokenRow(rows, bucketKey(record.at, options.tzOffsetMinutes, options.granularity), record.model, record.usage);
+  }
+  return rows;
+}
+
+
+/** Aggregate craft-super-code RESPONSE tokens per bucket and model (semantic A). */
+export function aggregateCraftSuperCode(records: readonly UsageRecord[], options: AggregateOptions): TokenRow[] {
+  const rows: MutableTokenRow[] = [];
+  for (const record of records) {
+    if (!attributedTo(record, CRAFT_SUPER_CODE)) continue;
     addToTokenRow(rows, bucketKey(record.at, options.tzOffsetMinutes, options.granularity), record.model, record.usage);
   }
   return rows;

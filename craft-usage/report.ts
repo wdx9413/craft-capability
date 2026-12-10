@@ -3,6 +3,7 @@ import {
   aggregateContextCost,
   aggregateCraftCodebase,
   aggregateCraftContext,
+  aggregateCraftSuperCode,
   aggregateInstructions,
   aggregateOverview,
   bucketKey,
@@ -59,6 +60,11 @@ export interface UsageReport {
   };
   /** ④ craft-codebase: response tokens (A) + injection/tool-result chars→tokens (B/C). */
   readonly craft_codebase: {
+    readonly daily: { readonly by_model: readonly TokenRow[]; readonly by_cost: readonly ContextRow[] };
+    readonly hourly: { readonly by_model: readonly TokenRow[]; readonly by_cost: readonly ContextRow[] };
+  };
+  /** ⑤ craft-super-code: Skill/subagent response tokens (semantic A); no separate injection bucket yet. */
+  readonly craft_super_code: {
     readonly daily: { readonly by_model: readonly TokenRow[]; readonly by_cost: readonly ContextRow[] };
     readonly hourly: { readonly by_model: readonly TokenRow[]; readonly by_cost: readonly ContextRow[] };
   };
@@ -188,6 +194,10 @@ export function buildUsageReport(input: UsageReportInput): UsageReport {
         by_model: aggregateCraftCodebase(records, hourOptions),
         by_cost: aggregateCodebaseCost(contextCosts, hourOptions),
       },
+    },
+    craft_super_code: {
+      daily: { by_model: aggregateCraftSuperCode(records, dayOptions), by_cost: [] },
+      hourly: { by_model: aggregateCraftSuperCode(records, hourOptions), by_cost: [] },
     },
     instructions: {
       daily: aggregateInstructions(instructions, dayOptions),

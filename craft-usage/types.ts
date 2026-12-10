@@ -16,7 +16,7 @@ export type HostName = "claude" | "codex";
  * made to the craft-codebase server. Other/legacy `attributionPlugin` strings
  * are still accepted via `PluginIdentity` below.
  */
-export type CraftPlugin = "craft-context" | "craft-codebase";
+export type CraftPlugin = "craft-context" | "craft-codebase" | "craft-super-code";
 
 /**
  * Any plugin identity found in a host log: one of the canonical Craft plugins

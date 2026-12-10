@@ -8,6 +8,7 @@ export function claudeAssistantLine(overrides: {
   readonly model?: string;
   readonly usage?: Record<string, unknown>;
   readonly attributionPlugin?: string;
+  readonly attributionSkill?: string;
   readonly attributionMcpServer?: string;
   readonly toolUseId?: string;
 }): string {
@@ -23,6 +24,7 @@ export function claudeAssistantLine(overrides: {
     uuid: overrides.uuid ?? `uuid-${overrides.requestRef}`,
     timestamp: overrides.timestamp,
     attributionPlugin: overrides.attributionPlugin,
+    attributionSkill: overrides.attributionSkill,
     attributionMcpServer: overrides.attributionMcpServer,
     sessionId: "sess-1",
     message: {
