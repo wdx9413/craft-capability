@@ -176,7 +176,7 @@ function main() {
     ? dispositions.false_positive / findings.length
     : 0;
   const thresholdHit = options.failOn
-    ? findings.some((finding) => SEVERITY_RANK[finding.severity] <= SEVERITY_RANK[options.failOn] && finding.disposition !== "false_positive")
+    ? findings.some((finding) => SEVERITY_RANK[finding.severity] <= SEVERITY_RANK[options.failOn] && finding.disposition !== "false_positive" && finding.disposition !== "fixed")
     : false;
   const report = {
     schema: "super-code.review.v1",

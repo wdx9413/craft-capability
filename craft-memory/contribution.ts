@@ -146,8 +146,9 @@ export class MemoryContribution implements ContextContributionProvider {
         ranking_weight: weight, confirmed_at: confirmedAt, execution_context: !historical, ...(staleAdvisory ? { advisory: true, freshness_score: freshness } : {}) } satisfies JsonObject };
     });
     const required = ({ item }: { item: JsonObject }) => requestedIds.includes(String(item.memory_id)) || requiredRefs.some(ref => contextAssetMatches(ref, contextAssetRef("memory", item, item.scope as JsonObject)));
+    const weightedScore = ({ item }: { item: JsonObject }): number => (scores.get(`${item.memory_id}@${item.memory_version}`) ?? 0) * Math.max(0.01, Number(item.ranking_weight ?? 1));
     const ranked = items.filter(({ item }) => required({ item }) || scores.has(`${item.memory_id}@${item.memory_version}`))
-      .sort((a, b) => Number(required(b)) - Number(required(a)) || (scores.get(`${b.item.memory_id}@${b.item.memory_version}`) ?? 0) - (scores.get(`${a.item.memory_id}@${a.item.memory_version}`) ?? 0) || Number(b.item.ranking_weight) - Number(a.item.ranking_weight) || String(a.item.memory_id).localeCompare(String(b.item.memory_id)));
+      .sort((a, b) => Number(required(b)) - Number(required(a)) || weightedScore(b) - weightedScore(a) || Number(b.item.ranking_weight) - Number(a.item.ranking_weight) || String(a.item.memory_id).localeCompare(String(b.item.memory_id)));
     const matchingCount = ranked.length;
     for (const id of requestedIds) if (!ranked.some(({ item }) => item.memory_id === id)) throw new Error("Required Memory is unavailable in this Context");
     for (const ref of requiredRefs.filter(ref => ref.member === "memory")) if (!ranked.some(({ item }) => contextAssetMatches(ref, contextAssetRef("memory", item, item.scope as JsonObject)))) throw new Error("Required Context reference is unavailable");

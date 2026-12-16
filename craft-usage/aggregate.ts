@@ -1,6 +1,7 @@
 import type { CodexUsageBlock, ClaudeUsageBlock } from "./transcripts.ts";
 import type {
   ContextCostEvent,
+  HostName,
   InstructionInjection,
   TokenUsage,
   UsageRecord,
@@ -151,7 +152,7 @@ export interface TokenRow {
 export interface ContextRow {
   readonly bucket: string;
   readonly kind: "injection" | "tool_result";
-  readonly host: "claude" | "codex";
+  readonly host: HostName;
   readonly count: number;
   readonly chars: number;
   readonly tokens: number;

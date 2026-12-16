@@ -300,6 +300,9 @@ function cmdVerify(args, root, data) {
     return 0;
   }
 
+  if (state.attempts >= state.max_attempts) {
+    throw new RefusedError(`已达到 max_attempts=${state.max_attempts}，拒绝继续盲试，需要人工介入`);
+  }
   state.attempts += 1;
   state.status = "verify_failed";
   state.history.push({ kind: "verify", command, exit_code: exitCode, at, ok: false, error });

@@ -56,3 +56,9 @@ export {
   type UsageReport,
   type UsageReportInput,
 } from "./report.ts";
+export {
+  parseAntigravityLines,
+  readAntigravityLogs,
+  resolveAntigravityLogRoots,
+  type ParsedAntigravity,
+} from "./antigravity-transcripts.ts";

@@ -50,7 +50,7 @@ export interface UsageReport {
   readonly schema: typeof USAGE_REPORT_SCHEMA;
   readonly tz_offset_minutes: number;
   readonly chars_per_token: number;
-  readonly coverage: Readonly<Record<HostName, HostCoverage>>;
+  readonly coverage: Readonly<Record<"claude" | "codex", HostCoverage>> & { readonly antigravity?: HostCoverage };
   /** ① Overview + per-model. */
   readonly overview: { readonly daily: readonly TokenRow[]; readonly hourly: readonly TokenRow[] };
   /** ② craft-context: response tokens (A) + injection/tool-result chars→tokens (B/C). */

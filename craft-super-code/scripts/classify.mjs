@@ -100,6 +100,18 @@ function parseArgs(argv) {
         args.keywords = value.split(',').map((k) => k.trim()).filter(Boolean);
         break;
       }
+      case '--callers': {
+        const value = Number(argv[++i]);
+        if (!Number.isSafeInteger(value) || value < 0) throw new UsageError('--callers requires a non-negative integer');
+        args.callers = value;
+        break;
+      }
+      case '--public-api-change':
+        args.publicApiChange = true;
+        break;
+      case '--state-or-concurrency':
+        args.stateOrConcurrency = true;
+        break;
       case '--help':
       case '-h':
         args.help = true;
@@ -230,9 +242,23 @@ export function collectSignals(root, options = {}) {
   const riskHits = [...new Set(keywords.filter((keyword) => riskTopics.some((topic) => topicMatches(keyword, topic))))];
 
   const tierFloor = protectedHits.length > 0 || riskHits.length > 0 ? 'L1' : null;
+  const callers = Number.isSafeInteger(options.callers) ? options.callers : 0;
+  const publicApiChange = options.publicApiChange === true;
+  const stateOrConcurrency = options.stateOrConcurrency === true;
+  let recommendedTier = 'L1';
+  if (files.length > 8 || stateOrConcurrency || protectedHits.length > 0) {
+    recommendedTier = 'L3';
+  } else if (files.length >= 3 || publicApiChange || riskHits.length > 0) {
+    recommendedTier = 'L2';
+  }
+  const escalationRequired = callers > 5 && recommendedTier !== 'L3';
+  if (escalationRequired) {
+    recommendedTier = recommendedTier === 'L1' ? 'L2' : 'L3';
+  }
   const reasonCodes = [];
   if (protectedHits.length > 0) reasonCodes.push('RISK_PATH');
   if (riskHits.length > 0) reasonCodes.push('RISK_TOPIC');
+  if (escalationRequired) reasonCodes.push('IMPACT_ESCALATION');
   if (CORE_ARTIFACTS.some((key) => !artifacts[key])) reasonCodes.push('ARTIFACT_GAP');
 
   return {
@@ -246,6 +272,9 @@ export function collectSignals(root, options = {}) {
     protectedHits,
     riskHits,
     tierFloor,
+    recommendedTier,
+    callers,
+    escalationRequired,
     reasonCodes,
     nextStageSuggestion: suggestStage(keywords),
     human_confirmation_required: true,
@@ -291,7 +320,13 @@ export function main(argv = process.argv.slice(2)) {
     return 2;
   }
 
-  const report = collectSignals(root, { files: options.files, keywords: options.keywords });
+  const report = collectSignals(root, {
+    files: options.files,
+    keywords: options.keywords,
+    callers: options.callers,
+    publicApiChange: options.publicApiChange,
+    stateOrConcurrency: options.stateOrConcurrency,
+  });
   if (options.json) console.log(JSON.stringify(report));
   else console.log(formatText(report));
   return 0;

@@ -286,7 +286,7 @@ function decide(input) {
           hookEventName: "PreToolUse",
           permissionDecision: "deny",
           permissionDecisionReason:
-            `Super Code guard: 项目已开启开工必读门，但 .super-code/BRIEF.md 未通过校验。先运行 node scripts/brief.mjs generate --root . 再改受保护路径。` +
+            `Super Code guard: 项目已开启开工必读门，但 .super-code/BRIEF.md 未通过校验。先运行 node "${resolve(dirname(fileURLToPath(import.meta.url)), "..", "scripts", "brief.mjs")}" generate --root . 再改受保护路径。` +
             (briefReason ? `\n${briefReason}` : ""),
         },
       };

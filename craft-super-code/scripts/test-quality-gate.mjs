@@ -143,7 +143,7 @@ test("质量门失败时 block 且包含重修指令与失败信息", () => {
     const reason = String(result.json.reason || "");
     assert.match(reason, /3 failed/);
     assert.match(reason, /退出码 1/);
-    assert.match(reason, /node scripts\/rework\.mjs start/);
+    assert.match(reason, /rework\.mjs"? start/);
     assert.match(reason, /--gate quality/);
     assert.match(reason, /--command/);
     assert.match(reason, /verify 闭环/);

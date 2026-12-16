@@ -3,12 +3,23 @@
   "version": "0.28.0",
   "description": "Craft Context capability: scenario-agnostic self-evolution state and orchestration over Knowledge, Memory, Experience and Notes",
   "type": "module",
+  "bin": {
+    "craft-ctx": "./dist/cli.js"
+  },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./cli": {
+      "types": "./dist/cli.d.ts",
+      "default": "./dist/cli.js"
+    },
+    "./context-cli-store": {
+      "types": "./dist/context-cli-store.d.ts",
+      "default": "./dist/context-cli-store.js"
     },
     "./capability": {
       "types": "./dist/capability.d.ts",
@@ -21,6 +32,7 @@
     "./package.json": "./package.json"
   },
   "dependencies": {
+    "@craft/capability-datasec": "0.28.0",
     "@craft/capability-knowledge": "0.28.0",
     "craft-common-base": "0.28.0",
     "craft-common-log": "0.28.0",

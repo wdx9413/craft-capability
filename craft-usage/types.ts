@@ -7,7 +7,7 @@
  * never branches on which host produced a row.
  */
 
-export type HostName = "claude" | "codex";
+export type HostName = "claude" | "codex" | "antigravity";
 
 /**
  * Craft plugin identities that have a dedicated usage bucket.
@@ -100,6 +100,7 @@ export interface InstructionInjection {
 export interface HostLogRoots {
   readonly claude: readonly string[];
   readonly codex: readonly string[];
+  readonly antigravity?: readonly string[];
 }
 
 export interface UsageRange {

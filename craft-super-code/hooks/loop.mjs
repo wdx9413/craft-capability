@@ -11,6 +11,7 @@
  */
 
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { readState, tick } from "../scripts/loop.mjs";
 import { closeMcp } from "./loop-tick-bridge.mjs";
 
@@ -61,9 +62,10 @@ async function main() {
     return;
   }
   const next = result.state;
+  const loopCli = path.join(path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."), "scripts", "loop.mjs");
   const promise = next.completionPromise
-    ? `\n完成条件：${next.completionPromise}。达成后先运行 node scripts/loop.mjs done --root . 再结束。`
-    : "\n完成条件未声明；达到可观察的完成状态后运行 node scripts/loop.mjs done --root . 再结束。";
+    ? `\n完成条件：${next.completionPromise}。达成后先运行 node "${loopCli}" done --root . 再结束。`
+    : `\n完成条件未声明；达到可观察的完成状态后运行 node "${loopCli}" done --root . 再结束。`;
   emit({
     decision: "block",
     reason:

@@ -164,7 +164,10 @@ function main() {
     for (const entry of results) {
       const status = entry.exit_code === 0 ? "PASS" : "FAIL";
       console.log(`${status} ${entry.id} (${entry.duration_ms}ms) ${entry.command}`);
-      if (entry.exit_code !== 0 && entry.stderr) console.log(entry.stderr.split(/\r?\n/).slice(0, 8).map((line) => `  ${line}`).join("\n"));
+      if (entry.exit_code !== 0) {
+        const combined = [entry.stdout, entry.stderr].filter(Boolean).join("\n").trim();
+        if (combined) console.log(combined.split(/\r?\n/).slice(-12).map((line) => `  ${line}`).join("\n"));
+      }
     }
     for (const entry of skipped) console.log(`SKIP ${entry.mode}:${entry.index} ${entry.command || "(empty)"}`);
     console.log(`\nSummary: ${report.summary.passed}/${report.summary.total} passed, ${report.summary.failed} failed, ${report.summary.skipped} skipped — ${report.ok ? "PASS" : "FAIL"}`);

@@ -208,9 +208,11 @@ function decide(input, cliRoot) {
   const summary = (output.split(/\r?\n/).find((line) => /failed/i.test(line)) || "质量检查失败")
     .replace(/['"\n\r]/g, " ")
     .slice(0, 200);
+  const reworkScript = path.join(PLUGIN_ROOT, "scripts", "rework.mjs");
+  const qualityScript = path.join(PLUGIN_ROOT, "scripts", "quality-gates.mjs");
   const reason =
     `质量门未通过（退出码 ${exitCode}）。失败命令数/明细见输出末尾：\n${tail}\n` +
-    `重修要求：运行 node scripts/rework.mjs start --root . --gate quality --reason '${summary}' --command 'node scripts/quality-gates.mjs --mode all --check' --exit-code ${exitCode}，修复后跑 verify 闭环`;
+    `重修要求：运行 craft-verify 或 node "${reworkScript}" start --root . --gate quality --reason '${summary}' --command 'node "${qualityScript}" --mode all --check' --exit-code ${exitCode}，修复后跑 verify 闭环`;
   log(`质量门失败：exit=${exitCode}，block`);
   return { decision: "block", reason };
 }

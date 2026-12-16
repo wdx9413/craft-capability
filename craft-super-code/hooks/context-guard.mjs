@@ -25,9 +25,12 @@
  */
 
 import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, writeSync } from "node:fs";
-import { resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import process from "node:process";
 import { hasFreshHandoff } from "../scripts/handoff.mjs";
+
+const HANDOFF_SCRIPT = join(resolve(dirname(fileURLToPath(import.meta.url)), ".."), "scripts", "handoff.mjs");
 
 const STDIN_TIMEOUT_MS = 5000;
 const DEFAULT_THRESHOLD = 0.8;
@@ -191,7 +194,7 @@ export function decide(input, env = process.env, nowMs = Date.now()) {
   }
   log(`BLOCK: 上下文用量 ${percent}% 已达阈值且无新鲜交接清单`);
   const reason =
-    `上下文已达 ${percent}%，必须先运行 node scripts/handoff.mjs generate --root . --reason context-threshold 生成交接清单，再继续`;
+    `上下文已达 ${percent}%，必须先运行 node "${HANDOFF_SCRIPT}" generate --root . --reason context-threshold 生成交接清单，再继续`;
   const event = input?.hook_event_name || "UserPromptSubmit";
   if (event === "PreToolUse") {
     return {

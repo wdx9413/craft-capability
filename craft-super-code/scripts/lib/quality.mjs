@@ -24,7 +24,7 @@ export function writeJson(filePath, value) {
 
 export function truncate(text, max = 4000) {
   const value = String(text || "");
-  return value.length <= max ? value : `${value.slice(0, max)}\n…[truncated]`;
+  return value.length <= max ? value : `…[truncated]\n${value.slice(-max)}`;
 }
 
 export function readPolicy(root) {

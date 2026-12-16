@@ -20,7 +20,8 @@ import { fileURLToPath } from "node:url";
 import process from "node:process";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const STDIN_TIMEOUT_MS = 5000;
+const LOOP_TIMEOUT_MS = 15_000;
+const QUALITY_TIMEOUT_MS = 125_000;
 
 function log(message) {
   try { writeSync(2, `[super-code stop] ${message}\n`); } catch { /* stderr 不可用 */ }
@@ -45,13 +46,13 @@ async function readInput(argv) {
 }
 
 /** 运行一个 hook 脚本并返回其 JSON 决策；任何异常返回 continue。 */
-function runHook(script, payload) {
+function runHook(script, payload, timeoutMs = LOOP_TIMEOUT_MS) {
   if (!existsSync(script)) return { continue: true, reason: `hook 不存在: ${script}` };
   try {
     const result = spawnSync(process.execPath, [script], {
       input: JSON.stringify(payload),
       encoding: "utf8",
-      timeout: STDIN_TIMEOUT_MS,
+      timeout: timeoutMs,
       maxBuffer: 8 * 1024 * 1024,
       windowsHide: true,
     });
@@ -85,8 +86,8 @@ async function main() {
   const loopScript = process.env.SC_STOP_LOOP_SCRIPT || resolve(HERE, "loop.mjs");
   const qualityScript = process.env.SC_STOP_QUALITY_SCRIPT || resolve(HERE, "quality-gate.mjs");
   // 顺序执行：loop 先 tick 图状态，quality 只读取质量报告。
-  const loopDecision = runHook(loopScript, input);
-  const qualityDecision = runHook(qualityScript, input);
+  const loopDecision = runHook(loopScript, input, LOOP_TIMEOUT_MS);
+  const qualityDecision = runHook(qualityScript, input, QUALITY_TIMEOUT_MS);
 
   const primary = isBlock(loopDecision) ? loopDecision : isBlock(qualityDecision) ? qualityDecision : null;
   if (!primary) {

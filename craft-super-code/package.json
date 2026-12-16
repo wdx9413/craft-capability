@@ -1,0 +1,19 @@
+{
+  "name": "@craft/capability-super-code",
+  "version": "0.28.0",
+  "description": "Engineering execution routing, 4-language log-dehydrating verification, 3-strike circuit breaker, and isolated cross-model diff review",
+  "type": "module",
+  "bin": {
+    "craft-verify": "./scripts/craft-verify.mjs",
+    "craft-review": "./scripts/craft-review.mjs"
+  },
+  "engines": {
+    "node": ">=23"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "@craft/capability-datasec": "0.28.0",
+    "craft-common-base": "0.28.0",
+    "craft-common-settings": "0.28.0"
+  }
+}

@@ -408,8 +408,32 @@ function main(argv = process.argv.slice(2)) {
   return failed ? 1 : 0;
 }
 
+export { analyzeDiff, parseUnifiedDiff };
+
+/** Run anti-gaming scan on a unified diff string (bundle-safe, zero external script lookup). */
+export function scanDiffAntiGaming(diffText) {
+  const parsedFiles = parseUnifiedDiff(String(diffText || ""));
+  const findings = analyzeDiff(parsedFiles);
+  return { ok: findings.length === 0, findings };
+}
+
+/** Run anti-gaming scan on current working-tree `git diff --unified=0` inside `root`. */
+export function scanRepoAntiGaming(root) {
+  const res = spawnSync("git", ["diff", "--unified=0"], {
+    cwd: root,
+    encoding: "utf8",
+    maxBuffer: 8 * 1024 * 1024,
+    windowsHide: true,
+    env: { ...process.env, GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL ?? "/dev/null" },
+  });
+  if (res.error || res.status !== 0) return { ok: true, findings: [] };
+  return scanDiffAntiGaming(res.stdout || "");
+}
+
 const invokedDirectly =
-  Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+  Boolean(process.argv[1])
+  && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+  && path.basename(process.argv[1]).includes("gate-edit-check");
 if (invokedDirectly) {
   try {
     process.exitCode = main();

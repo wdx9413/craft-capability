@@ -3,11 +3,30 @@
   "version": "0.28.0",
   "description": "Craft internal read-only codebase structure capability",
   "type": "module",
+  "bin": {
+    "craft-cb": "./dist/cli.js"
+  },
   "main": "./dist/capability.js",
   "exports": {
     ".": {
       "types": "./dist/capability.d.ts",
       "default": "./dist/capability.js"
+    },
+    "./cli": {
+      "types": "./dist/cli.d.ts",
+      "default": "./dist/cli.js"
+    },
+    "./structural-parser": {
+      "types": "./dist/structural-parser.d.ts",
+      "default": "./dist/structural-parser.js"
+    },
+    "./structural-index": {
+      "types": "./dist/structural-index.d.ts",
+      "default": "./dist/structural-index.js"
+    },
+    "./lsp-broker": {
+      "types": "./dist/lsp-broker.d.ts",
+      "default": "./dist/lsp-broker.js"
     },
     "./basic-analysis": {
       "types": "./dist/basic-analysis.d.ts",

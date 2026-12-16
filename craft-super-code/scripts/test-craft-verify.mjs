@@ -1,0 +1,192 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { dehydrateFailureLog, extractErrorSignature, persistRawVerifyLog, stripAnsi } from "./lib/log-dehydrate.mjs";
+import { formatBreakerDiagnosis, readBreakerState, recordBreakerFailure, resetBreaker } from "./lib/circuit-breaker.mjs";
+import { detectDefaultCommands, main as verifyMain, parseVerifyArgs, resolveVerifyCommands, runVerify, summarizePassCount } from "./craft-verify.mjs";
+
+test("log dehydrator strips ANSI, progress bars, and Java/TS/Python/Go framework frames", () => {
+  assert.equal(stripAnsi("\u001b[31mERROR\u001b[0m\r\n"), "ERROR\n");
+  const javaLog = [
+    "[INFO] Scanning for projects...",
+    "Downloading from central: https://repo.maven.apache.org/foo.jar",
+    "Progress (1): 4.1/100 kB",
+    ...Array.from({ length: 45 }, (_, i) => `  at org.springframework.aop.framework.ReflectiveMethodInvocation.proceed(ReflectiveMethodInvocation.java:${i + 1})`),
+    "  at io.netty.channel.AbstractChannelHandlerContext.invokeChannelRead(AbstractChannelHandlerContext.java:442)",
+    "  at java.lang.reflect.Method.invoke(Method.java:568)",
+    "[ERROR] src/service/OrderService.java:42: NullPointerException: orderId must not be null",
+    "  at com.example.order.OrderService.create(OrderService.java:42)",
+    "Expected: 200",
+    "Actual: 500",
+  ].join("\n");
+
+  const res = dehydrateFailureLog(javaLog, { maxLines: 30 });
+  assert.ok(res.lines.length <= 30);
+  assert.ok(res.lines.some((l) => l.includes("OrderService.java:42")));
+  assert.ok(res.lines.some((l) => l.includes("Expected: 200")));
+  assert.equal(res.lines.some((l) => l.includes("org.springframework")), false);
+  assert.equal(res.lines.some((l) => l.includes("Downloading from")), false);
+  assert.equal(res.signature.file, "src/service/OrderService.java");
+  assert.equal(res.signature.errorType, "NullPointerException");
+
+  // Large business output triggers middle-dehydration truncation
+  const hugeLog = Array.from({ length: 80 }, (_, i) => `ERROR src/app.ts:${i + 1} AssertionError expected ${i}`).join("\n");
+  const bigRes = dehydrateFailureLog(hugeLog, { maxLines: 20 });
+  assert.equal(bigRes.truncated, true);
+  assert.ok(bigRes.lines.length <= 20);
+  assert.ok(bigRes.lines.includes("... [dehydrated middle frames] ..."));
+
+  // Fallback signature when no file or named error type appears
+  const plainSig = extractErrorSignature("something went wrong");
+  assert.equal(plainSig.file, "unknown");
+  assert.equal(plainSig.errorType, "unknown_error");
+});
+
+test("persistRawVerifyLog keeps at most 5 recent logs", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "craft-verify-log-"));
+  try {
+    for (let i = 0; i < 7; i += 1) {
+      persistRawVerifyLog(root, `log ${i}`, new Date(Date.UTC(2026, 0, 1, 0, 0, i)));
+    }
+    const files = fs.readdirSync(path.join(root, ".craft", "tmp")).filter((f) => f.endsWith(".log"));
+    assert.equal(files.length, 5);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("circuit breaker trips on 3rd identical failure, resets on different error or pass", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "craft-breaker-"));
+  try {
+    assert.equal(readBreakerState(root).strikes, 0);
+    // Corrupt file recovers gracefully
+    fs.mkdirSync(path.join(root, ".craft", "tmp"), { recursive: true });
+    fs.writeFileSync(path.join(root, ".craft", "tmp", "verify-strikes.json"), "{bad", "utf8");
+    assert.equal(readBreakerState(root).strikes, 0);
+
+    const sigA = { hash: "aaaa", file: "a.ts", errorType: "TypeError", headline: "boom" };
+    const sigB = { hash: "bbbb", file: "b.ts", errorType: "AssertionError", headline: "diff" };
+    assert.equal(recordBreakerFailure(root, sigA).strikes, 1);
+    assert.equal(recordBreakerFailure(root, sigA).strikes, 2);
+    const third = recordBreakerFailure(root, sigA);
+    assert.equal(third.strikes, 3);
+    assert.equal(third.tripped, true);
+    assert.match(formatBreakerDiagnosis(third), /CIRCUIT_BREAKER_OPEN/);
+
+    // Different error resets strike count to 1
+    assert.equal(recordBreakerFailure(root, sigB).strikes, 1);
+    resetBreaker(root);
+    assert.equal(readBreakerState(root).strikes, 0);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("craft-verify wraps config, auto-detect, single-line PASS, dehydrated FAIL, and 3-strike block", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "craft-verify-e2e-"));
+  try {
+    // Auto-detect branches
+    assert.deepEqual(detectDefaultCommands(root), []);
+    fs.writeFileSync(path.join(root, "pom.xml"), "<project/>", "utf8");
+    assert.deepEqual(detectDefaultCommands(root), ["mvn test"]);
+    fs.rmSync(path.join(root, "pom.xml"));
+    fs.writeFileSync(path.join(root, "go.mod"), "module x\n", "utf8");
+    assert.deepEqual(detectDefaultCommands(root), ["go test ./..."]);
+    fs.rmSync(path.join(root, "go.mod"));
+    fs.writeFileSync(path.join(root, "pyproject.toml"), "[project]\n", "utf8");
+    assert.deepEqual(detectDefaultCommands(root), ["pytest -q"]);
+    fs.rmSync(path.join(root, "pyproject.toml"));
+    fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ scripts: { test: "node --test" } }), "utf8");
+    assert.deepEqual(detectDefaultCommands(root), ["npm test"]);
+
+    // Summarize pass counts
+    assert.match(summarizePassCount("Tests run: 18, Failures: 0, Errors: 0", 1), /18 passed/);
+    assert.match(summarizePassCount("ℹ pass 9\n", 1), /9 passed/);
+    assert.match(summarizePassCount("ok github.com/a/b 0.12s\nok github.com/a/c 0.08s", 1), /2 Go pkg passed/);
+    assert.match(summarizePassCount("all green", 2), /2 checks passed/);
+
+    // Config resolution
+    fs.mkdirSync(path.join(root, ".craft"), { recursive: true });
+    fs.writeFileSync(path.join(root, ".craft", "config.yaml"), "verify:\n  test: echo ok\n", "utf8");
+    const okRes = runVerify(
+      { root, mode: "test", command: null, timeoutMs: null, maxLogLines: null, antiGaming: false, reset: false },
+      { exec: () => ({ exitCode: 0, stdout: "5 passed\n", stderr: "", durationMs: 320, error: null }) },
+    );
+    assert.equal(okRes.exitCode, 0);
+    assert.equal(okRes.text, "PASS | 5 passed (1 cmd) (0.32s)");
+
+    // 3 consecutive identical failures trip circuit breaker on strike 3 and block strike 4
+    const failExec = () => ({ exitCode: 1, stdout: "FAIL src/x.ts:10 AssertionError expected 1 got 2", stderr: "", durationMs: 100, error: null });
+    const f1 = runVerify({ root, mode: "test", command: null, timeoutMs: null, maxLogLines: null, antiGaming: false, reset: false }, { exec: failExec });
+    assert.equal(f1.exitCode, 1);
+    assert.match(f1.text, /full_log: \.craft\/tmp\/verify-/);
+    const f2 = runVerify({ root, mode: "test", command: null, timeoutMs: null, maxLogLines: null, antiGaming: false, reset: false }, { exec: failExec });
+    assert.equal(f2.exitCode, 1);
+    const f3 = runVerify({ root, mode: "test", command: null, timeoutMs: null, maxLogLines: null, antiGaming: false, reset: false }, { exec: failExec });
+    assert.equal(f3.exitCode, 3);
+    assert.equal(f3.breakerOpen, true);
+    const f4 = runVerify({ root, mode: "test", command: null, timeoutMs: null, maxLogLines: null, antiGaming: false, reset: false }, { exec: () => { throw new Error("must not run"); } });
+    assert.equal(f4.exitCode, 3);
+
+    // Reset unlocks and passes
+    const unlocked = runVerify(
+      { root, mode: "test", command: null, timeoutMs: null, maxLogLines: null, antiGaming: false, reset: true },
+      { exec: () => ({ exitCode: 0, stdout: "1 passed", stderr: "", durationMs: 50, error: null }) },
+    );
+    assert.equal(unlocked.exitCode, 0);
+
+    // Anti-gaming statically bundled check blocks weakened test diff
+    const gamingBlocked = runVerify(
+      { root, mode: "test", command: null, timeoutMs: null, maxLogLines: null, antiGaming: true, reset: false },
+      {
+        exec: () => ({ exitCode: 0, stdout: "1 passed", stderr: "", durationMs: 40, error: null }),
+        antiGamingScan: () => ({ ok: false, findings: [{ severity: "high", file: "a.test.ts", line: 12, rule: "test_skip", evidence: "test.skip(" }] }),
+      },
+    );
+    assert.equal(gamingBlocked.exitCode, 1);
+    assert.match(gamingBlocked.text, /anti-gaming gate detected weakened checks/);
+
+    // Active ctx-session.json surfaces single-line PASS & FAIL feedback hints; consumed receipt stays silent
+    fs.mkdirSync(path.join(root, ".craft", "tmp"), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, ".craft", "tmp", "ctx-session.json"),
+      JSON.stringify({ at: new Date().toISOString(), query: "test", injectedIds: ["exp_abc123"], consumed: false }),
+      "utf8",
+    );
+    const passWithCtx = runVerify(
+      { root, mode: "test", command: null, timeoutMs: null, maxLogLines: null, antiGaming: false, reset: true },
+      { exec: () => ({ exitCode: 0, stdout: "3 passed", stderr: "", durationMs: 80, error: null }) },
+    );
+    assert.equal(passWithCtx.exitCode, 0);
+    assert.equal(passWithCtx.text.includes("\n"), false);
+    assert.match(passWithCtx.text, /ctx_session: exp_abc123/);
+
+    const failWithCtx = runVerify(
+      { root, mode: "test", command: null, timeoutMs: null, maxLogLines: null, antiGaming: false, reset: true },
+      { exec: failExec },
+    );
+    assert.equal(failWithCtx.exitCode, 1);
+    assert.match(failWithCtx.text, /ctx_session: exp_abc123.*feedback --from-session --outcome fail/);
+
+    fs.writeFileSync(
+      path.join(root, ".craft", "tmp", "ctx-session.json"),
+      JSON.stringify({ at: new Date().toISOString(), query: "test", injectedIds: ["exp_abc123"], consumed: true }),
+      "utf8",
+    );
+    const passConsumed = runVerify(
+      { root, mode: "test", command: null, timeoutMs: null, maxLogLines: null, antiGaming: false, reset: true },
+      { exec: () => ({ exitCode: 0, stdout: "3 passed", stderr: "", durationMs: 80, error: null }) },
+    );
+    assert.equal(passConsumed.text.includes("ctx_session"), false);
+
+    // CLI arg parser & help
+    assert.equal(parseVerifyArgs(["--mode", "lint", "--no-anti-gaming", "--reset-breaker", "--json"]).mode, "lint");
+    assert.throws(() => parseVerifyArgs(["--bogus"]), /unknown option/);
+    assert.equal(verifyMain(["--help"]), 0);
+    assert.equal(verifyMain(["--bogus"]), 2);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
