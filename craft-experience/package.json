@@ -1,6 +1,6 @@
 {
   "name": "@craft/capability-experience",
-  "version": "0.27.0",
+  "version": "0.28.0",
   "description": "Craft Experience capability: content-free observations, bounded Workflow evolution, and evaluation model profiles",
   "type": "module",
   "main": "./dist/capability.js",
@@ -130,11 +130,11 @@
   "license": "MIT",
   "types": "./dist/capability.d.ts",
   "dependencies": {
-    "@craft/capability-knowledge": "0.24.0",
-    "craft-common-base": "0.24.0",
-    "craft-common-log": "0.24.0",
-    "craft-common-ontology": "0.24.0",
-    "craft-common-store-local": "0.24.0"
+    "@craft/capability-knowledge": "0.28.0",
+    "craft-common-base": "0.28.0",
+    "craft-common-log": "0.28.0",
+    "craft-common-ontology": "0.28.0",
+    "craft-common-store-local": "0.28.0"
   },
   "engines": {
     "node": ">=23"

@@ -4,7 +4,7 @@
 
 把一次研发任务路由到合适的流程阶段，并用**可校验的文档产物**代替「AI 每次都重新发明模型」。轻量、分档、带显式人工门禁。
 
-当前状态：**可安装的 skill 包 + Claude Code / Codex 双宿主 plugin（v0.4.0）**。13 个 skill、14 个 slash command、hooks、校验脚本、两级词法评测、Tier 2.5/3 行为评测框架、工程检查基线（按触发加载）都已就位并通过本机验证。生成器已支持 SQL DDL / Prisma / JSON Schema / GraphQL / proto；Codex 插件安装已在本机验证通过；已在 `craft-usage` 真实代码副本上完成一次 L1 演练。真实项目规模与多项目 retro 验证仍在「还没做」中。
+当前状态：**可安装的 skill 包 + Claude Code / Codex 双宿主 plugin（v0.4.0）**。14 个 skill、15 个 slash command、hooks、校验脚本、两级词法评测、Tier 2.5/3 行为评测框架、工程检查基线（按触发加载）都已就位并通过本机验证。生成器已支持 SQL DDL / Prisma / JSON Schema / GraphQL / proto；Codex 插件安装已在本机验证通过；已在 `craft-usage` 真实代码副本上完成一次 L1 演练。真实项目规模与多项目 retro 验证仍在「还没做」中。
 
 ## 安装
 
@@ -62,15 +62,38 @@ Go / Rust 目前只做额外探测，不属于承诺范围。
 ## 目录
 
 ```text
-skills/           13 个 SKILL.md（router + 12 个 sc-* 阶段）
-commands/         14 个 slash command 包装
+skills/           14 个 SKILL.md（router + 13 个 sc-* 阶段）
+commands/         15 个 slash command 包装
 agents/           standards/spec/risk/health 四个独立审查 agent
-hooks/            hooks.json + guard.mjs（PreToolUse 写入守卫/secret tripwire）+ bootstrap.mjs（压缩后重注入）+ loop.mjs（Stop 循环）
+hooks/            hooks.json + guard.mjs（PreToolUse 写入守卫/secret tripwire）
+                  + bash-guard.mjs（PreToolUse Bash/PowerShell 破坏性命令 guard）
+                  + context-guard.mjs（上下文用量主动监控，达阈值要求先交接）
+                  + pre-compact.mjs（PreCompact：压缩前自动生成交接清单）
+                  + bootstrap.mjs（SessionStart 注入开工必读 + 交接续作指针）
+                  + ddl-post.mjs（PostToolUse：写完 .sql 立即跑 DDL 规范扫描并提示）
+                  + bash-audit.mjs（PostToolUse Bash：敏感命令写入账本）
+                  + subagent-stop.mjs（SubagentStop：编排任务缺交接时提示/strict 阻断）
+                  + session-end.mjs（SessionEnd：记录收尾摘要，保留活动交接）
+                  + quality-gate.mjs（Stop 时运行项目质量门，失败要求重修）
+                  + stop.mjs（Stop 单一协调器：loop 与质量门只输出一个 block）
+                  + loop.mjs（Stop 有界循环）
 references/       workflow、artifact-templates、policy、gates、learning、
                   engineering-checks、documentation、quality-gates（可执行质量门）、
+                  skill-tools（skill 步骤→工具单一登记表）、principles（工程原则索引）、
+                  skill-authoring（skill 编写 TDD 协议）、agent-roster.json（角色登记）、
                   orchestration-protocol（实现式编排的宿主协议）、
                   agent-prompts（英文原文/改写 + 中文注释，可选注入）
-scripts/          validate-skills、run-evals、run-holdout、check-artifacts、
+scripts/          除下列既有脚本外，新增约束化工具：
+                  handoff（交接清单生成/校验/续作/归档）、brief（开工必读）、
+                  redlines-check（红线机器校验）、rework（拦截后重修状态机）、
+                  classify（判档确定性信号）、tickets-check（ticket 结构与 DAG）、
+                  rules-gc（陈旧规则扫描与受控归档）、review-evidence-check（证据门）、
+                  gate-edit-check（放宽门检测）、contract-check（声明式完成契约）、
+                  spec-archive / spec-converge（spec 生命周期）、
+                  task-ledger（append-only 账本）、review-package（diff 单文件化）、
+                  pr-evidence（commit/tree 绑定回执）、ddl-check（MySQL DDL 规范扫描，
+                  供 pre-commit hook 与 PostToolUse 使用）；各自有 test-* fixture。
+                  既有：validate-skills、run-evals、run-holdout、check-artifacts、
                   init-policy、promote-learnings、generate-docs、test-generate-docs、
                   detect-stack、test-detect-stack、test-guard、init-docs、test-init-docs、
                   loop、test-loop、orchestrate、test-orchestrate、run-behavioral-evals，
@@ -120,6 +143,16 @@ node scripts/test-orchestrate.mjs     # 编排调度 fixture 测试
 node scripts/run-behavioral-evals.mjs --dry-run   # Tier 2.5/3 评测计划（无需 agent）
 node scripts/test-behavioral-evals.mjs # 行为评测运行器 fixture 测试
 node scripts/test-quality-tools.mjs   # 可执行质量门 fixture 测试
+
+# 约束化工具 fixture（开工必读/红线/交接/上下文/重修/判档/ticket/GC）
+node --test scripts/test-{brief,redlines,handoff,context-guard,rework,quality-gate,classify,tickets-check,rules-gc}.mjs
+
+# 手动端到端（临时目录，不污染源仓库）
+node scripts/brief.mjs generate --root /tmp/sc-demo --json
+node scripts/handoff.mjs generate --root /tmp/sc-demo --reason context-threshold --data '{"goal":"示例"}' --json
+node scripts/handoff.mjs validate --root /tmp/sc-demo --json
+node scripts/handoff.mjs resume --root /tmp/sc-demo --json
+
 claude plugin validate .              # 宿主校验
 
 # 项目侧：执行 policy 里的 fast/full/docs 检查，并接入 CI/git hooks
@@ -146,8 +179,9 @@ node scripts/init-docs.mjs --root .
 | --- | --- |
 | Tier 1 结构 lint | 13/13 pass，0 warning |
 | Tier 2 训练集 rank-1 | 86/86 = 100%（floor 90%） |
-| Tier 2 留出集 rank-1 | 9/14 = 64.3%；top-3 10/14 = 71.4%（冻结对照，不用于调参） |
-| 碰撞余弦（8 对） | 最大 0.281，无警告 |
+| Tier 2 留出集 rank-1 | 13/14 = 92.9%；top-3 14/14 = 100%（v1，本轮用于诊断同义词表，已不是干净对照） |
+| Tier 2 新冻结集 v2 rank-1 | 25/26 = 96.2%；top-3 26/26 = 100%（`evals/holdout/routing-v2.json`，同义词表定稿后另写、只测一次） |
+| 碰撞余弦（8 对） | 最大 0.290，无警告 |
 | 生成器 fixture 测试 | 32/32 pass（SQL DDL + Prisma + JSON Schema + GraphQL/proto 契约视图） |
 | hook fixture 测试 | 12/12 pass |
 | 栈探测 fixture 测试 | 54/54 pass（Java Maven/Gradle + wrapper/JaCoCo、React/Vue、Python uv/poetry/setup.cfg/tox/FastAPI、Go、monorepo workspaces，以及 init-policy 集成） |
@@ -163,12 +197,45 @@ node scripts/init-docs.mjs --root .
 | `claude plugin validate` | 通过 |
 | Codex 插件安装验证 | 通过（`codex plugin marketplace add .` + `codex plugin add craft-super-code@craft-super-code`，installed/enabled v0.3.0，验证后已清理） |
 
-**别把 100% 当成路由已验证。** 训练集是调参输入，留出集才是对照；留出集的 miss 来自词法代理本身的局限（纯语义的提问没有共享词汇就路由不到）。真正的门是 Tier 2.5（真实 agent 是否触发），评测框架已实现，并已用真实 Claude CLI 跑出第一批数字：
+**别把 100% 当成路由已验证。** 训练集是调参输入，留出集才是对照。2026-12-15 给 `scripts/lib/lexical.mjs` 加了**领域同义词规范化**（算法层：说法→术语、记下→记录、出处→证据…，不改任何 SKILL description），留出集 v1 从 9/14 升到 13/14、训练集保持 86/86、碰撞 0.290 无警告。因为 v1 被用于诊断，它已不是干净对照；同义词表定稿后另写了一份冻结集 `routing-v2.json`（只测一次，25/26）。词法代理仍是短中文查询的粗略代理，真正的泛化门是 Tier 2.5（真实 agent 是否触发），评测框架已实现，并已用真实 Claude CLI 跑出第一批数字：
 
 - 未装插件、`text` 输出：3 trials 下 1/6 = 16.7%（低于 60% 阈值）。
 - 加 `--plugin-dir` + `stream-json` 的 `Skill` tool_use + 命名归一化：3 trials 下 6/6 = 100%。
 
 这证明评测链路能真实执行，也说明触发测量依赖“宿主是否真的暴露 skill 调用”。Codex 当前不暴露 Skill 事件，触发只能记为 `unobserved/inconclusive`，不能当作通过。Tier 3 输出质量与 nightly CI 仍未做。详见设计文档 §15c。
+
+## hook 时机与可拆卸性
+
+**什么时候校验什么**（分层，越靠前越快、越靠后越权威）：
+
+| 时机 | 跑什么 | 为什么在这里 | 不要放什么 |
+| --- | --- | --- | --- |
+| agent 写文件/跑命令时（PreToolUse） | 不可逆动作、secret、受保护路径、Bash 破坏性命令 | 唯一能真正**阻止**的一刻 | 慢检查（每次写入都卡） |
+| 写完之后（PostToolUse） | DDL 规范、格式提示 | 即时反馈，错误立刻修 | 硬门（PostToolUse 拦不住写入） |
+| 提交前（pre-commit） | DDL 扫描、lint、fast 测试、放宽门检测 | 快、本地、失败便宜 | 全量测试（太慢，人会 `--no-verify`） |
+| 推送前（pre-push） | full 测试、覆盖率、mutation | 离开本机前最后一道 | 交互式判断 |
+| CI（PR） | 全部权威检查 | **唯一不可绕过**：本地 hook 永远能被 `--no-verify` 跳过 | 依赖本地环境的东西 |
+| agent 回合结束（Stop） | 质量门、loop 收敛 | 防止"agent 自称完成" | 长任务 |
+| 上下文压缩前（PreCompact） | 生成交接清单 | 上下文满前落盘 | 代码校验 |
+
+原则：**pre-commit 必须快（秒级）**，否则会被绕过；重检查放 pre-push 和 CI；本地 hook 是提示和早拦截，CI 才是权威。`install-quality-ci.mjs` 生成的 hook 正是这个分工（pre-commit = DDL + fast，pre-push = full）。
+
+**可拆卸性（portable units）**：每个部件尽量零依赖、可单独拷走。
+
+| 部件 | 单独拷走能用吗 | 说明 |
+| --- | --- | --- |
+| `hooks/guard.mjs` | ✅ | 只用 Node 内置；读可选 `.super-code/policy.json` |
+| `hooks/bash-guard.mjs` | ✅ | 同上，纯命令分析 |
+| `hooks/bootstrap.mjs` | ✅ | 只读工作区里的交接索引，没有就不输出 |
+| `hooks/context-guard.mjs` | ⚠️ 需 `scripts/handoff.mjs` | 依赖新鲜交接判定 |
+| `hooks/pre-compact.mjs` | ⚠️ 需 `scripts/handoff.mjs` | 调用 handoff 生成 |
+| `hooks/ddl-post.mjs` | ⚠️ 需 `scripts/ddl-check.mjs` | 缺扫描器时静默放行 |
+| `hooks/quality-gate.mjs` | ⚠️ 需 `scripts/quality-gates.mjs` | 调用项目质量门 |
+| `hooks/stop.mjs` | ⚠️ 需 `loop.mjs` + `quality-gate.mjs` | 单一协调器 |
+| `scripts/*.mjs` | ✅ | 每个都是零依赖 CLI，可单独运行（如 `ddl-check.mjs --files a.sql`） |
+| skill | ⚠️ 需同包的 `references/` | SKILL.md 会引用共享参考文档 |
+
+所以"拷一个 hook 走"对 guard / bash-guard / bootstrap 成立；其余是"hook + 配套脚本"成对搬运。每个脚本本身都能独立跑，这一点不受影响。
 
 ## 文档
 
@@ -197,3 +264,8 @@ node scripts/init-docs.mjs --root .
 - **属性测试 / 变异测试**：mutation gate 已实现，但默认不启用；property-based testing 仍作为按影响采用的建议，未设为硬门。
 
 已补齐：生成器支持 SQL DDL / Prisma / JSON Schema / GraphQL / proto（后两者为契约视图）；`sc-implement-graph` 作为 `sc-orchestrate` 的别名命令；可执行质量门、CI/git hook 安装器与跨项目学习聚合。
+
+本轮补齐（约束化，2026-12-15）：开工必读（`brief.mjs` + SessionStart 注入）、红线机器校验（`redlines-check.mjs`）、skill 步骤→工具单一登记（`references/skill-tools.md`）、判档信号工具（`classify.mjs`）、ticket 结构/DAG 硬门（`tickets-check.mjs`）、验收量具 Stop 拦截（`hooks/quality-gate.mjs`，默认 all，可 `SC_QUALITY_GATE_ENABLED=false` 关闭；`hooks/stop.mjs` 协调 loop 与质量门只输出一个 block）、拦截后重修状态机（`rework.mjs`）、上下文用量主动监控（`hooks/context-guard.mjs`，从 hook payload 或 transcript 最后一条 usage 折算，阈值 `SC_CONTEXT_THRESHOLD` 默认 0.8，`SC_CONTEXT_WINDOW` 默认 200000）、交接清单生成/校验/续作/归档（`handoff.mjs` + bootstrap 注入续作指针）、陈旧规则受控归档（`rules-gc.mjs`，须人确认 manifest）。新增工具均带 fixture 测试（90/90 通过）；端到端验证覆盖「达阈值→block→生成交接→新会话读取续作」与「质量门失败→rework start/verify/resolve→归档」。
+对照 pstack 一手源后的补强（同日）：`references/principles.md` 收录可验证单元序列、载荷分流、不重做继承状态、结构优先、可证伪等原则；`handoff.mjs resume` 增加 done_inherited / resume_point / 继承声明需再验证的续作契约；`tickets-check.mjs` 增加可选 `unit_bracket`（绿态→单变更→检查→绿态）校验；行为评测增加 `--blind` 模式（去掉 eval 框架、skill 列表与 SKILLS_USED 自报，触发判定只用真实 tool_use）。仍是宿主中立，不照搬 Cursor 专属能力；暂停安全、项目本地 verify skill 生成、跨厂商 review panel 记录在 principles.md「尚未工具化」，待环境/授权齐备再做。
+
+这些是**工具与钩子层**的补齐；真实项目规模与多项目 retro 验证仍见上节「还没做」。

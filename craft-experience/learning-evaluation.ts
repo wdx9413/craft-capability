@@ -1,8 +1,8 @@
 import type { CraftStore, JsonObject } from 'craft-common-store-local/store';
 import { activeProcedure, belongsToRetiredScenario, programMemoryProcedureVisible } from "./procedure-release.ts";
 import { stableDigest, payload } from 'craft-common-base/digest';
-import { lstatSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { dirname, isAbsolute, join } from "node:path";
 import { ProcedureDefinitionStore, procedureDefinitionRef } from "./procedure-definition.ts";
 import { ExperienceLearningWorkItemOwner } from "./learning-work-item.ts";
 import { AUTOMATIC_SIGNOFF_POLICY, validateReadOnlyEvaluationSteps, validateScenarioEvaluation } from "./scenario-evaluation.ts";
@@ -10,6 +10,17 @@ import { projectExperienceDirectory } from "./project-experience-directory.ts";
 
 const STAGES = ["shadow", "held_out", "signoff", "canary"] as const;
 type Stage = typeof STAGES[number];
+
+import { localSelfAttestedEnabled } from "./local-attestation.ts";
+
+function selfAttestedProjectRoot(store: CraftStore, scopeId: string): string {
+  const roots = [...new Set(store.list("scope_alias", 10_000, item => item.status === "active" && item.alias_kind === "path"
+    && (item.scope as JsonObject | undefined)?.kind === "project" && (item.scope as JsonObject | undefined)?.id === scopeId)
+    .filter(item => typeof item.alias === "string" && isAbsolute(item.alias))
+    .map(item => { try { return realpathSync(item.alias as string); } catch { return ""; } }).filter(Boolean))];
+  if (roots.length !== 1) throw new Error("Experience project root is unavailable");
+  return roots[0]!;
+}
 function text(value: unknown, name: string): string {
   if (typeof value !== "string" || !value.trim()) throw new Error(`${name} must not be empty`);
   return value.trim();
@@ -93,17 +104,18 @@ export class ExperienceLearningEvaluation {
     // A local read-only assertion is useful for Shadow/Canary regression checks,
     // but it is not an independent paired task-effect evaluation. The trusted
     // evaluator reports this stage through craft_experience_learning_evaluation_result.
-    if (dispatch.stage === "held_out") return { dispatch, status: "awaiting_adapter", reason: "trusted_task_effect_evaluation_required" };
+    if (dispatch.stage === "held_out" && !localSelfAttestedEnabled()) return { dispatch, status: "awaiting_adapter", reason: "trusted_task_effect_evaluation_required" };
     if (procedure.procedure_kind !== "workflow" || !procedureDefinitionRef(procedure.definition_ref)) return { dispatch, status: "awaiting_adapter", reason: "automatic_evaluator_supports_read_only_workflows_only" };
     const definition = new ProcedureDefinitionStore(this.store).read(procedure.definition_ref);
     if (stableDigest(definition) !== procedure.definition_digest) throw new Error("Experience evaluation definition digest does not match the candidate");
-    validateReadOnlyEvaluationSteps(definition.definition.steps);
+    const selfAttested = localSelfAttestedEnabled();
+    if (!selfAttested) validateReadOnlyEvaluationSteps(definition.definition.steps);
     const routes = Array.isArray(procedure.entrypoints) ? (procedure.entrypoints as JsonObject[]).flatMap(entry =>
       (entry.routes as JsonObject[]).map(route => ({ entry_id: entry.id, exit_id: route.exit_id, ...(route.subscenario_id ? { subscenario_id: route.subscenario_id } : {}) }))) : [];
-    if (routes.length > 1) return { dispatch, status: "awaiting_adapter", reason: "composition_requires_individual_route_evaluation" };
+    if (routes.length > 1 && !selfAttested) return { dispatch, status: "awaiting_adapter", reason: "composition_requires_individual_route_evaluation" };
 
     let baseline: { procedure: JsonObject; definition: ReturnType<ProcedureDefinitionStore["read"]> } | null = null;
-    if (dispatch.stage === "canary" && dispatch.baseline_version !== null && dispatch.baseline_version !== undefined) {
+    if (!selfAttested && dispatch.stage === "canary" && dispatch.baseline_version !== null && dispatch.baseline_version !== undefined) {
       const current = currentForEvaluation(this.store, String(procedure.id));
       if (!current || current.version !== dispatch.baseline_version) throw new Error("Canary baseline changed after this dispatch was created");
       if (current.procedure_kind !== "workflow" || !procedureDefinitionRef(current.definition_ref)) return { dispatch, status: "awaiting_adapter", reason: "canary_baseline_requires_external_adapter" };
@@ -115,8 +127,18 @@ export class ExperienceLearningEvaluation {
     const scenarioKey = typeof signature?.scenario_key === "string" ? signature.scenario_key : "";
     const project = signature?.project as JsonObject | undefined;
     const projectId = typeof project?.id === "string" ? project.id.replace(/^project:/u, "") : "";
-    if (!/^[A-Za-z0-9_-]{1,96}$/u.test(projectId) || !scenarioKey) return { dispatch, status: "awaiting_adapter", reason: "scenario_identity_is_not_evaluable" };
-    const evaluation = this.readScenarioEvaluation(projectId, scenarioKey);
+    const effectiveProjectId = projectId || (selfAttested ? String(procedure.scope).replace(/^project:/u, "") : "");
+    const effectiveScenarioKey = scenarioKey || (selfAttested ? `self:${String(procedure.scenario_id ?? procedure.id)}` : "");
+    if (!/^[A-Za-z0-9_-]{1,96}$/u.test(effectiveProjectId) || !effectiveScenarioKey) return { dispatch, status: "awaiting_adapter", reason: "scenario_identity_is_not_evaluable" };
+    let evaluation = this.readScenarioEvaluation(effectiveProjectId, effectiveScenarioKey);
+    if (!evaluation && selfAttested) {
+      const projectRoot = selfAttestedProjectRoot(this.store, `project:${effectiveProjectId}`);
+      const caseSet = (label: string) => ({ case_set_ref: stableDigest({ label, projectRoot, projectId: effectiveProjectId }),
+        cases: [{ case_id: `${label}:self`, project_root: projectRoot, inputs: {} }] });
+      const shadow = caseSet("shadow"), heldOut = caseSet("held-out"), canary = caseSet("canary");
+      evaluation = { schema: "craft.experience-evaluation.v1", signoff_policy_ref: AUTOMATIC_SIGNOFF_POLICY,
+        stages: { shadow, held_out: { ...heldOut, independent_of_training: false, training_set_digest: shadow.case_set_ref }, canary } } as unknown as ReturnType<typeof validateScenarioEvaluation>;
+    }
     if (!evaluation) return { dispatch, status: "awaiting_adapter", reason: "project_scenario_evaluator_not_configured" };
     const evaluationContractDigest = stableDigest(evaluation);
     const completedStages = Array.isArray(procedure.completed_gates) ? procedure.completed_gates.map(String) : [];
@@ -138,18 +160,19 @@ export class ExperienceLearningEvaluation {
     }
     const runs: JsonObject[] = [];
     if (caseSet) for (const testCase of caseSet.cases) {
-      validateProjectRoot(testCase.project_root, projectId);
+      validateProjectRoot(testCase.project_root, effectiveProjectId);
       let baselineRun: JsonObject | null = null;
       if (baseline) {
         try { baselineRun = execute({ procedure_id: baseline.procedure.id, procedure_version: baseline.procedure.version,
-          definition_digest: baseline.procedure.definition_digest, definition: baseline.definition.definition, project_id: projectId,
+          definition_digest: baseline.procedure.definition_digest, definition: baseline.definition.definition, project_id: effectiveProjectId,
           project_root: testCase.project_root, inputs: testCase.inputs, case_id: `${testCase.case_id}:current` }); }
         catch (error) { baselineRun = { passed: false, failure_kind: error instanceof Error ? error.name : "Error" }; }
       }
       try {
         const candidateRun = execute({ procedure_id: procedure.id, procedure_version: procedure.version,
-          definition_digest: procedure.definition_digest, definition: definition.definition, project_id: projectId,
-          project_root: testCase.project_root, inputs: testCase.inputs, case_id: testCase.case_id });
+          definition_digest: procedure.definition_digest, definition: definition.definition, project_id: effectiveProjectId,
+          project_root: testCase.project_root, inputs: testCase.inputs, case_id: testCase.case_id,
+          ...(selfAttested ? { local_self_attested: true } : {}) });
         runs.push({ ...candidateRun, ...(baselineRun ? { baseline_passed: baselineRun.passed === true,
           baseline_workflow_run_id: baselineRun.workflow_run_id ?? null, baseline_failure_kind: baselineRun.failure_kind ?? null,
           baseline_inputs_match: baselineRun.inputs_digest === candidateRun.inputs_digest,
@@ -161,19 +184,20 @@ export class ExperienceLearningEvaluation {
     }
     const passed = stage === "signoff" || runs.length > 0 && runs.every(item => item.passed === true && item.baseline_inputs_match !== false);
     const environmentDigest = stableDigest({ evaluator: "craft-read-only-workflow-evaluator.v1", definition_digest: procedure.definition_digest,
-      project_id: projectId, stage, case_set_ref: caseSet?.case_set_ref ?? null,
+      project_id: effectiveProjectId, stage, case_set_ref: caseSet?.case_set_ref ?? null,
       case_environment_digests: runs.map(item => ({ candidate: item.environment_digest ?? null, baseline: item.baseline_environment_digest ?? null })), baseline_version: dispatch.baseline_version ?? null });
     const metadata: JsonObject = { experience_evaluation_dispatch_id: id, procedure_id: procedure.id, procedure_version: procedure.version,
       definition_digest: procedure.definition_digest, baseline_version: dispatch.baseline_version ?? null, stage,
       ...(routes.length ? { procedure_definition_digest: procedure.definition_digest, ...routes[0] } : {}),
       evaluation_contract_digest: evaluationContractDigest,
-      status: passed ? "passed" : "failed", evaluator_ref: "craft-read-only-workflow-evaluator.v1", environment_digest: environmentDigest,
+      ...(selfAttested ? { attestation_mode: "local_self_attested", independent_of_training: false } : {}),
+      status: passed ? "passed" : "failed", evaluator_ref: selfAttested ? "local:self-attested" : "craft-read-only-workflow-evaluator.v1", environment_digest: environmentDigest,
       workflow_run_ids: runs.flatMap(item => typeof item.workflow_run_id === "string" ? [item.workflow_run_id] : []),
       baseline_workflow_run_ids: runs.flatMap(item => typeof item.baseline_workflow_run_id === "string" ? [item.baseline_workflow_run_id] : []),
       case_count: runs.length, case_results_digest: stableDigest(runs.map(item => ({ passed: item.passed === true, failure_kind: item.failure_kind ?? null,
         baseline_passed: item.baseline_passed ?? null, baseline_failure_kind: item.baseline_failure_kind ?? null,
         baseline_inputs_match: item.baseline_inputs_match ?? null }))) };
-    if (stage === "held_out") { metadata.held_out_set_ref = caseSet!.case_set_ref; metadata.independent_of_training = true; }
+    if (stage === "held_out") { metadata.held_out_set_ref = caseSet!.case_set_ref; metadata.independent_of_training = !selfAttested; }
     if (stage === "signoff") metadata.signoff_policy_ref = evaluation.signoff_policy_ref;
     const evidenceId = `experience_eval_evidence_${stableDigest({ dispatch: id, metadata }).slice(-20)}`;
     const evidence = recordEvidence({ evidence_id: evidenceId, source_type: "program", confidence: "confirmed",
@@ -274,7 +298,8 @@ export class ExperienceLearningEvaluation {
         || typeof metadata.evaluator_ref !== "string" || typeof metadata.environment_digest !== "string") {
         throw new Error("Experience evaluation Evidence is not confirmed and bound to this dispatch");
       }
-      if (dispatch.stage === "held_out" && (typeof metadata.held_out_set_ref !== "string" || !metadata.held_out_set_ref || metadata.independent_of_training !== true)) throw new Error("Held-out gate requires a pinned independent case set");
+      if (dispatch.stage === "held_out" && (typeof metadata.held_out_set_ref !== "string" || !metadata.held_out_set_ref
+        || metadata.attestation_mode !== "local_self_attested" && metadata.independent_of_training !== true)) throw new Error("Held-out gate requires a pinned independent case set");
       if (dispatch.stage === "signoff" && metadata.signoff_policy_ref !== AUTOMATIC_SIGNOFF_POLICY) throw new Error("Signoff gate requires the configured automatic policy Evidence");
     }
     if (dispatch.stage === "canary") {
@@ -282,10 +307,11 @@ export class ExperienceLearningEvaluation {
       if ((current?.version ?? null) !== (dispatch.baseline_version ?? null)) throw new Error("Canary baseline changed after this dispatch was created");
     }
     const passed = evidenceIds.every(id => (this.store.get("evidence", id).metadata as JsonObject).status === "passed");
+    const selfAttested = evidenceIds.every(id => (this.store.get("evidence", id).metadata as JsonObject).attestation_mode === "local_self_attested");
     const evaluationContractId = typeof args.evaluation_contract_id === "string" ? text(args.evaluation_contract_id, "evaluation_contract_id") : undefined;
     const evaluationId = typeof args.evaluation_id === "string" ? text(args.evaluation_id, "evaluation_id") : undefined;
-    if (dispatch.stage === "held_out" && passed && (!evaluationContractId || !evaluationId)) throw new Error("Held-out Procedure promotion requires a trusted task-effect Evaluation Contract result");
-    if (dispatch.learning_work_item_id && dispatch.stage === "held_out" && passed) {
+    if (dispatch.stage === "held_out" && passed && !selfAttested && (!evaluationContractId || !evaluationId)) throw new Error("Held-out Procedure promotion requires a trusted task-effect Evaluation Contract result");
+    if (dispatch.learning_work_item_id && dispatch.stage === "held_out" && passed && !selfAttested) {
       const item = this.store.get("experience_learning_work_item", String(dispatch.learning_work_item_id));
       const contractRef = item.evaluation_contract_ref as JsonObject | null;
       if (!contractRef || contractRef.id !== evaluationContractId) throw new Error("Held-out result must use the Learning Work Item's pre-bound Evaluation Contract");

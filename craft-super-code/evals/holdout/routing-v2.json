@@ -1,0 +1,32 @@
+{
+  "description": "Second held-out routing set, authored 2026-12-15 after the synonym-expansion change to lexical.mjs. Frozen: these prompts were not used to design the synonym table (v1 was the diagnosis set for that), and must not be copied into evals/cases/*.json or used to edit a skill description. It is a fresh confirmation set, measured once.",
+  "frozen": true,
+  "prompts": [
+    { "prompt": "先帮我判断下这个需求该从哪个阶段入手", "expect": "sc-classify", "top_k": 3 },
+    { "prompt": "这个改动算大还是算小，该走哪个档", "expect": "sc-classify", "top_k": 3 },
+    { "prompt": "需求里有几个词大家理解不一致，先对齐一下", "expect": "sc-grill", "top_k": 3 },
+    { "prompt": "别一口气问十个问题，一个一个问清楚", "expect": "sc-grill", "top_k": 3 },
+    { "prompt": "订单状态之间怎么流转，给我画出来", "expect": "sc-model", "top_k": 3 },
+    { "prompt": "我新加了一张表，哪些领域文档要跟着改", "expect": "sc-model", "top_k": 3 },
+    { "prompt": "把讨论好的结论写成一页短文档，写清验收", "expect": "sc-spec", "top_k": 3 },
+    { "prompt": "把范围、非目标和验收标准定下来", "expect": "sc-spec", "top_k": 3 },
+    { "prompt": "把这份 spec 拆成几张可以独立验收的票", "expect": "sc-tickets", "top_k": 3 },
+    { "prompt": "票和票之间的依赖关系标出来", "expect": "sc-tickets", "top_k": 3 },
+    { "prompt": "先写会失败的测试再写实现", "expect": "sc-tdd", "top_k": 3 },
+    { "prompt": "这个 bug 先复现再修，写个测试", "expect": "sc-tdd", "top_k": 3 },
+    { "prompt": "帮我看下这个 PR 有没有多余改动", "expect": "sc-review", "top_k": 3 },
+    { "prompt": "这个 diff 合不合适合并，有什么毛病", "expect": "sc-review", "top_k": 3 },
+    { "prompt": "合并前对整条分支做一次深度审计", "expect": "sc-audit", "top_k": 3 },
+    { "prompt": "这条分支还有没有隐藏风险，彻底查一遍", "expect": "sc-audit", "top_k": 3 },
+    { "prompt": "同一个任务反复迭代，直到测试全绿", "expect": "sc-loop", "top_k": 3 },
+    { "prompt": "帮我循环跑，直到构建通过为止", "expect": "sc-loop", "top_k": 3 },
+    { "prompt": "几张确认过的票要并行分给几个 agent 做", "expect": "sc-orchestrate", "top_k": 3 },
+    { "prompt": "按依赖把这些票并行编排起来", "expect": "sc-orchestrate", "top_k": 3 },
+    { "prompt": "复盘一下这次迭代，给几条流程改进建议", "expect": "sc-retro", "top_k": 3 },
+    { "prompt": "这次交付哪里可以改进，列几个候选", "expect": "sc-retro", "top_k": 3 },
+    { "prompt": "把这次的教训记成学习记录", "expect": "sc-learn", "top_k": 3 },
+    { "prompt": "同样的问题又出现了，记录下来免得再犯", "expect": "sc-learn", "top_k": 3 },
+    { "prompt": "Super Code 这套流程怎么用", "expect": "super-code", "top_k": 3 },
+    { "prompt": "我该从哪个阶段开始", "expect": "super-code", "top_k": 3 }
+  ]
+}

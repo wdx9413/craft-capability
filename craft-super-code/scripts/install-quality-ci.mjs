@@ -22,6 +22,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 
 const SCRIPTS = [
   "quality-gates.mjs",
+  "ddl-check.mjs",
   "quality-budget.mjs",
   "coverage-gate.mjs",
   "flaky-quarantine.mjs",
@@ -54,6 +55,17 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
+      - name: DDL conventions on changed SQL
+        run: |
+          # 本地 hook 可被 --no-verify 绕过，CI 才是权威。
+          if [ -f .super-code/ci/ddl-check.mjs ]; then
+            base="origin/\${GITHUB_BASE_REF:-main}"
+            if git rev-parse --verify "$base" >/dev/null 2>&1; then
+              node .super-code/ci/ddl-check.mjs --root . --base "$base"
+            else
+              echo "ddl-check: base ref $base unavailable; skipping (not a pass)"
+            fi
+          fi
       - name: Quality gates
         run: |
           if [ -f .super-code/policy.json ]; then
@@ -133,9 +145,18 @@ function writeFile(file, content, options) {
 }
 
 function hookScript(mode) {
+  // pre-commit：fast 质量门；若本次暂存了 SQL，先跑 DDL 规范扫描（硬拦截）。
+  // pre-push：full 质量门。DDL 检查只在 pre-commit 做一次，避免 push 时重复。
+  const ddlStep = mode === "fast"
+    ? `# 暂存的 SQL 先过 DDL 规范扫描（无 SQL 时脚本自身 exit 0）。
+if [ -f .super-code/ci/ddl-check.mjs ]; then
+  node .super-code/ci/ddl-check.mjs --staged --root . || exit 1
+fi
+`
+    : "";
   return `#!/bin/sh
 # Installed by Super Code. Remove this file to disable.
-exec node .super-code/ci/quality-gates.mjs --mode ${mode} --check
+${ddlStep}exec node .super-code/ci/quality-gates.mjs --mode ${mode} --check
 `;
 }
 

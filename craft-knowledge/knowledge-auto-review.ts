@@ -18,6 +18,7 @@ import { knowledgeDirectoryForScope } from "./project-knowledge-content.ts";
 import { assessKnowledgeEvaluationProvenance, knowledgeClaimPromotionProofVerified, knowledgeEvaluationAdjudicationVerified, knowledgeEvaluationEvidence, knowledgeEvaluationSourceMatches, knowledgeTaskEffectEvidenceVerified } from "@craft/capability-knowledge/knowledge-evaluation-provenance";
 import { trustedOrganizationSourceDigests } from "./organization-source-trust.ts";
 import { normalizeKnowledgeSourceLineage } from "./source-lineage.ts";
+import { knowledgeLocalEffectivenessRun, knowledgeLocalSelfAttestedEnabled } from "./local-self-attestation.ts";
 
 type Verdict = "eligible" | "revalidation_required" | "rejected" | "already_reviewed";
 type Confidence = "bounded" | "confirmed";
@@ -289,7 +290,7 @@ export class KnowledgeAutoReviewKernel {
       })();
     const now = args.now === undefined ? Date.now() : Date.parse(text(args.now, "now"));
     if (!Number.isFinite(now)) throw new Error("now must be an ISO timestamp");
-    const policy = this.policy();
+    const policy = this.ensurePolicy();
     // Automatic promotion is the default; callers can ask for a dry-run with
     // auto_promote:false. A disabled local policy is an explicit circuit-breaker.
     const autoPromote = args.auto_promote === undefined ? policy.automatic : args.auto_promote === true;
@@ -366,7 +367,7 @@ export class KnowledgeAutoReviewKernel {
         }
       }
       if (!credibleEvidence.length) reasons.push("credible_evidence_missing");
-      const effectivenessRun = this.independentEffectivenessRun(claim);
+      const effectivenessRun = this.effectivenessRun(claim);
       if (!effectivenessRun) reasons.push("independent_effectiveness_evaluation_required");
       const supports = this.supports(claim);
       const supportKeys = new Set<string>();
@@ -404,9 +405,13 @@ export class KnowledgeAutoReviewKernel {
       if (contradicts.length) reasons.push("contradiction_requires_adjudication");
       verdict = reasons.length ? "revalidation_required" : "eligible";
     }
-    const effectivenessRun = claim.status === "candidate" ? this.independentEffectivenessRun(claim) : null;
+    const effectivenessRun = claim.status === "candidate" ? this.effectivenessRun(claim) : null;
+    const localAttestation = effectivenessRun?.attestation_mode === "local_self_attested";
     const identity = { claim_id: claim.id, claim_version: claim.version, claim_status: claim.status, claim_identity_digest: claim.identity_digest ?? null,
       effectiveness_run_id: effectivenessRun?.id ?? null, verdict, reasons, policy_id: policy.id, policy_revision: policy.revision,
+      // One vocabulary for how the effectiveness evidence was attested, so a
+      // reader can tell a local self-check from a signed independent result.
+      ...(effectivenessRun ? { attestation_mode: localAttestation ? "local_self_attested" : "independent_signed", independent: !localAttestation } : {}),
       required_independent_support: policy.minimum_independent_support, minimum_confidence: policy.minimum_confidence, support_refs: supportRefs };
     const reviewId = `knowledge_auto_review_${String(claim.id)}_${digest(identity).slice(-16)}`;
     const existing = this.store.find("knowledge_auto_review", reviewId);
@@ -416,7 +421,10 @@ export class KnowledgeAutoReviewKernel {
     // with an active Source and credible Evidence can use it.  The result remains
     // auditable through both this review record and the normal Claim review field.
     if (autoPromote && policy.automatic && verdict === "eligible") {
-      reviewedClaim = this.store.save("knowledge_claim", String(claim.id), { ...payload(claim), status: "reviewed", review: { reviewer: "automated-promotion-policy", source_digest: this.store.get("knowledge_source", String(claim.source_id)).content_digest, effectiveness_run_id: effectivenessRun!.id, promotion_review_id: review.id, promotion_claim_version: Number(claim.version) + 1, reason_digest: digest({ review_id: review.id, verdict, policy_id: policy.id, policy_revision: policy.revision, effectiveness_run_id: effectivenessRun!.id }), reviewed_at: new Date(now).toISOString(), automated: true, policy_id: policy.id, policy_revision: policy.revision } });
+      reviewedClaim = this.store.save("knowledge_claim", String(claim.id), { ...payload(claim), status: "reviewed", review: { reviewer: "automated-promotion-policy", source_digest: this.store.get("knowledge_source", String(claim.source_id)).content_digest, effectiveness_run_id: effectivenessRun!.id, promotion_review_id: review.id, promotion_claim_version: Number(claim.version) + 1, reason_digest: digest({ review_id: review.id, verdict, policy_id: policy.id, policy_revision: policy.revision, effectiveness_run_id: effectivenessRun!.id }), reviewed_at: new Date(now).toISOString(), automated: true, policy_id: policy.id, policy_revision: policy.revision,
+        // The local path is recorded on the Claim itself. Readers that require
+        // independent task-effect proof must be able to tell the two apart.
+        ...(localAttestation ? { attestation_mode: "local_self_attested", independent: false, effect_scope: "retrieval_only" } : {}) } });
       updateKnowledgeScenarioClaim(this.knowledgeDirectory(String(reviewedClaim.scope), reviewedClaim), reviewedClaim, "reviewed");
     }
     return { claim_id: claim.id, claim_version: claim.version, verdict, reasons, review, claim: reviewedClaim ?? claim, promoted: reviewedClaim !== null, independent_support: independentSupportCount, required_independent_support: policy.minimum_independent_support, idempotent: existing !== null };
@@ -429,8 +437,34 @@ export class KnowledgeAutoReviewKernel {
     return { id: DEFAULT_POLICY_ID, policy_id: DEFAULT_POLICY_ID, revision: 1, ...identity, identity_digest: digest(identity), defaulted: true };
   }
 
+  /**
+   * Persist the local weak-trust policy once, on first use.
+   *
+   * A single explicit user statement is enough for local weak trust, so the
+   * default threshold drops to one support *only* while
+   * `CRAFT_LOCAL_SELF_ATTESTED=1` and no trust root is configured. Persisting the
+   * change keeps it auditable and lets a later `policy_save` raise it again.
+   */
+  private ensurePolicy(): PromotionPolicy & JsonObject {
+    const stored = this.store.find("knowledge_promotion_policy", DEFAULT_POLICY_ID);
+    if (stored) return stored as PromotionPolicy & JsonObject;
+    if (!knowledgeLocalSelfAttestedEnabled()) return this.policy();
+    try { this.policySave({ minimum_independent_support: 1, minimum_confidence: "bounded", automatic: true, actor: "local-self-attested" }); }
+    catch { /* an unpackable policy stays at the strict default */ }
+    return this.policy();
+  }
+
   private supports(claim: JsonObject): JsonObject[] {
     return this.store.list("knowledge_claim_support", 10_000, (item) => item.claim_id === claim.id);
+  }
+
+  /**
+   * The effect run this Claim may cite: the independent paired assessment when
+   * one exists, otherwise the local retrieval self-check. The weak path is
+   * gated by the same environment switch as the rest of local weak trust.
+   */
+  private effectivenessRun(claim: JsonObject): JsonObject | null {
+    return this.independentEffectivenessRun(claim) ?? knowledgeLocalEffectivenessRun(this.store, claim);
   }
 
   /** A candidate needs an independent held-out retrieval evaluation of this exact revision. */

@@ -18,6 +18,10 @@
  *     - trace: ordered events in the agent's trace (e.g. red before green)
  *     - semantic: delegated to a judge agent (optional, --judge)
  *
+ * --baseline: for each trigger positive prompt, also run one blind trial with
+ *   skills: [] (no skill loaded) to establish a no-skill baseline. The report
+ *   adds baselineRate (0 or 1) and lift (rate - baselineRate) per trigger row.
+ *
  * The runner is host-agnostic: it does NOT call Claude Code or Codex by itself.
  * Instead it loads an adapter module (--adapter PATH) exporting:
  *
@@ -35,7 +39,7 @@
  *   node scripts/run-behavioral-evals.mjs [--root DIR] [--tier 2.5|3|all]
  *                                         [--adapter PATH] [--model ID] [--trials N]
  *                                         [--judge] [--judge-adapter PATH]
- *                                         [--filter SKILL] [--json] [--help]
+ *                                         [--filter SKILL] [--baseline] [--json] [--help]
  *
  * Exit codes: 0 = pass, 1 = eval failure, 2 = usage/IO/config error.
  */
@@ -68,6 +72,10 @@ Options:
   --filter SKILL      Only eval this skill (e.g. sc-model)
   --timeout MS        Per-trial timeout (default: 120000)
   --dry-run           Validate case files and print the plan without running agents
+  --blind             Blind mode: no eval framing, no skill list, no SKILLS_USED
+                      self-report; trigger判定只用真实 tool_use 事件
+  --baseline          Also run one no-skill (skills: [], blind: true) trial per
+                      trigger prompt; report baselineRate and lift
   --json              Emit machine-readable JSON
   --help              Show this help and exit 0
 
@@ -87,6 +95,7 @@ function parseArgs(argv) {
     root: null, tier: 'all', adapter: null, judgeAdapter: null, model: null,
     trials: DEFAULT_TRIALS, minTriggerRate: DEFAULT_MIN_TRIGGER_RATE,
     filter: null, timeout: 120000, dryRun: false, json: false, help: false,
+    blind: false, baseline: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -116,6 +125,8 @@ function parseArgs(argv) {
         break;
       }
       case '--dry-run': args.dryRun = true; break;
+      case '--blind': args.blind = true; break;
+      case '--baseline': args.baseline = true; break;
       case '--json': args.json = true; break;
       case '--help': case '-h': args.help = true; break;
       default: throw new UsageError(`unknown argument: ${arg}`);
@@ -232,6 +243,11 @@ function normalizeSkillName(name) {
   return colon === -1 ? value : value.slice(colon + 1);
 }
 
+function isTriggered(trial, skillName) {
+  return Array.isArray(trial.skillsUsed)
+    && trial.skillsUsed.some((skill) => skill === skillName || normalizeSkillName(skill) === skillName);
+}
+
 async function runTriggerEval(caseData, adapter, options) {
   const positives = (caseData.trigger?.positive || []).filter((p) => p.top_k === 1 || p.signature);
   const results = [];
@@ -246,24 +262,45 @@ async function runTriggerEval(caseData, adapter, options) {
           model: options.model,
           env: process.env,
           timeout: options.timeout,
+          blind: options.blind,
         });
         // Hosts may report namespaced skill ids such as
         // "craft-super-code:super-code"; compare the final segment.
-        const triggered = Array.isArray(trial.skillsUsed)
-          && trial.skillsUsed.some((skill) => skill === caseData.skill_name || normalizeSkillName(skill) === caseData.skill_name);
-        trials.push({ ok: triggered, error: trial.error || null, skillsUsed: trial.skillsUsed || [] });
+        trials.push({ ok: isTriggered(trial, caseData.skill_name), error: trial.error || null, skillsUsed: trial.skillsUsed || [] });
       } catch (e) {
         trials.push({ ok: false, error: e.message, skillsUsed: [] });
       }
     }
     const hits = trials.filter((t) => t.ok).length;
     const rate = hits / trials.length;
+
+    // Baseline: one no-skill blind trial per positive prompt.
+    let baselineRate = null;
+    if (options.baseline) {
+      try {
+        const trial = await adapter.runTrial({
+          prompt: positive.prompt,
+          cwd: options.root,
+          skills: [],
+          model: options.model,
+          env: process.env,
+          timeout: options.timeout,
+          blind: true,
+        });
+        baselineRate = isTriggered(trial, caseData.skill_name) ? 1 : 0;
+      } catch (e) {
+        baselineRate = 0;
+      }
+    }
+
     results.push({
       prompt: positive.prompt,
       trials,
       hits,
       total: trials.length,
       rate,
+      baselineRate,
+      lift: baselineRate !== null ? +(rate - baselineRate).toFixed(4) : null,
       pass: rate >= options.minTriggerRate,
     });
   }
@@ -284,6 +321,7 @@ async function runOutputEval(caseData, adapter, options) {
         model: options.model,
         env: process.env,
         timeout: options.timeout,
+        blind: options.blind,
       });
     } catch (e) {
       trial = { output: '', trace: [], skillsUsed: [], error: e.message };
@@ -318,12 +356,15 @@ async function runOutputEval(caseData, adapter, options) {
 }
 
 function printReport(report) {
-  console.log(`run-behavioral-evals: tier=${report.tier} model=${report.model || '(default)'} trials=${report.trials}`);
+  console.log(`run-behavioral-evals: tier=${report.tier} model=${report.model || '(default)'} trials=${report.trials} baseline=${report.baseline || false}`);
   for (const caseResult of report.cases) {
     console.log(`\n${caseResult.pass ? 'PASS' : 'FAIL'} ${caseResult.skill}`);
     if (caseResult.trigger) {
       for (const t of caseResult.trigger) {
-        console.log(`  trigger ${t.pass ? 'PASS' : 'FAIL'} ${(t.rate * 100).toFixed(0)}% (${t.hits}/${t.total}) — ${t.prompt}`);
+        const extra = t.baselineRate !== null
+          ? ` baselineRate=${(t.baselineRate * 100).toFixed(0)}% lift=${t.lift}`
+          : '';
+        console.log(`  trigger ${t.pass ? 'PASS' : 'FAIL'} ${(t.rate * 100).toFixed(0)}% (${t.hits}/${t.total})${extra} — ${t.prompt}`);
       }
     }
     if (caseResult.output) {
@@ -364,6 +405,8 @@ async function main() {
       dryRun: true,
       tier: options.tier,
       trials: options.trials,
+      blind: options.blind,
+      baseline: options.baseline,
       minTriggerRate: options.minTriggerRate,
       cases: cases.map((c) => ({
         skill: c.skill_name,
@@ -400,6 +443,7 @@ async function main() {
     tier: options.tier,
     model: options.model,
     trials: options.trials,
+    baseline: options.baseline,
     total: caseResults.length,
     passed,
     cases: caseResults,

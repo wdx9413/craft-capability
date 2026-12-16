@@ -83,7 +83,15 @@ function recordScope(value: unknown): { kind: string; id: string } {
 }
 
 function scopeMatches(claimScope: unknown, request: ContextRequest, projectAliases: readonly string[], scopes: readonly { kind: string; id: string }[]): boolean {
-  return scopes.some((scope) => claimScope === `${scope.kind}:${scope.id}` || claimScope === "global" && scope.kind === "global") || request.scope_kind === "project" && projectAliases.includes(String(claimScope));
+  // Scope ids are stored bare (`<hash>`); a caller may pass the serialized key
+  // (`project:<hash>`), and older records may even carry a doubled prefix
+  // (`project:project:<hash>`). Normalizing both sides keeps every spelling
+  // addressable instead of silently returning zero hits.
+  const bare = (value: unknown) => String(value).replace(/^(?:project:)+/u, "");
+  const claim = String(claimScope), claimKind = claim.split(":")[0];
+  return scopes.some((scope) => scope.kind === claimKind && bare(scope.id) === bare(claim)
+      || claim === "global" && scope.kind === "global")
+    || request.scope_kind === "project" && projectAliases.includes(claim);
 }
 
 function access(request: ContextRequest): ScopeAccess {

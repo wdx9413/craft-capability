@@ -139,6 +139,7 @@ Owner: @handle
 - 每个状态枚举值都能在状态机找到。
 - 术语表里没有实现细节。
 - `docs:generate --check` 通过。
+- 有 SQL/DDL 变更时，`node scripts/ddl-check.mjs --staged --root .`（或 `--files <sql>`）通过；规则见 `references/skill-tools.md`「DDL / 数据库规范」。pre-commit hook 会硬拦截不合规的暂存 SQL。
 
 ### Step 6: 交给 review
 

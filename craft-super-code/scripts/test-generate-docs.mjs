@@ -95,16 +95,19 @@ function main() {
 
     const expectedErd = path.join(fixtures, 'expected', 'physical-er.md');
     const expectedDict = path.join(fixtures, 'expected', 'data-dictionary.md');
+    // 生成器固定输出 LF；checkout 可能因 autocrlf 把 expected 变成 CRLF。
+    // 比较前归一化换行，避免平台相关的假失败（内容仍逐字比较）。
+    const normalize = (text) => text.replace(/\r\n/g, '\n');
     const erdMatches =
       fs.existsSync(out) &&
       fs.existsSync(expectedErd) &&
-      fs.readFileSync(out, 'utf8') === fs.readFileSync(expectedErd, 'utf8');
+      normalize(fs.readFileSync(out, 'utf8')) === normalize(fs.readFileSync(expectedErd, 'utf8'));
     record('ERD matches expected bytes', erdMatches, `compare ${out} with ${expectedErd}`);
 
     const dictMatches =
       fs.existsSync(dict) &&
       fs.existsSync(expectedDict) &&
-      fs.readFileSync(dict, 'utf8') === fs.readFileSync(expectedDict, 'utf8');
+      normalize(fs.readFileSync(dict, 'utf8')) === normalize(fs.readFileSync(expectedDict, 'utf8'));
     record('dictionary matches expected bytes', dictMatches, `compare ${dict} with ${expectedDict}`);
 
     // 2. Two runs are byte-identical.

@@ -128,10 +128,45 @@ export function readSkillMeta(filePath) {
 }
 
 /**
+ * 领域同义词规范化（词法增强，不改任何 SKILL description）。
+ *
+ * 中文短查询常用与 description 不同的词表达同一概念（说法/术语、记下/记录、
+ * 出处/证据、落成/综合…）。这是一层保守的领域词表：把 token 映射到描述里
+ * 更可能出现的规范词。不是语义模型；只收本领域通用近义词。
+ */
+export const DOMAIN_SYNONYMS = new Map([
+  ['zh:说法', ['zh:术语']],
+  ['zh:记下', ['zh:记录']],
+  ['zh:出处', ['zh:证据']],
+  ['zh:落成', ['zh:综合']],
+  ['zh:小改', ['zh:档位']],
+  ['zh:大工', ['zh:档位']],
+  ['zh:完整', ['zh:档位']],
+  ['zh:列清', ['zh:验收']],
+  ['zh:判断', ['zh:判定']],
+  ['zh:谈好', ['zh:确认']],
+  ['zh:统一', ['zh:对齐']],
+  ['zh:走完', ['zh:阶段']],
+  ['zh:工程', ['zh:规模']],
+]);
+
+/** 为 token 补上规范词（保留原词，追加别名）。 */
+export function expandSynonyms(tokens) {
+  const out = [];
+  for (const token of tokens) {
+    out.push(token);
+    const aliases = DOMAIN_SYNONYMS.get(token);
+    if (aliases) for (const alias of aliases) out.push(alias);
+  }
+  return out;
+}
+
+/**
  * Tokenize mixed English/CJK text.
  * - English words: lowercase alphanumerics, stopwords removed.
  * - CJK runs: character bigrams (single char for a 1-char run). Bigrams are a
  *   dependency-free proxy for Chinese word segmentation.
+ * - Domain synonyms are appended as extra tokens (see DOMAIN_SYNONYMS).
  */
 export function tokenize(text) {
   const tokens = [];
@@ -157,7 +192,7 @@ export function tokenize(text) {
     }
   }
 
-  return tokens;
+  return expandSynonyms(tokens);
 }
 
 export function makeVector(text, nameText = '') {

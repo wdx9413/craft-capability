@@ -23,7 +23,9 @@
  */
 
 import { existsSync, readFileSync, writeSync } from "node:fs";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { spawnSync } from "node:child_process";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import process from "node:process";
 
 const WRITE_TOOLS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
@@ -52,6 +54,10 @@ const SECRET_PATTERNS = [
 ];
 
 const DEFAULT_REQUIRED_ARTIFACTS = ["CONSTRAINTS.md"];
+// 开工必读硬门：默认关闭，避免对未接入的项目误伤。项目侧用
+// SC_REQUIRE_BRIEF=true 或 policy.gates.requireBrief=true 开启；开启后，
+// 写入受保护路径前 .super-code/BRIEF.md 必须存在且通过 brief.mjs check。
+const BRIEF_PATH = ".super-code/BRIEF.md";
 const STDIN_TIMEOUT_MS = 5000;
 
 function log(message) {
@@ -171,9 +177,21 @@ function targetPath(toolInput) {
 /** The text a write would put on disk, for the secret tripwire. */
 function writtenContent(toolInput) {
   if (!toolInput || typeof toolInput !== "object") return "";
-  return [toolInput.content, toolInput.new_string, toolInput.new_str, toolInput.text]
-    .filter((value) => typeof value === "string")
-    .join("\n");
+  const parts = [toolInput.content, toolInput.new_string, toolInput.new_str, toolInput.text, toolInput.new_source];
+  // MultiEdit: edits[].new_string / old_string；NotebookEdit: cells[].new_source。
+  if (Array.isArray(toolInput.edits)) {
+    for (const edit of toolInput.edits) {
+      if (!edit || typeof edit !== "object") continue;
+      parts.push(edit.new_string, edit.old_string, edit.new_source);
+    }
+  }
+  if (Array.isArray(toolInput.cells)) {
+    for (const cell of toolInput.cells) {
+      if (!cell || typeof cell !== "object") continue;
+      parts.push(cell.new_source, cell.source);
+    }
+  }
+  return parts.filter((value) => typeof value === "string").join("\n");
 }
 
 function findSecret(text) {
@@ -235,6 +253,44 @@ function decide(input) {
         permissionDecisionReason: `Super Code guard: write to ${reason}. Create the artifact(s) before changing protected paths.`,
       },
     };
+  }
+
+  // 开工必读硬门（可选）：项目侧开启后，受保护路径写入前执行 brief.mjs check。
+  // use spawnSync from node:child_process（顶部 import）。
+  const policy = readPolicy(cwd);
+  const requireBrief =
+    String(process.env.SC_REQUIRE_BRIEF ?? "").trim().toLowerCase() === "true" ||
+    Boolean(policy && policy.gates && policy.gates.requireBrief);
+  if (requireBrief) {
+    const pluginRoot = process.env.CLAUDE_PLUGIN_ROOT
+      ? resolve(process.env.CLAUDE_PLUGIN_ROOT)
+      : resolve(dirname(fileURLToPath(import.meta.url)), "..");
+    const briefScript = resolve(pluginRoot, "scripts", "brief.mjs");
+    let briefOk = false;
+    let briefReason = "";
+    try {
+      const result = spawnSync(process.execPath, [briefScript, "check", "--root", cwd, "--json"], {
+        encoding: "utf8", timeout: 10000, windowsHide: true,
+      });
+      briefOk = result.status === 0;
+      if (!briefOk) {
+        briefReason = (result.stdout || result.stderr || "").trim().slice(-400);
+      }
+    } catch (error) {
+      briefReason = error && error.message ? error.message : String(error);
+    }
+    if (!briefOk) {
+      log(`DENY ${toolName} ${relPath}: 开工必读校验失败`);
+      return {
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          permissionDecision: "deny",
+          permissionDecisionReason:
+            `Super Code guard: 项目已开启开工必读门，但 .super-code/BRIEF.md 未通过校验。先运行 node scripts/brief.mjs generate --root . 再改受保护路径。` +
+            (briefReason ? `\n${briefReason}` : ""),
+        },
+      };
+    }
   }
 
   log(`ALLOW ${toolName} ${relPath}: required artifacts present`);

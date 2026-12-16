@@ -53,6 +53,8 @@ allowed-tools: Read Grep Glob Write Edit
 - `blocked-by`：ticket 编号或 `none`
 - `not-do`：明确排除的范围
 
+可选但推荐（可验证单元）：`unit_bracket: start=<绿态> -> change=<单一变更> -> check=<检查命令> -> end=<绿态>`。一条 ticket 展开成一个"绿态→单变更→检查→绿态"的括号；实现时每完成一个括号就跑 check，绿了才进下一个。`tickets-check.mjs` 对声明了该字段的 ticket 强制四段齐全；不声明时保持向后兼容。详见 `references/principles.md`「可验证单元序列」。
+
 ### Step 3: 标阻塞边缘
 
 按依赖关系在 `blocked-by` 里引用前序 ticket。一条票只有全部前序 resolved 才算 unblocked，按编号从前往后实现。

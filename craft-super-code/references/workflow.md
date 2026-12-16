@@ -29,6 +29,7 @@
 | review | `sc-review` | 合并与产品判断；命中风险面时看 Security 轴 | review report |
 | audit | `sc-audit` | 深度审计结论与分歧 | `reviews/audit.md` |
 | loop | `sc-loop` | 确认任务提示、完成条件与上限 | `.super-code/loop/state.json` |
+| autopilot | `sc-autopilot` | 确认计划、预算与轮数上限；升级四种情况 | `.super-code/autopilot/state.json` 与 `report.md` |
 | orchestrate | `sc-orchestrate` | 确认 plan 与合并 | `orchestration/plan.json`、`state.json` |
 | deliver | — | QA、批准、合并 | PR、release note |
 | retro | `sc-retro` | 选择是否晋升 | learning candidates |
@@ -50,15 +51,21 @@ loop 阶段的有界迭代语义与 Craft 图载体的关系，见中立用例�
 
 ## handoff 格式
 
+执行工具：`node scripts/handoff.mjs generate --root . --reason <context-threshold|compact|manual|handover>`（尖括号表示从四个取值中选一个，不要照抄竖线），产出 `.scratch/super-code-handoff/handoff.md` 与索引 `.super-code/handoff-index.json`。新会话由 `hooks/bootstrap.mjs` 在 SessionStart 自动注入续作指针（先读交接清单，不要从零重做）。**handoff.md 正文用 `super-code.handoff.v1` frontmatter；索引另用 `{schema,path,status,generated_at,reason}`，其中 path 是相对 root 的交接文件路径**。下方格式仅作人工阅读对照，**不得再手写为交接入口**。
+
 ```text
-.scratch/<effort>/handoff.md
-  Goal:          这次要达成什么
-  Done:          已完成（带 commit / ticket 编号）
-  Next:          下一步的具体动作
-  Decided:       已定但未写进 ADR 的决策
-  Open:          未决问题
-  Watch out:     已知的坑
+.scratch/super-code-handoff/handoff.md  （由 handoff.mjs 生成，不要手写）
+  schema: super-code.handoff.v1 (+ reason/status/generated_at/tier/branch/head)
+  ## Goal          这次要达成什么
+  ## Done          已完成（带 commit / ticket 编号）
+  ## Next          下一步的具体动作
+  ## Decided       已定但未写进 ADR 的决策
+  ## Open          未决问题
+  ## Watch out     已知的坑
+  ## Context snapshot（自动采集：git/loop state/policy/spec 路径）
 ```
+
+上下文用量达到 `SC_CONTEXT_THRESHOLD`（默认 0.8）时，`hooks/context-guard.mjs` 会 block 并要求先生成交接清单；完成后用 `node scripts/handoff.mjs clear --root .` 归档。详见 `references/skill-tools.md`。
 
 ## 跳过规则
 

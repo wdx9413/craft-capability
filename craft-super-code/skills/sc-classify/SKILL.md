@@ -36,7 +36,9 @@ allowed-tools: Read Grep Glob Bash
 
 ### Step 1: 读仓库状态，不要问能查到的东西
 
-检查以下产物是否存在，并记录结果：
+**先跑工具，不要肉眼扫描**：调用 `classify.mjs`（完整命令与参数见 `references/skill-tools.md`，不在本文件复制）。它一次性给出 `artifacts` / `ci` / `tests` / `protectedHits` / `riskHits` / `tierFloor` / `reasonCodes` 与粗粒度 `nextStageSuggestion`，这些是本步的事实源；工具不替人拍板（`human_confirmation_required: true`）。
+
+下表只是人工核对用的说明，不再逐项目手扫：
 
 | 要找什么 | 去哪里看 | 用途 |
 |---|---|---|

@@ -1,6 +1,7 @@
 import type { CraftStore, JsonObject } from 'craft-common-store-local/store';
 import { stableDigest } from 'craft-common-base/digest';
 import { knowledgeTaskEffectProofVerified } from "./knowledge-task-effect-proof.ts";
+import { knowledgeLocalRunEvidenceVerified, knowledgeLocalRunVerified, knowledgeLocalSelfAttestedEnabled } from "./local-self-attestation.ts";
 
 export type KnowledgeEvaluationProvenanceStatus =
   | "missing_provenance"
@@ -25,7 +26,11 @@ type ClaimEvidence = { claim_id: string; evidence: JsonObject };
 /** Retrieval scores are not task-effect evidence. A verified effect path is
  * required before this gate can accept any promotion. */
 export function knowledgeTaskEffectEvidenceVerified(store: CraftStore, run?: JsonObject): boolean {
-  return !!run && knowledgeTaskEffectProofVerified(store, run);
+  if (!run) return false;
+  // A local self-attested run only asserts "the Claim is retrievable in its own
+  // scope". It is accepted here solely while the local weak-trust mode is on and
+  // no configured trust root exists; it never masquerades as a paired effect.
+  return knowledgeTaskEffectProofVerified(store, run) || knowledgeLocalRunEvidenceVerified(store, run);
 }
 
 /** A run applies only to the exact active source revision it evaluated. */
@@ -140,7 +145,16 @@ export function knowledgeClaimPromotionProofVerified(store: CraftStore, claim: J
     || assessment.claim_identity_digest !== (claim.identity_digest ?? null) || assessment.verdict !== "eligible"
     || assessment.effectiveness_run_id !== runId || assessment.policy_id !== review.policy_id
     || assessment.policy_revision !== review.policy_revision
-    || !run || !knowledgeTaskEffectEvidenceVerified(store, run) || run.mode !== "candidate_shadow" || run.status !== "eligible" || !knowledgeEvaluationSourceMatches(run, claim, source)
+    || !run || run.mode !== "candidate_shadow" || run.status !== "eligible" || !knowledgeEvaluationSourceMatches(run, claim, source)) return false;
+  // A local self-attested promotion proves only that the exact revision was
+  // retrievable inside its own scope. It is a separate, explicitly weaker chain
+  // and can never be read as an independent paired task-effect assessment.
+  const localAttestation = run.attestation_mode === "local_self_attested";
+  if (localAttestation) {
+    if (!knowledgeLocalSelfAttestedEnabled() || review.attestation_mode !== "local_self_attested" || review.independent !== false
+      || !knowledgeLocalRunVerified(store, run)
+      || (run.metrics as JsonObject | undefined)?.effect_scope !== "retrieval_only") return false;
+  } else if (!knowledgeTaskEffectEvidenceVerified(store, run)
     || (run.metrics as JsonObject | undefined)?.provenance_eligible !== true) return false;
   const supportRefs = assessment.support_refs;
   const required = Number(assessment.required_independent_support), confidence = assessment.minimum_confidence;
@@ -171,6 +185,11 @@ export function knowledgeClaimPromotionProofVerified(store: CraftStore, claim: J
   const refs = Array.isArray(run.candidate_claim_refs) ? run.candidate_claim_refs as JsonObject[] : [];
   if (!refs.some((ref) => ref.claim_id === claim.id && ref.claim_version === priorVersion
     && ref.identity_digest === (claim.identity_digest ?? null) && ref.content_digest === (claim.content_digest ?? null))) return false;
+  // The local attestation already binds the exact revision, source revision,
+  // Evidence revisions and the retrieval self-check. It has no held-out cases by
+  // construction, and admitting fabricated ones would be worse than admitting
+  // that this proof is weaker.
+  if (localAttestation) return true;
   const caseRefs = Array.isArray(run.case_refs) ? run.case_refs as JsonObject[] : [];
   const caseIds = Array.isArray(run.case_ids) ? run.case_ids.map(String) : [];
   if (!caseRefs.length || caseRefs.length !== caseIds.length) return false;

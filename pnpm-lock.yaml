@@ -5,7 +5,7 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
-  craft-common-store-local: 0.21.3
+  craft-common-store-local: 0.27.0
 
 importers:
 
@@ -21,14 +21,14 @@ importers:
   craft-codebase:
     dependencies:
       craft-common-base:
-        specifier: 0.20.6
-        version: 0.20.6
+        specifier: 0.27.0
+        version: 0.27.0
       craft-common-log:
-        specifier: 0.20.14
-        version: 0.20.14
+        specifier: 0.27.0
+        version: 0.27.0
       craft-common-store-local:
-        specifier: 0.21.3
-        version: 0.21.3
+        specifier: 0.27.0
+        version: 0.27.0
     devDependencies:
       typescript:
         specifier: '>=5.8 <7'
@@ -37,23 +37,23 @@ importers:
   craft-context:
     dependencies:
       '@craft/capability-knowledge':
-        specifier: 0.20.11
-        version: 0.20.11
+        specifier: 0.27.0
+        version: 0.27.0
       '@craft/capability-memory':
-        specifier: 0.20.12
-        version: 0.20.12
+        specifier: 0.27.0
+        version: 0.27.0
       craft-common-base:
-        specifier: 0.20.6
-        version: 0.20.6
+        specifier: 0.27.0
+        version: 0.27.0
       craft-common-log:
-        specifier: 0.20.14
-        version: 0.20.14
+        specifier: 0.27.0
+        version: 0.27.0
       craft-common-ontology:
-        specifier: 0.20.7
-        version: 0.20.7
+        specifier: 0.27.0
+        version: 0.27.0
       craft-common-store-local:
-        specifier: 0.21.3
-        version: 0.21.3
+        specifier: 0.27.0
+        version: 0.27.0
 
   craft-datasec:
     devDependencies:
@@ -64,73 +64,73 @@ importers:
   craft-experience:
     dependencies:
       '@craft/capability-knowledge':
-        specifier: 0.20.11
-        version: 0.20.11
+        specifier: 0.27.0
+        version: 0.27.0
       craft-common-base:
-        specifier: 0.20.6
-        version: 0.20.6
+        specifier: 0.27.0
+        version: 0.27.0
       craft-common-log:
-        specifier: 0.20.14
-        version: 0.20.14
+        specifier: 0.27.0
+        version: 0.27.0
       craft-common-ontology:
-        specifier: 0.20.7
-        version: 0.20.7
+        specifier: 0.27.0
+        version: 0.27.0
       craft-common-store-local:
-        specifier: 0.21.3
-        version: 0.21.3
+        specifier: 0.27.0
+        version: 0.27.0
 
   craft-knowledge:
     dependencies:
       '@craft/capability-memory':
-        specifier: 0.20.12
-        version: 0.20.12
+        specifier: 0.27.0
+        version: 0.27.0
       craft-common-base:
-        specifier: 0.20.6
-        version: 0.20.6
+        specifier: 0.27.0
+        version: 0.27.0
       craft-common-log:
-        specifier: 0.20.14
-        version: 0.20.14
+        specifier: 0.27.0
+        version: 0.27.0
       craft-common-ontology:
-        specifier: 0.20.7
-        version: 0.20.7
+        specifier: 0.27.0
+        version: 0.27.0
       craft-common-store-local:
-        specifier: 0.21.3
-        version: 0.21.3
+        specifier: 0.27.0
+        version: 0.27.0
 
   craft-memory:
     dependencies:
       craft-common-base:
-        specifier: 0.20.6
-        version: 0.20.6
+        specifier: 0.27.0
+        version: 0.27.0
       craft-common-log:
-        specifier: 0.20.14
-        version: 0.20.14
+        specifier: 0.27.0
+        version: 0.27.0
       craft-common-ontology:
-        specifier: 0.20.7
-        version: 0.20.7
+        specifier: 0.27.0
+        version: 0.27.0
       craft-common-store-local:
-        specifier: 0.21.3
-        version: 0.21.3
+        specifier: 0.27.0
+        version: 0.27.0
 
   craft-notes:
     dependencies:
       craft-common-base:
-        specifier: 0.20.6
-        version: 0.20.6
+        specifier: 0.27.0
+        version: 0.27.0
       craft-common-store-local:
-        specifier: 0.21.3
-        version: 0.21.3
+        specifier: 0.27.0
+        version: 0.27.0
 
   craft-usage: {}
 
 packages:
 
-  '@craft/capability-knowledge@0.20.11':
-    resolution: {integrity: sha512-APM2YDgk9D/Tx9jZ9cJPa7HXUYtCS6WWkp7DuMGH86+U+ub9QAIqOcvPEH0+gKhWSqUwzJtUG79Vf0GEXDHeOg==}
+  '@craft/capability-knowledge@0.27.0':
+    resolution: {integrity: sha512-X35IarBvAQou353pvNTq2fdDngLRwaE+Lsx7rLvCIj+9WbqLMdxOHbwJSuhM0leFjm7hXsFDlxo5IiaHZCMPcQ==}
     engines: {node: '>=23'}
 
-  '@craft/capability-memory@0.20.12':
-    resolution: {integrity: sha512-xGLqrIXIyLU232PDluiaWSd60j7Xki4xc5/qMO64/nMOYZEGLbHast6kwHk/VQrYsdPYaegkBH86A84j+Mz5bA==}
+  '@craft/capability-memory@0.27.0':
+    resolution: {integrity: sha512-74WHBXuG39uuPc/wauO2ZGU3yCjwGhBj43xSwO7abU6nTI8TtfE0OAwkzORxgpaK4zAWVSsZEh27S6Ii9KYKaA==}
     engines: {node: '>=23'}
 
   '@esbuild/aix-ppc64@0.28.2':
@@ -292,20 +292,20 @@ packages:
   '@types/node@24.19.4':
     resolution: {integrity: sha512-s04odlR3ksJrLu7QLi+pddkWLD0RmSbcP9KuWn2/ozQKAp/YgwBC/6x9kJj8yAzZnGPfxePm7zm7nysVPCRagw==}
 
-  craft-common-base@0.20.6:
-    resolution: {integrity: sha512-/q7PHR1vMFuErN7couVGz8fjUSkWnaOPdT95K/R5spC6jGnVGEjiPVFoCDiqLFhAL4LYUy5GjTWiQfr826W5wQ==}
+  craft-common-base@0.27.0:
+    resolution: {integrity: sha512-388HQGxX0KgaI+SiQ/dmQ0ox1UxaSIRZxNItrcQ12TOJwFw9/HjO5iKA2Q8dLxgTGkIJ1qiZsacnYEL8NJrZ7w==}
     engines: {node: '>=23'}
 
-  craft-common-log@0.20.14:
-    resolution: {integrity: sha512-qFp20/3+wlg5K3w9CwyOA3gXF/5zOYyiSVwKn5xmEqtqwwXd3LKp6tDsCnmbkFUCcsWst5VdLTvVq4YWIVdsWg==}
+  craft-common-log@0.27.0:
+    resolution: {integrity: sha512-LrSLxheedzVRhQf8RmUchb+KiKBzoJ6v3LCxt++Fl4yhh2PA9wdxHGPe/3Gbl/sYd7vxHW/fU7PZNuLAS3zZ4A==}
     engines: {node: '>=23'}
 
-  craft-common-ontology@0.20.7:
-    resolution: {integrity: sha512-kjUS+KCk3uF1JrmzrCfJPoqIYN6tH7KNzxnF/QGJcp3vHgzwY2qunpyKYW19G7auskcpsOHr3rcbIX1WQnc8Nw==}
+  craft-common-ontology@0.27.0:
+    resolution: {integrity: sha512-XX83ELflPHRZOo0R6hnK7DlyNkmXUFklaXvXomcpla8016kuOx4hyq8REoUzqrP8uWvoKbs9u+6ZYRCxDQJ9HA==}
     engines: {node: '>=23'}
 
-  craft-common-store-local@0.21.3:
-    resolution: {integrity: sha512-EfK7gcx7iBtrDW1zz5Bgjd2OZEI6GGGtbxI43vtr/65rYtEqS6b8Y4jKsLyxpTHAwyBH857uB37UBelBKC+75g==}
+  craft-common-store-local@0.27.0:
+    resolution: {integrity: sha512-K/BUr/fnmthmZDEc1Qo9IXWfsnlvniDRxQxHbFZDCMMU10x89WChY8Zdcy189i8C63iry3fu1zIQy4gdfIkMvA==}
     engines: {node: '>=23'}
 
   esbuild@0.28.2:
@@ -323,20 +323,20 @@ packages:
 
 snapshots:
 
-  '@craft/capability-knowledge@0.20.11':
+  '@craft/capability-knowledge@0.27.0':
     dependencies:
-      '@craft/capability-memory': 0.20.12
-      craft-common-base: 0.20.6
-      craft-common-log: 0.20.14
-      craft-common-ontology: 0.20.7
-      craft-common-store-local: 0.21.3
+      '@craft/capability-memory': 0.27.0
+      craft-common-base: 0.27.0
+      craft-common-log: 0.27.0
+      craft-common-ontology: 0.27.0
+      craft-common-store-local: 0.27.0
 
-  '@craft/capability-memory@0.20.12':
+  '@craft/capability-memory@0.27.0':
     dependencies:
-      craft-common-base: 0.20.6
-      craft-common-log: 0.20.14
-      craft-common-ontology: 0.20.7
-      craft-common-store-local: 0.21.3
+      craft-common-base: 0.27.0
+      craft-common-log: 0.27.0
+      craft-common-ontology: 0.27.0
+      craft-common-store-local: 0.27.0
 
   '@esbuild/aix-ppc64@0.28.2':
     optional: true
@@ -420,18 +420,18 @@ snapshots:
     dependencies:
       undici-types: 7.24.6
 
-  craft-common-base@0.20.6:
+  craft-common-base@0.27.0:
     dependencies:
-      craft-common-store-local: 0.21.3
+      craft-common-store-local: 0.27.0
 
-  craft-common-log@0.20.14:
+  craft-common-log@0.27.0:
     dependencies:
-      craft-common-base: 0.20.6
-      craft-common-store-local: 0.21.3
+      craft-common-base: 0.27.0
+      craft-common-store-local: 0.27.0
 
-  craft-common-ontology@0.20.7: {}
+  craft-common-ontology@0.27.0: {}
 
-  craft-common-store-local@0.21.3: {}
+  craft-common-store-local@0.27.0: {}
 
   esbuild@0.28.2:
     optionalDependencies:

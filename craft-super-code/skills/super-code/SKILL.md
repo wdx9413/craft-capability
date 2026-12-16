@@ -1,6 +1,6 @@
 ---
 name: super-code
-description: Routes a software task to the right Super Code stage. The pack has twelve stages — from classification and grilling through modeling, a short spec, tracer tickets, TDD, review, deep audit, bounded iteration, orchestration, retro, and learning records — and this skill picks the next one. It is the only router in the pack; every stage skill is prefixed sc- so it never collides with an installed skill of the same name. Use when the user invokes Super Code, asks how to start or how to use this capability, asks which stage to use or what order to do things in, or wants the full lightweight-but-guarded development flow for a feature, refactor, bug fix, test, or release. Not for a request that already names one stage, and not for post-merge retro or lesson capture (use sc-retro / sc-learn). 中文：把研发任务路由到合适的 Super Code 阶段（判档、澄清、建模、写 spec、拆票、TDD、审查、收尾）；当用户调用 Super Code、不知道怎么开始、问这套能力或流程怎么用、从哪开始用、该走哪一步、先做什么、按什么顺序、要不要写 spec、还是直接改、该从哪一步开始，或想要整套轻量但有约束的研发流程时使用。当用户纠结某个阶段要不要做、能不能跳过、还是直接动手，或说按 Super Code 的流程跑一遍、用这套流程做这个重构时使用。
+description: Routes a software task to the right Super Code stage (classify, grill, model, spec, tickets, tdd, review, audit, loop, orchestrate, retro, learn) and picks only the next step. This is the pack's only router; stage skills use the sc- prefix to avoid name collisions. Use when the user invokes Super Code, asks how to start or which stage/order to use, or wants the lightweight-but-guarded development flow for a feature, refactor, bug fix, test, or release. Not for a request that already names a stage, nor for post-merge retro or lesson capture (use sc-retro / sc-learn). 中文：把研发任务路由到合适的 Super Code 阶段（判档、澄清、建模、写 spec、拆票、TDD、审查、收尾）；当用户调用 Super Code、不知道怎么开始、问这套能力或流程怎么用、从哪开始用、该走哪一步、先做什么、按什么顺序、要不要写 spec、还是直接改、该从哪一步开始，或想要整套轻量但有约束的研发流程时使用。当用户纠结某个阶段要不要做、能不能跳过、还是直接动手，或说按 Super Code 的流程跑一遍、用这套流程做这个重构时使用。
 ---
 
 # super-code: 路由
@@ -38,9 +38,11 @@ description: Routes a software task to the right Super Code stage. The pack has 
 
 ## The Process
 
+本流程的工程原则索引见 `references/principles.md`：可验证单元序列、载荷分流、不重做继承状态、结构优先、可证伪、设计形状先于实现。引用某条前先读它的正文，不要只喊口号。工具与命令的登记见 `references/skill-tools.md`。
+
 ### Step 1: 判定档位
 
-先读仓库状态，不要问你能查到的东西（有没有 `CONTEXT.md`、`docs/adr/`、`spec` 目录、测试命令、CI 配置）。
+先读仓库状态，不要问你能查到的东西。**确定性扫描与检查必须调用工具**（判档信号、开工必读、红线校验的完整命令与失败语义见 `references/skill-tools.md`），把工具输出作为事实源，不要肉眼重复扫一遍，也不要在本文件复制命令行。工具明确标注 `human_confirmation_required: true`——最终档位由人确认，工具只提供信号。
 
 | Tier | 判据 | 走哪些阶段 |
 | --- | --- | --- |
@@ -65,6 +67,7 @@ description: Routes a software task to the right Super Code stage. The pack has 
 | 代码写完，要审 | `sc-review` |
 | 合并前要深度审计整条分支 | `sc-audit` |
 | 要反复迭代直到完成 | `sc-loop` |
+| 整份已确认计划无人值守执行 | `sc-autopilot` |
 | 多张已确认的 ticket 要并行分发（满足下面清单） | `sc-orchestrate` |
 | 已合并，要沉淀 | `sc-retro` → `sc-learn` |
 | 不确定档位 | 停在这里，问一个最关键的问题 |

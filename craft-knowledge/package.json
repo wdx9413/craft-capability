@@ -1,6 +1,6 @@
 {
   "name": "@craft/capability-knowledge",
-  "version": "0.27.0",
+  "version": "0.28.0",
   "description": "Craft Knowledge capability: evidence-backed claims, Wiki context, relations, and the project index",
   "type": "module",
   "main": "./dist/capability.js",
@@ -65,6 +65,10 @@
       "types": "./dist/local-candidate-import.d.ts",
       "default": "./dist/local-candidate-import.js"
     },
+    "./local-self-attestation": {
+      "types": "./dist/local-self-attestation.d.ts",
+      "default": "./dist/local-self-attestation.js"
+    },
     "./ownership": {
       "types": "./dist/ownership.d.ts",
       "default": "./dist/ownership.js"
@@ -106,11 +110,11 @@
   "license": "MIT",
   "types": "./dist/capability.d.ts",
   "dependencies": {
-    "@craft/capability-memory": "0.24.0",
-    "craft-common-base": "0.24.0",
-    "craft-common-log": "0.24.0",
-    "craft-common-ontology": "0.24.0",
-    "craft-common-store-local": "0.24.0"
+    "@craft/capability-memory": "0.28.0",
+    "craft-common-base": "0.28.0",
+    "craft-common-log": "0.28.0",
+    "craft-common-ontology": "0.28.0",
+    "craft-common-store-local": "0.28.0"
   },
   "engines": {
     "node": ">=23"

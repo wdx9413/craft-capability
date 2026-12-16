@@ -369,7 +369,15 @@ function main() {
     const install = run(scripts.install, ["--root", installRoot, "--json"], installRoot);
     record("install-quality-ci writes vendored scripts", install.code === 0 && fs.existsSync(path.join(installRoot, ".super-code", "ci", "quality-gates.mjs")));
     record("install-quality-ci writes workflow", fs.existsSync(path.join(installRoot, ".github", "workflows", "super-code.yml")));
+    record(
+      "CI workflow runs DDL check as an authoritative gate",
+      fs.readFileSync(path.join(installRoot, ".github", "workflows", "super-code.yml"), "utf8").includes("ddl-check.mjs"),
+    );
     record("install-quality-ci writes hooks", fs.existsSync(path.join(installRoot, ".git", "hooks", "pre-commit")) && fs.existsSync(path.join(installRoot, ".git", "hooks", "pre-push")));
+    record(
+      "pre-commit hook runs staged DDL check",
+      fs.readFileSync(path.join(installRoot, ".git", "hooks", "pre-commit"), "utf8").includes("ddl-check.mjs"),
+    );
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

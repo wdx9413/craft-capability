@@ -18,6 +18,7 @@ import { stableDigest, payload } from 'craft-common-base/digest';
 import { ProcedureDefinitionStore, procedureDefinitionRef, type ProcedureDefinition, type ProcedureKind } from "./procedure-definition.ts";
 import { activeProcedure, belongsToRetiredScenario, preserveProcedureRelease, programMemoryProcedureVisible, updateProcedureRelease, selectedProcedure } from "./procedure-release.ts";
 import { syncGraphVersionManifest } from "./graph-version-manifest.ts";
+import { localSelfAttestedEnabled } from "./local-attestation.ts";
 import { ProcedurePlanner, validateProcedureComposition } from "./procedure-composition.ts";
 import { scopeAccess, scopeAllows, scopeEnvelope } from 'craft-common-base/scope-policy';
 import { validateConcept } from 'craft-common-ontology/validation';
@@ -505,10 +506,34 @@ export class ProcedureStore {
         throw new Error("Program Memory no longer authorizes this Procedure candidate");
       }
     }
+    // Local weak trust: a self-attested evidence chain cannot satisfy the
+    // independent task-effect contract, so it never fabricates a qualification.
+    // It must also be the evaluator's own recorded evidence for a passed run of
+    // THIS procedure revision - a caller-asserted record with the right labels
+    // is not a self-attestation, it is a self-issued certificate.
+    const selfAttested = localSelfAttestedEnabled() && evidenceIds.every(id => {
+      const evidence = this.store.get("evidence", id);
+      const metadata = evidence.metadata as JsonObject | undefined;
+      if (evidence.record_origin !== "experience_evaluator" || metadata?.attestation_mode !== "local_self_attested"
+        || metadata.independent_of_training !== false || metadata.evaluator_ref !== "local:self-attested"
+        || metadata.status !== "passed") return false;
+      const dispatchId = String(metadata.experience_evaluation_dispatch_id ?? "");
+      const dispatch = dispatchId ? this.store.find("experience_evaluation_dispatch", dispatchId) : null;
+      if (!dispatch || dispatch.procedure_id !== procedure.id || Number(dispatch.procedure_version) !== Number(procedure.version)
+        || Number(metadata.procedure_version) !== Number(procedure.version) || metadata.definition_digest !== procedure.definition_digest) return false;
+      // Signoff has no case runs, so an empty list is legitimate; any run that
+      // is named must be this procedure's passed run of this exact dispatch.
+      const runIds = Array.isArray(metadata.workflow_run_ids) ? metadata.workflow_run_ids.map(String) : [];
+      return runIds.every(runId => {
+        const run = this.store.find("workflow_run", runId);
+        return Boolean(run && run.procedure_id === procedure.id && Number(run.procedure_version) === Number(procedure.version)
+          && run.status === "passed" && run.evaluator_dispatch_id === dispatchId);
+      });
+    });
     let qualification: JsonObject | undefined;
-    if (passed && stage === "held_out") {
+    if (passed && stage === "held_out" && !selfAttested) {
       qualification = this.verifyProcedureEvaluation(procedure, text(args.evaluation_contract_id, "evaluation_contract_id"), text(args.evaluation_id, "evaluation_id"));
-    } else if (passed && (stage === "signoff" || stage === "canary")) {
+    } else if (passed && (stage === "signoff" || stage === "canary") && !selfAttested) {
       qualification = this.verifyProcedureEvaluation(procedure,
         text(args.evaluation_contract_id ?? procedure.evaluation_contract_id, "evaluation_contract_id"),
         text(args.evaluation_id ?? procedure.evaluation_id, "evaluation_id"), procedure);

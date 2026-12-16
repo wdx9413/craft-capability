@@ -107,6 +107,34 @@ function main() {
       secret.json.hookSpecificOutput?.permissionDecision === 'deny',
     );
 
+    // 5b. MultiEdit / NotebookEdit secret cannot bypass the tripwire.
+    const multiSecret = runHook(guard, {
+      hook_event_name: 'PreToolUse',
+      tool_name: 'MultiEdit',
+      cwd: project,
+      tool_input: {
+        file_path: path.join(project, 'src/config.ts'),
+        edits: [{ old_string: 'x', new_string: 'const key = "ghp_abcdefghijklmnopqrst";' }],
+      },
+    });
+    record(
+      'secret in MultiEdit edits[].new_string is denied',
+      multiSecret.json.hookSpecificOutput?.permissionDecision === 'deny',
+    );
+    const notebookSecret = runHook(guard, {
+      hook_event_name: 'PreToolUse',
+      tool_name: 'NotebookEdit',
+      cwd: project,
+      tool_input: {
+        notebook_path: path.join(project, 'n.ipynb'),
+        new_source: 'const key = "ghp_abcdefghijklmnopqrst";',
+      },
+    });
+    record(
+      'secret in NotebookEdit new_source is denied',
+      notebookSecret.json.hookSpecificOutput?.permissionDecision === 'deny',
+    );
+
     // 6. policy.json protectedPaths override the defaults.
     write(
       path.join(project, '.super-code', 'policy.json'),
@@ -143,8 +171,27 @@ function main() {
       envOverride.json.hookSpecificOutput?.permissionDecision === 'deny',
     );
 
-    // 10. Bootstrap emits SessionStart additionalContext.
-    const boot = runHook(bootstrap, { hook_event_name: 'SessionStart', source: 'compact' });
+    // 10. 开工必读硬门（可选）：开启后缺 BRIEF 拒绝，生成合法 BRIEF 放行。
+    const briefDenied = runHook(guard, writeEvent('custom/brief-gate.txt'), { SC_REQUIRE_BRIEF: 'true' });
+    record(
+      'brief gate denies protected write when BRIEF.md missing or invalid',
+      briefDenied.json.hookSpecificOutput?.permissionDecision === 'deny' &&
+        String(briefDenied.json.hookSpecificOutput?.permissionDecisionReason || '').includes('BRIEF.md'),
+    );
+    // 让 BRIEF 有可提取的红线（否则 check 会因红线节空而失败）。
+    write(path.join(project, 'CONSTRAINTS.md'), '# 约束\n\n<!-- sc-redlines:start -->\n- [ ] R1: 不提交 secret\n<!-- sc-redlines:end -->\n');
+    const briefScript = path.join(root, 'scripts', 'brief.mjs');
+    execFileSync(process.execPath, [briefScript, 'generate', '--root', project, '--data', '{"generated_at":"2026-12-15"}'], {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const briefAllowed = runHook(guard, writeEvent('custom/brief-gate.txt'), { SC_REQUIRE_BRIEF: 'true' });
+    record(
+      'brief gate allows protected write when BRIEF.md is valid',
+      briefAllowed.json.continue === true,
+    );
+
+    // 11. Bootstrap emits SessionStart additionalContext.
+    const boot = runHook(bootstrap, { hook_event_name: 'SessionStart', source: 'compact', cwd: project });
     record(
       'bootstrap emits SessionStart context',
       boot.json.hookSpecificOutput?.hookEventName === 'SessionStart' &&

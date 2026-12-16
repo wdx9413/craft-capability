@@ -1,0 +1,41 @@
+{
+  "schema": "super-code.agent-roster.v1",
+  "agents": [
+    {
+      "name": "standards-reviewer",
+      "axis": "standards",
+      "when": "审查 diff 的编码标准、命名、分层、错误模式与 CONSTRAINTS.md 的 Floor。",
+      "not_when": "不判断 spec 是否实现，不做产品取舍。",
+      "hand_off": { "spec_alignment": "spec-reviewer", "architecture_health": "health-reviewer" },
+      "writes": "review findings（standards 轴）",
+      "after": ["sc-tdd"]
+    },
+    {
+      "name": "spec-reviewer",
+      "axis": "spec",
+      "when": "审查 diff 是否实现已确认 spec、是否漂移、是否 scope creep。",
+      "not_when": "不判断编码风格，不判断 spec 本身好坏。",
+      "hand_off": { "coding_standards": "standards-reviewer", "maintainability": "health-reviewer" },
+      "writes": "review findings（spec 轴）",
+      "after": ["sc-tdd"]
+    },
+    {
+      "name": "risk-reviewer",
+      "axis": "risk",
+      "when": "深审分支/PR 的缺陷、破坏、安全问题、回归、feature-flag 泄漏与错误路径。",
+      "not_when": "不判断可维护性、命名、抽象设计，不判断 spec 是否实现。",
+      "hand_off": { "maintainability": "health-reviewer", "spec_alignment": "spec-reviewer" },
+      "writes": "reviews/audit.md（风险轴）",
+      "after": ["sc-review"]
+    },
+    {
+      "name": "health-reviewer",
+      "axis": "health",
+      "when": "审计分支/PR 的可维护性、结构、文件膨胀、重复、抽象泄漏、命名、可测试性。",
+      "not_when": "不判断正确性、安全、回归，不判断纯风格。",
+      "hand_off": { "correctness_and_security": "risk-reviewer", "spec_alignment": "spec-reviewer" },
+      "writes": "reviews/audit.md（健康轴）",
+      "after": ["sc-review"]
+    }
+  ]
+}

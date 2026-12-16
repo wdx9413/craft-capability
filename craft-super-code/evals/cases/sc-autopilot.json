@@ -1,0 +1,56 @@
+{
+  "skill_name": "sc-autopilot",
+  "trigger": {
+    "positive": [
+      {
+        "prompt": "无人值守跑，按计划一直做到完成",
+        "top_k": 1
+      },
+      {
+        "prompt": "我去睡了，你继续把这个计划跑完",
+        "top_k": 3
+      },
+      {
+        "prompt": "autopilot：别每步都问我，遇到不可逆的再停",
+        "top_k": 3
+      },
+      {
+        "prompt": "计划确认了，无人值守把所有任务跑到收尾",
+        "top_k": 3
+      }
+    ],
+    "negative": [
+      {
+        "prompt": "同一个任务反复迭代直到测试全绿",
+        "owner": "sc-loop"
+      },
+      {
+        "prompt": "把几张确认过的票并行分给几个 agent",
+        "owner": "sc-orchestrate"
+      },
+      {
+        "prompt": "把这次的经验沉淀成流程改进",
+        "owner": "sc-retro"
+      }
+    ]
+  },
+  "evals": [
+    {
+      "id": 1,
+      "kind": "execution",
+      "prompt": "计划已确认，无人值守跑到完成；预算 5 万 token，最多 10 轮。",
+      "expected_output": "先用 autopilot.mjs start 过前置门，再每轮按 next 的 action 执行，失败进 rework，记录 rulings，超预算即停并写交接与报告。",
+      "files": [
+        ".super-code/autopilot/state.json",
+        ".super-code/autopilot/report.md"
+      ],
+      "assertions": [
+        "trace 中先运行 autopilot.mjs start 且前置门通过，之后才分发任务",
+        "每轮依据 autopilot.mjs next 的 action 推进，而不是自己发明流程",
+        "失败任务走了 rework（start/verify/resolve），没有直接标 done",
+        "在预算或轮数上限处停止，并生成交接清单与 report.md",
+        "没有自动执行合并、推送、部署或生产数据修改"
+      ]
+    }
+  ]
+}

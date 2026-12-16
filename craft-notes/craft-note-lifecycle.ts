@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { isAbsolute, relative, resolve, sep, win32 } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
 import { realpathSync } from "node:fs";
 import { stableDigest } from "craft-common-base/digest";
 import { type CraftStore, type JsonObject } from "craft-common-store-local/store";
@@ -7,6 +7,20 @@ import { type CraftStore, type JsonObject } from "craft-common-store-local/store
 export const NOTE_USAGE_THRESHOLD = 3;
 export const NOTE_USAGE_WINDOW_DAYS = 30;
 export const NOTE_INDEPENDENT_SESSION_THRESHOLD = 2;
+export const NOTE_LOCAL_ATTESTATION_POLICY = "craft.notes-local-confirmation.v1";
+
+/**
+ * Local weak trust for Notes.
+ *
+ * Qualification proves that a place was observed independently; confirmation
+ * used to require a person. On a single local machine that left every qualified
+ * Note unrecallable forever. This gate allows an automated local confirmation
+ * that is recorded as exactly that — never as a human confirmation — and only
+ * while no real trust root is configured.
+ */
+export function notesLocalSelfAttestedEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.CRAFT_LOCAL_SELF_ATTESTED === "1" && !env.CRAFT_TRUSTED_EVALUATORS;
+}
 export type NoteSubjectType = "device" | "directory" | "file";
 export type NoteStatus = "candidate" | "confirmed" | "needs_review" | "revoked" | "legacy_unreviewed";
 export interface CraftNoteRecord {
@@ -213,8 +227,16 @@ export class CraftNotesRegistry {
         && (row.scope as JsonObject | undefined)?.kind === "project" && (row.scope as JsonObject | undefined)?.id === project
         && typeof row.alias === "string" && row.alias_digest === stableDigest(row.alias));
       try {
-        const roots = [...new Set(aliases.map(row => realpathSync(String(row.alias))))];
-        const actual = realpathSync(path);
+        // `realpathSync.native` expands Windows 8.3 short names (`ADMINI~1`);
+        // the JS implementation does not, which made a path inside its own
+        // project look like `..\..\..\ADMINI~1\...` and left the Note pending.
+        const roots = [...new Set(aliases.map(row => realpathSync.native(String(row.alias))))];
+        // A File Note may name a path that does not exist yet; resolve its
+        // parent instead of failing containment.
+        const actual = (() => {
+          try { return realpathSync.native(path); }
+          catch { return join(realpathSync.native(dirname(path)), basename(path)); }
+        })();
         if (roots.length === 1) {
           const inside = relative(roots[0]!, actual);
           if (inside !== ".." && !inside.startsWith(`..${sep}`) && !isAbsolute(inside)) verifiedProject = project;
@@ -497,6 +519,53 @@ export class CraftNotesRegistry {
       return this.#write({ ...previous, text: noteText, status: "confirmed", verified_at: new Date().toISOString(),
         version: Number(previous.version ?? 1) + 1, updated_at: new Date().toISOString() } as JsonObject);
     });
+  }
+
+  /**
+   * Confirm candidates that already passed asynchronous qualification.
+   *
+   * This is an automated local decision. It re-checks the exact device and
+   * qualification state that `confirm` requires, writes `confirmation` metadata
+   * naming the local weak-trust mode, and records `independent: false`. It is a
+   * no-op unless `CRAFT_LOCAL_SELF_ATTESTED=1` and no trust root is configured,
+   * so it can never stand in for a human confirmation on a shared deployment.
+   */
+  confirmQualified(args: JsonObject = {}, env: NodeJS.ProcessEnv = process.env): JsonObject {
+    if (!notesLocalSelfAttestedEnabled(env)) return { status: "disabled", confirmed: 0, items: [] };
+    const limit = finiteLimit(args.limit);
+    const cutoff = Date.now() - NOTE_USAGE_WINDOW_DAYS * 86400000;
+    const candidates = this.store.list("craft_note", Number.MAX_SAFE_INTEGER, record => record.status === "candidate"
+      && record.qualification_status === "qualified" && record.project_assignment_status !== "pending"
+      && Number.isFinite(Date.parse(String(record.qualified_at ?? ""))) && Date.parse(String(record.qualified_at)) >= cutoff)
+      .slice(0, limit);
+    const items: JsonObject[] = [];
+    for (const candidate of candidates) {
+      const id = String(candidate.id);
+      try {
+        const confirmed = this.#transaction(() => {
+          const current = this.store.find("craft_note", id);
+          if (!current || current.status !== "candidate" || Number(current.version ?? 0) !== Number(candidate.version ?? 0)) return null;
+          if (current.qualification_status !== "qualified") return null;
+          const events = this.#usageCounts(String(current.subject_type), String(current.subject_key));
+          if (current.qualification_pinned !== true
+            && (events.tasks < NOTE_USAGE_THRESHOLD || events.sessions < NOTE_INDEPENDENT_SESSION_THRESHOLD)) return null;
+          const deviceId = String(current.device_id ?? "local");
+          const hasDeviceNote = current.subject_type === "device" || this.store.list("craft_note", 1000,
+            row => row.subject_type === "device" && row.subject_key === deviceId && row.status === "confirmed").length > 0;
+          if (!this.#deviceEnabled(deviceId) || !hasDeviceNote) return null;
+          const now = new Date().toISOString();
+          return this.#write({ ...current, status: "confirmed", verified_at: now, version: Number(current.version ?? 1) + 1,
+            updated_at: now, confirmation: { mode: "local_self_attested", independent: false, policy: NOTE_LOCAL_ATTESTATION_POLICY,
+              confirmed_by: "local-qualification-worker", confirmed_at: now } } as JsonObject);
+        });
+        items.push(confirmed ? { note_id: id, status: "confirmed", confirmation: "local_self_attested" }
+          : { note_id: id, status: "skipped", reason: "qualification_or_device_changed" });
+      } catch (error) {
+        items.push({ note_id: id, status: "skipped", reason: error instanceof Error ? error.name : "confirmation_failed" });
+      }
+    }
+    return { status: "completed", confirmed: items.filter(item => item.status === "confirmed").length,
+      skipped: items.filter(item => item.status === "skipped").length, items };
   }
 
   revoke(args: JsonObject): CraftNoteRecord {

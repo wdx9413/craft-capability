@@ -1,0 +1,215 @@
+#!/usr/bin/env node
+/**
+ * test-classify.mjs — scripts/classify.mjs 的 fixture 测试（node:test）。
+ *
+ * 全部在临时目录中构造样本，绝不写源目录；测试结束清理临时目录。
+ * 用法：node --test scripts/test-classify.mjs
+ */
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const script = path.join(here, 'classify.mjs');
+const roots = [];
+
+function makeRoot() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sc-'));
+  roots.push(dir);
+  return dir;
+}
+
+function write(root, rel, content = '') {
+  const full = path.join(root, rel);
+  fs.mkdirSync(path.dirname(full), { recursive: true });
+  fs.writeFileSync(full, content);
+  return full;
+}
+
+function mkdir(root, rel) {
+  const full = path.join(root, rel);
+  fs.mkdirSync(full, { recursive: true });
+  return full;
+}
+
+function run(args) {
+  const result = spawnSync(process.execPath, [script, ...args], {
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+  return {
+    code: result.status === null ? -1 : result.status,
+    stdout: String(result.stdout || ''),
+    stderr: String(result.stderr || ''),
+  };
+}
+
+function runJson(root, extra = []) {
+  const result = run(['--root', root, '--json', ...extra]);
+  assert.equal(result.code, 0, `stderr: ${result.stderr}`);
+  assert.equal(result.stdout.split(/\r?\n/).filter(Boolean).length, 1, 'JSON 模式 stdout 必须只有一行');
+  return JSON.parse(result.stdout);
+}
+
+test('--help 输出用法并成功退出', () => {
+  const result = run(['--help']);
+  assert.equal(result.code, 0);
+  assert.match(result.stdout, /classify\.mjs/);
+  assert.match(result.stdout, /--files/);
+});
+
+test('缺少 --root 的值返回退出码 2', () => {
+  const result = run(['--root']);
+  assert.equal(result.code, 2);
+  assert.match(result.stderr, /--root requires a value/);
+});
+
+test('根目录不存在返回退出码 2', () => {
+  const result = run(['--root', path.join(os.tmpdir(), `sc-not-exist-${Date.now()}`), '--json']);
+  assert.equal(result.code, 2);
+  assert.equal(result.stdout, '');
+});
+
+test('空项目：无风险命中时 tierFloor 为 null，信号齐全且要求人工确认', () => {
+  const root = makeRoot();
+  const report = runJson(root);
+  assert.equal(report.ok, true);
+  assert.equal(report.tierFloor, null);
+  assert.deepEqual(report.protectedHits, []);
+  assert.deepEqual(report.riskHits, []);
+  assert.equal(report.stack, null);
+  assert.equal(report.ci, false);
+  assert.equal(report.tests, false);
+  assert.deepEqual(report.reasonCodes, ['ARTIFACT_GAP']);
+  assert.equal(report.nextStageSuggestion, 'sc-classify');
+  assert.equal(report.human_confirmation_required, true);
+  for (const value of Object.values(report.artifacts)) assert.equal(value, false);
+});
+
+test('默认受保护路径命中：tierFloor 为 L1 且带 RISK_PATH', () => {
+  const root = makeRoot();
+  const report = runJson(root, ['--files', 'src/infra/db.ts,migrations/001_init.sql,src/app.ts']);
+  assert.equal(report.tierFloor, 'L1');
+  assert.deepEqual(report.protectedHits, ['src/infra/db.ts', 'migrations/001_init.sql']);
+  assert.ok(report.reasonCodes.includes('RISK_PATH'));
+  assert.equal(report.human_confirmation_required, true);
+});
+
+test('policy.protectedPaths 与默认清单取并集，不做去重遗漏', () => {
+  const root = makeRoot();
+  write(root, '.super-code/policy.json', JSON.stringify({
+    protectedPaths: ['payments/**', 'infra/**'],
+  }));
+  const report = runJson(root, ['--files', 'payments/gateway.ts,infra/a.ts,migrations/b.sql']);
+  assert.deepEqual(report.protectedHits, ['payments/gateway.ts', 'infra/a.ts', 'migrations/b.sql']);
+  assert.equal(report.tierFloor, 'L1');
+});
+
+test('默认风险主题命中：tierFloor 为 L1 且带 RISK_TOPIC', () => {
+  const root = makeRoot();
+  const report = runJson(root, ['--keywords', 'auth, 普通重构, tenant-isolation']);
+  assert.deepEqual(report.riskHits, ['auth', 'tenant-isolation']);
+  assert.equal(report.tierFloor, 'L1');
+  assert.ok(report.reasonCodes.includes('RISK_TOPIC'));
+});
+
+test('policy.riskOverrides.topics 自定义主题也能命中', () => {
+  const root = makeRoot();
+  write(root, '.super-code/policy.json', JSON.stringify({
+    riskOverrides: { topics: ['billing-cycle'] },
+  }));
+  const report = runJson(root, ['--keywords', 'billing-cycle,docs']);
+  assert.deepEqual(report.riskHits, ['billing-cycle']);
+  assert.equal(report.tierFloor, 'L1');
+});
+
+test('policy.stack 读取；policy 缺失或损坏时 stack 为 null 且不报错', () => {
+  const good = makeRoot();
+  write(good, '.super-code/policy.json', JSON.stringify({ stack: { languages: ['TypeScript'] } }));
+  assert.deepEqual(runJson(good).stack, { languages: ['TypeScript'] });
+
+  const broken = makeRoot();
+  write(broken, '.super-code/policy.json', '{ not json');
+  const report = runJson(broken);
+  assert.equal(report.stack, null);
+  assert.equal(report.ok, true);
+});
+
+test('全部产物存在时对应布尔为真且不再出现 ARTIFACT_GAP', () => {
+  const root = makeRoot();
+  write(root, 'CONTEXT.md');
+  write(root, 'CONTEXT-MAP.md');
+  mkdir(root, 'docs/adr');
+  write(root, 'docs/domain/aggregates.md');
+  write(root, 'docs/data/model.md');
+  write(root, '.scratch/feature-1/spec.md');
+  mkdir(root, '.scratch/feature-1/issues');
+  const report = runJson(root);
+  for (const value of Object.values(report.artifacts)) assert.equal(value, true);
+  assert.deepEqual(report.reasonCodes, []);
+});
+
+test('CI 与测试基础设施按多种约定识别', () => {
+  const ciRoot = makeRoot();
+  write(ciRoot, '.github/workflows/ci.yml', 'name: ci\n');
+  assert.equal(runJson(ciRoot).ci, true);
+
+  const altCiRoot = makeRoot();
+  write(altCiRoot, '.gitlab-ci.yml', 'test: {}\n');
+  assert.equal(runJson(altCiRoot).ci, true);
+
+  const testRoot = makeRoot();
+  mkdir(testRoot, 'tests');
+  assert.equal(runJson(testRoot).tests, true);
+
+  const pkgRoot = makeRoot();
+  write(pkgRoot, 'package.json', JSON.stringify({ scripts: { test: 'node --test' } }));
+  assert.equal(runJson(pkgRoot).tests, true);
+
+  const configRoot = makeRoot();
+  write(configRoot, 'jest.config.js', 'module.exports = {};');
+  assert.equal(runJson(configRoot).tests, true);
+});
+
+test('阶段建议按关键词给出粗建议，无信号时回落到 sc-classify', () => {
+  const cases = [
+    ['需求比较模糊，先澄清', 'sc-grill'],
+    ['schema 调整，新增 entity', 'sc-model'],
+    ['修复一个 bug，补测试', 'sc-tdd'],
+    ['做一次 review', 'sc-review'],
+    ['普通重构', 'sc-classify'],
+  ];
+  for (const [keyword, expected] of cases) {
+    const root = makeRoot();
+    assert.equal(runJson(root, ['--keywords', keyword]).nextStageSuggestion, expected, keyword);
+  }
+});
+
+test('多个命中去重，且 protectedPath 与 riskTopic 同时给两个 reasonCode', () => {
+  const root = makeRoot();
+  const report = runJson(root, [
+    '--files', 'infra/a.ts,infra/a.ts,src/b.ts',
+    '--keywords', 'auth,auth,pii',
+  ]);
+  assert.deepEqual(report.protectedHits, ['infra/a.ts']);
+  assert.deepEqual(report.riskHits, ['auth', 'pii']);
+  assert.deepEqual(report.reasonCodes, ['RISK_PATH', 'RISK_TOPIC', 'ARTIFACT_GAP']);
+  assert.equal(report.tierFloor, 'L1');
+});
+
+test('文本模式同时打印命中与人工确认提示', () => {
+  const root = makeRoot();
+  const result = run(['--root', root, '--files', 'migrations/x.sql']);
+  assert.equal(result.code, 0);
+  assert.match(result.stdout, /tierFloor: L1/);
+  assert.match(result.stdout, /human_confirmation_required: true/);
+  assert.match(result.stdout, /migrations\/x\.sql/);
+});
+
+test.after(() => {
+  for (const root of roots) fs.rmSync(root, { recursive: true, force: true });
+});

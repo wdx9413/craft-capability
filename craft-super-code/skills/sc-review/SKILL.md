@@ -36,7 +36,9 @@ allowed-tools: Read Grep Glob Bash
 
 ### 步骤 0：核对 diff 规模
 
-统计本次 diff 的行数与文件数。超过约 400 行（或 1000 行以上）时，先说明「一次审不完」并建议拆小：Google 的实践是小 CL 审得更快更彻底（~100 行合适，~1000 行通常过大）。拆不动时，按文件分组分批审，每批给出独立结论，不假装一次看完了全部。
+统计本次 diff 的行数与文件数（`git diff --stat`）。超过约 400 行（或 1000 行以上）时，先说明「一次审不完」并建议拆小：Google 的实践是小 CL 审得更快更彻底（~100 行合适，~1000 行通常过大）。拆不动时，按文件分组分批审，每批给出独立结论，不假装一次看完了全部。
+
+工具化：`node scripts/review-package.mjs --root . --base <ref> --json` 生成单文件 diff 包，供两个独立上下文各读一次；`node scripts/gate-edit-check.mjs --root . --base <ref>` 检出本 diff 是否放宽了门（skip/注释断言/降阈值）。命令与失败语义见 `references/skill-tools.md`。
 
 ### 步骤 1：分轴审查（两个独立上下文）
 
@@ -128,7 +130,7 @@ allowed-tools: Read Grep Glob Bash
 - [ ] 可选 Model drift 轴仅在 `gates.requireModelConfirmation` 为 true 时启动（L2+）。
 - [ ] 人做最终 QA、产品判断与合并决策；agent 未自批自合并。
 - [ ] 未以“agent review 过了”等同“代码正确”。
-- [ ] 发现写成 `review-report.mjs` 可校验的 JSON（file/line/severity/trigger/consequence/evidence/disposition），并通过去重与 `--fail-on` 检查。
+- [ ] 发现写成 `review-report.mjs` 可校验的 JSON（file/line/severity/trigger/consequence/evidence/disposition），并通过去重与 `--fail-on` 检查；再经 `review-evidence-check.mjs` 确认证据锚点与 `fixed` 的 recurrence_guard。
 - [ ] 用户可见改动有 runtime evidence，或写了 `N/A: <原因>`。
 - [ ] 单向门动作已列出，且有人工确认或硬拦截。
 - [ ] 每条 `fixed` 发现都有 `recurrence_guard`（检查或 `N/A: <原因>`）。

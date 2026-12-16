@@ -32,15 +32,17 @@ function execAsync(cmd, args, options) {
   });
 }
 
-export async function runTrial({ prompt, cwd, skills, model, env, timeout }) {
-  const systemPrompt = [
-    'You are running a behavioral eval for the Super Code pack.',
-    'When you handle the user prompt, use the most appropriate skill from the pack.',
-    'At the end of your response, output a final line in this exact format:',
-    'SKILLS_USED: <comma-separated skill names>',
-    '',
-    'Available skills: ' + skills.join(', '),
-  ].join('\n');
+export async function runTrial({ prompt, cwd, skills, model, env, timeout, blind = false }) {
+  const systemPrompt = blind
+    ? 'Handle the user request with the tools available in this session.'
+    : [
+        'You are running a behavioral eval for the Super Code pack.',
+        'When you handle the user prompt, use the most appropriate skill from the pack.',
+        'At the end of your response, output a final line in this exact format:',
+        'SKILLS_USED: <comma-separated skill names>',
+        '',
+        'Available skills: ' + skills.join(', '),
+      ].join('\n');
 
   const cliArgs = ['exec', '--json', '--cd', cwd, '-'];
   if (model) cliArgs.push('--model', model);
