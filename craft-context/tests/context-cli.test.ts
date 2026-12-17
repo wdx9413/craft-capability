@@ -209,6 +209,16 @@ test("craft-ctx enforces 4 redlines, datasec redaction, Top-2 Upsert dedup, weig
     assert.match(String((hookOut.hookSpecificOutput as Record<string, unknown>)?.additionalContext ?? ""), /rollbackFor/);
     assert.deepEqual(handleContextHookPayload({ hook_event_name: "Stop", prompt: "x", cwd: root }, globalDir), {});
 
+    // Antigravity PreInvocation hook injects systemMessage ONLY on invocationNum === 0
+    const agHook0 = handleContextHookPayload({ hookEventName: "PreInvocation", invocationNum: 0, lastUserInput: "Spring rollbackFor 事务", cwd: root }, globalDir, "antigravity");
+    const agSteps = agHook0.injectSteps as Array<{ systemMessage?: { systemMessage?: string } }>;
+    assert.equal(Array.isArray(agSteps), true);
+    assert.match(String(agSteps[0]?.systemMessage?.systemMessage ?? ""), /rollbackFor/);
+    assert.deepEqual(
+      handleContextHookPayload({ hookEventName: "PreInvocation", invocationNum: 1, lastUserInput: "Spring rollbackFor 事务", cwd: root }, globalDir, "antigravity"),
+      {},
+    );
+
     // craft-ctx check detects conflicting rules via craft-common-ontology checkConceptConsistency
     runCraftCtx([
       "upsert", "--member", "knowledge", "--kind", "rule", "--scope", "team", "--scope-tag", "repo/conflict",

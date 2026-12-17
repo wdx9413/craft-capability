@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 
 const CAP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const OUT_ROOT = path.join(CAP_ROOT, "dist", "plugins");
-const VERSION = "0.29.0";
+const VERSION = "0.29.1";
 
 function resolveEsbuildBin() {
   const direct = path.join(CAP_ROOT, "node_modules", ".bin", process.platform === "win32" ? "esbuild.cmd" : "esbuild");
@@ -73,10 +73,14 @@ function writeTriHostManifests(pluginDir, { name, description, commands, hasHook
   };
   const claude = { ...base, ...(hasHooks ? { hooks: "./hooks/hooks.json" } : {}) };
   const codex = { ...base, ...(hasCodexHooks ? { hooks: "./hooks/codex-hooks.json" } : hasHooks ? { hooks: "./hooks/hooks.json" } : {}) };
+  // Antigravity native manifest: omit unknown fields (`cli`, `hooks`, `runtime`) so `agy plugin validate` stays clean.
   const antigravity = {
-    ...base,
-    runtime: "cli",
-    ...(hasHooks ? { hooks: "./hooks/hooks.json" } : {}),
+    name,
+    version: VERSION,
+    description,
+    author: { name: "wdx9413" },
+    license: "MIT",
+    skills: "./skills/",
   };
 
   for (const [dir, payload] of [
@@ -89,13 +93,19 @@ function writeTriHostManifests(pluginDir, { name, description, commands, hasHook
   }
 }
 
-function writeHooks(pluginDir, { claudeHooks, codexHooks }) {
-  fs.mkdirSync(path.join(pluginDir, "hooks"), { recursive: true });
+function writeHooks(pluginDir, { claudeHooks, codexHooks, antigravityHooks }) {
+  if (claudeHooks || codexHooks) {
+    fs.mkdirSync(path.join(pluginDir, "hooks"), { recursive: true });
+  }
   if (claudeHooks) {
     fs.writeFileSync(path.join(pluginDir, "hooks", "hooks.json"), `${JSON.stringify(claudeHooks, null, 2)}\n`, "utf8");
   }
   if (codexHooks) {
     fs.writeFileSync(path.join(pluginDir, "hooks", "codex-hooks.json"), `${JSON.stringify(codexHooks, null, 2)}\n`, "utf8");
+  }
+  if (antigravityHooks) {
+    // Antigravity native plugins load hooks exclusively from `<plugin_root>/hooks.json`.
+    fs.writeFileSync(path.join(pluginDir, "hooks.json"), `${JSON.stringify(antigravityHooks, null, 2)}\n`, "utf8");
   }
 }
 
@@ -182,6 +192,16 @@ node "<plugin_root>/bin/craft-cb.mjs" <command> ...
         PreCompact: [{ hooks: [{ type: "command", command: "node \"${PLUGIN_ROOT}/bin/pre-compact.mjs\"", timeout: 15 }] }],
       },
     },
+    antigravityHooks: {
+      "craft-super-code-bash-guard": {
+        PreToolUse: [
+          {
+            matcher: "run_command",
+            hooks: [{ type: "command", command: "node ./bin/bash-guard.mjs --host antigravity", timeout: 10 }],
+          },
+        ],
+      },
+    },
     references: { "tiers.md": SUPER_CODE_TIERS_REF },
     skillDesc: "L1/L2/L3 engineering flow, dehydrated verification (craft-verify), 3-strike breaker, and L3 isolated diff review (craft-review). Trigger for code changes, fixes, refactors, or verification.",
     skillBody: `# craft-super-code
@@ -217,6 +237,13 @@ node "<plugin_root>/bin/craft-review.mjs" --req "<3-5 lines>"
         UserPromptSubmit: [{ hooks: [{ type: "command", command: "node \"${PLUGIN_ROOT}/bin/craft-ctx-hook.mjs\"", timeout: 5 }] }],
       },
     },
+    antigravityHooks: {
+      "craft-context-recall": {
+        PreInvocation: [
+          { type: "command", command: "node ./bin/craft-ctx-hook.mjs antigravity", timeout: 5 },
+        ],
+      },
+    },
     skillDesc: "Cross-session memory, knowledge, experience, and device/repo notes via craft-ctx. Recall top 2-3 notes at task start; upsert only verified non-static lessons after real troubleshooting.",
     skillBody: `# craft-context
 
@@ -235,7 +262,7 @@ node "<plugin_root>/bin/craft-ctx.mjs" <search|upsert|note|feedback|check|migrat
   {
     name: "craft-datasec",
     description: "Zero-dependency local sensitive text redaction hook for Claude Code, Codex, and Antigravity.",
-    commands: [{ name: "craft-datasec-hook", file: "hook.mjs", entry: path.join(CAP_ROOT, "craft-datasec", "hook.ts") }],
+    commands: [{ name: "craft-datasec-hook", file: "hook.mjs", entry: path.join(CAP_ROOT, "craft-datasec", "cli.ts") }],
     claudeHooks: {
       hooks: {
         PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: "node \"${CLAUDE_PLUGIN_ROOT}/bin/hook.mjs\" claude PreToolUse", timeout: 30, onFailure: "block" }] }],
@@ -248,6 +275,19 @@ node "<plugin_root>/bin/craft-ctx.mjs" <search|upsert|note|feedback|check|migrat
         PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: "node \"${PLUGIN_ROOT}/bin/hook.mjs\" codex PreToolUse", timeout: 30 }] }],
         PostToolUse: [{ matcher: "*", hooks: [{ type: "command", command: "node \"${PLUGIN_ROOT}/bin/hook.mjs\" codex PostToolUse", timeout: 30 }] }],
         SessionEnd: [{ hooks: [{ type: "command", command: "node \"${PLUGIN_ROOT}/bin/hook.mjs\" codex SessionEnd", timeout: 15 }] }],
+      },
+    },
+    antigravityHooks: {
+      "craft-datasec-guard": {
+        PreToolUse: [
+          {
+            matcher: "*",
+            hooks: [{ type: "command", command: "node ./bin/hook.mjs antigravity PreToolUse", timeout: 15 }],
+          },
+        ],
+        Stop: [
+          { type: "command", command: "node ./bin/hook.mjs antigravity Stop", timeout: 10 },
+        ],
       },
     },
     skillDesc: "Local zero-dependency sensitive text redaction hook (craft-datasec).",
@@ -284,8 +324,9 @@ export function buildAllCliPlugins(outRoot = OUT_ROOT) {
     }
     const hasHooks = Boolean(plugin.claudeHooks);
     const hasCodexHooks = Boolean(plugin.codexHooks);
-    if (hasHooks || hasCodexHooks) {
-      writeHooks(dir, { claudeHooks: plugin.claudeHooks, codexHooks: plugin.codexHooks });
+    const hasAntigravityHooks = Boolean(plugin.antigravityHooks);
+    if (hasHooks || hasCodexHooks || hasAntigravityHooks) {
+      writeHooks(dir, { claudeHooks: plugin.claudeHooks, codexHooks: plugin.codexHooks, antigravityHooks: plugin.antigravityHooks });
     }
     writeTriHostManifests(dir, {
       name: plugin.name,

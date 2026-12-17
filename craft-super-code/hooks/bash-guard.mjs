@@ -47,7 +47,7 @@ import { spawnSync } from "node:child_process";
 import process from "node:process";
 
 const STDIN_TIMEOUT_MS = 5000;
-const GUARDED_TOOLS = new Set(["bash", "powershell"]);
+const GUARDED_TOOLS = new Set(["bash", "powershell", "run_command"]);
 
 // 两档判定的权重：deny 永远压过 ask。
 const DENY = 2;
@@ -130,7 +130,7 @@ async function readInput(payloadArg) {
 }
 
 function parseArgs(argv) {
-  const options = { root: "", json: false, help: false, payload: "" };
+  const options = { root: "", host: "", json: false, help: false, payload: "" };
   const args = argv.slice(2);
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -140,6 +140,13 @@ function parseArgs(argv) {
     }
     if (arg === "--json") {
       options.json = true;
+      continue;
+    }
+    if (arg === "--host") {
+      const value = args[i + 1];
+      if (!value || value.startsWith("--")) throw new UsageError("--host 需要一个宿主参数");
+      options.host = value.toLowerCase();
+      i++;
       continue;
     }
     if (arg === "--root") {
@@ -741,7 +748,9 @@ function inspect(rawCommand, cwd) {
 
 function commandOf(toolInput, toolName) {
   if (!toolInput || typeof toolInput !== "object") return "";
-  const command = typeof toolInput.command === "string" ? toolInput.command : "";
+  const command = typeof toolInput.command === "string"
+    ? toolInput.command
+    : (typeof toolInput.CommandLine === "string" ? toolInput.CommandLine : "");
   if (command.trim()) return command;
   if (toolName.toLowerCase() === "powershell" && typeof toolInput.script === "string") {
     return toolInput.script;
@@ -751,48 +760,54 @@ function commandOf(toolInput, toolName) {
 
 function decide(input, options = {}) {
   const env = options.env || process.env;
+  const isAntigravity = options.host === "antigravity" || input?.hookEventName === "PreToolUse" || Boolean(input?.toolCall);
+  const allowPayload = () => (isAntigravity ? {} : { continue: true });
   const mode = String(env.SC_BASH_GUARD ?? "").trim().toLowerCase();
   if (mode === "off") {
     log("SC_BASH_GUARD=off，放行全部命令");
-    return { continue: true };
+    return allowPayload();
   }
-  const event = input?.hook_event_name || "Unknown";
+  const event = input?.hook_event_name || input?.hookEventName || "Unknown";
   if (event !== "PreToolUse") {
     log(`${event}: 非 PreToolUse，放行`);
-    return { continue: true };
+    return allowPayload();
   }
-  const toolName = String(input?.tool_name || "");
+  const toolName = String(input?.tool_name || input?.toolCall?.name || "");
   if (!GUARDED_TOOLS.has(toolName.toLowerCase())) {
-    log(`PreToolUse ${toolName || "(未知工具)"}: 非 Bash/PowerShell，放行`);
-    return { continue: true };
+    log(`PreToolUse ${toolName || "(未知工具)"}: 非 Bash/PowerShell/run_command，放行`);
+    return allowPayload();
   }
-  const command = commandOf(input?.tool_input, toolName);
+  const toolInput = input?.tool_input || input?.toolCall?.args;
+  const command = commandOf(toolInput, toolName);
   if (!command.trim()) {
     log(`${toolName}: 无命令内容，放行`);
-    return { continue: true };
+    return allowPayload();
   }
   const cwd = input?.cwd || options.root || process.cwd();
   const verdict = inspect(command, cwd);
   if (!verdict) {
     log(`${toolName}: 命令安全，放行`);
-    return { continue: true };
+    return allowPayload();
   }
   if (verdict.level === "ask" && mode === "deny-only") {
     log(`SC_BASH_GUARD=deny-only：ask 降级放行（${verdict.reason}）`);
-    return { continue: true };
+    return allowPayload();
   }
   const snippet = truncate(command.replace(/\s+/g, " ").trim(), 200);
   const label = verdict.level === "deny" ? "已拒绝高危命令" : "破坏性命令需要确认";
+  const reason = `Super Code bash-guard: ${label}（${verdict.reason}）。命令：${snippet}` +
+    (verdict.level === "deny"
+      ? " 已阻断；如确属需要，请缩小到具体子目录并说明理由。"
+      : " 请确认是否真的执行。");
   log(`${verdict.level.toUpperCase()} ${label}: ${verdict.reason} :: ${snippet}`);
+  if (isAntigravity) {
+    return { decision: verdict.level, reason };
+  }
   return {
     hookSpecificOutput: {
       hookEventName: "PreToolUse",
       permissionDecision: verdict.level,
-      permissionDecisionReason:
-        `Super Code bash-guard: ${label}（${verdict.reason}）。命令：${snippet}` +
-        (verdict.level === "deny"
-          ? " 已阻断；如确属需要，请缩小到具体子目录并说明理由。"
-          : " 请确认是否真的执行。"),
+      permissionDecisionReason: reason,
     },
   };
 }
@@ -812,10 +827,10 @@ async function main() {
   }
   try {
     const input = await readInput(options.payload);
-    emit(decide(input || {}, { root: options.root }));
+    emit(decide(input || {}, { root: options.root, host: options.host }));
   } catch (error) {
     log(`hook 错误，fail-open: ${error && error.message ? error.message : error}`);
-    emit({ continue: true });
+    emit(options.host === "antigravity" ? {} : { continue: true });
   }
 }
 
