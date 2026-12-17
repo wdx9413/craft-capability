@@ -186,7 +186,7 @@ test("craft-ctx enforces 4 redlines, datasec redaction, Top-2 Upsert dedup, weig
       const mig2 = runCraftCtx(["migrate", "--from", legacyDir, "--scope", "global", "--root", root, "--global-dir", globalDir]);
       assert.match(mig2.output, /imported=0/);
 
-      const foundLegacy = runCraftCtx(["search", "Redis db=3", "--root", root, "--global-dir", globalDir]);
+      const foundLegacy = runCraftCtx(["search", "Redis db=3", "--all-projects", "--root", root, "--global-dir", globalDir]);
       assert.match(foundLegacy.output, /Redis/);
       assert.equal(foundLegacy.output.includes("13900001111"), false);
     } finally {
@@ -344,6 +344,399 @@ test("craft-ctx full self-evolution loop: session feedback, stale revival dedup,
     ]);
     assert.equal(k2.exitCode, 0);
     assert.match(k2.output, /CONFLICT \| conflicting_rule/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(globalDir, { recursive: true, force: true });
+  }
+});
+
+test("craft-ctx fixes same-repo false-positive dedup, supports --from-verify/--ids attribution, and runs code-anchored maintain", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "craft-ctx-maint-"));
+  const globalDir = fs.mkdtempSync(path.join(os.tmpdir(), "craft-ctx-maint-global-"));
+  try {
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: root });
+    git("init", "-q");
+    git("config", "user.name", "Test");
+    git("config", "user.email", "test-local");
+    fs.mkdirSync(path.join(root, "src"), { recursive: true });
+    fs.writeFileSync(path.join(root, "src", "service.ts"), "export const v = 1;\n", "utf8");
+    fs.writeFileSync(path.join(root, "src", "removed.ts"), "export const old = 1;\n", "utf8");
+    git("add", ".");
+    git("commit", "-qm", "init");
+
+    const repoScope = `repo/${path.basename(root).toLowerCase()}`;
+    const store = new CraftContextStore(root, { globalDir });
+
+    // Empty query in findSimilar returns []
+    assert.deepEqual(store.findSimilar("local", repoScope, [], "   "), []);
+
+    // Two completely unrelated notes in the SAME repo scope must NOT trigger duplicate_check_required
+    const n1 = store.upsert({
+      member: "experience",
+      concept: "procedure",
+      scopeTier: "local",
+      scopeTag: repoScope,
+      tags: ["vitest", "pool"],
+      summary: "Vitest 集成测试需使用 forks 避免死锁",
+      sections: { conclusion: "运行 Vitest 必须使用 --pool=forks 避免死锁", boundary: "macOS 集成测试", verification: "npm test PASS" },
+      verified: true,
+      targetPath: "src/service.ts",
+    });
+    assert.equal(n1.ok, true);
+    assert.ok(n1.entry?.sourceHead);
+    // Empty query with non-empty candidates still returns []
+    assert.deepEqual(store.findSimilar("local", repoScope, [], "   "), []);
+
+    const n2 = store.upsert({
+      member: "knowledge",
+      concept: "rule",
+      scopeTier: "local",
+      scopeTag: repoScope,
+      tags: ["sqlite", "wal"],
+      summary: "SQLite 只读连接禁止在热路径频繁开关",
+      sections: { conclusion: "必须复用只读连接池避免文件句柄泄漏", boundary: "查询服务", verification: "压测 10m PASS" },
+      verified: true,
+      targetPath: "src/removed.ts",
+    });
+    assert.equal(n2.ok, true);
+    assert.equal(n2.status, "created");
+
+    // Old unused note (>180d) triggers aged_unused
+    const n3 = store.upsert({
+      member: "memory",
+      concept: "preference",
+      scopeTier: "local",
+      scopeTag: repoScope,
+      tags: ["format", "cli"],
+      summary: "CLI 诊断优先输出单行管道摘要",
+      sections: { conclusion: "必须保持单行管道输出避免淹没上下文", boundary: "所有 CLI 命令", verification: "snapshot PASS" },
+      verified: true,
+      nowIso: "2024-01-01T00:00:00.000Z",
+    });
+    assert.equal(n3.ok, true);
+
+    // Cross-scope high-overlap still surfaces in findSimilar when tags+summary match strongly
+    const crossDup = store.findSimilar("local", "repo/other", ["vitest", "pool"], "Vitest 集成测试需使用 forks 避免死锁");
+    assert.equal(crossDup.length, 1);
+
+    // Body conclusion conflict detection (different summaries, opposite conclusions)
+    const c1 = store.upsert({
+      member: "knowledge",
+      concept: "rule",
+      scopeTier: "team",
+      scopeTag: "repo/body-conflict",
+      tags: ["security"],
+      summary: "动态执行规则A",
+      sections: { conclusion: "允许使用 eval 执行公式", boundary: "规则引擎", verification: "单测通过" },
+      verified: true,
+      forceNew: true,
+    });
+    const c2 = store.upsert({
+      member: "knowledge",
+      concept: "rule",
+      scopeTier: "team",
+      scopeTag: "repo/body-conflict",
+      tags: ["security"],
+      summary: "动态执行规则B",
+      sections: { conclusion: "禁止使用 eval 执行公式", boundary: "规则引擎", verification: "审计通过" },
+      verified: true,
+      forceNew: true,
+    });
+    assert.equal(c1.ok, true);
+    assert.equal(c2.ok, true);
+    assert.equal(c2.warnings?.some((w) => w.kind === "conflicting_rule"), true);
+
+    // Feedback from verify-last.json: missing -> skipped, malformed -> error, missing ok -> error, ok=true -> hit with --ids attribution
+    assert.match(runCraftCtx(["feedback", "--from-verify", "--root", root, "--global-dir", globalDir]).output, /no verify-last/);
+    const tmpDir = path.join(root, ".craft", "tmp");
+    fs.mkdirSync(tmpDir, { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, "verify-last.json"), "{bad", "utf8");
+    assert.equal(runCraftCtx(["feedback", "--from-verify", "--root", root, "--global-dir", globalDir]).exitCode, 1);
+    fs.writeFileSync(path.join(tmpDir, "verify-last.json"), JSON.stringify({ exitCode: 0 }), "utf8");
+    assert.equal(runCraftCtx(["feedback", "--from-verify", "--root", root, "--global-dir", globalDir]).exitCode, 1);
+
+    // Recall both n1 and n2, then selectively attribute hit ONLY to n1 via --from-verify --ids
+    store.search("Vitest SQLite", { limit: 3 });
+    fs.writeFileSync(path.join(tmpDir, "verify-last.json"), JSON.stringify({ ok: true }), "utf8");
+    const fvHit = runCraftCtx(["feedback", "--from-verify", "--ids", n1.entry!.id, "--root", root, "--global-dir", globalDir]);
+    assert.equal(fvHit.exitCode, 0);
+    assert.match(fvHit.output, new RegExp(`${n1.entry!.id}.*hits=1`));
+    assert.equal(fvHit.output.includes(n2.entry!.id), false);
+
+    // Recall again and apply ok=false from verify-last.json (twice to hit demoted/stale branch)
+    store.search("SQLite", { limit: 1 });
+    fs.writeFileSync(path.join(tmpDir, "verify-last.json"), JSON.stringify({ ok: false }), "utf8");
+    const fvFail = runCraftCtx(["feedback", "--from-verify", "--root", root, "--global-dir", globalDir, "--json"]);
+    assert.equal(fvFail.exitCode, 0);
+    assert.match(fvFail.output, /fails=1/);
+    store.search("SQLite", { limit: 1 });
+    const fvStale = runCraftCtx(["feedback", "--from-verify", "--root", root, "--global-dir", globalDir]);
+    assert.equal(fvStale.exitCode, 0);
+    assert.match(fvStale.output, /STALE/);
+
+    // Missing id/from-session/from-verify returns exit 2
+    assert.equal(runCraftCtx(["feedback", "--outcome", "hit", "--root", root, "--global-dir", globalDir]).exitCode, 2);
+
+    // Update without targetPath preserves existing targetPath & re-records sourceHead
+    const updKeepPath = store.upsert({
+      member: "experience",
+      concept: "procedure",
+      scopeTier: "local",
+      scopeTag: repoScope,
+      tags: ["vitest", "pool"],
+      summary: "Vitest 集成测试需使用 forks 避免死锁",
+      sections: { conclusion: "Vitest 集成测试需使用 forks 避免死锁", boundary: "macOS 集成测试", verification: "npm test PASS" },
+      verified: true,
+      action: "update",
+      targetId: n1.entry!.id,
+    });
+    assert.equal(updKeepPath.ok, true);
+    assert.equal(updKeepPath.entry?.targetPath, "src/service.ts");
+
+    // Mutate service.ts (git commit), delete removed.ts, and add ctx-drafts.jsonl (full, minimal, and malformed lines)
+    fs.writeFileSync(path.join(root, "src", "service.ts"), "export const v = 2;\n", "utf8");
+    fs.rmSync(path.join(root, "src", "removed.ts"));
+    git("add", "src/service.ts");
+    git("commit", "-qm", "modify service");
+    fs.writeFileSync(
+      path.join(tmpDir, "ctx-drafts.jsonl"),
+      `${JSON.stringify({ at: "2026-12-17T00:00:00.000Z", command: "npm test", file: "src/service.ts", errorType: "TypeError", headline: "boom", strikes: 2 })}\n${JSON.stringify({ headline: "minimal draft" })}\n{malformed}\n\n`,
+      "utf8",
+    );
+
+    // Dry-run maintain detects code_changed + aged_unused + conflict + drafts (n2 already stale via verify fail)
+    const mDry = runCraftCtx(["maintain", "--stale-days", "180", "--root", root, "--global-dir", globalDir]);
+    assert.equal(mDry.exitCode, 1);
+    assert.match(mDry.output, /code_changed/);
+    assert.match(mDry.output, /aged_unused/);
+    assert.match(mDry.output, /DRAFT \| src\/service\.ts \| TypeError/);
+
+    // Revive n2 so target_missing is also exercised by maintain
+    store.upsert({
+      member: "knowledge",
+      concept: "rule",
+      scopeTier: "local",
+      scopeTag: repoScope,
+      tags: ["sqlite", "wal"],
+      summary: "SQLite 只读连接禁止在热路径频繁开关",
+      sections: { conclusion: "必须复用只读连接池避免文件句柄泄漏", boundary: "查询服务", verification: "压测 10m PASS" },
+      verified: true,
+      action: "update",
+      targetId: n2.entry!.id,
+    });
+
+    // Apply maintain with default options demotes all 3 candidates to stale
+    const mDefault = store.maintain();
+    assert.equal(mDefault.staleCandidates.some((c) => c.reason === "target_missing"), true);
+    const mApply = runCraftCtx(["maintain", "--apply", "--json", "--root", root, "--global-dir", globalDir]);
+    const parsed = JSON.parse(mApply.output);
+    assert.equal(parsed.applied, true);
+    assert.equal(parsed.demotedIds.length, 3);
+    assert.equal(parsed.pendingDrafts.length, 2);
+
+    // Clean repo with non-three-section note file returns maintain OK (exit 0) and handles non-git readGitHeadShort
+    const cleanRoot = fs.mkdtempSync(path.join(os.tmpdir(), "craft-ctx-clean-"));
+    const cleanGlobal = fs.mkdtempSync(path.join(os.tmpdir(), "craft-ctx-clean-g-"));
+    try {
+      const cleanStore = new CraftContextStore(cleanRoot, { globalDir: cleanGlobal });
+      const nonGitNote = cleanStore.upsert({
+        member: "notes",
+        concept: "rule",
+        scopeTier: "local",
+        scopeTag: "repo/clean",
+        tags: [],
+        summary: "禁止提交临时构建日志",
+        sections: { conclusion: "禁止提交临时构建日志", boundary: "全仓", verification: "git status clean" },
+        verified: true,
+        targetPath: "README.md",
+      });
+      assert.equal(nonGitNote.ok, true);
+      assert.equal(nonGitNote.entry?.sourceHead, undefined);
+      fs.writeFileSync(path.join(cleanRoot, "README.md"), "# ok\n", "utf8");
+      // Replace body with plain text lacking "做法结论：" to cover extractConclusionLine miss branch
+      fs.writeFileSync(path.join(cleanStore.tierDir("local"), nonGitNote.entry!.file), "---\nid: x\n---\nplain body\n", "utf8");
+      const mOk = runCraftCtx(["maintain", "--root", cleanRoot, "--global-dir", cleanGlobal]);
+      assert.equal(mOk.exitCode, 0);
+      assert.match(mOk.output, /— OK/);
+      const mOkJson = runCraftCtx(["maintain", "--json", "--root", cleanRoot, "--global-dir", cleanGlobal]);
+      assert.equal(mOkJson.exitCode, 0);
+      assert.equal(JSON.parse(mOkJson.output).ok, true);
+    } finally {
+      fs.rmSync(cleanRoot, { recursive: true, force: true });
+      fs.rmSync(cleanGlobal, { recursive: true, force: true });
+    }
+
+    // Static tech-stack three-section note is rejected by fixed redline
+    const staticThree = runCraftCtx([
+      "upsert", "--member", "knowledge", "--kind", "fact", "--scope", "local", "--scope-tag", repoScope,
+      "--tags", "stack", "--summary", "本项目使用 React", "--conclusion", "本项目使用 React",
+      "--boundary", "前端目录", "--verify", "查看 package.json", "--verified", "--root", root, "--global-dir", globalDir,
+    ]);
+    assert.equal(staticThree.exitCode, 1);
+    assert.match(staticThree.output, /static_code_fact/);
+
+    // Legacy migrate supports payload_json column, content_ref.path external markdown, and skips static/flake noise
+    const legacyV2 = fs.mkdtempSync(path.join(os.tmpdir(), "craft-legacy-v2-"));
+    try {
+      fs.mkdirSync(path.join(legacyV2, "db"), { recursive: true });
+      fs.mkdirSync(path.join(legacyV2, "memory"), { recursive: true });
+      const refMd = path.join(legacyV2, "ref-good.md");
+      fs.writeFileSync(refMd, "---\ntitle: tip\n---\n高并发场景必须启用 WAL 模式避免锁表\n", "utf8");
+      const refStatic = path.join(legacyV2, "ref-static.md");
+      fs.writeFileSync(refStatic, "本项目使用 React\n", "utf8");
+      const refFlake = path.join(legacyV2, "ref-flake.md");
+      fs.writeFileSync(refFlake, "构建报 ETIMEDOUT 偶发超时\n", "utf8");
+      const refReadme = path.join(legacyV2, "ref-readme.md");
+      fs.writeFileSync(refReadme, `# 大模型演示应用\n${"介绍文案".repeat(60)}\n`, "utf8");
+      const db2 = new DatabaseSync(path.join(legacyV2, "db", "craft.db"));
+      db2.exec("CREATE TABLE records (kind TEXT, id TEXT, version INTEGER, payload_json TEXT);");
+      const ins2 = db2.prepare("INSERT INTO records (kind, id, version, payload_json) VALUES (?, ?, ?, ?)");
+      ins2.run("knowledge_claim", "k_good", 1, JSON.stringify({ scope: { kind: "project", id: "p1" }, content_ref: { path: refMd } }));
+      ins2.run("knowledge_claim", "k_static", 1, JSON.stringify({ content_ref: { path: refStatic } }));
+      ins2.run("knowledge_claim", "k_flake", 1, JSON.stringify({ content_ref: { path: refFlake } }));
+      ins2.run("knowledge_claim", "k_readme", 1, JSON.stringify({ content_ref: { path: refReadme } }));
+      ins2.run("knowledge_claim", "k_missing", 1, JSON.stringify({ content_ref: { path: path.join(legacyV2, "nope.md") } }));
+      db2.close();
+      // DB with records table lacking payload/payload_json is skipped safely
+      const dbBad = new DatabaseSync(path.join(legacyV2, "memory", "memory.db"));
+      dbBad.exec("CREATE TABLE records (kind TEXT, id TEXT);");
+      dbBad.close();
+
+      const migV2 = runCraftCtx(["migrate", "--from", legacyV2, "--scope", "local", "--root", root, "--global-dir", globalDir]);
+      assert.equal(migV2.exitCode, 0);
+      assert.match(migV2.output, /imported=1 skipped=4/);
+
+      // Foreign project scope notes are strictly isolated by default, and down-weighted when --all-projects is enabled
+      const localSame = store.upsert({
+        member: "knowledge",
+        concept: "rule",
+        scopeTier: "local",
+        scopeTag: repoScope,
+        tags: ["wal"],
+        summary: "高并发场景启用 WAL 避免锁表",
+        sections: { conclusion: "高并发场景启用 WAL 模式避免锁表", boundary: "本仓", verification: "压测 PASS" },
+        verified: true,
+        forceNew: true,
+      });
+      assert.equal(localSame.ok, true);
+      const isolatedRes = store.search("WAL 锁表", { limit: 3 });
+      assert.equal(isolatedRes.items.length, 1);
+      assert.equal(isolatedRes.items[0]?.entry.id, localSame.entry!.id);
+      const allProjRes = store.search("WAL 锁表", { limit: 3, allProjects: true });
+      assert.equal(allProjRes.items.length, 2);
+      assert.equal(allProjRes.items[0]?.entry.id, localSame.entry!.id);
+      assert.ok(allProjRes.items[0]!.score > (allProjRes.items[1]?.score ?? 0) * 2);
+
+      // Four-member differentiation: --always-top memory, --error experience fingerprint, repo-root directory note
+      const memTop = runCraftCtx([
+        "upsert", "--member", "memory", "--kind", "preference", "--scope", "global", "--scope-tag", "global/user",
+        "--tags", "style", "--summary", "回复必须结论先行并附文件路径",
+        "--conclusion", "简体中文结论先行，代码引用给可点击路径", "--boundary", "全部会话", "--verify", "用户明确偏好",
+        "--verified", "--always-top", "--root", root, "--global-dir", globalDir,
+      ]);
+      assert.equal(memTop.exitCode, 0);
+      const expErr = runCraftCtx([
+        "upsert", "--member", "experience", "--kind", "procedure", "--scope", "local", "--scope-tag", repoScope,
+        "--tags", "maven,skiptests", "--scenario", "skipTests", "--summary", "Maven 单测被 skipTests 跳过需加 -DskipTests=false",
+        "--conclusion", "运行 mvn test -DskipTests=false 覆盖 pom 默认 skipTests=true", "--boundary", "Java Maven 模块", "--verify", "mvn test PASS",
+        "--verified", "--force-new", "--root", root, "--global-dir", globalDir,
+      ]);
+      assert.equal(expErr.exitCode, 0);
+      const expNoScenario = runCraftCtx([
+        "upsert", "--member", "experience", "--kind", "procedure", "--scope", "local",
+        "--tags", "sqlite", "--summary", "SQLite 锁超时设置 busy_timeout",
+        "--conclusion", "配置 busy_timeout=5000 避免锁表失败", "--boundary", "本地库", "--verify", "单测 PASS",
+        "--verified", "--force-new", "--root", root, "--global-dir", globalDir,
+      ]);
+      assert.equal(expNoScenario.exitCode, 0);
+      const dirNote = runCraftCtx([
+        "note", "--subject", "directory", "--path", ".", "--scope", "local",
+        "--summary", "根目录执行全量构建前需先清理临时缓存", "--conclusion", "先清理 .craft/tmp 残留后再跑全量校验",
+        "--boundary", "工作区根目录", "--verify", "构建通过", "--verified", "--force-new", "--root", root, "--global-dir", globalDir,
+      ]);
+      assert.equal(dirNote.exitCode, 0);
+      const devNote = runCraftCtx([
+        "note", "--subject", "device", "--path", "/opt/homebrew", "--scope", "global",
+        "--summary", "本机跑容器测试需开启 Colima 后台", "--conclusion", "运行集成测试前先执行 colima start",
+        "--boundary", "本机容器测试", "--verify", "docker ps PASS", "--verified", "--force-new", "--root", root, "--global-dir", globalDir,
+      ]);
+      assert.equal(devNote.exitCode, 0);
+
+      const errSearch = runCraftCtx(["search", "--error", "skipTests", "--all-projects", "--root", root, "--global-dir", globalDir]);
+      assert.equal(errSearch.exitCode, 0);
+      assert.match(errSearch.output, /skipTests/);
+      const errSearchEmptyFlag = runCraftCtx(["search", "--root", root, "--global-dir", globalDir, "--error"]);
+      assert.equal(errSearchEmptyFlag.exitCode, 0);
+      assert.ok(store.search("").items.length >= 1);
+
+      // Zero-hit impression decay & unused_impressions maintenance demotion
+      for (let k = 0; k < 10; k += 1) {
+        store.search("WAL 锁表", { limit: 3 });
+      }
+      const mImp = store.maintain({ apply: false });
+      assert.ok(mImp.staleCandidates.some((c) => c.id === localSame.entry!.id && c.reason === "unused_impressions"));
+
+      // Distill empty -> handoff without Decisions -> drafts + handoff Decisions
+      const cleanDistillRoot = fs.mkdtempSync(path.join(os.tmpdir(), "craft-distill-empty-"));
+      try {
+        const cleanStore = new CraftContextStore(cleanDistillRoot, { globalDir });
+        assert.equal(cleanStore.distill().count, 0);
+        fs.mkdirSync(path.join(cleanDistillRoot, ".scratch", "super-code-handoff"), { recursive: true });
+        fs.writeFileSync(path.join(cleanDistillRoot, ".scratch", "super-code-handoff", "handoff.md"), "---\nstatus: active\n---\n\n## Goal\n- demo\n", "utf8");
+        assert.equal(cleanStore.distill().count, 0);
+      } finally {
+        fs.rmSync(cleanDistillRoot, { recursive: true, force: true });
+      }
+
+      // Distill candidates from verify drafts + active handoff ## Decisions (deduplicated)
+      fs.mkdirSync(path.join(root, ".craft", "tmp"), { recursive: true });
+      fs.writeFileSync(
+        path.join(root, ".craft", "tmp", "ctx-drafts.jsonl"),
+        `${JSON.stringify({ at: "2026-12-17", command: "mvn test", file: "App.java", errorType: "NPE", headline: "Null check missing on user.id", strikes: 1 })}\n`
+        + `${JSON.stringify({ at: "2026-12-17", command: "", file: "App.java", errorType: "NPE", headline: "Null check missing on user.id", strikes: 1 })}\n`
+        + `${JSON.stringify({ at: "2026-12-17", command: "", file: "B.java", errorType: "TIMEOUT", headline: "Timeout on db connect", strikes: 1 })}\n`,
+        "utf8",
+      );
+      fs.mkdirSync(path.join(root, ".scratch", "super-code-handoff"), { recursive: true });
+      fs.writeFileSync(
+        path.join(root, ".scratch", "super-code-handoff", "handoff.md"),
+        "---\nstatus: active\n---\n\n## Decisions\n- 采用 WAL 隔离读并发并禁用手改锁文件\n- 采用 WAL 隔离读并发并禁用手改锁文件\n- (placeholder)\n- short\n\n## Next\n- done\n",
+        "utf8",
+      );
+      const distillTxt = runCraftCtx(["distill", "--root", root, "--global-dir", globalDir]);
+      assert.equal(distillTxt.exitCode, 0);
+      assert.match(distillTxt.output, /DISTILL \| candidates=3/);
+      assert.match(distillTxt.output, /verify_draft/);
+      assert.match(distillTxt.output, /handoff_decision/);
+      const distillJson = runCraftCtx(["distill", "--json", "--root", root, "--global-dir", globalDir]);
+      assert.equal(JSON.parse(distillJson.output).count, 3);
+
+      // maintain() detects migrated README bloat and duplicate active summaries, and demotes them on --apply
+      const localIndexPath = path.join(root, ".craft", "context", "local", "index.yaml");
+      const extraLines = [
+        {
+          id: "mig_readme_01", member: "knowledge", concept: "rule", scopeTier: "local", scopeTag: "project/x",
+          tags: ["knowledge", "migrated"], summary: "# Sample README Heading Excerpt", verified: false, status: "active",
+          hitCount: 0, failCount: 0, consecutiveFails: 0, updatedAt: new Date().toISOString(), file: "notes/mig_readme_01.md",
+        },
+        {
+          id: "mig_dup_01", member: "knowledge", concept: "rule", scopeTier: "local", scopeTag: repoScope,
+          tags: ["wal"], summary: "高并发场景启用 WAL 避免锁表", verified: true, status: "active",
+          hitCount: 0, failCount: 0, consecutiveFails: 0, updatedAt: new Date().toISOString(), file: "notes/mig_dup_01.md",
+        },
+      ].map((e) => `  - ${JSON.stringify(e)}`).join("\n");
+      fs.appendFileSync(localIndexPath, `${extraLines}\n`, "utf8");
+      // Search with allProjects covers unverified (0.5) scoring weight too
+      assert.ok(store.search("README", { allProjects: true }).items.length >= 1);
+      const mCleanup = store.maintain({ apply: true });
+      assert.ok(mCleanup.staleCandidates.some((c) => c.id === "mig_readme_01" && c.reason === "readme_bloat"));
+      assert.ok(mCleanup.staleCandidates.some((c) => c.id === "mig_dup_01" && c.reason === "duplicate_summary"));
+      assert.ok(mCleanup.demotedIds.includes("mig_readme_01"));
+      assert.ok(mCleanup.demotedIds.includes("mig_dup_01"));
+    } finally {
+      fs.rmSync(legacyV2, { recursive: true, force: true });
+    }
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
     fs.rmSync(globalDir, { recursive: true, force: true });

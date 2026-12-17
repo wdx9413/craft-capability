@@ -570,7 +570,9 @@ export function main(argv = process.argv.slice(2)) {
 
 import { fileURLToPath } from "node:url";
 const invokedDirectly =
-  Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+  Boolean(process.argv[1])
+  && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+  && path.basename(process.argv[1]) === "handoff.mjs";
 if (invokedDirectly) {
   process.exitCode = main();
 }

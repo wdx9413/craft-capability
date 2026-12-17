@@ -7,9 +7,11 @@
  *   craft-usage [summary] [--days N] [--host all|claude|codex|antigravity] [--json]
  *   craft-usage trace [--days N] [--plugin all|craft-codebase|craft-super-code|craft-context|craft-datasec|craft-usage] [--root DIR] [--trace-dir DIR] [--json]
  */
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TracePlugin } from "craft-common-base/trace";
+import { auditSessionFile, formatSessionAudit } from "./session-audit.ts";
 import { readHostLogs, resolveHostLogRoots } from "./transcripts.ts";
 import { buildUsageReport, recordsFromLogs, totalTokens } from "./report.ts";
 import { readAntigravityLogs, resolveAntigravityLogRoots } from "./antigravity-transcripts.ts";
@@ -81,7 +83,8 @@ function fmtTokens(t: MetricTotals): string {
 }
 
 export async function runCraftUsage(argv: readonly string[], env: Record<string, string | undefined> = process.env): Promise<{ exitCode: number; output: string }> {
-  let subcmd: "summary" | "trace" = "summary";
+  let subcmd: "summary" | "trace" | "audit" = "summary";
+  let auditFile = "";
   let days = 7;
   let host: "all" | "claude" | "codex" | "antigravity" = "all";
   let plugin: TracePlugin | "all" = "all";
@@ -94,9 +97,9 @@ export async function runCraftUsage(argv: readonly string[], env: Record<string,
     if (arg === "--help" || arg === "-h") {
       return {
         exitCode: 0,
-        output: "Usage: craft-usage [summary|trace] [--days N] [--host all|claude|codex|antigravity] [--plugin all|craft-codebase|craft-super-code|craft-context|craft-datasec|craft-usage] [--root DIR] [--json]",
+        output: "Usage: craft-usage [summary|trace|audit <session.jsonl>] [--days N] [--host all|claude|codex|antigravity] [--plugin all|craft-codebase|craft-super-code|craft-context|craft-datasec|craft-slim|craft-usage] [--root DIR] [--json]",
       };
-    } else if (arg === "summary" || arg === "trace") {
+    } else if (arg === "summary" || arg === "trace" || arg === "audit") {
       subcmd = arg;
     } else if (arg === "--days") {
       days = Number(argv[++i]);
@@ -111,7 +114,7 @@ export async function runCraftUsage(argv: readonly string[], env: Record<string,
       host = h;
     } else if (arg === "--plugin") {
       const value = argv[++i];
-      const supported: readonly string[] = ["all", "craft-codebase", "craft-super-code", "craft-context", "craft-datasec", "craft-usage"];
+      const supported: readonly string[] = ["all", "craft-codebase", "craft-super-code", "craft-context", "craft-datasec", "craft-slim", "craft-usage"];
       if (!supported.includes(value)) return { exitCode: 2, output: "craft-usage: invalid --plugin" };
       plugin = value as TracePlugin | "all";
     } else if (arg === "--root") {
@@ -120,9 +123,19 @@ export async function runCraftUsage(argv: readonly string[], env: Record<string,
       traceDir = argv[++i] ?? "";
     } else if (arg === "--json") {
       json = true;
+    } else if (subcmd === "audit" && !arg.startsWith("-") && !auditFile) {
+      auditFile = arg;
     } else {
       return { exitCode: 2, output: `craft-usage: unknown option ${arg}` };
     }
+  }
+
+  if (subcmd === "audit") {
+    if (!auditFile || !fs.existsSync(path.resolve(auditFile))) {
+      return { exitCode: 2, output: `craft-usage audit: session file not found: ${auditFile || "(missing)"}` };
+    }
+    const report = auditSessionFile(auditFile);
+    return { exitCode: 0, output: json ? JSON.stringify(report, null, 2) : formatSessionAudit(report) };
   }
 
   if (subcmd === "trace") {

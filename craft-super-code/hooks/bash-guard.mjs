@@ -48,7 +48,7 @@ import process from "node:process";
 import { recordTrace } from "craft-common-base/trace";
 
 const STDIN_TIMEOUT_MS = 5000;
-const GUARDED_TOOLS = new Set(["bash", "powershell", "run_command"]);
+const GUARDED_TOOLS = new Set(["bash", "powershell", "run_command", "exec", "exec_command", "shell"]);
 
 // 两档判定的权重：deny 永远压过 ask。
 const DENY = 2;
@@ -751,7 +751,9 @@ function commandOf(toolInput, toolName) {
   if (!toolInput || typeof toolInput !== "object") return "";
   const command = typeof toolInput.command === "string"
     ? toolInput.command
-    : (typeof toolInput.CommandLine === "string" ? toolInput.CommandLine : "");
+    : (typeof toolInput.CommandLine === "string"
+      ? toolInput.CommandLine
+      : (typeof toolInput.cmd === "string" ? toolInput.cmd : ""));
   if (command.trim()) return command;
   if (toolName.toLowerCase() === "powershell" && typeof toolInput.script === "string") {
     return toolInput.script;

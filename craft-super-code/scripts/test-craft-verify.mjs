@@ -130,12 +130,20 @@ test("craft-verify wraps config, auto-detect, single-line PASS, dehydrated FAIL,
     const f4 = runVerify({ root, mode: "test", command: null, timeoutMs: null, maxLogLines: null, antiGaming: false, reset: false }, { exec: () => { throw new Error("must not run"); } });
     assert.equal(f4.exitCode, 3);
 
-    // Reset unlocks and passes
+    // Reset unlocks and passes — recovering from prior failure captures a troubleshooting draft & writes verify-last.json
     const unlocked = runVerify(
       { root, mode: "test", command: null, timeoutMs: null, maxLogLines: null, antiGaming: false, reset: true },
       { exec: () => ({ exitCode: 0, stdout: "1 passed", stderr: "", durationMs: 50, error: null }) },
     );
     assert.equal(unlocked.exitCode, 0);
+    assert.match(unlocked.text, /draft_captured: src\/x\.ts\/FAIL src\/x\.ts:10/);
+    assert.equal(unlocked.text.includes("\n"), false);
+    const verifyLast = JSON.parse(fs.readFileSync(path.join(root, ".craft", "tmp", "verify-last.json"), "utf8"));
+    assert.equal(verifyLast.ok, true);
+    assert.equal(verifyLast.recoveredFromFailure, true);
+    const draftsRaw = fs.readFileSync(path.join(root, ".craft", "tmp", "ctx-drafts.jsonl"), "utf8").trim().split("\n");
+    assert.equal(draftsRaw.length, 1);
+    assert.equal(JSON.parse(draftsRaw[0]).errorType, "FAIL src/x.ts:10");
 
     // Anti-gaming statically bundled check blocks weakened test diff
     const gamingBlocked = runVerify(
@@ -182,16 +190,39 @@ test("craft-verify wraps config, auto-detect, single-line PASS, dehydrated FAIL,
     assert.equal(passConsumed.text.includes("ctx_session"), false);
 
     // CLI arg parser & help
-    assert.equal(parseVerifyArgs(["--mode", "lint", "--no-anti-gaming", "--reset-breaker", "--json"]).mode, "lint");
+    const parsedFlags = parseVerifyArgs(["--mode", "lint", "--no-anti-gaming", "--coverage", "cov.lcov", "--include-untracked", "--check-all-scripts", "--reset-breaker", "--json"]);
+    assert.equal(parsedFlags.mode, "lint");
+    assert.equal(parsedFlags.coverage, "cov.lcov");
+    assert.equal(parsedFlags.includeUntracked, true);
+    assert.equal(parsedFlags.checkAllScripts, true);
     assert.throws(() => parseVerifyArgs(["--bogus"]), /unknown option/);
     assert.equal(verifyMain(["--help"]), 0);
     assert.equal(verifyMain(["--bogus"]), 2);
+
+    // --coverage chains diff-coverage gate after commands pass
+    const covPass = runVerify(
+      { root, mode: "test", command: null, coverage: "cov.lcov", includeUntracked: true, antiGaming: false, reset: true },
+      {
+        exec: () => ({ exitCode: 0, stdout: "2 passed", stderr: "", durationMs: 20, error: null }),
+        coverageGate: () => ({ exitCode: 0, text: "PASS", report: { ok: true } }),
+      },
+    );
+    assert.equal(covPass.exitCode, 0);
+    const covFail = runVerify(
+      { root, mode: "test", command: null, coverage: "cov.lcov", antiGaming: false, reset: true },
+      {
+        exec: () => ({ exitCode: 0, stdout: "2 passed", stderr: "", durationMs: 20, error: null }),
+        coverageGate: () => ({ exitCode: 1, text: "FAIL | diff-coverage", report: { ok: false } }),
+      },
+    );
+    assert.equal(covFail.exitCode, 1);
+    assert.match(covFail.text, /FAIL \| diff-coverage/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
 
-test("explicit check modes never report success from a different check", t => {
+test("explicit check modes never report success from a different check", async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "craft-mode-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const pkg = path.join(root, "package.json");
@@ -206,7 +237,63 @@ test("explicit check modes never report success from a different check", t => {
   assert.equal(runVerify({ root, mode: "typecheck" }).exitCode, 2);
   assert.deepEqual(resolve("test"), ["npm test"]);
   assert.deepEqual(resolve("all"), ["npm test"]);
+  assert.deepEqual(resolveVerifyCommands(root, "all", null, {}, true), ["npm run lint", "npm run build", "npm test"]);
+  fs.writeFileSync(pkg, JSON.stringify({ name: "empty" }));
+  assert.deepEqual(resolveVerifyCommands(root, "all", null, {}, true), []);
+  fs.rmSync(pkg);
+  assert.equal(resolveVerifyCommands(root, "all", null, {}, true).length, 0);
   assert.throws(() => parseVerifyArgs(["--mode", "typo"]), /invalid mode/);
+
+  // --probe builds & caches .craft/profile.json (including pom.xml skipTests=true auto-override)
+  const mavenRoot = fs.mkdtempSync(path.join(os.tmpdir(), "craft-probe-"));
+  try {
+    fs.writeFileSync(path.join(mavenRoot, "pom.xml"), "<project><properties><skipTests>true</skipTests></properties></project>", "utf8");
+    fs.writeFileSync(path.join(mavenRoot, "pyproject.toml"), "[tool.pytest]\n", "utf8");
+    fs.writeFileSync(path.join(mavenRoot, "go.mod"), "module demo\n", "utf8");
+    fs.writeFileSync(path.join(mavenRoot, "package.json"), JSON.stringify({ scripts: { lint: "eslint .", test: "node --test" } }), "utf8");
+    assert.equal(parseVerifyArgs(["--probe"]).probe, true);
+    const probed = runVerify({ root: mavenRoot, mode: "all", probe: true });
+    assert.equal(probed.exitCode, 0);
+    assert.match(probed.text, /skipTests=true/);
+    assert.deepEqual(resolveVerifyCommands(mavenRoot, "lint", null, {}), ["npm run lint"]);
+    assert.deepEqual(resolveVerifyCommands(mavenRoot, "build", null, {}), []);
+    assert.ok(resolveVerifyCommands(mavenRoot, "all", null, {}).includes("npm run lint"));
+
+    // Corrupt & empty profile.json fall back cleanly; pom without skipTests returns plain mvn test
+    fs.writeFileSync(path.join(mavenRoot, ".craft", "profile.json"), "{}", "utf8");
+    assert.deepEqual(resolveVerifyCommands(mavenRoot, "test", null, {}), ["mvn test -DskipTests=false"]);
+    fs.writeFileSync(path.join(mavenRoot, ".craft", "profile.json"), "{bad", "utf8");
+    assert.deepEqual(resolveVerifyCommands(mavenRoot, "test", null, {}), ["mvn test -DskipTests=false"]);
+    fs.writeFileSync(path.join(mavenRoot, "pom.xml"), "<project></project>", "utf8");
+    assert.equal(runVerify({ root: mavenRoot, mode: "all", probe: true }).profile.commands.test, "npm test");
+    fs.rmSync(path.join(mavenRoot, "package.json"));
+    assert.equal(runVerify({ root: mavenRoot, mode: "all", probe: true }).profile.commands.test, "mvn test");
+    assert.deepEqual(resolveVerifyCommands(mavenRoot, "test", null, {}), ["mvn test"]);
+
+    // Standalone Python-only & Go-only probes + malformed package.json + empty stack probe
+    const badPkgRoot = fs.mkdtempSync(path.join(os.tmpdir(), "craft-probe-bad-"));
+    try {
+      fs.writeFileSync(path.join(badPkgRoot, "pytest.ini"), "[pytest]\n", "utf8");
+      assert.equal(runVerify({ root: badPkgRoot, mode: "all", probe: true }).profile.commands.test, "pytest -q");
+      fs.rmSync(path.join(badPkgRoot, "pytest.ini"));
+      fs.writeFileSync(path.join(badPkgRoot, "go.mod"), "module x\n", "utf8");
+      assert.equal(runVerify({ root: badPkgRoot, mode: "all", probe: true }).profile.commands.test, "go test ./...");
+      fs.rmSync(path.join(badPkgRoot, "go.mod"));
+      fs.writeFileSync(path.join(badPkgRoot, "package.json"), "{bad", "utf8");
+      const badProbe = runVerify({ root: badPkgRoot, mode: "all", probe: true });
+      assert.match(badProbe.text, /could not be parsed/);
+      fs.rmSync(path.join(badPkgRoot, "package.json"));
+      const emptyProbe = runVerify({ root: badPkgRoot, mode: "all", probe: true });
+      assert.match(emptyProbe.text, /stacks=unknown/);
+    } finally {
+      fs.rmSync(badPkgRoot, { recursive: true, force: true });
+    }
+    const { spawnSync } = await import("node:child_process");
+    const directHelp = spawnSync(process.execPath, [path.resolve("craft-super-code/scripts/craft-verify.mjs"), "--help"], { encoding: "utf8" });
+    assert.equal(directHelp.status, 0);
+  } finally {
+    fs.rmSync(mavenRoot, { recursive: true, force: true });
+  }
 });
 
 test("anti-gaming requires a readable Git diff and includes staged changes", async t => {
@@ -219,6 +306,10 @@ test("anti-gaming requires a readable Git diff and includes staged changes", asy
   git("init", "-q");
   git("-c", "user.name=fixture", "-c", "user.email=fixture", "-c", "commit.gpgsign=false", "commit", "-qm", "base", "--allow-empty");
   assert.equal(check().exitCode, 0);
+  // Default runCoverageGate wiring (clean repo => 0 changed lines => PASS)
+  const lcovFile = path.join(root, "cov.lcov");
+  fs.writeFileSync(lcovFile, "SF:src/a.ts\nend_of_record\n", "utf8");
+  assert.equal(runVerify({ root, mode: "test", command: "node -v", coverage: lcovFile }).exitCode, 0);
   fs.writeFileSync(path.join(root, "unit.test.ts"), "test.skip('missing', () => {});\n");
   git("add", "unit.test.ts");
   assert.equal(check().exitCode, 1);

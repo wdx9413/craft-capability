@@ -1,0 +1,173 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import {
+  completeLoop,
+  main as loopMain,
+  markFeatureDone,
+  readLoopState,
+  startLoop,
+  stopLoop,
+  tickLoop,
+} from "./craft-loop.mjs";
+import { buildRecoverySummary, handleSessionStart, processRawSessionStart, runSessionStartCli } from "../hooks/session-start.mjs";
+
+test("craft-loop manages bounded iterations, feature gates, and CLI subcommands", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "craft-loop-test-"));
+  try {
+    assert.equal(readLoopState(root), null);
+    assert.equal(tickLoop(root).action, "stop");
+    assert.equal(markFeatureDone(root, "F1").ok, false);
+    assert.equal(completeLoop(root).ok, false);
+    assert.equal(stopLoop(root).ok, false);
+
+    assert.throws(() => startLoop(root, { prompt: " " }), /--prompt is required/);
+    assert.throws(() => startLoop(root, { prompt: "x", max: 0 }), /--max must be/);
+    assert.throws(() => startLoop(root, { prompt: "x", max: 51 }), /--max must be/);
+
+    const started = startLoop(root, {
+      prompt: "Implement feature",
+      max: 2,
+      promise: "all tests green",
+      features: ["Write parser", "Add tests"],
+    });
+    assert.equal(started.status, "running");
+    assert.equal(started.features.length, 2);
+    assert.equal(started.completionPromise, "all tests green");
+
+    // Cannot mark done while features are pending unless forced
+    const refused = completeLoop(root);
+    assert.equal(refused.ok, false);
+    assert.deepEqual(refused.pending, ["F1", "F2"]);
+
+    assert.equal(markFeatureDone(root, "F99").ok, false);
+    assert.equal(markFeatureDone(root, "F1").ok, true);
+    assert.equal(markFeatureDone(root, "F2").ok, true);
+
+    const t1 = tickLoop(root);
+    assert.equal(t1.action, "continue");
+    assert.equal(t1.state.iteration, 1);
+
+    const t2 = tickLoop(root);
+    assert.equal(t2.action, "stop");
+    assert.equal(t2.state.status, "exhausted");
+
+    // Restart and complete cleanly
+    startLoop(root, { prompt: "Task 2", max: 3, features: ["Step A"] });
+    assert.equal(completeLoop(root, { force: true }).ok, true);
+    assert.equal(readLoopState(root).status, "done");
+
+    // Stop loop
+    startLoop(root, { prompt: "Task 3", max: 3 });
+    assert.equal(stopLoop(root).ok, true);
+    assert.equal(readLoopState(root).status, "stopped");
+
+    // CLI dispatch coverage (text + json + error + help + force branches)
+    assert.equal(loopMain([]), 0);
+    assert.equal(loopMain(["--help"]), 0);
+    assert.equal(loopMain(["start", "--help"]), 0);
+    assert.equal(loopMain(["start", "-h"]), 0);
+    assert.equal(loopMain(["start", "--bogus"]), 2);
+    assert.equal(loopMain(["unknown", "--root", root]), 2);
+    assert.equal(loopMain(["start", "--root", root, "--prompt", " "]), 2);
+    assert.equal(loopMain(["start", "--root", root, "--prompt", "CLI text task", "--max", "2", "--promise", "green", "--features", "A,B"]), 0);
+    assert.equal(loopMain(["status", "--root", root]), 0);
+    assert.equal(loopMain(["status", "--root", root, "--json"]), 0);
+    assert.equal(loopMain(["tick", "--root", root]), 0);
+    assert.equal(loopMain(["tick", "--root", root, "--json"]), 1);
+    assert.equal(loopMain(["start", "--root", root, "--prompt", "CLI json task", "--max", "3", "--features", "A,B", "--json"]), 0);
+    assert.equal(loopMain(["feature", "--root", root, "--feature", "A"]), 1);
+    assert.equal(loopMain(["feature", "--root", root, "--feature", "F1", "--json"]), 0);
+    assert.equal(loopMain(["feature", "--root", root, "--feature", "F2"]), 0);
+    assert.equal(loopMain(["done", "--root", root, "--json"]), 0);
+    assert.equal(loopMain(["start", "--root", root, "--prompt", "Force task", "--features", "X"]), 0);
+    assert.equal(loopMain(["done", "--root", root]), 1);
+    assert.equal(loopMain(["done", "--root", root, "--force"]), 0);
+    assert.equal(loopMain(["stop", "--root", root]), 0);
+    assert.equal(loopMain(["stop", "--root", root, "--json"]), 0);
+
+    // Corrupt state file gracefully returns null; status/tick/stop/done/feature handle missing state
+    fs.writeFileSync(path.join(root, ".super-code", "loop", "state.json"), "{bad", "utf8");
+    assert.equal(readLoopState(root), null);
+    assert.equal(loopMain(["status", "--root", root]), 1);
+    assert.equal(loopMain(["status", "--root", root, "--json"]), 1);
+    assert.equal(loopMain(["tick", "--root", root]), 1);
+    assert.equal(loopMain(["stop", "--root", root]), 1);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("session-start hook stays silent on clean repo and injects compact recovery across hosts", async () => {
+  const { Readable } = await import("node:stream");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "craft-session-start-"));
+  try {
+    // Clean repo returns {}; processRawSessionStart handles empty & malformed JSON fail-open
+    assert.equal(buildRecoverySummary(root), "");
+    assert.deepEqual(handleSessionStart({ hookEventName: "SessionStart", workspacePaths: [root] }, "antigravity"), {});
+    assert.deepEqual(handleSessionStart({ cwd: root }), {});
+    assert.deepEqual(processRawSessionStart("", "antigravity"), {});
+    assert.deepEqual(processRawSessionStart("{malformed", "antigravity"), {});
+
+    // CLI wrapper covers both TTY short-circuit and piped stdin stream
+    let ttyOut = "";
+    await runSessionStartCli({ stdin: { isTTY: true }, stdout: { write: (s) => { ttyOut += s; } } });
+    assert.equal(ttyOut, "{}\n");
+    let pipeOut = "";
+    await runSessionStartCli({
+      stdin: Readable.from([JSON.stringify({ cwd: root })]),
+      stdout: { write: (s) => { pipeOut += s; } },
+    });
+    assert.equal(pipeOut, "{}\n");
+
+    // Corrupt handoff index & loop without features array cover edge branches
+    fs.mkdirSync(path.join(root, ".super-code", "loop"), { recursive: true });
+    fs.writeFileSync(path.join(root, ".super-code", "handoff-index.json"), "{bad", "utf8");
+    fs.writeFileSync(path.join(root, ".super-code", "loop", "state.json"), JSON.stringify({ status: "running", iteration: 1, maxIterations: 3 }), "utf8");
+    assert.match(buildRecoverySummary(root), /Loop running: iter=1\/3 \(run craft-loop status\)/);
+
+    // Populate active handoff, running loop with pending features, and pending ctx draft
+    fs.mkdirSync(path.join(root, ".scratch", "super-code-handoff"), { recursive: true });
+    fs.mkdirSync(path.join(root, ".craft", "tmp"), { recursive: true });
+    const nowIso = new Date().toISOString();
+    fs.writeFileSync(path.join(root, ".scratch", "super-code-handoff", "handoff.md"), "# handoff\n", "utf8");
+    fs.writeFileSync(
+      path.join(root, ".super-code", "handoff-index.json"),
+      JSON.stringify({ status: "active", path: ".scratch/super-code-handoff/handoff.md", generated_at: nowIso }),
+      "utf8",
+    );
+    startLoop(root, { prompt: "Resume task", max: 5, features: ["Item 1"] });
+    fs.writeFileSync(path.join(root, ".craft", "tmp", "ctx-drafts.jsonl"), `${JSON.stringify({ headline: "boom" })}\n`, "utf8");
+
+    const agOut = processRawSessionStart(JSON.stringify({ hookEventName: "SessionStart", workspacePaths: [root] }), "antigravity");
+    const msg = agOut.injectSteps?.[0]?.systemMessage?.systemMessage ?? "";
+    assert.match(msg, /Handoff active/);
+    assert.match(msg, /Loop running/);
+    assert.match(msg, /pending=\[F1\]/);
+    assert.match(msg, /Context drafts: 1/);
+
+    const claudeOut = handleSessionStart({ cwd: root });
+    assert.equal(claudeOut.hookSpecificOutput?.hookEventName, "SessionStart");
+    assert.match(claudeOut.hookSpecificOutput?.additionalContext ?? "", /Handoff active/);
+
+    // Direct CLI invocation smoke for both scripts
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    assert.match(execFileSync(process.execPath, [path.join(here, "craft-loop.mjs"), "--help"], { encoding: "utf8" }), /Usage:/);
+    const cliSession = execFileSync(process.execPath, [path.join(here, "../hooks/session-start.mjs"), "antigravity"], {
+      input: JSON.stringify({ hookEventName: "SessionStart", workspacePaths: [root] }),
+      encoding: "utf8",
+    });
+    assert.match(cliSession, /Handoff active/);
+    const cliSessionClaude = execFileSync(process.execPath, [path.join(here, "../hooks/session-start.mjs")], {
+      input: JSON.stringify({ cwd: root }),
+      encoding: "utf8",
+    });
+    assert.match(cliSessionClaude, /SessionStart/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

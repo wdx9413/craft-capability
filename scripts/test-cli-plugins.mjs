@@ -25,7 +25,10 @@ test("shipped Super Code hook generates a usable handoff outside the source tree
   const output = execFileSync(process.execPath, [path.join(dir, "bin/pre-compact.mjs")], {
     cwd: root, input: JSON.stringify({ cwd: root }), encoding: "utf8",
   });
-  assert.match(JSON.parse(output).hookSpecificOutput?.additionalContext ?? "", /handoff.md/);
+  const preCompactJson = JSON.parse(output);
+  assert.equal(preCompactJson.continue, true);
+  assert.equal(preCompactJson.hookSpecificOutput, undefined);
+  assert.match(preCompactJson.systemMessage ?? "", /handoff\.md/);
   const index = JSON.parse(fs.readFileSync(path.join(root, ".super-code/handoff-index.json"), "utf8"));
   assert.equal(index.reason, "compact");
   assert.match(fs.readFileSync(path.join(root, index.path), "utf8"), /Context snapshot/);
@@ -36,10 +39,38 @@ test("shipped Super Code hook generates a usable handoff outside the source tree
   assert.match(skill, /WAIT_ACCEPTANCE/);
   const linked = path.join(root, "linked-plugin");
   fs.symlinkSync(dir, linked, "junction");
-  for (const command of ["craft-review", "craft-verify"]) {
+  for (const command of ["craft-review", "craft-verify", "craft-loop", "craft-coverage", "craft-handoff"]) {
     const help = execFileSync(process.execPath, [path.join(linked, "bin", command + ".mjs"), "--help"], { encoding: "utf8" });
     assert.match(help, /Usage:/);
   }
+  assert.ok(fs.existsSync(path.join(dir, "skills/craft-super-code/references/standards.md")));
+  assert.ok(fs.existsSync(path.join(dir, "skills/craft-code-review/SKILL.md")));
+  assert.ok(fs.existsSync(path.join(dir, "skills/craft-rollover/SKILL.md")));
+  const slimDir = path.join(plugins, "craft-slim");
+  assert.ok(fs.existsSync(path.join(slimDir, "bin/craft-slim.mjs")));
+  assert.ok(fs.existsSync(path.join(slimDir, "bin/craft-slim-hook.mjs")));
+  const slimHookOut = execFileSync(process.execPath, [path.join(slimDir, "bin/craft-slim-hook.mjs"), "--host", "antigravity"], {
+    cwd: root, input: JSON.stringify({ toolCall: { args: { CommandLine: "git diff HEAD" } } }), encoding: "utf8",
+  });
+  assert.equal(JSON.parse(slimHookOut).decision, "allow");
+  assert.match(JSON.parse(slimHookOut).overwrite.CommandLine, /craft-slim\.mjs" --hint diff -- git diff HEAD/);
+  const agHooks = JSON.parse(fs.readFileSync(path.join(dir, "hooks.json"), "utf8"));
+  assert.ok(Array.isArray(agHooks["craft-super-code-bash-guard"]?.SessionStart));
+  assert.ok(Array.isArray(agHooks["craft-super-code-bash-guard"]?.PreInvocation));
+  assert.ok(Array.isArray(agHooks["craft-super-code-bash-guard"]?.Stop));
+  assert.equal(agHooks["craft-super-code-bash-guard"]?.PreToolUse?.length, 2);
+  const sessionOut = execFileSync(process.execPath, [path.join(dir, "bin/session-start.mjs"), "antigravity"], {
+    cwd: root, input: JSON.stringify({ hookEventName: "SessionStart", workspacePaths: [root] }), encoding: "utf8",
+  });
+  assert.match(JSON.parse(sessionOut).injectSteps?.[0]?.systemMessage?.systemMessage ?? "", /Handoff active/);
+  const cmOut = execFileSync(process.execPath, [path.join(dir, "bin/context-monitor.mjs")], {
+    cwd: root, input: JSON.stringify({ cwd: root, conversationId: "pkg-1", context_usage_pct: 50 }), encoding: "utf8",
+  });
+  assert.deepEqual(JSON.parse(cmOut), {});
+  const stopOut = execFileSync(process.execPath, [path.join(dir, "bin/stop-gate.mjs"), "--host", "antigravity"], {
+    cwd: root, input: JSON.stringify({ hookEventName: "Stop", cwd: root }), encoding: "utf8",
+  });
+  assert.deepEqual(JSON.parse(stopOut), {});
   const classify = path.join(linked, "bin/craft-classify.mjs");
   const plan = (...args) => spawnSync(process.execPath, [classify, "--gate", "plan", "--json", ...args], { cwd: root, encoding: "utf8" });
   const manual = plan();

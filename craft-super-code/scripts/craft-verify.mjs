@@ -28,6 +28,7 @@ import {
   resetBreaker,
 } from "./lib/circuit-breaker.mjs";
 import { scanRepoAntiGaming } from "./gate-edit-check.mjs";
+import { runCoverageGate } from "./craft-coverage.mjs";
 
 export function parseVerifyArgs(argv) {
   const args = {
@@ -37,6 +38,10 @@ export function parseVerifyArgs(argv) {
     timeoutMs: null,
     maxLogLines: null,
     antiGaming: null,
+    coverage: null,
+    includeUntracked: false,
+    checkAllScripts: false,
+    probe: false,
     reset: false,
     json: false,
     help: false,
@@ -50,6 +55,10 @@ export function parseVerifyArgs(argv) {
     else if (arg === "--max-lines") args.maxLogLines = Number(argv[++i]);
     else if (arg === "--no-anti-gaming") args.antiGaming = false;
     else if (arg === "--anti-gaming") args.antiGaming = true;
+    else if (arg === "--coverage") args.coverage = argv[++i];
+    else if (arg === "--include-untracked") args.includeUntracked = true;
+    else if (arg === "--check-all-scripts") args.checkAllScripts = true;
+    else if (arg === "--probe") args.probe = true;
     else if (arg === "--reset-breaker") args.reset = true;
     else if (arg === "--json") args.json = true;
     else if (arg === "--help" || arg === "-h") args.help = true;
@@ -63,7 +72,11 @@ export function parseVerifyArgs(argv) {
 
 /** Auto-detect sensible verification commands for Java / TS-JS / Python / Go repos. */
 export function detectDefaultCommands(repoRoot) {
-  if (fs.existsSync(path.join(repoRoot, "pom.xml"))) return ["mvn test"];
+  const pomPath = path.join(repoRoot, "pom.xml");
+  if (fs.existsSync(pomPath)) {
+    const pom = fs.readFileSync(pomPath, "utf8");
+    return /<skipTests>\s*true\s*<\/skipTests>/iu.test(pom) ? ["mvn test -DskipTests=false"] : ["mvn test"];
+  }
   if (fs.existsSync(path.join(repoRoot, "gradlew"))) return ["./gradlew test"];
   if (fs.existsSync(path.join(repoRoot, "build.gradle")) || fs.existsSync(path.join(repoRoot, "build.gradle.kts"))) return ["gradle test"];
   if (fs.existsSync(path.join(repoRoot, "go.mod"))) return ["go test ./..."];
@@ -80,8 +93,69 @@ export function detectDefaultCommands(repoRoot) {
   return [];
 }
 
+/** Probe repository build stack, commands, and known gotchas, caching to `.craft/profile.json`. */
+export function probeProjectProfile(repoRoot) {
+  const stacks = [];
+  const notes = [];
+  const commands = {};
+  const pomPath = path.join(repoRoot, "pom.xml");
+  if (fs.existsSync(pomPath)) {
+    stacks.push("maven");
+    const pom = fs.readFileSync(pomPath, "utf8");
+    const hasSkip = /<skipTests>\s*true\s*<\/skipTests>/iu.test(pom);
+    commands.test = hasSkip ? "mvn test -DskipTests=false" : "mvn test";
+    if (hasSkip) notes.push("pom.xml defaults skipTests=true; test command appends -DskipTests=false");
+  }
+  if (fs.existsSync(path.join(repoRoot, "pyproject.toml")) || fs.existsSync(path.join(repoRoot, "pytest.ini"))) {
+    stacks.push("python");
+    commands.test = commands.test || "pytest -q";
+  }
+  if (fs.existsSync(path.join(repoRoot, "go.mod"))) {
+    stacks.push("go");
+    commands.test = commands.test || "go test ./...";
+  }
+  const pkgPath = path.join(repoRoot, "package.json");
+  if (fs.existsSync(pkgPath)) {
+    stacks.push("node");
+    try {
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+      for (const key of ["lint", "typecheck", "build", "test"]) {
+        if (typeof pkg?.scripts?.[key] === "string" && pkg.scripts[key].trim()) {
+          commands[key] = key === "test" ? "npm test" : `npm run ${key}`;
+        }
+      }
+    } catch {
+      notes.push("package.json could not be parsed");
+    }
+  }
+  const profile = {
+    schema: "super-code.profile.v1",
+    probedAt: new Date().toISOString(),
+    stacks,
+    commands,
+    notes,
+  };
+  const dir = path.join(repoRoot, ".craft");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "profile.json"), `${JSON.stringify(profile, null, 2)}\n`, "utf8");
+  return profile;
+}
+
+function readCachedProfileCommands(repoRoot, mode) {
+  const file = path.join(repoRoot, ".craft", "profile.json");
+  if (!fs.existsSync(file)) return [];
+  try {
+    const profile = JSON.parse(fs.readFileSync(file, "utf8"));
+    const cmds = profile?.commands || {};
+    if (mode === "all") return [cmds.lint, cmds.typecheck, cmds.build, cmds.test].filter(Boolean);
+    return typeof cmds[mode] === "string" && cmds[mode] ? [cmds[mode]] : [];
+  } catch {
+    return [];
+  }
+}
+
 /** Resolve commands from CLI `--cmd`, `.craft/config.yaml`, `.super-code/policy.json`, or stack auto-detect. */
-export function resolveVerifyCommands(repoRoot, mode, explicitCmd, craftConfig) {
+export function resolveVerifyCommands(repoRoot, mode, explicitCmd, craftConfig, checkAllScripts = false) {
   if (explicitCmd) return [explicitCmd];
   const v = craftConfig.verify || {};
   if (mode === "all") {
@@ -107,6 +181,19 @@ export function resolveVerifyCommands(repoRoot, mode, explicitCmd, craftConfig) 
       if (cmds.length > 0) return cmds;
     } catch {
       // fall through to auto-detect
+    }
+  }
+  const cachedProfile = readCachedProfileCommands(repoRoot, mode);
+  if (cachedProfile.length > 0) return cachedProfile;
+
+  if (mode === "all" && checkAllScripts) {
+    const pkgPath = path.join(repoRoot, "package.json");
+    if (fs.existsSync(pkgPath)) {
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+      const ordered = ["lint", "typecheck", "build", "test"]
+        .filter((key) => typeof pkg?.scripts?.[key] === "string" && pkg.scripts[key].trim())
+        .map((key) => (key === "test" ? "npm test" : `npm run ${key}`));
+      if (ordered.length > 0) return ordered;
     }
   }
   if (mode === "all" || mode === "test") return detectDefaultCommands(repoRoot);
@@ -170,11 +257,44 @@ export function readActiveContextSession(repoRoot) {
   }
 }
 
+const MAX_CTX_DRAFTS = 20;
+
+function persistVerifyOutcome(repoRoot, outcome) {
+  const tmpDir = path.join(repoRoot, ".craft", "tmp");
+  fs.mkdirSync(tmpDir, { recursive: true });
+  fs.writeFileSync(path.join(tmpDir, "verify-last.json"), `${JSON.stringify(outcome, null, 2)}\n`, "utf8");
+}
+
+function appendRecoveryDraft(repoRoot, failureEntry, commands, nowIso) {
+  const tmpDir = path.join(repoRoot, ".craft", "tmp");
+  fs.mkdirSync(tmpDir, { recursive: true });
+  const draftsPath = path.join(tmpDir, "ctx-drafts.jsonl");
+  const draft = {
+    at: nowIso,
+    command: commands.join(" && "),
+    file: failureEntry.file,
+    errorType: failureEntry.errorType,
+    headline: failureEntry.headline,
+    strikes: failureEntry.strikes,
+  };
+  const existing = fs.existsSync(draftsPath)
+    ? fs.readFileSync(draftsPath, "utf8").split(/\r?\n/u).filter((l) => l.trim())
+    : [];
+  const next = [...existing.slice(-(MAX_CTX_DRAFTS - 1)), JSON.stringify(draft)];
+  fs.writeFileSync(draftsPath, `${next.join("\n")}\n`, "utf8");
+  return draft;
+}
+
 export function runVerify(options, deps = {}) {
   const repoRoot = path.resolve(options.root);
   const execFn = deps.exec ?? defaultExec;
   const craftConfig = loadCraftConfig(repoRoot);
   const strikeLimit = craftConfig.verify.circuitBreakerLimit ?? DEFAULT_STRIKE_LIMIT;
+
+  const priorBreaker = readBreakerState(repoRoot);
+  const priorFailure = priorBreaker.history.length > 0
+    ? { ...priorBreaker.history[priorBreaker.history.length - 1], strikes: priorBreaker.strikes }
+    : null;
 
   if (options.reset) resetBreaker(repoRoot);
 
@@ -197,7 +317,14 @@ export function runVerify(options, deps = {}) {
     };
   }
 
-  const commands = resolveVerifyCommands(repoRoot, options.mode, options.command, craftConfig);
+  if (options.probe) {
+    const profile = probeProjectProfile(repoRoot);
+    const cmdList = Object.entries(profile.commands).map(([k, v]) => `${k}=${v}`).join(", ") || "(none)";
+    const noteText = profile.notes.length > 0 ? ` | notes: ${profile.notes.join("; ")}` : "";
+    return { exitCode: 0, ok: true, breakerOpen: false, profile, text: `PROBED | stacks=${profile.stacks.join(",") || "unknown"} | ${cmdList}${noteText}` };
+  }
+
+  const commands = resolveVerifyCommands(repoRoot, options.mode, options.command, craftConfig, options.checkAllScripts === true);
   if (commands.length === 0) {
     return {
       exitCode: 2,
@@ -236,6 +363,15 @@ export function runVerify(options, deps = {}) {
       const rawLines = Math.max(1, dehydrated.totalLines);
       const outLines = dehydrated.lines.length;
       const compressionPct = Math.max(0, Math.round(((rawLines - outLines) / rawLines) * 100));
+      persistVerifyOutcome(repoRoot, {
+        at: new Date().toISOString(),
+        ok: false,
+        exitCode: breaker.tripped ? 3 : 1,
+        commands,
+        recoveredFromFailure: false,
+        signature: dehydrated.signature,
+        ctxSessionIds: activeCtxIds,
+      });
       recordTrace({
         plugin: "craft-super-code",
         cmd: "verify",
@@ -280,21 +416,67 @@ export function runVerify(options, deps = {}) {
     }
   }
 
+  if (options.coverage) {
+    const covGate = deps.coverageGate ?? runCoverageGate;
+    const covRes = covGate({
+      coverage: options.coverage,
+      root: repoRoot,
+      base: "HEAD",
+      diff: null,
+      includeUntracked: options.includeUntracked === true,
+      lineThreshold: 100,
+      branchThreshold: 100,
+    });
+    if (covRes.exitCode !== 0) {
+      persistVerifyOutcome(repoRoot, {
+        at: new Date().toISOString(),
+        ok: false,
+        exitCode: covRes.exitCode,
+        commands,
+        recoveredFromFailure: false,
+        ctxSessionIds: activeCtxIds,
+      });
+      return { exitCode: covRes.exitCode, ok: false, breakerOpen: false, text: covRes.text, coverage: covRes.report };
+    }
+  }
+
   resetBreaker(repoRoot);
+  const nowIso = new Date().toISOString();
+  const capturedDraft = priorFailure ? appendRecoveryDraft(repoRoot, priorFailure, commands, nowIso) : null;
+  persistVerifyOutcome(repoRoot, {
+    at: nowIso,
+    ok: true,
+    exitCode: 0,
+    commands,
+    recoveredFromFailure: Boolean(capturedDraft),
+    ctxSessionIds: activeCtxIds,
+  });
   const summary = summarizePassCount(combinedRaw, commands.length);
   const passBase = formatVerifyPass(summary, totalDurationMs);
-  const passText = activeCtxIds.length > 0
-    ? `${passBase} | ctx_session: ${activeCtxIds.join(",")} (run craft-ctx feedback --from-session --outcome hit)`
-    : passBase;
+  const passParts = [passBase];
+  if (activeCtxIds.length > 0) {
+    passParts.push(`ctx_session: ${activeCtxIds.join(",")} (run craft-ctx feedback --from-verify)`);
+  }
+  if (capturedDraft) {
+    passParts.push(`draft_captured: ${capturedDraft.file}/${capturedDraft.errorType} (run craft-ctx maintain to review)`);
+  }
+  const passText = passParts.join(" | ");
   recordTrace({
     plugin: "craft-super-code",
     cmd: "verify",
     outcome: "ok",
     durationMs: totalDurationMs,
     repoRoot,
-    metrics: { mode: options.mode, commands: commands.length, ctx_session_active: activeCtxIds.length > 0 },
+    metrics: { mode: options.mode, commands: commands.length, ctx_session_active: activeCtxIds.length > 0, draft_captured: Boolean(capturedDraft) },
   });
-  return { exitCode: 0, ok: true, breakerOpen: false, text: passText, ...(activeCtxIds.length > 0 ? { ctxSessionIds: activeCtxIds } : {}) };
+  return {
+    exitCode: 0,
+    ok: true,
+    breakerOpen: false,
+    text: passText,
+    ...(activeCtxIds.length > 0 ? { ctxSessionIds: activeCtxIds } : {}),
+    ...(capturedDraft ? { capturedDraft } : {}),
+  };
 }
 
 export function main(argv = process.argv.slice(2)) {
@@ -314,7 +496,11 @@ export function main(argv = process.argv.slice(2)) {
   return result.exitCode;
 }
 
-const invokedDirectly = fs.existsSync(process.argv[1]) && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
+const invokedDirectly =
+  Boolean(process.argv[1])
+  && fs.existsSync(process.argv[1])
+  && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)
+  && path.basename(process.argv[1]) === "craft-verify.mjs";
 if (invokedDirectly) {
   process.exitCode = main();
 }

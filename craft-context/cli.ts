@@ -11,8 +11,9 @@
  *                    [--scenario KEY] [--verified] [--action create|update|supersede] [--target ID] [--force-new]
  *   craft-ctx note --subject <device|directory|file> --path <P> --scope <global|team|local>
  *                  --summary <text> --conclusion <text> --boundary <text> --verify <text> [--verified]
- *   craft-ctx feedback (--id <ID> | --from-session) --outcome <hit|fail> [--root DIR]
+ *   craft-ctx feedback (--id <ID> | --from-session [--ids <a,b>] | --from-verify [--ids <a,b>]) [--outcome <hit|fail>] [--root DIR]
  *   craft-ctx check [--root DIR] [--json]
+ *   craft-ctx maintain [--root DIR] [--stale-days 180] [--apply] [--json]
  *   craft-ctx migrate --from <LEGACY_CRAFT_DATA_DIR> [--scope global|team|local]
  */
 import path from "node:path";
@@ -26,7 +27,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
   if (!cmd || cmd === "--help" || cmd === "-h") {
     return {
       exitCode: 0,
-      output: "Usage: craft-ctx <search|upsert|note|feedback|check|migrate> [options]",
+      output: "Usage: craft-ctx <search|upsert|note|feedback|check|maintain|distill|migrate> [options]",
     };
   }
 
@@ -38,7 +39,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
   let member: ContextMember = "experience";
   let kind: ConceptKind = "procedure";
   let scopeTier: ContextScopeTier = "local";
-  let scopeTag = `repo/${path.basename(path.resolve(defaultRoot)).toLowerCase()}`;
+  let scopeTag = "";
   let tags: string[] = [];
   let summary = "";
   let conclusion = "";
@@ -49,12 +50,19 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
   let targetId: string | undefined;
   let forceNew = false;
   let id = "";
+  let onlyIds: string[] | undefined;
   let fromSession = false;
+  let fromVerify = false;
   let outcome: "hit" | "fail" = "hit";
+  let staleDays: number | undefined;
+  let apply = false;
   let fromDir = "";
   let targetPath: string | undefined;
   let subjectType: NoteSubjectType | undefined;
   let scenarioKey: string | undefined;
+  let allProjects = false;
+  let errorKey: string | undefined;
+  let alwaysTop = false;
   const positional: string[] = [];
 
   for (let i = 1; i < argv.length; i += 1) {
@@ -81,7 +89,14 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
     else if (arg === "--target") targetId = argv[++i] ?? "";
     else if (arg === "--force-new") forceNew = true;
     else if (arg === "--id") id = argv[++i] ?? "";
+    else if (arg === "--ids") onlyIds = String(argv[++i]).split(",").map((v) => v.trim()).filter(Boolean);
     else if (arg === "--from-session") fromSession = true;
+    else if (arg === "--from-verify") fromVerify = true;
+    else if (arg === "--stale-days") staleDays = Number(argv[++i]);
+    else if (arg === "--apply") apply = true;
+    else if (arg === "--all-projects") allProjects = true;
+    else if (arg === "--error") errorKey = argv[++i] ?? "";
+    else if (arg === "--always-top") alwaysTop = true;
     else if (arg === "--outcome") outcome = (argv[++i] ?? "hit") as "hit" | "fail";
     else if (arg.startsWith("-")) return { exitCode: 2, output: `craft-ctx: unknown option ${arg}` };
     else positional.push(arg);
@@ -92,7 +107,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
 
   if (cmd === "search") {
     const query = positional.join(" ");
-    const res = store.search(query, { scopeTags, currentPath: targetPath, limit });
+    const res = store.search(query, { scopeTags, currentPath: targetPath, limit, allProjects, errorKey });
     const output = json ? JSON.stringify(res, null, 2) : formatSearchResults(res);
     recordTrace({
       plugin: "craft-context",
@@ -114,7 +129,8 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
   if (cmd === "upsert" || cmd === "note") {
     const isNote = cmd === "note";
     const resolvedSubject = isNote ? (subjectType ?? "directory") : subjectType;
-    const resolvedScopeTag = isNote && resolvedSubject === "device" ? `device/${process.platform}` : scopeTag;
+    const defaultRepoScope = `repo/${path.basename(path.resolve(root)).toLowerCase()}`;
+    const resolvedScopeTag = resolvedSubject === "device" ? `device/${process.platform}` : (scopeTag || defaultRepoScope);
     const res = store.upsert({
       member: isNote ? "notes" : member,
       concept: isNote ? "rule" : kind,
@@ -130,6 +146,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
       subjectType: resolvedSubject,
       targetPath,
       scenarioKey,
+      alwaysTop,
     });
     recordTrace({
       plugin: "craft-context",
@@ -157,11 +174,24 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
   }
 
   if (cmd === "feedback") {
+    if (fromVerify) {
+      const res = store.feedbackFromVerify(undefined, onlyIds);
+      const demotedCount = res.results.filter((r) => r.demoted).length;
+      recordTrace({
+        plugin: "craft-context",
+        cmd: "feedback",
+        outcome: res.skipped ? "skipped" : (demotedCount > 0 ? "stale" : "ok"),
+        durationMs: performance.now() - started,
+        repoRoot: root,
+        metrics: { from_verify: true, count: res.results.length, demoted_stale: demotedCount },
+      });
+      return { exitCode: res.ok ? 0 : 1, output: json ? JSON.stringify(res, null, 2) : res.message };
+    }
     if (outcome !== "hit" && outcome !== "fail") {
       return { exitCode: 2, output: "craft-ctx feedback requires --outcome <hit|fail>" };
     }
     if (fromSession) {
-      const res = store.feedbackFromSession(outcome);
+      const res = store.feedbackFromSession(outcome, undefined, onlyIds);
       const demotedCount = res.results.filter((r) => r.demoted).length;
       recordTrace({
         plugin: "craft-context",
@@ -174,7 +204,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
       return { exitCode: res.ok ? 0 : 1, output: json ? JSON.stringify(res, null, 2) : res.message };
     }
     if (!id) {
-      return { exitCode: 2, output: "craft-ctx feedback requires --id <ID> or --from-session with --outcome <hit|fail>" };
+      return { exitCode: 2, output: "craft-ctx feedback requires --id <ID>, --from-session, or --from-verify" };
     }
     const res = store.feedback(id, outcome);
     recordTrace({
@@ -186,6 +216,32 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
       metrics: { from_session: false, feedback_outcome: outcome, demoted_stale: res.demoted ? 1 : 0 },
     });
     return { exitCode: res.ok ? 0 : 1, output: json ? JSON.stringify(res, null, 2) : res.message };
+  }
+
+  if (cmd === "maintain") {
+    const res = store.maintain({ staleDays: Number.isFinite(staleDays) ? staleDays : undefined, apply });
+    recordTrace({
+      plugin: "craft-context",
+      cmd: "maintain",
+      outcome: res.ok ? "ok" : "fail",
+      durationMs: performance.now() - started,
+      repoRoot: root,
+      metrics: {
+        applied: res.applied,
+        stale_candidates: res.staleCandidates.length,
+        demoted_count: res.demotedIds.length,
+        issues_count: res.consistencyIssues.length,
+        pending_drafts: res.pendingDrafts.length,
+      },
+    });
+    if (json) return { exitCode: res.ok ? 0 : 1, output: JSON.stringify(res, null, 2) };
+    const lines = [
+      `MAINTAIN | active=${res.activeCount} stale=${res.staleCount} candidates=${res.staleCandidates.length} demoted=${res.demotedIds.length} issues=${res.consistencyIssues.length} drafts=${res.pendingDrafts.length} — ${res.ok ? "OK" : "ATTENTION"}`,
+    ];
+    for (const c of res.staleCandidates) lines.push(`  STALE_CANDIDATE | ${c.id} [${c.reason}] | ${c.detail}`);
+    for (const w of res.consistencyIssues) lines.push(`  CONFLICT | ${w.kind} | ${w.detail} (${w.recordIds.join(",")})`);
+    for (const d of res.pendingDrafts.slice(-3)) lines.push(`  DRAFT | ${d.file} | ${d.errorType} | ${d.headline}`);
+    return { exitCode: res.ok ? 0 : 1, output: lines.join("\n") };
   }
 
   if (cmd === "check") {
@@ -202,6 +258,25 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
     const lines = [`CHECK | active=${res.activeCount} stale=${res.staleCount} issues=${res.issues.length} — ${res.ok ? "OK" : "CONFLICTS"}`];
     for (const issue of res.issues) lines.push(`  CONFLICT | ${issue.kind} | ${issue.detail} (${issue.recordIds.join(",")})`);
     return { exitCode: res.ok ? 0 : 1, output: lines.join("\n") };
+  }
+
+  if (cmd === "distill") {
+    const res = store.distill();
+    recordTrace({
+      plugin: "craft-context",
+      cmd: "distill",
+      outcome: "ok",
+      durationMs: performance.now() - started,
+      repoRoot: root,
+      metrics: { candidates: res.count },
+    });
+    if (json) return { exitCode: 0, output: JSON.stringify(res, null, 2) };
+    const lines = [`DISTILL | candidates=${res.count}`];
+    for (const c of res.candidates) {
+      lines.push(`  [${c.source}] ${c.member}/${c.concept} | ${c.summary}`);
+      lines.push(`    -> ${c.suggestedCommand}`);
+    }
+    return { exitCode: 0, output: lines.join("\n") };
   }
 
   if (cmd === "migrate") {

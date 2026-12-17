@@ -75,11 +75,9 @@ async function main() {
   if (result.status === 0) {
     log(`已生成交接清单（压缩前）`);
     emit({
-      hookSpecificOutput: {
-        hookEventName: "PreCompact",
-        additionalContext:
-          "Super Code: 压缩前已生成交接清单 .scratch/super-code-handoff/handoff.md。压缩后先读它再继续，不要从零重做。",
-      },
+      continue: true,
+      systemMessage:
+        "Super Code: 压缩前已生成交接清单 .scratch/super-code-handoff/handoff.md。压缩后先读它再继续，不要从零重做。",
     });
   } else {
     log(`生成交接失败（fail-open）：${(result.stderr || "").slice(0, 200)}`);

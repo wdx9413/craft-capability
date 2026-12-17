@@ -263,7 +263,34 @@ test('plan and acceptance gates distinguish waiting, repair, blocked and ready',
 test('ambiguous modes or malformed gate evidence fail closed', () => {
   for (const args of [['--mode'], ['--mode', 'yes'], ['--mode', 'manual', '--mode', 'auto'],
     ['--gate', 'bad'], ['--verify-exit', ''], ['--review-verdict', '3'],
-    ['--verify-exit', '1', '--verify-exit', '0'], ['--verify-exit', '0'], ['--review-verdict', 'LGTM']]) {
+    ['--verify-exit', '1', '--verify-exit', '0'], ['--verify-exit', '0'], ['--review-verdict', 'LGTM'],
+    ['--approve-plan'], ['--gate', 'acceptance', '--approve-plan']]) {
     assert.equal(run(args).code, 2, JSON.stringify(args));
   }
+});
+
+test('plan gate persists task-gate.json with approval state without leaking auto mode', () => {
+  const root = makeRoot();
+  const rWait = run(['--root', root, '--gate', 'plan', '--files', 'a.ts', '--json']);
+  assert.equal(rWait.code, 1);
+  const gWait = JSON.parse(fs.readFileSync(path.join(root, '.craft', 'tmp', 'task-gate.json'), 'utf8'));
+  assert.equal(gWait.approved, false);
+  assert.equal(gWait.action, 'WAIT_PLAN');
+
+  const rApproved = run(['--root', root, '--gate', 'plan', '--approve-plan', '--files', 'a.ts', '--json']);
+  assert.equal(rApproved.code, 1);
+  const gApproved = JSON.parse(fs.readFileSync(path.join(root, '.craft', 'tmp', 'task-gate.json'), 'utf8'));
+  assert.equal(gApproved.approved, true);
+
+  const rAuto = run(['--root', root, '--mode', 'auto', '--gate', 'plan', '--json']);
+  assert.equal(rAuto.code, 0);
+  const gAuto = JSON.parse(fs.readFileSync(path.join(root, '.craft', 'tmp', 'task-gate.json'), 'utf8'));
+  assert.equal(gAuto.approved, true);
+
+  // Non-writable .craft path falls back gracefully without failing decision output
+  const blockedRoot = makeRoot();
+  fs.writeFileSync(path.join(blockedRoot, '.craft'), 'not-a-dir', 'utf8');
+  const rFallback = run(['--root', blockedRoot, '--mode', 'auto', '--gate', 'plan', '--json']);
+  assert.equal(rFallback.code, 0);
+  assert.equal(JSON.parse(rFallback.stdout).action, 'IMPLEMENT');
 });
