@@ -11,6 +11,7 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadCraftConfig } from "craft-common-base/craft-config";
+import { recordTrace } from "craft-common-base/trace";
 import { StructuralCodebaseIndex } from "./structural-index.ts";
 import { LazyLspBroker } from "./lsp-broker.ts";
 import { detectLanguage } from "./structural-parser.ts";
@@ -60,29 +61,80 @@ export function runCraftCb(argv: readonly string[], defaultRoot = process.cwd())
     return { exitCode: 2, output: "craft-cb: requires <outline|symbol|read|impact> and <target>" };
   }
 
+  const started = performance.now();
   const index = new StructuralCodebaseIndex(opts.root);
   try {
     if (cmd === "outline") {
       const lines = index.outline(target);
-      return { exitCode: 0, output: opts.json ? JSON.stringify({ lines }) : (lines.join("\n") || "(no symbols)") };
+      const output = opts.json ? JSON.stringify({ lines }) : (lines.join("\n") || "(no symbols)");
+      recordTrace({
+        plugin: "craft-codebase",
+        cmd: "outline",
+        outcome: "ok",
+        durationMs: performance.now() - started,
+        repoRoot: opts.root,
+        metrics: { lang: detectLanguage(target) ?? "unknown", output_lines: lines.length, output_chars: output.length },
+      });
+      return { exitCode: 0, output };
     }
     if (cmd === "symbol") {
       const lines = index.symbol(target, opts.positional[2]);
-      return { exitCode: 0, output: opts.json ? JSON.stringify({ lines }) : (lines.join("\n") || "(not found)") };
+      const output = opts.json ? JSON.stringify({ lines }) : (lines.join("\n") || "(not found)");
+      recordTrace({
+        plugin: "craft-codebase",
+        cmd: "symbol",
+        outcome: "ok",
+        durationMs: performance.now() - started,
+        repoRoot: opts.root,
+        metrics: { output_lines: lines.length, output_chars: output.length },
+      });
+      return { exitCode: 0, output };
     }
     if (cmd === "read") {
       const lines = index.readSlice(target);
-      return { exitCode: 0, output: opts.json ? JSON.stringify({ lines }) : lines.join("\n") };
+      const output = opts.json ? JSON.stringify({ lines }) : lines.join("\n");
+      const filePart = target.split(":")[0] ?? target;
+      recordTrace({
+        plugin: "craft-codebase",
+        cmd: "read",
+        outcome: "ok",
+        durationMs: performance.now() - started,
+        repoRoot: opts.root,
+        metrics: { lang: detectLanguage(filePart) ?? "unknown", output_lines: lines.length, output_chars: output.length },
+      });
+      return { exitCode: 0, output };
     }
     if (cmd === "impact") {
       const res = index.impact(target, { maxItems: opts.maxItems });
-      if (opts.json) return { exitCode: 0, output: JSON.stringify(res) };
       const lines = [...res.lines];
       if (res.escalate) lines.push(`ESCALATE | callers=${res.callerCount} (>5), pause direct edit and upgrade complexity tier`);
-      return { exitCode: 0, output: lines.join("\n") || "(no callers)" };
+      const output = opts.json ? JSON.stringify(res) : (lines.join("\n") || "(no callers)");
+      recordTrace({
+        plugin: "craft-codebase",
+        cmd: "impact",
+        outcome: "ok",
+        durationMs: performance.now() - started,
+        repoRoot: opts.root,
+        metrics: {
+          callers: res.callerCount,
+          escalated_gt5: res.escalate,
+          truncated: res.truncated,
+          output_lines: lines.length,
+          output_chars: output.length,
+          lsp_used: false,
+        },
+      });
+      return { exitCode: 0, output };
     }
     return { exitCode: 2, output: `craft-cb: unsupported command ${cmd}` };
   } catch (error) {
+    recordTrace({
+      plugin: "craft-codebase",
+      cmd,
+      outcome: "error",
+      durationMs: performance.now() - started,
+      repoRoot: opts.root,
+    });
     return { exitCode: 1, output: `craft-cb: ${error instanceof Error ? error.message : String(error)}` };
   } finally {
     index.close();
@@ -118,8 +170,10 @@ export async function runCraftCbAsync(
     index.close();
   }
 
+  const lspStarted = performance.now();
   const lspCfg = lang ? loadCraftConfig(path.resolve(opts.root)).codebase.lsp?.[lang] : undefined;
   let lspNote: string;
+  let lspMode: "lsp" | "fallback" = "fallback";
   if (!lang || !lspCfg) {
     lspNote = `[syntactic] LSP not configured for ${lang ?? "unknown"} in .craft/config.yaml`;
   } else {
@@ -136,10 +190,19 @@ export async function runCraftCbAsync(
       { symbol: target },
     );
     broker.dispose();
+    lspMode = res.mode === "lsp" ? "lsp" : "fallback";
     lspNote = res.mode === "lsp"
       ? `[lsp:${lang}] ${res.items.length} semantic implementation/reference item(s)`
       : `[syntactic] LSP fallback (${res.reason ?? "unavailable"})`;
   }
+  recordTrace({
+    plugin: "craft-codebase",
+    cmd: "impact-lsp",
+    outcome: lspMode === "lsp" ? "ok" : "skipped",
+    durationMs: performance.now() - lspStarted,
+    repoRoot: opts.root,
+    metrics: { lang: lang ?? "unknown", lsp_used: lspMode === "lsp", lsp_fallback: lspMode !== "lsp" },
+  });
 
   if (opts.json) {
     const parsed = JSON.parse(base.output) as Record<string, unknown>;

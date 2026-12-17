@@ -10,6 +10,7 @@
 import { homedir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { recordTrace } from "craft-common-base/trace";
 import { blankResult, FAILURE, handleHook, hidden, MODES, type Event, type HookInput, type Host, type Mode } from "./hook.ts";
 import { DEFAULT_RULES, Sanitizer, type Json, type Rule } from "./rules.ts";
 import { readApprovals, TokenVault } from "./vault.ts";
@@ -83,6 +84,7 @@ function handleAntigravityEvent(
 }
 
 export function runDataSecCli(args: readonly string[], raw: string, env: NodeJS.ProcessEnv = process.env): HookCliResult {
+  const started = performance.now();
   const host = args[0] as CliHost | undefined;
   const event = args[1] as CliEvent | undefined;
   const root = env.CRAFT_DATASEC_DIR ?? join(homedir(), ".craft-datasec");
@@ -95,10 +97,28 @@ export function runDataSecCli(args: readonly string[], raw: string, env: NodeJS.
     try {
       const parsed = JSON.parse(raw.trim() || "{}") as Record<string, unknown>;
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Invalid payload");
-      const out = handleAntigravityEvent(event, parsed, root, DEFAULT_RULES, mode);
+      const out = handleAntigravityEvent(event, parsed, root, DEFAULT_RULES, mode) as { decision?: string; reason?: string };
+      const decision = out.decision === "deny" ? "denied" : out.decision === "ask" ? "asked" : "ok";
+      recordTrace({
+        plugin: "craft-datasec",
+        cmd: event,
+        host: "antigravity",
+        outcome: decision,
+        durationMs: performance.now() - started,
+        repoRoot: typeof parsed.cwd === "string" ? parsed.cwd : undefined,
+        metrics: { mode, decision: out.decision ?? "allow" },
+      }, { env });
       return { exitCode: 0, stdout: `${JSON.stringify(out)}\n` };
     } catch {
       const fallback = event === "PreToolUse" ? { decision: "deny", reason: FAILURE } : {};
+      recordTrace({
+        plugin: "craft-datasec",
+        cmd: event,
+        host: "antigravity",
+        outcome: "error",
+        durationMs: performance.now() - started,
+        metrics: { mode, decision: event === "PreToolUse" ? "deny" : "allow" },
+      }, { env });
       return { exitCode: 0, stdout: `${JSON.stringify(fallback)}\n` };
     }
   }
@@ -115,12 +135,31 @@ export function runDataSecCli(args: readonly string[], raw: string, env: NodeJS.
     input = JSON.parse(raw) as HookInput;
     if (input === null || typeof input !== "object" || Array.isArray(input)) throw new Error("Invalid event");
     const effectiveMode: Mode = event === "SessionEnd" ? "silent" : mode;
-    const output = handleHook(host, event as Event, input, root, DEFAULT_RULES, effectiveMode);
+    const output = handleHook(host, event as Event, input, root, DEFAULT_RULES, effectiveMode) as Record<string, unknown>;
+    const hso = output.hookSpecificOutput as Record<string, unknown> | undefined;
+    const perm = typeof hso?.permissionDecision === "string" ? hso.permissionDecision : (typeof output.decision === "string" ? output.decision : "");
+    const outcome = perm === "deny" || perm === "block" ? "denied" : perm === "ask" ? "asked" : "ok";
+    recordTrace({
+      plugin: "craft-datasec",
+      cmd: event,
+      host,
+      outcome,
+      durationMs: performance.now() - started,
+      metrics: { mode: effectiveMode, decision: perm || (hso?.updatedToolOutput !== undefined ? "redacted" : "allow") },
+    }, { env });
     return { exitCode: 0, stdout: `${JSON.stringify(output)}\n` };
   } catch {
     const fallback = event === "PostToolUse"
       ? { ...hidden(host, FAILURE, blankResult(input?.tool_response ?? null)), ...(host === "claude" ? { continue: false, stopReason: FAILURE } : {}) }
       : handleHook(host, event as Event, {}, "", [], "silent");
+    recordTrace({
+      plugin: "craft-datasec",
+      cmd: event,
+      host,
+      outcome: "error",
+      durationMs: performance.now() - started,
+      metrics: { mode, decision: "fail_closed" },
+    }, { env });
     return { exitCode: 0, stdout: `${JSON.stringify(fallback)}\n` };
   }
 }

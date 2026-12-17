@@ -15,6 +15,7 @@ import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadCraftConfig } from "craft-common-base/craft-config";
+import { recordTrace } from "craft-common-base/trace";
 import { LocalJsonSettingsSource } from "craft-common-settings/settings-source";
 import { Sanitizer, enabledBuiltinRules } from "@craft/capability-datasec/rules";
 
@@ -177,9 +178,12 @@ async function defaultTransport(endpoint, packet) {
 }
 
 export async function runReview(options, deps = {}) {
+  const started = performance.now();
   const repoRoot = path.resolve(options.root);
   const diff = deps.diff !== undefined ? deps.diff : collectUnifiedDiff(repoRoot, options);
+  const diffLines = diff ? diff.split("\n").length : 0;
   if (!diff.trim()) {
+    recordTrace({ plugin: "craft-super-code", cmd: "review", outcome: "skipped", durationMs: performance.now() - started, repoRoot, metrics: { diff_lines: 0, verdict: "LGTM" } });
     return { exitCode: 0, verdict: "LGTM", text: "LGTM (empty diff)", redactionCount: 0 };
   }
   const craftCfg = loadCraftConfig(repoRoot).review;
@@ -190,6 +194,14 @@ export async function runReview(options, deps = {}) {
   });
 
   if (options.dryRun) {
+    recordTrace({
+      plugin: "craft-super-code",
+      cmd: "review",
+      outcome: "ok",
+      durationMs: performance.now() - started,
+      repoRoot,
+      metrics: { diff_lines: diffLines, redaction_count: packet.redactionCount, truncated: packet.truncated, dry_run: true, verdict: "DRY_RUN" },
+    });
     return {
       exitCode: 0,
       verdict: "DRY_RUN",
@@ -201,6 +213,14 @@ export async function runReview(options, deps = {}) {
 
   const endpoint = deps.endpoint !== undefined ? deps.endpoint : resolveReviewModel(repoRoot, options.model);
   if (!endpoint) {
+    recordTrace({
+      plugin: "craft-super-code",
+      cmd: "review",
+      outcome: "error",
+      durationMs: performance.now() - started,
+      repoRoot,
+      metrics: { diff_lines: diffLines, verdict: "UNCONFIGURED" },
+    });
     return {
       exitCode: 2,
       verdict: "UNCONFIGURED",
@@ -212,6 +232,20 @@ export async function runReview(options, deps = {}) {
   const transport = deps.transport ?? defaultTransport;
   const reply = await transport(endpoint, packet);
   const isLgtm = /^LGTM\b/u.test(reply.trim());
+  recordTrace({
+    plugin: "craft-super-code",
+    cmd: "review",
+    outcome: isLgtm ? "ok" : "fail",
+    durationMs: performance.now() - started,
+    repoRoot,
+    metrics: {
+      diff_lines: diffLines,
+      redaction_count: packet.redactionCount,
+      truncated: packet.truncated,
+      model: endpoint.model,
+      verdict: isLgtm ? "LGTM" : "FINDINGS",
+    },
+  });
   return {
     exitCode: isLgtm ? 0 : 1,
     verdict: isLgtm ? "LGTM" : "FINDINGS",

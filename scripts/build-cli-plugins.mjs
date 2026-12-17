@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 
 const CAP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const OUT_ROOT = path.join(CAP_ROOT, "dist", "plugins");
-const VERSION = "0.29.1";
+const VERSION = "0.29.2";
 
 function resolveEsbuildBin() {
   const direct = path.join(CAP_ROOT, "node_modules", ".bin", process.platform === "win32" ? "esbuild.cmd" : "esbuild");
@@ -295,15 +295,16 @@ node "<plugin_root>/bin/craft-ctx.mjs" <search|upsert|note|feedback|check|migrat
   },
   {
     name: "craft-usage",
-    description: "Read-only token usage attribution CLI (craft-usage) across Claude Code, Codex, and Google Antigravity.",
+    description: "Read-only token usage, cost estimation, and plugin trace health CLI (craft-usage) across Claude Code, Codex, and Google Antigravity.",
     commands: [{ name: "craft-usage", file: "craft-usage.mjs", entry: path.join(CAP_ROOT, "craft-usage", "cli.ts") }],
-    skillDesc: "Read-only token usage attribution across Claude Code, Codex, and Antigravity via craft-usage.",
+    skillDesc: "Read-only token usage, cost estimates, and plugin trace health across Claude Code, Codex, and Antigravity via craft-usage.",
     skillBody: `# craft-usage
 
 Invoke directly from this plugin's root (\`../../bin/craft-usage.mjs\`):
 
 \`\`\`bash
-node "<plugin_root>/bin/craft-usage.mjs" [--days 7] [--host all|claude|codex|antigravity] [--json]
+node "<plugin_root>/bin/craft-usage.mjs" [summary] [--days 7] [--host all|claude|codex|antigravity] [--json]
+node "<plugin_root>/bin/craft-usage.mjs" trace [--days 7] [--plugin all|craft-codebase|craft-super-code|craft-context|craft-datasec] [--json]
 \`\`\``,
   },
 ];

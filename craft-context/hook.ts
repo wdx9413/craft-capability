@@ -8,6 +8,7 @@
  */
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { recordTrace } from "craft-common-base/trace";
 import { CraftContextStore, formatSearchResults } from "./context-cli-store.ts";
 
 const MAX_INJECT_CHARS = 1_200;
@@ -29,10 +30,20 @@ export function handleContextHookPayload(
       ? payload.cwd
       : (fallbackWorkspace || process.cwd());
     if (!prompt) return {};
+    const started = performance.now();
     const store = new CraftContextStore(cwd, { globalDir });
     const res = store.search(prompt, { currentPath: cwd, limit: 3 });
+    const text = res.items.length > 0 ? formatSearchResults(res).slice(0, MAX_INJECT_CHARS) : "";
+    recordTrace({
+      plugin: "craft-context",
+      cmd: "hook-recall",
+      host: "antigravity",
+      outcome: res.items.length > 0 ? "ok" : "skipped",
+      durationMs: performance.now() - started,
+      repoRoot: cwd,
+      metrics: { hit_count: res.items.length, top_score: res.items[0]?.score ?? 0, output_chars: text.length },
+    });
     if (res.items.length === 0) return {};
-    const text = formatSearchResults(res).slice(0, MAX_INJECT_CHARS);
     return {
       injectSteps: [
         {
@@ -51,11 +62,20 @@ export function handleContextHookPayload(
   const cwd = typeof payload.cwd === "string" && payload.cwd.trim() ? payload.cwd : process.cwd();
   if (!prompt) return {};
 
+  const started = performance.now();
   const store = new CraftContextStore(cwd, { globalDir });
   const res = store.search(prompt, { currentPath: cwd, limit: 3 });
+  const text = res.items.length > 0 ? formatSearchResults(res).slice(0, MAX_INJECT_CHARS) : "";
+  recordTrace({
+    plugin: "craft-context",
+    cmd: "hook-recall",
+    outcome: res.items.length > 0 ? "ok" : "skipped",
+    durationMs: performance.now() - started,
+    repoRoot: cwd,
+    metrics: { hit_count: res.items.length, top_score: res.items[0]?.score ?? 0, output_chars: text.length },
+  });
   if (res.items.length === 0) return {};
 
-  const text = formatSearchResults(res).slice(0, MAX_INJECT_CHARS);
   return {
     hookSpecificOutput: {
       hookEventName: "UserPromptSubmit",

@@ -45,6 +45,7 @@
 import { existsSync, readFileSync, writeSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import process from "node:process";
+import { recordTrace } from "craft-common-base/trace";
 
 const STDIN_TIMEOUT_MS = 5000;
 const GUARDED_TOOLS = new Set(["bash", "powershell", "run_command"]);
@@ -783,14 +784,18 @@ function decide(input, options = {}) {
     log(`${toolName}: 无命令内容，放行`);
     return allowPayload();
   }
+  const started = performance.now();
   const cwd = input?.cwd || options.root || process.cwd();
   const verdict = inspect(command, cwd);
+  const host = isAntigravity ? "antigravity" : undefined;
   if (!verdict) {
     log(`${toolName}: 命令安全，放行`);
+    recordTrace({ plugin: "craft-super-code", cmd: "bash-guard", host, outcome: "ok", durationMs: performance.now() - started, repoRoot: cwd, metrics: { decision: "allow", tool: toolName.toLowerCase() } }, { env });
     return allowPayload();
   }
   if (verdict.level === "ask" && mode === "deny-only") {
     log(`SC_BASH_GUARD=deny-only：ask 降级放行（${verdict.reason}）`);
+    recordTrace({ plugin: "craft-super-code", cmd: "bash-guard", host, outcome: "ok", durationMs: performance.now() - started, repoRoot: cwd, metrics: { decision: "allow_deny_only", tool: toolName.toLowerCase() } }, { env });
     return allowPayload();
   }
   const snippet = truncate(command.replace(/\s+/g, " ").trim(), 200);
@@ -800,6 +805,15 @@ function decide(input, options = {}) {
       ? " 已阻断；如确属需要，请缩小到具体子目录并说明理由。"
       : " 请确认是否真的执行。");
   log(`${verdict.level.toUpperCase()} ${label}: ${verdict.reason} :: ${snippet}`);
+  recordTrace({
+    plugin: "craft-super-code",
+    cmd: "bash-guard",
+    host,
+    outcome: verdict.level === "deny" ? "denied" : "asked",
+    durationMs: performance.now() - started,
+    repoRoot: cwd,
+    metrics: { decision: verdict.level, tool: toolName.toLowerCase() },
+  }, { env });
   if (isAntigravity) {
     return { decision: verdict.level, reason };
   }

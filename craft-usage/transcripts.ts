@@ -150,6 +150,15 @@ export function isCraftCodebaseServer(server: string): boolean {
   return server === CRAFT_CODEBASE || server.startsWith(`plugin:${CRAFT_CODEBASE}:`);
 }
 
+/** Detect Craft CLI plugin invocations (`craft-cb`, `craft-verify`, `craft-review`, `craft-classify`, `craft-ctx`) inside shell commands. */
+export function detectCraftCliBuckets(commandText: string): CraftBucket[] {
+  const buckets: CraftBucket[] = [];
+  if (/\bcraft-cb(?:\.mjs)?\b/iu.test(commandText)) buckets.push(CRAFT_CODEBASE);
+  if (/\bcraft-(?:verify|review|classify)(?:\.mjs)?\b/iu.test(commandText)) buckets.push(CRAFT_SUPER_CODE);
+  if (/\bcraft-ctx(?:\.mjs)?\b/iu.test(commandText)) buckets.push(CRAFT_CONTEXT);
+  return buckets;
+}
+
 function contentChars(content: unknown): number {
   if (typeof content === "string") return content.length;
   if (!Array.isArray(content)) return 0;
@@ -208,6 +217,7 @@ export function parseClaudeLine(
     const attributionSkill = asString(obj.attributionSkill);
     const craftToolCallIds: string[] = [];
     const craftCodebaseToolCallIds: string[] = [];
+    const cliBuckets = new Set<CraftBucket>();
     if (Array.isArray(message.content)) {
       for (const block of message.content) {
         if (!isRecord(block) || block.type !== "tool_use") continue;
@@ -216,15 +226,24 @@ export function parseClaudeLine(
         if (!callId) continue;
         if (name.includes(CRAFT_CONTEXT)) craftToolCallIds.push(callId);
         if (name.startsWith(`mcp__plugin_${CRAFT_CODEBASE}_${CRAFT_CODEBASE}__`)) craftCodebaseToolCallIds.push(callId);
+        if (/^(?:Bash|PowerShell|shell|run_command)$/iu.test(name) && block.input !== undefined) {
+          for (const b of detectCraftCliBuckets(JSON.stringify(block.input))) {
+            cliBuckets.add(b);
+            if (b === CRAFT_CONTEXT) craftToolCallIds.push(callId);
+            if (b === CRAFT_CODEBASE) craftCodebaseToolCallIds.push(callId);
+          }
+        }
       }
     }
 
     const craftBuckets: CraftBucket[] = [];
-    if (craftToolCallIds.length > 0) craftBuckets.push(CRAFT_CONTEXT);
-    if (craftCodebaseToolCallIds.length > 0) craftBuckets.push(CRAFT_CODEBASE);
+    if (craftToolCallIds.length > 0 || cliBuckets.has(CRAFT_CONTEXT)) craftBuckets.push(CRAFT_CONTEXT);
+    if (craftCodebaseToolCallIds.length > 0 || cliBuckets.has(CRAFT_CODEBASE)) craftBuckets.push(CRAFT_CODEBASE);
     // Super Code Skill/subagent turns are attributed by the host through
     // attributionSkill even though they call no craft MCP server.
-    if (plugin === CRAFT_SUPER_CODE || (attributionSkill && attributionSkill.startsWith("craft-super-code"))) craftBuckets.push(CRAFT_SUPER_CODE);
+    if (plugin === CRAFT_SUPER_CODE || (attributionSkill && attributionSkill.startsWith("craft-super-code")) || cliBuckets.has(CRAFT_SUPER_CODE)) {
+      craftBuckets.push(CRAFT_SUPER_CODE);
+    }
     const result: { -readonly [K in keyof ClaudeUsageBlock]: ClaudeUsageBlock[K] } = {
       id,
       at,
@@ -358,6 +377,8 @@ export function parseCodexLines(lines: readonly string[]): ParsedCodex {
   const craftContextTurns = new Set<string>();
   /** Turns that called craft-codebase specifically. */
   const craftCodebaseTurns = new Set<string>();
+  /** Turns that called craft-super-code specifically (e.g. via CLI). */
+  const craftSuperCodeTurns = new Set<string>();
   let currentTurn = "";
 
   for (const obj of records) {
@@ -438,12 +459,25 @@ export function parseCodexLines(lines: readonly string[]): ParsedCodex {
 
     if (payload.type === "function_call" || payload.type === "custom_tool_call") {
       const name = asString(payload.name) ?? "";
+      const turnId = turnIdOf(payload) ?? currentTurn;
       if (name.startsWith("craft_")) {
-        const turnId = turnIdOf(payload) ?? currentTurn;
         if (turnId.length > 0) {
           craftTurns.add(turnId);
           if (name.startsWith("craft_codebase_")) craftCodebaseTurns.add(turnId);
           else craftContextTurns.add(turnId);
+        }
+      } else if (turnId.length > 0) {
+        const rawArgs = typeof payload.arguments === "string"
+          ? payload.arguments
+          : (typeof payload.input === "string" ? payload.input : JSON.stringify(payload.arguments ?? payload.input ?? ""));
+        const detected = detectCraftCliBuckets(rawArgs);
+        if (detected.length > 0) {
+          craftTurns.add(turnId);
+          for (const b of detected) {
+            if (b === CRAFT_CONTEXT) craftContextTurns.add(turnId);
+            if (b === CRAFT_CODEBASE) craftCodebaseTurns.add(turnId);
+            if (b === CRAFT_SUPER_CODE) craftSuperCodeTurns.add(turnId);
+          }
         }
       }
       continue;
@@ -493,9 +527,11 @@ export function parseCodexLines(lines: readonly string[]): ParsedCodex {
     usage: usage.map((block) => {
       const hasContext = craftContextTurns.has(block.turnId);
       const hasCodebase = craftCodebaseTurns.has(block.turnId);
+      const hasSuperCode = craftSuperCodeTurns.has(block.turnId);
       const craftBuckets: CraftBucket[] = [];
       if (hasContext) craftBuckets.push(CRAFT_CONTEXT);
       if (hasCodebase) craftBuckets.push(CRAFT_CODEBASE);
+      if (hasSuperCode) craftBuckets.push(CRAFT_SUPER_CODE);
       return {
         ...block,
         craftTurn: craftTurns.has(block.turnId),

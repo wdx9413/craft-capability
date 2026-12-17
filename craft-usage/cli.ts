@@ -1,31 +1,98 @@
 #!/usr/bin/env node
 /**
- * craft-usage — Read-only tri-host token usage CLI (Claude Code, Codex, and
- * Google Antigravity). Zero external dependencies, zero MCP schema tax.
+ * craft-usage — Read-only tri-host token usage, cost estimation, and plugin
+ * trace health CLI (Claude Code, Codex, and Google Antigravity).
+ *
+ * Commands:
+ *   craft-usage [summary] [--days N] [--host all|claude|codex|antigravity] [--json]
+ *   craft-usage trace [--days N] [--plugin all|craft-codebase|craft-super-code|craft-context|craft-datasec] [--root DIR] [--trace-dir DIR] [--json]
  */
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import type { TracePlugin } from "craft-common-base/trace";
 import { readHostLogs, resolveHostLogRoots } from "./transcripts.ts";
 import { buildUsageReport, totalTokens } from "./report.ts";
 import { readAntigravityLogs, resolveAntigravityLogRoots } from "./antigravity-transcripts.ts";
-import { aggregateOverview, aggregateCraftContext, aggregateCraftCodebase, aggregateCraftSuperCode } from "./aggregate.ts";
+import {
+  aggregateOverview,
+  aggregateCraftContext,
+  aggregateCraftCodebase,
+  aggregateCraftSuperCode,
+  emptyTotals,
+  METRIC_KEYS,
+  type MetricTotals,
+  type TokenRow,
+} from "./aggregate.ts";
+import { estimateCostUsd, loadPricingTable, type PricingTable } from "./pricing.ts";
+import { buildTraceHealthReport, formatTraceHealthReport } from "./trace-report.ts";
 
-export interface CraftUsageCliOptions {
-  readonly days?: number;
-  readonly host?: "all" | "claude" | "codex" | "antigravity";
-  readonly json?: boolean;
-  readonly env?: Record<string, string | undefined>;
+export interface ModelSummaryRow {
+  readonly host: string;
+  readonly model: string;
+  readonly requests: number;
+  readonly tokens: MetricTotals;
+  readonly est_usd: number | null;
+}
+
+function summarizeByModel(rows: readonly TokenRow[], pricing: PricingTable): ModelSummaryRow[] {
+  const grouped = new Map<string, { host: string; model: string; requests: number; tokens: MetricTotals }>();
+  for (const row of rows) {
+    const key = `${row.host}|${row.model}`;
+    let acc = grouped.get(key);
+    if (!acc) {
+      acc = { host: row.host, model: row.model, requests: 0, tokens: emptyTotals() };
+      grouped.set(key, acc);
+    }
+    acc.requests += row.requests;
+    for (const m of METRIC_KEYS) {
+      const v = row.tokens[m];
+      if (v !== null) acc.tokens[m] = (acc.tokens[m] ?? 0) + v;
+    }
+  }
+  return [...grouped.values()]
+    .map((g) => ({ ...g, est_usd: estimateCostUsd(g.model, g.tokens, pricing).usd }))
+    .sort((a, b) => (b.est_usd ?? -1) - (a.est_usd ?? -1) || ((b.tokens.input_tokens ?? 0) - (a.tokens.input_tokens ?? 0)));
+}
+
+function sumEstimatedUsd(rows: readonly ModelSummaryRow[]): { total_est_usd: number; unpriced_models: string[] } {
+  let sum = 0;
+  const unpriced: string[] = [];
+  for (const r of rows) {
+    if (r.est_usd === null) unpriced.push(r.model);
+    else sum += r.est_usd;
+  }
+  return { total_est_usd: Number(sum.toFixed(4)), unpriced_models: [...new Set(unpriced)] };
+}
+
+function fmtTokens(t: MetricTotals): string {
+  const parts = [
+    `in=${t.input_tokens ?? 0}`,
+    `out=${t.output_tokens ?? 0}`,
+    `cache_r=${t.cache_read_tokens ?? 0}`,
+  ];
+  if (t.cache_write_tokens) parts.push(`cache_w=${t.cache_write_tokens}`);
+  if (t.reasoning_tokens) parts.push(`reason=${t.reasoning_tokens}`);
+  return parts.join(" ");
 }
 
 export async function runCraftUsage(argv: readonly string[], env: Record<string, string | undefined> = process.env): Promise<{ exitCode: number; output: string }> {
+  let subcmd: "summary" | "trace" = "summary";
   let days = 7;
   let host: "all" | "claude" | "codex" | "antigravity" = "all";
+  let plugin: TracePlugin | "all" = "all";
+  let root: string | undefined;
+  let traceDir: string | undefined;
   let json = false;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]!;
     if (arg === "--help" || arg === "-h") {
-      return { exitCode: 0, output: "Usage: craft-usage [--days N] [--host all|claude|codex|antigravity] [--json]" };
+      return {
+        exitCode: 0,
+        output: "Usage: craft-usage [summary|trace] [--days N] [--host all|claude|codex|antigravity] [--plugin all|craft-codebase|craft-super-code|craft-context|craft-datasec] [--root DIR] [--json]",
+      };
+    } else if (arg === "summary" || arg === "trace") {
+      subcmd = arg;
     } else if (arg === "--days") {
       days = Math.max(1, Number(argv[++i] ?? 7));
     } else if (arg === "--host") {
@@ -34,17 +101,27 @@ export async function runCraftUsage(argv: readonly string[], env: Record<string,
         return { exitCode: 2, output: `craft-usage: invalid host ${h}` };
       }
       host = h;
+    } else if (arg === "--plugin") {
+      plugin = (argv[++i] ?? "all") as TracePlugin | "all";
+    } else if (arg === "--root") {
+      root = argv[++i] ?? "";
+    } else if (arg === "--trace-dir") {
+      traceDir = argv[++i] ?? "";
     } else if (arg === "--json") {
       json = true;
-    } else if (arg === "summary") {
-      continue;
     } else {
       return { exitCode: 2, output: `craft-usage: unknown option ${arg}` };
     }
   }
 
+  if (subcmd === "trace") {
+    const report = buildTraceHealthReport({ days, plugin, repoRoot: root ?? process.cwd(), traceDir });
+    return { exitCode: 0, output: json ? JSON.stringify(report, null, 2) : formatTraceHealthReport(report) };
+  }
+
   const from = new Date(Date.now() - days * 86_400_000).toISOString();
   const tzOffsetMinutes = -new Date().getTimezoneOffset();
+  const pricing = loadPricingTable(env);
   const roots = resolveHostLogRoots(env);
   const logs = host === "antigravity"
     ? { claude: { usage: [], contextCosts: [], toolResults: [], instructions: [] }, codex: { usage: [], instructions: [] }, unavailable: [] }
@@ -66,9 +143,17 @@ export async function runCraftUsage(argv: readonly string[], env: Record<string,
   const agyCodebase = aggregateCraftCodebase(agyUsage, aggOpts);
   const agySuperCode = aggregateCraftSuperCode(agyUsage, aggOpts);
 
+  const byModel = summarizeByModel([...ccReport.overview.daily, ...agyOverview], pricing);
+  const costTotals = sumEstimatedUsd(byModel);
+
+  const permissionDenied = [...logs.unavailable, ...agy.unavailable].filter((u) => /EPERM|EACCES|operation not permitted|permission denied/iu.test(u.reason));
+
   const summary = {
     days,
     host,
+    estimated_usd_total: costTotals.total_est_usd,
+    unpriced_models: costTotals.unpriced_models,
+    by_model: byModel,
     claude_codex: {
       total: totalTokens(ccReport.overview.daily),
       craft_context: totalTokens(ccReport.craft_context.daily.by_model),
@@ -82,17 +167,26 @@ export async function runCraftUsage(argv: readonly string[], env: Record<string,
       craft_codebase: totalTokens(agyCodebase),
       craft_super_code: totalTokens(agySuperCode),
     },
+    ...(permissionDenied.length > 0 ? { permission_denied_roots: permissionDenied.map((u) => u.path) } : {}),
   };
 
   if (json) return { exitCode: 0, output: JSON.stringify(summary, null, 2) };
 
-  const fmt = (t: { input_tokens: number | null; output_tokens: number | null }) =>
-    `in=${t.input_tokens ?? 0} out=${t.output_tokens ?? 0}`;
   const lines = [
-    `craft-usage (${days}d, host=${host})`,
-    `claude+codex | total: ${fmt(summary.claude_codex.total)} | ctx: ${fmt(summary.claude_codex.craft_context)} | cb: ${fmt(summary.claude_codex.craft_codebase)} | sc: ${fmt(summary.claude_codex.craft_super_code)}`,
-    `antigravity  | responses=${summary.antigravity.responses} | total: ${fmt(summary.antigravity.total)} | ctx: ${fmt(summary.antigravity.craft_context)} | cb: ${fmt(summary.antigravity.craft_codebase)} | sc: ${fmt(summary.antigravity.craft_super_code)}`,
+    `craft-usage (${days}d, host=${host}, est_usd=$${summary.estimated_usd_total.toFixed(4)})`,
+    `claude+codex | total: ${fmtTokens(summary.claude_codex.total)} | ctx: in=${summary.claude_codex.craft_context.input_tokens ?? 0} cb: in=${summary.claude_codex.craft_codebase.input_tokens ?? 0} sc: in=${summary.claude_codex.craft_super_code.input_tokens ?? 0}`,
+    `antigravity  | responses=${summary.antigravity.responses} | total: ${fmtTokens(summary.antigravity.total)} | ctx: in=${summary.antigravity.craft_context.input_tokens ?? 0} cb: in=${summary.antigravity.craft_codebase.input_tokens ?? 0} sc: in=${summary.antigravity.craft_super_code.input_tokens ?? 0}`,
   ];
+  if (byModel.length > 0) {
+    lines.push("by_model:");
+    for (const m of byModel.slice(0, 12)) {
+      const priceLabel = m.est_usd === null ? "unpriced" : `$${m.est_usd.toFixed(4)}`;
+      lines.push(`  ${m.host} | ${m.model} (req=${m.requests}) | ${fmtTokens(m.tokens)} | est=${priceLabel}`);
+    }
+  }
+  if (permissionDenied.length > 0) {
+    lines.push(`note: log roots blocked by sandbox/permissions (${permissionDenied.map((u) => u.path).join(", ")})`);
+  }
   return { exitCode: 0, output: lines.join("\n") };
 }
 

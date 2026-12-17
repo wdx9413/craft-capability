@@ -2,10 +2,12 @@
  * Google Antigravity transcript reader for `craft-usage`.
  *
  * Parses `<dataDir>/brain/<conversation-id>/.system_generated/logs/transcript.jsonl`
- * into the host-neutral `UsageRecord`, `ContextCostEvent`, and
- * `InstructionInjection` shapes, attributing both MCP calls and the short CLI
- * commands (`craft-cb`, `craft-verify`, `craft-review`, `craft-ctx`) to their
- * Craft plugin buckets.
+ * across CLI (`antigravity-cli`), Desktop (`antigravity`), and IDE (`antigravity-ide`).
+ *
+ * Supports BOTH:
+ *   1) Real Antigravity top-level token fields (`input_tokens`, `output_tokens`,
+ *      `cache_read_tokens`, `cache_write_tokens`, `reasoning_tokens`, `created_at`),
+ *   2) Nested `usage` / `usageMetadata` and `timestamp` / `at` fixtures.
  */
 import { readdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -26,14 +28,21 @@ export interface ParsedAntigravity {
 }
 
 export function resolveAntigravityLogRoots(env: Record<string, string | undefined> = process.env): readonly string[] {
-  const base = env.ANTIGRAVITY_DATA_DIR || join(homedir(), ".gemini", "antigravity-cli");
-  return [join(base, "brain")];
+  if (env.ANTIGRAVITY_DATA_DIR) {
+    return [join(env.ANTIGRAVITY_DATA_DIR, "brain")];
+  }
+  const gemini = join(homedir(), ".gemini");
+  return [
+    join(gemini, "antigravity-cli", "brain"),
+    join(gemini, "antigravity", "brain"),
+    join(gemini, "antigravity-ide", "brain"),
+  ];
 }
 
 function detectPluginBucket(text: string): CraftPlugin | null {
-  if (/\bcraft-cb\b|craft_codebase|craft-codebase/iu.test(text)) return "craft-codebase";
-  if (/\bcraft-(?:verify|review)\b|craft-super-code|super-code/iu.test(text)) return "craft-super-code";
-  if (/\bcraft-ctx\b|craft_context|craft-context/iu.test(text)) return "craft-context";
+  if (/\bcraft-cb(?:\.mjs)?\b|craft_codebase|craft-codebase/iu.test(text)) return "craft-codebase";
+  if (/\bcraft-(?:verify|review|classify)(?:\.mjs)?\b|craft-super-code|super-code/iu.test(text)) return "craft-super-code";
+  if (/\bcraft-ctx(?:\.mjs)?\b|craft_context|craft-context/iu.test(text)) return "craft-context";
   return null;
 }
 
@@ -42,22 +51,29 @@ function asNum(value: unknown): number | undefined {
 }
 
 function extractUsage(raw: Record<string, unknown>): TokenUsage | null {
-  const u = (raw.usage && typeof raw.usage === "object" ? raw.usage : raw.usageMetadata) as Record<string, unknown> | undefined;
-  if (!u || typeof u !== "object") return null;
+  const nested = (raw.usage && typeof raw.usage === "object" ? raw.usage : raw.usageMetadata) as Record<string, unknown> | undefined;
+  const src = nested && typeof nested === "object" ? nested : raw;
+  const inputTokens = asNum(src.input_tokens ?? src.promptTokenCount);
+  const outputTokens = asNum(src.output_tokens ?? src.candidatesTokenCount);
+  const cacheReadTokens = asNum(src.cache_read_tokens ?? src.cachedContentTokenCount ?? src.cache_read_input_tokens);
+  const cacheWriteTokens = asNum(src.cache_write_tokens ?? src.cache_creation_input_tokens);
+  const reasoningTokens = asNum(src.reasoning_tokens ?? src.thoughtsTokenCount);
   const usage: TokenUsage = {
-    ...(asNum(u.input_tokens ?? u.promptTokenCount) !== undefined ? { input_tokens: asNum(u.input_tokens ?? u.promptTokenCount) } : {}),
-    ...(asNum(u.output_tokens ?? u.candidatesTokenCount) !== undefined ? { output_tokens: asNum(u.output_tokens ?? u.candidatesTokenCount) } : {}),
-    ...(asNum(u.cache_read_tokens ?? u.cachedContentTokenCount) !== undefined ? { cache_read_tokens: asNum(u.cache_read_tokens ?? u.cachedContentTokenCount) } : {}),
-    ...(asNum(u.reasoning_tokens ?? u.thoughtsTokenCount) !== undefined ? { reasoning_tokens: asNum(u.reasoning_tokens ?? u.thoughtsTokenCount) } : {}),
+    ...(inputTokens !== undefined ? { input_tokens: inputTokens } : {}),
+    ...(outputTokens !== undefined ? { output_tokens: outputTokens } : {}),
+    ...(cacheReadTokens !== undefined ? { cache_read_tokens: cacheReadTokens } : {}),
+    ...(cacheWriteTokens !== undefined ? { cache_write_tokens: cacheWriteTokens } : {}),
+    ...(reasoningTokens !== undefined ? { reasoning_tokens: reasoningTokens } : {}),
   };
   return Object.keys(usage).length > 0 ? usage : null;
 }
 
 /** Parse Antigravity JSONL transcript lines into host-neutral usage/cost records. */
-export function parseAntigravityLines(lines: readonly string[]): ParsedAntigravity {
+export function parseAntigravityLines(lines: readonly string[], conversationId = ""): ParsedAntigravity {
   const usageById = new Map<string, UsageRecord>();
   const contextCosts: ContextCostEvent[] = [];
   const instructions: InstructionInjection[] = [];
+  const idPrefix = conversationId ? `agy-${conversationId}` : "agy";
 
   for (let i = 0; i < lines.length; i += 1) {
     const rawLine = lines[i]?.trim();
@@ -71,7 +87,11 @@ export function parseAntigravityLines(lines: readonly string[]): ParsedAntigravi
       continue;
     }
 
-    const at = typeof obj.timestamp === "string" ? obj.timestamp : typeof obj.at === "string" ? obj.at : new Date(0).toISOString();
+    const at = typeof obj.created_at === "string"
+      ? obj.created_at
+      : (typeof obj.timestamp === "string"
+        ? obj.timestamp
+        : (typeof obj.at === "string" ? obj.at : new Date(0).toISOString()));
     const serialized = JSON.stringify(obj);
     const bucket = detectPluginBucket(serialized);
 
@@ -87,7 +107,7 @@ export function parseAntigravityLines(lines: readonly string[]): ParsedAntigravi
       continue;
     }
 
-    if ((obj.type === "tool_result" || obj.type === "command_result") && bucket) {
+    if ((obj.type === "tool_result" || obj.type === "command_result" || obj.type === "GENERIC") && bucket && !extractUsage(obj)) {
       const output = typeof obj.output === "string" ? obj.output : typeof obj.content === "string" ? obj.content : "";
       const chars = asNum(obj.chars) ?? output.length;
       if (chars > 0) {
@@ -98,7 +118,10 @@ export function parseAntigravityLines(lines: readonly string[]): ParsedAntigravi
 
     const usage = extractUsage(obj);
     if (usage) {
-      const id = typeof obj.id === "string" ? obj.id : typeof obj.response_id === "string" ? obj.response_id : `agy-${i}`;
+      const stepIdx = typeof obj.step_index === "number" ? obj.step_index : i;
+      const id = typeof obj.id === "string"
+        ? obj.id
+        : (typeof obj.response_id === "string" ? obj.response_id : `${idPrefix}-${stepIdx}`);
       const model = typeof obj.model === "string" && obj.model.trim() ? obj.model.trim() : "(unknown)";
       if (!usageById.has(id)) {
         usageById.set(id, {
@@ -139,7 +162,7 @@ export async function readAntigravityLogs(roots: readonly string[]): Promise<{ p
       const logPath = join(root, convId, ".system_generated", "logs", "transcript.jsonl");
       try {
         const content = await readFile(logPath, "utf8");
-        const parsed = parseAntigravityLines(content.split(/\r?\n/u));
+        const parsed = parseAntigravityLines(content.split(/\r?\n/u), convId);
         allUsage.push(...parsed.usage);
         allCosts.push(...parsed.contextCosts);
         allInstructions.push(...parsed.instructions);

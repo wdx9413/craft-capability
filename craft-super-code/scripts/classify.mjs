@@ -18,6 +18,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { recordTrace } from 'craft-common-base/trace';
 
 class UsageError extends Error {}
 
@@ -320,12 +321,27 @@ export function main(argv = process.argv.slice(2)) {
     return 2;
   }
 
+  const started = performance.now();
   const report = collectSignals(root, {
     files: options.files,
     keywords: options.keywords,
     callers: options.callers,
     publicApiChange: options.publicApiChange,
     stateOrConcurrency: options.stateOrConcurrency,
+  });
+  recordTrace({
+    plugin: 'craft-super-code',
+    cmd: 'classify',
+    outcome: 'ok',
+    durationMs: performance.now() - started,
+    repoRoot: root,
+    metrics: {
+      tier: report.recommendedTier,
+      file_count: options.files.length,
+      callers: report.callers,
+      impact_escalated: report.escalationRequired,
+      risk_hits: report.riskHits.length,
+    },
   });
   if (options.json) console.log(JSON.stringify(report));
   else console.log(formatText(report));

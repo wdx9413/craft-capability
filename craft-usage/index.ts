@@ -62,3 +62,17 @@ export {
   resolveAntigravityLogRoots,
   type ParsedAntigravity,
 } from "./antigravity-transcripts.ts";
+export {
+  DEFAULT_PRICING_TABLE,
+  estimateCostUsd,
+  loadPricingTable,
+  matchModelPrice,
+  type ModelPricePerMillion,
+  type PricingTable,
+} from "./pricing.ts";
+export {
+  buildTraceHealthReport,
+  formatTraceHealthReport,
+  type PluginTraceSummary,
+  type TraceHealthReport,
+} from "./trace-report.ts";

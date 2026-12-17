@@ -18,6 +18,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadCraftConfig } from "craft-common-base/craft-config";
 import { formatFullLogPointer, formatVerifyPass } from "craft-common-base/compact-output";
+import { recordTrace } from "craft-common-base/trace";
 import { dehydrateFailureLog, persistRawVerifyLog } from "./lib/log-dehydrate.mjs";
 import {
   DEFAULT_STRIKE_LIMIT,
@@ -167,6 +168,14 @@ export function runVerify(options, deps = {}) {
 
   const preState = readBreakerState(repoRoot);
   if (preState.tripped) {
+    recordTrace({
+      plugin: "craft-super-code",
+      cmd: "verify",
+      outcome: "tripped",
+      durationMs: 0,
+      repoRoot,
+      metrics: { mode: options.mode, strikes: preState.strikes, breaker_tripped: true, error_type: preState.errorType ?? "unknown" },
+    });
     return {
       exitCode: 3,
       ok: false,
@@ -212,6 +221,26 @@ export function runVerify(options, deps = {}) {
       if (activeCtxIds.length > 0) {
         bodyLines.push(`ctx_session: ${activeCtxIds.join(",")} (if misleading, run craft-ctx feedback --from-session --outcome fail)`);
       }
+      const rawLines = Math.max(1, dehydrated.totalLines);
+      const outLines = dehydrated.lines.length;
+      const compressionPct = Math.max(0, Math.round(((rawLines - outLines) / rawLines) * 100));
+      recordTrace({
+        plugin: "craft-super-code",
+        cmd: "verify",
+        outcome: breaker.tripped ? "tripped" : "fail",
+        durationMs: totalDurationMs,
+        repoRoot,
+        metrics: {
+          mode: options.mode,
+          raw_lines: rawLines,
+          out_lines: outLines,
+          compression_pct: compressionPct,
+          strikes: breaker.strikes,
+          breaker_tripped: breaker.tripped,
+          error_type: dehydrated.signature.errorType,
+          ctx_session_active: activeCtxIds.length > 0,
+        },
+      });
       if (breaker.tripped) {
         bodyLines.push("", formatBreakerDiagnosis(breaker, strikeLimit));
         return { exitCode: 3, ok: false, breakerOpen: true, text: bodyLines.join("\n"), signature: dehydrated.signature, fullLog: saved.relativePath, state: breaker, ctxSessionIds: activeCtxIds };
@@ -224,6 +253,14 @@ export function runVerify(options, deps = {}) {
     const anti = deps.antiGamingScan ? deps.antiGamingScan(repoRoot) : scanRepoAntiGaming(repoRoot);
     if (!anti.ok && anti.findings.length > 0) {
       const detail = anti.findings.slice(0, 10).map((f) => `  ${f.severity.toUpperCase()} ${f.file}:${f.line} [${f.rule}] ${f.evidence}`).join("\n");
+      recordTrace({
+        plugin: "craft-super-code",
+        cmd: "verify",
+        outcome: "denied",
+        durationMs: totalDurationMs,
+        repoRoot,
+        metrics: { mode: options.mode, anti_gaming_findings: anti.findings.length },
+      });
       return { exitCode: 1, ok: false, breakerOpen: false, text: `FAIL | anti-gaming gate detected weakened checks\n${detail}`, findings: anti.findings };
     }
   }
@@ -234,6 +271,14 @@ export function runVerify(options, deps = {}) {
   const passText = activeCtxIds.length > 0
     ? `${passBase} | ctx_session: ${activeCtxIds.join(",")} (run craft-ctx feedback --from-session --outcome hit)`
     : passBase;
+  recordTrace({
+    plugin: "craft-super-code",
+    cmd: "verify",
+    outcome: "ok",
+    durationMs: totalDurationMs,
+    repoRoot,
+    metrics: { mode: options.mode, commands: commands.length, ctx_session_active: activeCtxIds.length > 0 },
+  });
   return { exitCode: 0, ok: true, breakerOpen: false, text: passText, ...(activeCtxIds.length > 0 ? { ctxSessionIds: activeCtxIds } : {}) };
 }
 
