@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 
 const CAP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const OUT_ROOT = path.join(CAP_ROOT, "dist", "plugins");
-const VERSION = "0.29.2";
+const VERSION = "0.29.3";
 
 function resolveEsbuildBin() {
   const direct = path.join(CAP_ROOT, "node_modules", ".bin", process.platform === "win32" ? "esbuild.cmd" : "esbuild");

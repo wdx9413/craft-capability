@@ -11,7 +11,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TracePlugin } from "craft-common-base/trace";
 import { readHostLogs, resolveHostLogRoots } from "./transcripts.ts";
-import { buildUsageReport, totalTokens } from "./report.ts";
+import { buildUsageReport, recordsFromLogs, totalTokens } from "./report.ts";
 import { readAntigravityLogs, resolveAntigravityLogRoots } from "./antigravity-transcripts.ts";
 import {
   aggregateOverview,
@@ -34,19 +34,24 @@ export interface ModelSummaryRow {
   readonly est_usd: number | null;
 }
 
-function summarizeByModel(rows: readonly TokenRow[], pricing: PricingTable): ModelSummaryRow[] {
+function summarizeByModel(
+  groups: readonly { readonly host: "claude" | "codex" | "antigravity"; readonly rows: readonly TokenRow[] }[],
+  pricing: PricingTable,
+): ModelSummaryRow[] {
   const grouped = new Map<string, { host: string; model: string; requests: number; tokens: MetricTotals }>();
-  for (const row of rows) {
-    const key = `${row.host}|${row.model}`;
-    let acc = grouped.get(key);
-    if (!acc) {
-      acc = { host: row.host, model: row.model, requests: 0, tokens: emptyTotals() };
-      grouped.set(key, acc);
-    }
-    acc.requests += row.requests;
-    for (const m of METRIC_KEYS) {
-      const v = row.tokens[m];
-      if (v !== null) acc.tokens[m] = (acc.tokens[m] ?? 0) + v;
+  for (const { host, rows } of groups) {
+    for (const row of rows) {
+      const key = `${host}|${row.model}`;
+      let acc = grouped.get(key);
+      if (!acc) {
+        acc = { host, model: row.model, requests: 0, tokens: emptyTotals() };
+        grouped.set(key, acc);
+      }
+      acc.requests += row.requests;
+      for (const m of METRIC_KEYS) {
+        const v = row.tokens[m];
+        if (v !== null) acc.tokens[m] = (acc.tokens[m] ?? 0) + v;
+      }
     }
   }
   return [...grouped.values()]
@@ -138,12 +143,26 @@ export async function runCraftUsage(argv: readonly string[], env: Record<string,
 
   const agyUsage = agy.parsed.usage.filter((r) => r.at >= from);
   const aggOpts = { tzOffsetMinutes, granularity: "day" as const, charsPerToken: 3.5 };
+  const allCcRecords = recordsFromLogs(logs);
+  const claudeOverview = host === "codex" || host === "antigravity"
+    ? []
+    : aggregateOverview(allCcRecords.filter((r) => r.host === "claude"), aggOpts);
+  const codexOverview = host === "claude" || host === "antigravity"
+    ? []
+    : aggregateOverview(allCcRecords.filter((r) => r.host === "codex"), aggOpts);
   const agyOverview = aggregateOverview(agyUsage, aggOpts);
   const agyContext = aggregateCraftContext(agyUsage, aggOpts);
   const agyCodebase = aggregateCraftCodebase(agyUsage, aggOpts);
   const agySuperCode = aggregateCraftSuperCode(agyUsage, aggOpts);
 
-  const byModel = summarizeByModel([...ccReport.overview.daily, ...agyOverview], pricing);
+  const byModel = summarizeByModel(
+    [
+      { host: "claude", rows: claudeOverview },
+      { host: "codex", rows: codexOverview },
+      { host: "antigravity", rows: agyOverview },
+    ],
+    pricing,
+  );
   const costTotals = sumEstimatedUsd(byModel);
 
   const permissionDenied = [...logs.unavailable, ...agy.unavailable].filter((u) => /EPERM|EACCES|operation not permitted|permission denied/iu.test(u.reason));

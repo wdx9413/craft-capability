@@ -61,6 +61,12 @@ test("Antigravity transcript parser attributes CLI & MCP buckets and deduplicate
     assert.equal(parsedCli.antigravity.responses, 3);
     assert.ok(parsedCli.estimated_usd_total > 0);
     assert.ok(parsedCli.by_model.length >= 2);
+    assert.equal(parsedCli.by_model.every((m: { host: string }) => m.host === "antigravity"), true);
+
+    const cliText = await runCraftUsage(["--days", "30", "--host", "antigravity"], { ANTIGRAVITY_DATA_DIR: tmp });
+    assert.equal(cliText.exitCode, 0);
+    assert.equal(cliText.output.includes("undefined |"), false);
+    assert.match(cliText.output, /antigravity \| gemini-4-neon/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
