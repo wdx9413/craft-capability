@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 
 const CAP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const OUT_ROOT = path.join(CAP_ROOT, "dist", "plugins");
-const VERSION = "0.29.3";
+const VERSION = "0.29.4";
 
 function resolveEsbuildBin() {
   const direct = path.join(CAP_ROOT, "node_modules", ".bin", process.platform === "win32" ? "esbuild.cmd" : "esbuild");
@@ -188,7 +188,7 @@ node "<plugin_root>/bin/craft-cb.mjs" <command> ...
     },
     codexHooks: {
       hooks: {
-        PreToolUse: [{ matcher: "Bash|PowerShell", hooks: [{ type: "command", command: "node \"${PLUGIN_ROOT}/bin/bash-guard.mjs\"", timeout: 10 }] }],
+        PreToolUse: [{ matcher: "Bash|PowerShell", hooks: [{ type: "command", command: "node \"${PLUGIN_ROOT}/bin/bash-guard.mjs\" --host codex", timeout: 10 }] }],
         PreCompact: [{ hooks: [{ type: "command", command: "node \"${PLUGIN_ROOT}/bin/pre-compact.mjs\"", timeout: 15 }] }],
       },
     },

@@ -762,6 +762,10 @@ function commandOf(toolInput, toolName) {
 function decide(input, options = {}) {
   const env = options.env || process.env;
   const isAntigravity = options.host === "antigravity" || input?.hookEventName === "PreToolUse" || Boolean(input?.toolCall);
+  const isCodex = !isAntigravity && (
+    options.host === "codex"
+    || (!options.host && !env.CLAUDE_PLUGIN_ROOT && !env.CLAUDECODE && Boolean(env.CODEX_SANDBOX || env.CODEX_THREAD_ID))
+  );
   const allowPayload = () => (isAntigravity ? {} : { continue: true });
   const mode = String(env.SC_BASH_GUARD ?? "").trim().toLowerCase();
   if (mode === "off") {
@@ -787,7 +791,7 @@ function decide(input, options = {}) {
   const started = performance.now();
   const cwd = input?.cwd || options.root || process.cwd();
   const verdict = inspect(command, cwd);
-  const host = isAntigravity ? "antigravity" : undefined;
+  const host = isAntigravity ? "antigravity" : (isCodex ? "codex" : undefined);
   if (!verdict) {
     log(`${toolName}: 命令安全，放行`);
     recordTrace({ plugin: "craft-super-code", cmd: "bash-guard", host, outcome: "ok", durationMs: performance.now() - started, repoRoot: cwd, metrics: { decision: "allow", tool: toolName.toLowerCase() } }, { env });
@@ -803,7 +807,9 @@ function decide(input, options = {}) {
   const reason = `Super Code bash-guard: ${label}（${verdict.reason}）。命令：${snippet}` +
     (verdict.level === "deny"
       ? " 已阻断；如确属需要，请缩小到具体子目录并说明理由。"
-      : " 请确认是否真的执行。");
+      : (isCodex
+        ? " Codex 不支持 PreToolUse ask 弹窗，已暂缓执行；请先向用户确认后再执行或缩小范围。"
+        : " 请确认是否真的执行。"));
   log(`${verdict.level.toUpperCase()} ${label}: ${verdict.reason} :: ${snippet}`);
   recordTrace({
     plugin: "craft-super-code",
@@ -812,15 +818,17 @@ function decide(input, options = {}) {
     outcome: verdict.level === "deny" ? "denied" : "asked",
     durationMs: performance.now() - started,
     repoRoot: cwd,
-    metrics: { decision: verdict.level, tool: toolName.toLowerCase() },
+    metrics: { decision: isCodex && verdict.level === "ask" ? "deny" : verdict.level, tool: toolName.toLowerCase() },
   }, { env });
   if (isAntigravity) {
     return { decision: verdict.level, reason };
   }
+  // Codex PreToolUse only accepts "allow" or "deny" (returning "ask" triggers a hook error).
+  const permissionDecision = isCodex && verdict.level === "ask" ? "deny" : verdict.level;
   return {
     hookSpecificOutput: {
       hookEventName: "PreToolUse",
-      permissionDecision: verdict.level,
+      permissionDecision,
       permissionDecisionReason: reason,
     },
   };

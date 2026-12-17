@@ -259,6 +259,19 @@ test("--help 输出用法；--root 缺值退出 2", () => {
   assert.equal(status, 2);
 });
 
+test("Codex 不支持 permissionDecision:ask，--host codex 与 CODEX_THREAD_ID 下均映射为 deny", () => {
+  const byFlag = runHook(bashEvent("rm -rf ./tmp"), {}, ["--host", "codex"]);
+  assert.equal(decisionOf(byFlag), "deny");
+  assert.match(byFlag.hookSpecificOutput.permissionDecisionReason, /Codex/);
+
+  const byEnv = runHook(bashEvent("git clean -fdx"), { CODEX_THREAD_ID: "thread-1" });
+  assert.equal(decisionOf(byEnv), "deny");
+
+  // Claude Code without Codex env still keeps ask
+  const claudeAsk = runHook(bashEvent("rm -rf ./tmp"), { CLAUDE_PLUGIN_ROOT: "/p" });
+  assert.equal(decisionOf(claudeAsk), "ask");
+});
+
 test("输出始终是单行 JSON", () => {
   const result = execFileSync(process.execPath, [guard], {
     input: JSON.stringify(bashEvent("rm -rf /")),
