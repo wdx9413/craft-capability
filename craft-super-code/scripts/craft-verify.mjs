@@ -314,7 +314,7 @@ export function main(argv = process.argv.slice(2)) {
   return result.exitCode;
 }
 
-const invokedDirectly = Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+const invokedDirectly = fs.existsSync(process.argv[1]) && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
 if (invokedDirectly) {
   process.exitCode = main();
 }

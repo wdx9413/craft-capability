@@ -213,3 +213,57 @@ test('文本模式同时打印命中与人工确认提示', () => {
 test.after(() => {
   for (const root of roots) fs.rmSync(root, { recursive: true, force: true });
 });
+
+test('manual is task-local by default, even with project auto settings or a previous auto run', () => {
+  const root = makeRoot();
+  write(root, '.super-code/policy.json', JSON.stringify({ mode: 'auto' }));
+  const auto = runJson(root, ['--mode', 'auto', '--callers', '6']);
+  assert.equal(auto.mode, 'auto');
+  assert.equal(auto.human_confirmation_required, false);
+  assert.equal(auto.recommendedTier, 'L2');
+  const manual = runJson(root);
+  assert.equal(manual.mode, 'manual');
+  assert.equal(manual.human_confirmation_required, true);
+  assert.match(run(['--root', root, '--mode', 'auto']).stdout, /human_confirmation_required: false/);
+});
+
+test('plan and acceptance gates distinguish waiting, repair, blocked and ready', () => {
+  const root = makeRoot();
+  const gate = (args, code, action) => {
+    const result = run(['--root', root, '--json', ...args]);
+    assert.equal(result.code, code, result.stderr);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.action, action);
+    assert.equal(report.ok, code === 0);
+  };
+  gate(['--gate', 'plan'], 1, 'WAIT_PLAN');
+  gate(['--mode', 'auto', '--gate', 'plan'], 0, 'IMPLEMENT');
+  const accept = ['--gate', 'acceptance'];
+  gate([...accept, '--mode', 'manual', '--verify-exit', '0'], 1, 'WAIT_ACCEPTANCE');
+  const auto = [...accept, '--mode', 'auto'];
+  gate(auto, 1, 'BLOCKED');
+  gate([...auto, '--verify-exit', '1'], 1, 'REPAIR');
+  gate([...auto, '--verify-exit', '2'], 1, 'BLOCKED');
+  gate([...auto, '--verify-exit', '3'], 1, 'STOP_BREAKER');
+  gate([...auto, '--verify-exit', '0'], 0, 'READY');
+  gate([...auto, '--verify-exit', '0', '--review-verdict', 'FINDINGS'], 1, 'REPAIR');
+  const l3 = [...auto, '--files', 'migrations/a.sql', '--verify-exit', '0'];
+  gate(l3, 1, 'BLOCKED');
+  gate([...l3, '--min-tier', 'L1'], 1, 'BLOCKED');
+  gate([...auto, '--verify-exit', '0', '--min-tier', 'L3'], 1, 'BLOCKED');
+  for (const verdict of ['EMPTY', 'DRY_RUN', 'TRUNCATED', 'UNCONFIGURED']) {
+    gate([...l3, '--review-verdict', verdict], 1, 'BLOCKED');
+  }
+  gate([...accept, '--verify-exit', '1'], 1, 'REPAIR');
+  gate([...accept, '--verify-exit', '0', '--review-verdict', 'DRY_RUN'], 1, 'BLOCKED');
+  gate([...l3, '--review-verdict', 'LGTM'], 0, 'READY');
+  assert.match(run(['--root', root, '--gate', 'plan']).stdout, /WAIT_PLAN/);
+});
+
+test('ambiguous modes or malformed gate evidence fail closed', () => {
+  for (const args of [['--mode'], ['--mode', 'yes'], ['--mode', 'manual', '--mode', 'auto'],
+    ['--gate', 'bad'], ['--verify-exit', ''], ['--review-verdict', '3'],
+    ['--verify-exit', '1', '--verify-exit', '0'], ['--verify-exit', '0'], ['--review-verdict', 'LGTM']]) {
+    assert.equal(run(args).code, 2, JSON.stringify(args));
+  }
+});

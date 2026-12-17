@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -32,4 +32,20 @@ test("shipped Super Code hook generates a usable handoff outside the source tree
   const skill = fs.readFileSync(path.join(dir, "skills/craft-super-code/SKILL.md"), "utf8");
   assert.match(skill, /user-specified branch/);
   assert.match(skill, /Git worktree/);
+  assert.match(skill, /default to manual/);
+  assert.match(skill, /WAIT_ACCEPTANCE/);
+  const linked = path.join(root, "linked-plugin");
+  fs.symlinkSync(dir, linked, "junction");
+  for (const command of ["craft-review", "craft-verify"]) {
+    const help = execFileSync(process.execPath, [path.join(linked, "bin", command + ".mjs"), "--help"], { encoding: "utf8" });
+    assert.match(help, /Usage:/);
+  }
+  const classify = path.join(linked, "bin/craft-classify.mjs");
+  const plan = (...args) => spawnSync(process.execPath, [classify, "--gate", "plan", "--json", ...args], { cwd: root, encoding: "utf8" });
+  const manual = plan();
+  assert.equal(manual.status, 1);
+  assert.equal(JSON.parse(manual.stdout).action, "WAIT_PLAN");
+  const auto = plan("--mode", "auto");
+  assert.equal(auto.status, 0);
+  assert.equal(JSON.parse(auto.stdout).action, "IMPLEMENT");
 });

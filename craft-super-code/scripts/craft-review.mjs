@@ -12,6 +12,7 @@
  * enforces the 5 high-risk defect categories + style negative list + `LGTM`.
  */
 import { spawnSync } from "node:child_process";
+import fs from "node:fs";
 import { homedir } from "node:os";
 import { normalizeModelConfigs } from "craft-common-settings/model-config";
 import path from "node:path";
@@ -283,7 +284,7 @@ export async function main(argv = process.argv.slice(2)) {
   return result.exitCode;
 }
 
-const invokedDirectly = Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+const invokedDirectly = fs.existsSync(process.argv[1]) && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
 if (invokedDirectly) {
   process.exitCode = await main();
 }

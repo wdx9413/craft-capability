@@ -1,18 +1,17 @@
 #!/usr/bin/env node
 /**
- * classify.mjs — 判档确定性信号采集（不替代人的最终判档）。
+ * classify.mjs — 任务判档和阶段门禁。
  *
  * 只读扫描项目根目录，采集可用于判档的客观信号：技术栈、已有产物、CI/测试
  * 基础设施、受保护路径命中、风险主题命中，并给出保守的 tierFloor 与下一步
- * 阶段建议。本工具只提供信号：tierFloor 是「下限」而非结论，最终档位必须由
- * 人确认，输出固定带 human_confirmation_required: true。
+ * 阶段建议。默认人工门禁，全自动仅对本次显式调用生效。
  *
  * 用法：
  *   node scripts/classify.mjs [--root DIR] [--json]
  *                             [--files "a.ts,b.py"] [--keywords "auth,pii"]
  *   node scripts/classify.mjs --help
  *
- * 退出码：0 采集成功；1 检查失败/拒绝（本工具不判档，正常使用不返回 1）；
+ * 退出码：0 采集成功；1 门禁等待、返工或阻塞；
  * 2 用法/IO 错误。--json 时 stdout 仅输出单行 JSON，日志与错误走 stderr。
  */
 import fs from 'node:fs';
@@ -57,7 +56,7 @@ const STAGE_SIGNALS = [
 ];
 
 function usage() {
-  return `classify.mjs — 判档确定性信号采集（信号仅供参考，档位必须人确认）
+  return `classify.mjs — 任务判档和阶段门禁
 
 用法：
   node scripts/classify.mjs [--root DIR] [--json] [--files "a.ts,b.py"] [--keywords "auth,pii"]
@@ -68,19 +67,43 @@ function usage() {
   --json           stdout 仅输出单行 JSON
   --files LIST     逗号分隔的待改文件路径，用于受保护路径命中
   --keywords LIST  逗号分隔的需求关键词，用于风险主题与阶段建议
+  --mode manual|auto  默认 manual，auto 仅用于用户明确开启全自动的任务
+  --min-tier L1|L2|L3  保留任务已达到的最高档位，只升不降
+  --gate plan|acceptance  开工或验收门禁。省略时只采集判档信号
+  --verify-exit 0|1|2|3  当前改动的实际验证退出码
+  --review-verdict VALUE  取自 craft-review --json 的 verdict，L3 只接受 LGTM
+  --callers N      直接调用方数量
+  --public-api-change / --state-or-concurrency  标明接口变更或核心状态并发风险
   --help           显示本帮助
 
 输出：stack、artifacts、ci、tests、protectedHits、riskHits、tierFloor、
 reasonCodes、nextStageSuggestion、human_confirmation_required。
-tierFloor 只有 L1 或 null，且只是下限；必须人工确认最终档位。
+按 recommendedTier 执行。门禁结果见 action，READY 只表示本地可交付，不授予外部操作权限。
 
 退出码：0 成功，1 检查失败/拒绝，2 用法/IO 错误。`;
 }
+
+const FLOW_OPTIONS = new Map([
+  ['--mode', ['manual', 'auto']],
+  ['--min-tier', ['L1', 'L2', 'L3']],
+  ['--gate', ['plan', 'acceptance']],
+  ['--verify-exit', ['0', '1', '2', '3']],
+  ['--review-verdict', ['LGTM', 'FINDINGS', 'EMPTY', 'DRY_RUN', 'TRUNCATED', 'UNCONFIGURED']],
+]);
 
 function parseArgs(argv) {
   const args = { root: process.cwd(), json: false, files: [], keywords: [], help: false };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
+    if (FLOW_OPTIONS.has(arg)) {
+      const key = arg.slice(2);
+      const value = argv[++i];
+      if (Object.hasOwn(args, key) || !FLOW_OPTIONS.get(arg).includes(value)) {
+        throw new UsageError(`invalid or duplicate ${arg}`);
+      }
+      args[key] = value;
+      continue;
+    }
     switch (arg) {
       case '--root':
         args.root = argv[++i];
@@ -121,6 +144,9 @@ function parseArgs(argv) {
         if (arg.startsWith('-')) throw new UsageError(`unknown option: ${arg}`);
         throw new UsageError(`unexpected argument: ${arg}`);
     }
+  }
+  if (args.gate !== 'acceptance' && (args['verify-exit'] || args['review-verdict'])) {
+    throw new UsageError('check results require --gate acceptance');
   }
   return args;
 }
@@ -257,6 +283,10 @@ export function collectSignals(root, options = {}) {
     recommendedTier = recommendedTier === 'L1' ? 'L2' : 'L3';
   }
   const reasonCodes = [];
+  if (options.minTier > recommendedTier) {
+    recommendedTier = options.minTier;
+    reasonCodes.push('TASK_TIER_FLOOR');
+  }
   if (protectedHits.length > 0) reasonCodes.push('RISK_PATH');
   if (riskHits.length > 0) reasonCodes.push('RISK_TOPIC');
   if (escalationRequired) reasonCodes.push('IMPACT_ESCALATION');
@@ -278,8 +308,24 @@ export function collectSignals(root, options = {}) {
     escalationRequired,
     reasonCodes,
     nextStageSuggestion: suggestStage(keywords),
-    human_confirmation_required: true,
+    mode: options.mode === 'auto' ? 'auto' : 'manual',
+    human_confirmation_required: options.mode !== 'auto',
   };
+}
+
+// The host supplies current check results and obtains user decisions. This
+// command never grants permissions or stores approvals across tasks.
+function gateAction(report, options) {
+  const manual = report.human_confirmation_required;
+  if (options.gate === 'plan') return manual ? 'WAIT_PLAN' : 'IMPLEMENT';
+  const verify = options['verify-exit'];
+  const review = options['review-verdict'];
+  if (verify === '3') return 'STOP_BREAKER';
+  if (verify === '1') return 'REPAIR';
+  if (verify !== '0') return 'BLOCKED';
+  if (review === 'FINDINGS') return 'REPAIR';
+  if ((review || report.recommendedTier === 'L3') && review !== 'LGTM') return 'BLOCKED';
+  return manual ? 'WAIT_ACCEPTANCE' : 'READY';
 }
 
 function formatText(report) {
@@ -293,8 +339,10 @@ function formatText(report) {
     `riskHits: ${report.riskHits.join(', ') || '(none)'}`,
     `tierFloor: ${report.tierFloor ?? 'null'}  reasonCodes: ${report.reasonCodes.join(', ') || '(none)'}`,
     `nextStageSuggestion: ${report.nextStageSuggestion}`,
-    'human_confirmation_required: true（信号仅供参考，最终档位必须由人确认）',
+    `mode: ${report.mode}  recommendedTier: ${report.recommendedTier}`,
+    `human_confirmation_required: ${report.human_confirmation_required}`,
   ];
+  if (report.action) lines.push(`action: ${report.action}`);
   return lines.join('\n');
 }
 
@@ -323,12 +371,18 @@ export function main(argv = process.argv.slice(2)) {
 
   const started = performance.now();
   const report = collectSignals(root, {
+    mode: options.mode,
+    minTier: options['min-tier'],
     files: options.files,
     keywords: options.keywords,
     callers: options.callers,
     publicApiChange: options.publicApiChange,
     stateOrConcurrency: options.stateOrConcurrency,
   });
+  if (options.gate) {
+    report.action = gateAction(report, options);
+    report.ok = ['IMPLEMENT', 'READY'].includes(report.action);
+  }
   recordTrace({
     plugin: 'craft-super-code',
     cmd: 'classify',
@@ -336,6 +390,8 @@ export function main(argv = process.argv.slice(2)) {
     durationMs: performance.now() - started,
     repoRoot: root,
     metrics: {
+      mode: report.mode,
+      action: report.action ?? 'CLASSIFY',
       tier: report.recommendedTier,
       file_count: options.files.length,
       callers: report.callers,
@@ -345,10 +401,10 @@ export function main(argv = process.argv.slice(2)) {
   });
   if (options.json) console.log(JSON.stringify(report));
   else console.log(formatText(report));
-  return 0;
+  return report.ok ? 0 : 1;
 }
 
-const invokedDirectly = Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+const invokedDirectly = fs.existsSync(process.argv[1]) && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
 if (invokedDirectly) {
   try {
     process.exitCode = main();
