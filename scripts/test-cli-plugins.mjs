@@ -35,6 +35,8 @@ test("shipped Super Code hook generates a usable handoff outside the source tree
   const skill = fs.readFileSync(path.join(dir, "skills/craft-super-code/SKILL.md"), "utf8");
   assert.match(skill, /user-specified branch/);
   assert.match(skill, /Git worktree/);
+  assert.match(skill, /feat\/csc-/);
+  assert.match(skill, /ask the user before pushing to remote/);
   assert.match(skill, /default to manual/);
   assert.match(skill, /WAIT_ACCEPTANCE/);
   const linked = path.join(root, "linked-plugin");
