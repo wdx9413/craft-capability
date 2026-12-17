@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 
 const CAP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const OUT_ROOT = path.join(CAP_ROOT, "dist", "plugins");
-const VERSION = "0.29.5";
+const VERSION = "0.29.6";
 
 function resolveEsbuildBin() {
   const direct = path.join(CAP_ROOT, "node_modules", ".bin", process.platform === "win32" ? "esbuild.cmd" : "esbuild");
@@ -69,13 +69,13 @@ function writeTriHostManifests(pluginDir, { name, description, commands, hasHook
     author: { name: "wdx9413" },
     license: "MIT",
     skills: "./skills/",
-    cli: commands.map((c) => ({ name: c.name, path: `./bin/${c.file}` })),
   };
   const claude = { ...base, ...(hasHooks ? { hooks: "./hooks/hooks.json" } : {}) };
   const codex = {
-    ...base,
+    ...claude,
+    cli: commands.map((c) => ({ name: c.name, path: `./bin/${c.file}` })),
     ...(codexInterface ? { interface: codexInterface } : {}),
-    ...(hasCodexHooks ? { hooks: "./hooks/codex-hooks.json" } : hasHooks ? { hooks: "./hooks/hooks.json" } : {}),
+    ...(hasCodexHooks ? { hooks: "./hooks/codex-hooks.json" } : {}),
   };
   // Antigravity native manifest: omit unknown fields (`cli`, `hooks`, `runtime`) so `agy plugin validate` stays clean.
   const antigravity = {
@@ -134,13 +134,14 @@ const SUPER_CODE_TIERS_REF = `# L1 / L2 / L3 Detailed Engineering Protocol (On-D
 
 ## L2 Standard Lane (3-8 files or new independent API)
 1. Output <=15-line plan: changed files, key boundaries, verification command.
-2. Check caller blast radius via \`craft-cb.mjs impact\`; if callers > 5, pause and escalate to L3.
+2. Check caller blast radius via the separate craft-codebase plugin (\`craft-cb.mjs impact <symbol>\`) or native search; if callers > 5, pause and escalate to L3.
 3. Implement cleanly and run \`craft-verify.mjs\`.
 
 ## L3 Heavy Lane (>8 files or core state machine / concurrency / schema change)
 1. Output concise design memo: boundary conditions, backward compatibility, rollback plan.
 2. Implement incrementally and run full \`craft-verify.mjs --anti-gaming\`.
-3. Mandatory isolated diff review: \`node "<plugin_root>/bin/craft-review.mjs" --req "<3-5 sentence requirement>"\`. Fix any of the 5 high-risk defect findings until LGTM.
+3. Confirm the review endpoint is authorized for the diff. Select a model with \`--model ID\` when multiple local models exist. Default diff covers unstaged tracked edits only. Use \`--staged\` for staged changes and \`--base REF\` for commits. Account separately for untracked files. Never count empty, truncated or unavailable reviews as complete.
+4. Mandatory isolated diff review: \`node "<plugin_root>/bin/craft-review.mjs" --req "<3-5 sentence requirement>"\`. Fix any of the 5 high-risk defect findings until LGTM.
 
 ## 3-Strike Circuit Breaker
 If \`craft-verify.mjs\` exits with code 3 (same error hash 3 times), STOP editing and output:
@@ -198,6 +199,7 @@ node "<plugin_root>/bin/craft-cb.mjs" <command> ...
     ],
     extraBundles: [
       { file: "bash-guard.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "hooks", "bash-guard.mjs") },
+      { dir: "scripts", file: "handoff.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "scripts", "handoff.mjs") },
       { file: "pre-compact.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "hooks", "pre-compact.mjs") },
     ],
     claudeHooks: {
@@ -225,6 +227,11 @@ node "<plugin_root>/bin/craft-cb.mjs" <command> ...
     references: { "tiers.md": SUPER_CODE_TIERS_REF },
     skillDesc: "L1/L2/L3 engineering flow, dehydrated verification (craft-verify), 3-strike breaker, and L3 isolated diff review (craft-review). Trigger for code changes, fixes, refactors, or verification.",
     skillBody: `# craft-super-code
+
+## Drive the task
+- Establish scope and acceptance criteria. Keep analysis-only requests read-only.
+- Before edits, check each target repository's branch, status, diff and worktree list. Honor a user-specified branch or path. Otherwise prefer an isolated Git worktree for development, reusing a matching one when available. Respect permissions and preserve unrelated changes. Never force a checkout.
+- Run classification, implementation, project checks and tier-required review in each selected worktree. Verify actual commands. Auto-detection may run tests only. Report changed files, actual checks and remaining gaps. Commit, push or deploy only as authorized.
 
 Invoke the bundled CLIs directly from this plugin's root (\`<plugin_root>\` is two directories above this \`SKILL.md\`, i.e. \`../../bin/\`; on Claude Code \`\${CLAUDE_PLUGIN_ROOT}/bin/\`; on Codex \`\${PLUGIN_ROOT}/bin/\`):
 
@@ -348,7 +355,7 @@ Invoke directly from this plugin's root (\`../../bin/craft-usage.mjs\`):
 
 \`\`\`bash
 node "<plugin_root>/bin/craft-usage.mjs" [summary] [--days 7] [--host all|claude|codex|antigravity] [--json]
-node "<plugin_root>/bin/craft-usage.mjs" trace [--days 7] [--plugin all|craft-codebase|craft-super-code|craft-context|craft-datasec] [--json]
+node "<plugin_root>/bin/craft-usage.mjs" trace [--days 7] [--plugin all|craft-codebase|craft-super-code|craft-context|craft-datasec|craft-usage] [--json]
 \`\`\``,
   },
 ];
@@ -365,7 +372,7 @@ export function buildAllCliPlugins(outRoot = OUT_ROOT) {
       bundleCli(cmd.entry, path.join(dir, "bin", cmd.file));
     }
     for (const extra of plugin.extraBundles ?? []) {
-      bundleCli(extra.entry, path.join(dir, "bin", extra.file));
+      bundleCli(extra.entry, path.join(dir, extra.dir ?? "bin", extra.file));
     }
     const hasHooks = Boolean(plugin.claudeHooks);
     const hasCodexHooks = Boolean(plugin.codexHooks);

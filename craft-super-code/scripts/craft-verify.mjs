@@ -55,6 +55,9 @@ export function parseVerifyArgs(argv) {
     else if (arg === "--help" || arg === "-h") args.help = true;
     else throw new Error(`unknown option: ${arg}`);
   }
+  if (!["all", "build", "lint", "typecheck", "test"].includes(args.mode)) {
+    throw new Error(`invalid mode: ${args.mode}`);
+  }
   return args;
 }
 
@@ -106,7 +109,16 @@ export function resolveVerifyCommands(repoRoot, mode, explicitCmd, craftConfig) 
       // fall through to auto-detect
     }
   }
-  return detectDefaultCommands(repoRoot);
+  if (mode === "all" || mode === "test") return detectDefaultCommands(repoRoot);
+  // A successful test run says nothing about a requested lint, typecheck or build.
+  const pkgPath = path.join(repoRoot, "package.json");
+  if (!fs.existsSync(pkgPath)) return [];
+  try {
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+    return pkg?.scripts?.[mode] ? [`npm run ${mode}`] : [];
+  } catch {
+    return [];
+  }
 }
 
 function defaultExec(command, cwd, timeoutMs) {
@@ -251,7 +263,10 @@ export function runVerify(options, deps = {}) {
 
   if (runAntiGaming) {
     const anti = deps.antiGamingScan ? deps.antiGamingScan(repoRoot) : scanRepoAntiGaming(repoRoot);
-    if (!anti.ok && anti.findings.length > 0) {
+    if (anti.error) {
+      return { exitCode: 2, ok: false, breakerOpen: false, text: `craft-verify: anti-gaming check unavailable: ${anti.error}` };
+    }
+    if (!anti.ok) {
       const detail = anti.findings.slice(0, 10).map((f) => `  ${f.severity.toUpperCase()} ${f.file}:${f.line} [${f.rule}] ${f.evidence}`).join("\n");
       recordTrace({
         plugin: "craft-super-code",

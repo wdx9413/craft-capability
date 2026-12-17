@@ -89,7 +89,7 @@ test("Claude and Codex parsers attribute short CLI plugin calls and pricing/trac
   const clParsed = parseClaudeLine(claudeLine);
   assert.equal(clParsed?.kind, "usage");
   if (clParsed?.kind === "usage") {
-    assert.deepEqual(clParsed.block.craftBuckets.sort(), ["craft-codebase", "craft-super-code"]);
+    assert.deepEqual([...clParsed.block.craftBuckets].sort(), ["craft-codebase", "craft-super-code"]);
   }
 
   // Codex function_call invoking craft-ctx.mjs
@@ -135,4 +135,13 @@ test("Claude and Codex parsers attribute short CLI plugin calls and pricing/trac
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("usage rejects invalid periods and unknown trace plugins", async () => {
+  for (const days of ["0", "NaN", "1.5", "999999999999"]) {
+    assert.equal((await runCraftUsage(["--days", days])).exitCode, 2);
+  }
+  assert.equal((await runCraftUsage(["--days"])).exitCode, 2);
+  assert.equal((await runCraftUsage(["trace", "--plugin", "typo"])).exitCode, 2);
+  assert.equal((await runCraftUsage(["trace", "--plugin", "craft-super-code", "--trace-dir", "/nonexistent"])).exitCode, 0);
 });

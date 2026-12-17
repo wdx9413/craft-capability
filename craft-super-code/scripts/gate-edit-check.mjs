@@ -383,7 +383,6 @@ function main(argv = process.argv.slice(2)) {
   const parsedFiles = parseUnifiedDiff(diffText);
   const findings = analyzeDiff(parsedFiles);
 
-  const highest = findings.reduce((max, finding) => Math.max(max, SEVERITY_RANK[finding.severity] ?? 0), 0);
   let failed = false;
   let reason = "";
   if (args.strict && findings.length > 0) {
@@ -417,16 +416,16 @@ export function scanDiffAntiGaming(diffText) {
   return { ok: findings.length === 0, findings };
 }
 
-/** Run anti-gaming scan on current working-tree `git diff --unified=0` inside `root`. */
+/** Run anti-gaming scan on staged and unstaged edits via `git diff --unified=0 HEAD` inside `root`. */
 export function scanRepoAntiGaming(root) {
-  const res = spawnSync("git", ["diff", "--unified=0"], {
+  const res = spawnSync("git", ["diff", "--unified=0", "HEAD", "--", "."], {
     cwd: root,
     encoding: "utf8",
     maxBuffer: 8 * 1024 * 1024,
     windowsHide: true,
     env: { ...process.env, GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL ?? "/dev/null" },
   });
-  if (res.error || res.status !== 0) return { ok: true, findings: [] };
+  if (res.error || res.status !== 0) return { ok: false, findings: [], error: "cannot read Git diff against HEAD" };
   return scanDiffAntiGaming(res.stdout || "");
 }
 

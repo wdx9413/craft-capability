@@ -12,6 +12,8 @@
  * enforces the 5 high-risk defect categories + style negative list + `LGTM`.
  */
 import { spawnSync } from "node:child_process";
+import { homedir } from "node:os";
+import { normalizeModelConfigs } from "craft-common-settings/model-config";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadCraftConfig } from "craft-common-base/craft-config";
@@ -63,6 +65,7 @@ export function parseReviewArgs(argv) {
     else if (arg === "--help" || arg === "-h") args.help = true;
     else throw new Error(`unknown option: ${arg}`);
   }
+  if (args.staged && args.base) throw new Error("--base and --staged are mutually exclusive");
   return args;
 }
 
@@ -105,7 +108,7 @@ export function collectUnifiedDiff(repoRoot, options = {}) {
 export function buildReviewPacket({ diff, requirement, maxDiffBytes = DEFAULT_MAX_DIFF_BYTES }) {
   const rawDiff = String(diff || "");
   const truncated = Buffer.byteLength(rawDiff, "utf8") > maxDiffBytes;
-  const boundedDiff = truncated ? `${rawDiff.slice(0, maxDiffBytes)}\n... [diff truncated at ${maxDiffBytes} bytes]` : rawDiff;
+  const boundedDiff = truncated ? `${Buffer.from(rawDiff).subarray(0, maxDiffBytes).toString("utf8").replace(/\uFFFD$/u, "")}\n... [diff truncated at ${maxDiffBytes} bytes]` : rawDiff;
   const signatures = extractSignaturesFromDiff(boundedDiff);
   const reqSummary = String(requirement || "").trim().split(/\r?\n/u).slice(0, 5).join("\n");
 
@@ -125,7 +128,7 @@ export function buildReviewPacket({ diff, requirement, maxDiffBytes = DEFAULT_MA
     systemPrompt: HIGH_RISK_SYSTEM_PROMPT,
     userPrompt: redacted.text,
     redactionCount: redacted.count,
-    signatures,
+    signatures: signatures.map(signature => redactOutboundText(signature).text),
     truncated,
   };
 }
@@ -144,17 +147,20 @@ export function resolveReviewModel(repoRoot, requestedModel, env = process.env) 
     return { protocol, baseUrl: baseUrl.replace(/\/+$/u, ""), model, apiKeyEnv, apiKey: env[apiKeyEnv] || "" };
   }
 
-  const settings = new LocalJsonSettingsSource().read();
+  const file = path.join(env.HOME || homedir(), ".craft_data", "settings.json");
+  const settings = new LocalJsonSettingsSource(file).loadSync();
   const list = Array.isArray(settings?.models) ? settings.models : [];
-  const chosen = (requestedModel ? list.find((m) => m.id === requestedModel || m.model === requestedModel) : null) || list[0];
-  if (chosen && chosen.baseUrl && chosen.model) {
-    const keyEnv = chosen.apiKeyEnv || apiKeyEnv;
+  // Never redirect a named review to another provider or infer a remote URL.
+  if (!model && list.length !== 1) return null;
+  const selected = model ? list.find(entry => entry?.id === model || entry?.model === model) : list[0];
+  if (selected?.baseUrl && selected.model) {
+    const [chosen] = normalizeModelConfigs([selected]);
     return {
-      protocol: chosen.protocol === "anthropic" ? "anthropic" : "openai-compatible",
-      baseUrl: String(chosen.baseUrl).replace(/\/+$/u, ""),
-      model: String(chosen.model),
-      apiKeyEnv: keyEnv,
-      apiKey: chosen.apiKey || env[keyEnv] || "",
+      protocol: chosen.protocol,
+      baseUrl: chosen.baseUrl,
+      model: chosen.model,
+      apiKeyEnv: chosen.apiKeyEnv,
+      apiKey: chosen.apiKey || env[chosen.apiKeyEnv] || "",
     };
   }
   return null;
@@ -183,8 +189,8 @@ export async function runReview(options, deps = {}) {
   const diff = deps.diff !== undefined ? deps.diff : collectUnifiedDiff(repoRoot, options);
   const diffLines = diff ? diff.split("\n").length : 0;
   if (!diff.trim()) {
-    recordTrace({ plugin: "craft-super-code", cmd: "review", outcome: "skipped", durationMs: performance.now() - started, repoRoot, metrics: { diff_lines: 0, verdict: "LGTM" } });
-    return { exitCode: 0, verdict: "LGTM", text: "LGTM (empty diff)", redactionCount: 0 };
+    recordTrace({ plugin: "craft-super-code", cmd: "review", outcome: "skipped", durationMs: performance.now() - started, repoRoot, metrics: { diff_lines: 0, verdict: "EMPTY" } });
+    return { exitCode: 2, verdict: "EMPTY", text: "craft-review: empty diff. Check --staged, --base or untracked files.", redactionCount: 0 };
   }
   const craftCfg = loadCraftConfig(repoRoot).review;
   const packet = buildReviewPacket({
@@ -211,6 +217,11 @@ export async function runReview(options, deps = {}) {
     };
   }
 
+  if (packet.truncated) {
+    recordTrace({ plugin: "craft-super-code", cmd: "review", outcome: "skipped", durationMs: performance.now() - started, repoRoot, metrics: { diff_lines: diffLines, verdict: "TRUNCATED" } });
+    return { exitCode: 2, verdict: "TRUNCATED", text: "craft-review: diff exceeds max_diff_bytes. Split the change or adjust the review limit.", redactionCount: packet.redactionCount };
+  }
+
   const endpoint = deps.endpoint !== undefined ? deps.endpoint : resolveReviewModel(repoRoot, options.model);
   if (!endpoint) {
     recordTrace({
@@ -231,7 +242,7 @@ export async function runReview(options, deps = {}) {
 
   const transport = deps.transport ?? defaultTransport;
   const reply = await transport(endpoint, packet);
-  const isLgtm = /^LGTM\b/u.test(reply.trim());
+  const isLgtm = reply.trim() === "LGTM";
   recordTrace({
     plugin: "craft-super-code",
     cmd: "review",
@@ -251,7 +262,7 @@ export async function runReview(options, deps = {}) {
     verdict: isLgtm ? "LGTM" : "FINDINGS",
     model: endpoint.model,
     redactionCount: packet.redactionCount,
-    text: reply.trim() || "LGTM",
+    text: reply.trim() || "craft-review: empty response from review model",
   };
 }
 

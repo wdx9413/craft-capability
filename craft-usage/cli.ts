@@ -5,7 +5,7 @@
  *
  * Commands:
  *   craft-usage [summary] [--days N] [--host all|claude|codex|antigravity] [--json]
- *   craft-usage trace [--days N] [--plugin all|craft-codebase|craft-super-code|craft-context|craft-datasec] [--root DIR] [--trace-dir DIR] [--json]
+ *   craft-usage trace [--days N] [--plugin all|craft-codebase|craft-super-code|craft-context|craft-datasec|craft-usage] [--root DIR] [--trace-dir DIR] [--json]
  */
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -94,12 +94,15 @@ export async function runCraftUsage(argv: readonly string[], env: Record<string,
     if (arg === "--help" || arg === "-h") {
       return {
         exitCode: 0,
-        output: "Usage: craft-usage [summary|trace] [--days N] [--host all|claude|codex|antigravity] [--plugin all|craft-codebase|craft-super-code|craft-context|craft-datasec] [--root DIR] [--json]",
+        output: "Usage: craft-usage [summary|trace] [--days N] [--host all|claude|codex|antigravity] [--plugin all|craft-codebase|craft-super-code|craft-context|craft-datasec|craft-usage] [--root DIR] [--json]",
       };
     } else if (arg === "summary" || arg === "trace") {
       subcmd = arg;
     } else if (arg === "--days") {
-      days = Math.max(1, Number(argv[++i] ?? 7));
+      days = Number(argv[++i]);
+      if (!Number.isSafeInteger(days) || days < 1 || !Number.isFinite(new Date(Date.now() - days * 86_400_000).getTime())) {
+        return { exitCode: 2, output: "craft-usage: --days requires a positive integer within the date range" };
+      }
     } else if (arg === "--host") {
       const h = argv[++i] ?? "all";
       if (h !== "all" && h !== "claude" && h !== "codex" && h !== "antigravity") {
@@ -107,7 +110,10 @@ export async function runCraftUsage(argv: readonly string[], env: Record<string,
       }
       host = h;
     } else if (arg === "--plugin") {
-      plugin = (argv[++i] ?? "all") as TracePlugin | "all";
+      const value = argv[++i];
+      const supported: readonly string[] = ["all", "craft-codebase", "craft-super-code", "craft-context", "craft-datasec", "craft-usage"];
+      if (!supported.includes(value)) return { exitCode: 2, output: "craft-usage: invalid --plugin" };
+      plugin = value as TracePlugin | "all";
     } else if (arg === "--root") {
       root = argv[++i] ?? "";
     } else if (arg === "--trace-dir") {

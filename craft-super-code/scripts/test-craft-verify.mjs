@@ -190,3 +190,36 @@ test("craft-verify wraps config, auto-detect, single-line PASS, dehydrated FAIL,
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("explicit check modes never report success from a different check", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "craft-mode-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const pkg = path.join(root, "package.json");
+  const resolve = mode => resolveVerifyCommands(root, mode, null, {});
+  assert.deepEqual(resolve("build"), []);
+  fs.writeFileSync(pkg, "invalid");
+  assert.deepEqual(resolve("lint"), []);
+  fs.writeFileSync(pkg, JSON.stringify({ scripts: { test: "echo ok", lint: "eslint .", build: "tsc" } }));
+  assert.deepEqual(resolve("lint"), ["npm run lint"]);
+  assert.deepEqual(resolve("build"), ["npm run build"]);
+  assert.deepEqual(resolve("typecheck"), []);
+  assert.equal(runVerify({ root, mode: "typecheck" }).exitCode, 2);
+  assert.deepEqual(resolve("test"), ["npm test"]);
+  assert.deepEqual(resolve("all"), ["npm test"]);
+  assert.throws(() => parseVerifyArgs(["--mode", "typo"]), /invalid mode/);
+});
+
+test("anti-gaming requires a readable Git diff and includes staged changes", async t => {
+  const { execFileSync } = await import("node:child_process");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "craft-gate-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", args, { cwd: root });
+  const check = () => runVerify({ root, mode: "test", command: "node -v", antiGaming: true });
+  assert.equal(check().exitCode, 2);
+  git("init", "-q");
+  git("-c", "user.name=fixture", "-c", "user.email=fixture", "-c", "commit.gpgsign=false", "commit", "-qm", "base", "--allow-empty");
+  assert.equal(check().exitCode, 0);
+  fs.writeFileSync(path.join(root, "unit.test.ts"), "test.skip('missing', () => {});\n");
+  git("add", "unit.test.ts");
+  assert.equal(check().exitCode, 1);
+});

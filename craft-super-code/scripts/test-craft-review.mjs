@@ -29,10 +29,10 @@ test("craft-review builds redacted bounded packet and enforces LGTM / findings v
 
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "craft-review-"));
   try {
-    // Empty diff returns LGTM
+    // An empty diff cannot establish approval
     const emptyRes = await runReview({ root, req: "", dryRun: false }, { diff: "" });
-    assert.equal(emptyRes.verdict, "LGTM");
-    assert.equal(emptyRes.exitCode, 0);
+    assert.equal(emptyRes.verdict, "EMPTY");
+    assert.equal(emptyRes.exitCode, 2);
 
     // Dry run returns redacted packet without network call
     const dryRes = await runReview({ root, req: "Fix leak", dryRun: true }, { diff: sampleDiff });
@@ -93,4 +93,60 @@ test("classify supports quantified L1/L2/L3 routing and >5 caller dynamic escala
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("review resolves local settings without silently substituting a requested model", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "craft-review-home-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const originalHome = process.env.HOME;
+  process.env.HOME = root;
+  try {
+    assert.equal(resolveReviewModel(root, null, {}), null);
+  } finally {
+    process.env.HOME = originalHome;
+  }
+  const env = { HOME: root, LOCAL_KEY: "fixture" };
+  assert.equal(resolveReviewModel(root, null, env), null);
+  const dir = path.join(root, ".craft_data");
+  fs.mkdirSync(dir);
+  const local = { id: "local", model: "test", baseUrl: "http://localhost:8080/", apiKeyEnv: "LOCAL_KEY" };
+  const second = { id: "second", model: "other", protocol: "anthropic", baseUrl: "http://localhost:8081", apiKey: "fixture" };
+  const save = models => fs.writeFileSync(path.join(dir, "settings.json"), JSON.stringify({ models }));
+  save([null, {}, { model: "partial", baseUrl: "" }]);
+  assert.equal(resolveReviewModel(root, "partial", env), null);
+  save([{ baseUrl: "http://localhost" }]);
+  assert.equal(resolveReviewModel(root, null, env), null);
+  save([local]);
+  assert.deepEqual(resolveReviewModel(root, null, env), {
+    protocol: "openai-compatible", baseUrl: "http://localhost:8080", model: "test", apiKeyEnv: "LOCAL_KEY", apiKey: "fixture",
+  });
+  save([local, second]);
+  assert.equal(resolveReviewModel(root, null, env), null);
+  assert.equal(resolveReviewModel(root, "missing", env), null);
+  assert.equal(resolveReviewModel(root, "second", env).protocol, "anthropic");
+  assert.equal(resolveReviewModel(root, "test", { HOME: root }).apiKey, "");
+  save([{ ...second, baseUrl: "https://example.org" }]);
+  assert.throws(() => resolveReviewModel(root, null, env), /loopback/);
+});
+
+test("blank model output cannot look like approval", async () => {
+  const result = await runReview({ root: process.cwd() }, { diff: "+test", endpoint: {}, transport: async () => " " });
+  assert.equal(result.exitCode, 1);
+  assert.match(result.text, /empty response/);
+});
+
+test("partial, mixed and ambiguous review results cannot pass", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "craft-partial-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const diff = "+测试内容";
+  assert.throws(() => parseReviewArgs(["--staged", "--base", "main"]), /mutually exclusive/);
+  const mixed = await runReview({ root }, { diff, endpoint: {}, transport: async () => "LGTM\nHIGH: leak" });
+  assert.equal(mixed.exitCode, 1);
+  fs.mkdirSync(path.join(root, ".craft"));
+  fs.writeFileSync(path.join(root, ".craft/config.yaml"), "review:\n  max_diff_bytes: 5\n");
+  const preview = await runReview({ root, dryRun: true }, { diff });
+  assert.match(preview.text, /\+测\n\.\.\. \[diff truncated/);
+  const partial = await runReview({ root }, { diff, endpoint: {}, transport: () => assert.fail("partial review sent") });
+  assert.equal(partial.verdict, "TRUNCATED");
+  assert.equal(partial.exitCode, 2);
 });

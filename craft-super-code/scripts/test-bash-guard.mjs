@@ -31,7 +31,8 @@ function runHook(input, env = {}, args = []) {
     input: typeof input === "string" ? input : JSON.stringify(input),
     encoding: "utf8",
     stdio: ["pipe", "pipe", "ignore"],
-    env: { ...process.env, ...env },
+    // Fixtures select the host explicitly, independent of the parent terminal.
+    env: { ...process.env, CODEX_SANDBOX: "", CODEX_THREAD_ID: "", CLAUDE_PLUGIN_ROOT: "", CLAUDECODE: "", ...env },
     cwd: tmp,
   });
   return JSON.parse(result.trim() || "{}");

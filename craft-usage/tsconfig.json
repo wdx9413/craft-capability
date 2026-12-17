@@ -16,6 +16,8 @@
     "erasableSyntaxOnly": true
   },
   "include": [
+    "./cli.ts",
+    "./tests/antigravity.test.ts",
     "./index.ts",
     "./types.ts",
     "./transcripts.ts",
