@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 
 const CAP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const OUT_ROOT = path.join(CAP_ROOT, "dist", "plugins");
-const VERSION = "0.29.4";
+const VERSION = "0.29.5";
 
 function resolveEsbuildBin() {
   const direct = path.join(CAP_ROOT, "node_modules", ".bin", process.platform === "win32" ? "esbuild.cmd" : "esbuild");
@@ -61,7 +61,7 @@ function bundleCli(entryFile, outFile) {
   fs.chmodSync(outFile, 0o755);
 }
 
-function writeTriHostManifests(pluginDir, { name, description, commands, hasHooks = false, hasCodexHooks = false }) {
+function writeTriHostManifests(pluginDir, { name, description, commands, hasHooks = false, hasCodexHooks = false, codexInterface }) {
   const base = {
     name,
     version: VERSION,
@@ -72,7 +72,11 @@ function writeTriHostManifests(pluginDir, { name, description, commands, hasHook
     cli: commands.map((c) => ({ name: c.name, path: `./bin/${c.file}` })),
   };
   const claude = { ...base, ...(hasHooks ? { hooks: "./hooks/hooks.json" } : {}) };
-  const codex = { ...base, ...(hasCodexHooks ? { hooks: "./hooks/codex-hooks.json" } : hasHooks ? { hooks: "./hooks/hooks.json" } : {}) };
+  const codex = {
+    ...base,
+    ...(codexInterface ? { interface: codexInterface } : {}),
+    ...(hasCodexHooks ? { hooks: "./hooks/codex-hooks.json" } : hasHooks ? { hooks: "./hooks/hooks.json" } : {}),
+  };
   // Antigravity native manifest: omit unknown fields (`cli`, `hooks`, `runtime`) so `agy plugin validate` stays clean.
   const antigravity = {
     name,
@@ -148,6 +152,14 @@ const PLUGINS = [
   {
     name: "craft-codebase",
     description: "Symbol-level code slicing, outline, and bounded impact CLI (craft-cb) for Java, TS/JS, Python, Go.",
+    codexInterface: {
+      displayName: "Craft Codebase",
+      shortDescription: "Java / TS / Python / Go 符号级代码切片与调用影响面 CLI（craft-cb）。",
+      longDescription: "基于轻量结构索引与本地 SQLite WAL 的符号级代码感知插件，支持 outline/symbol/read/impact 与按需惰性 LSP 降级，零常驻 MCP。",
+      developerName: "wdx9413",
+      category: "Developer Tools",
+      capabilities: ["Symbol outline & slicing", "Annotation-aware read", "Bounded impact & lazy LSP"],
+    },
     commands: [{ name: "craft-cb", file: "craft-cb.mjs", entry: path.join(CAP_ROOT, "craft-codebase", "cli.ts") }],
     skillDesc: "Symbol-level outline, definition, annotation-aware slicing, and bounded impact via craft-cb. Use for symbols, call impact, and large-file reads; use rg/git for literals or history.",
     skillBody: `# craft-codebase
@@ -171,6 +183,14 @@ node "<plugin_root>/bin/craft-cb.mjs" <command> ...
   {
     name: "craft-super-code",
     description: "L1/L2/L3 complexity routing, 4-language log-dehydrating verification (craft-verify), 3-strike circuit breaker, isolated cross-model review (craft-review), and optional safety hooks.",
+    codexInterface: {
+      displayName: "Super Code",
+      shortDescription: "L1/L2/L3 分级执行、4 语言日志脱水校验（craft-verify）、三振熔断与隔离 Review。",
+      longDescription: "用确定性脚本封装构建/测试日志脱水、反作弊门禁、三振熔断器、L3 隔离式高危 Diff 审查与高危命令防护。",
+      developerName: "wdx9413",
+      category: "Coding",
+      capabilities: ["L1/L2/L3 routing", "Dehydrated verify & 3-strike breaker", "Isolated L3 diff review"],
+    },
     commands: [
       { name: "craft-verify", file: "craft-verify.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "scripts", "craft-verify.mjs") },
       { name: "craft-review", file: "craft-review.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "scripts", "craft-review.mjs") },
@@ -223,6 +243,14 @@ node "<plugin_root>/bin/craft-review.mjs" --req "<3-5 lines>"
   {
     name: "craft-context",
     description: "Zero-LLM local memory, knowledge, experience, and notes recall/upsert CLI (craft-ctx) with 4 write redlines, consistency check, and auto-stale decay.",
+    codexInterface: {
+      displayName: "Craft Context",
+      shortDescription: "零 LLM 跨会话记忆、知识、经验与目录注记统一入口（craft-ctx）。",
+      longDescription: "双层存储（全局 + 仓库）、四条写入红线、查重合并（UPDATE/SUPERSEDE）、正负反馈自动降级 stale 与一致性校验。",
+      developerName: "wdx9413",
+      category: "Productivity",
+      capabilities: ["Zero-LLM weighted recall", "Redline-gated Upsert", "Auto-stale self-evolution loop"],
+    },
     commands: [{ name: "craft-ctx", file: "craft-ctx.mjs", entry: path.join(CAP_ROOT, "craft-context", "cli.ts") }],
     extraBundles: [
       { file: "craft-ctx-hook.mjs", entry: path.join(CAP_ROOT, "craft-context", "hook.ts") },
@@ -262,6 +290,14 @@ node "<plugin_root>/bin/craft-ctx.mjs" <search|upsert|note|feedback|check|migrat
   {
     name: "craft-datasec",
     description: "Zero-dependency local sensitive text redaction hook for Claude Code, Codex, and Antigravity.",
+    codexInterface: {
+      displayName: "Craft DataSec",
+      shortDescription: "零依赖本地敏感信息同步脱敏与拦截 Hook（三端统一）。",
+      longDescription: "在工具调用前后同步检测手机号、邮箱、密钥、密码、JWT 与私钥，本地零外传，支持 Claude Code、Codex 与 Antigravity。",
+      developerName: "wdx9413",
+      category: "Security",
+      capabilities: ["Pre/PostToolUse redaction", "Zero-dependency local rules", "Tri-host native hooks"],
+    },
     commands: [{ name: "craft-datasec-hook", file: "hook.mjs", entry: path.join(CAP_ROOT, "craft-datasec", "cli.ts") }],
     claudeHooks: {
       hooks: {
@@ -296,6 +332,14 @@ node "<plugin_root>/bin/craft-ctx.mjs" <search|upsert|note|feedback|check|migrat
   {
     name: "craft-usage",
     description: "Read-only token usage, cost estimation, and plugin trace health CLI (craft-usage) across Claude Code, Codex, and Google Antigravity.",
+    codexInterface: {
+      displayName: "Craft Usage",
+      shortDescription: "Claude Code / Codex / Antigravity 三端 Token 用量、费用估算与插件 Trace 分析。",
+      longDescription: "只读统计三端各模型 Token 分布与可配置费用估算，并提供 craft-usage trace 汇总各插件延迟、脱水率、熔断与召回闭环健康度。",
+      developerName: "wdx9413",
+      category: "Developer Tools",
+      capabilities: ["Tri-host token attribution", "Configurable USD cost estimate", "Plugin trace health report"],
+    },
     commands: [{ name: "craft-usage", file: "craft-usage.mjs", entry: path.join(CAP_ROOT, "craft-usage", "cli.ts") }],
     skillDesc: "Read-only token usage, cost estimates, and plugin trace health across Claude Code, Codex, and Antigravity via craft-usage.",
     skillBody: `# craft-usage
@@ -335,6 +379,7 @@ export function buildAllCliPlugins(outRoot = OUT_ROOT) {
       commands: plugin.commands.map(({ name, file }) => ({ name, file })),
       hasHooks,
       hasCodexHooks,
+      codexInterface: plugin.codexInterface,
     });
     writeSkill(dir, plugin.name, plugin.skillDesc, plugin.skillBody, plugin.references);
     built.push({ name: plugin.name, dir });
