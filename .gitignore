@@ -13,3 +13,4 @@ __pycache__/
 # Local wiring to craft-common packages is never tracked content.
 common/
 *.tgz
+.craft/

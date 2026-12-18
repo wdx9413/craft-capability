@@ -1,6 +1,10 @@
+# Craft Codebase CLI 0.31.0
+
+craft-cb deps FILE 查看正反向依赖。diff-impact [--base REF] [--staged] 返回符号、解析调用、文本候选和测试。impact NAME --lsp 使用一次性语言服务会话，返回位置或明确的语法降级说明。只配置可信的语言服务器。
+
 # @craft/capability-codebase
 
-Standalone codebase kernel package. Depends on `craft-common-store-local`, `craft-common-base`, and `craft-common-log`; it does not depend on `craft`. Import the capability descriptor and register it with a `CraftStore` and optional `CraftTelemetry` via `CORE_KERNELS`. The existing Skill and MCP plugin remains the Host-facing surface.
+Standalone codebase kernel package. Depends on `craft-common-store-local`, `craft-common-base`, and `craft-common-log`; it does not depend on `craft`. Import the capability descriptor and register it with a `CraftStore` and optional `CraftTelemetry` via `CORE_KERNELS`. The market CLI is the host-facing surface.
 
 `./repository-onboarding` exports `ensureRepository` and its host-neutral Workspace/checkpoint ports. Source discovery runs before the publication transaction; unchanged include paths are not rewritten. The bounded 1,200-file/12 MiB source set recognizes common source/config extensions across 30+ language families and is selected in deterministic language-family rounds, then sorted by path; omitted counts are returned by language family so a dominant language cannot silently crowd every other language out. Extension recognition means a file can enter the bounded checkpoint; it does not imply a built-in semantic analyzer or symbol/call graph for that language. The repository index policy is versioned so a selection-policy change rebuilds older snapshots. A task query prioritizes bounded file selection. `./context-search` provides ranked path/symbol candidates and explicit Chinese intent aliases. These are lexical hints, not a completeness guarantee.
 

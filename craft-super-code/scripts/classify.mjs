@@ -19,6 +19,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { recordTrace } from 'craft-common-base/trace';
 import {
+  evaluateDeliveryEvidence, updateDeliveryStatus,
   computePlanHash,
   generateTaskId,
   getCurrentBranch,
@@ -521,12 +522,28 @@ function formatText(report) {
 
 function persistTaskGate(root, report, options) {
   try {
-    const approved = options.gate === 'plan'
-      ? (report.action === 'IMPLEMENT' || options.approvePlan === true)
-      : report.action === 'READY';
-    const deliveryStatus = options.gate === 'acceptance'
-      ? (report.action === 'READY' ? 'passed' : (report.action === 'STOP_BREAKER' ? 'handed_off' : 'pending'))
-      : 'pending';
+    if (options.gate === 'acceptance') {
+      const evidence = evaluateDeliveryEvidence(root, { taskId: report.taskId });
+      const task = evidence.taskState.task;
+      const samePlan = evidence.taskState.effectiveApproved && task.planHash === report.planHash && task.mode === report.mode;
+      report.approved = Boolean(samePlan);
+      report.planVersion = task?.planVersion;
+      report.deliveryStatus = samePlan ? evidence.deliveryStatus : 'pending';
+      report.blockingReason = samePlan ? evidence.blockingCheck?.reason : 'plan_missing_or_changed';
+      if (['READY', 'WAIT_ACCEPTANCE'].includes(report.action) && (!samePlan || !evidence.ok)) {
+        report.action = 'BLOCKED';
+        report.ok = false;
+      }
+      if (samePlan) {
+        const status = report.action === 'READY' ? 'passed' : report.action === 'STOP_BREAKER'
+          ? 'handed_off' : report.action === 'REPAIR' ? 'failed' : 'pending';
+        updateDeliveryStatus(root, status, { taskId: report.taskId });
+        report.deliveryStatus = status;
+      }
+      return;
+    }
+    const approved = report.action === 'IMPLEMENT' || options.approvePlan === true;
+    const deliveryStatus = 'pending';
     const state = writeTaskState(
       root,
       {
@@ -552,8 +569,10 @@ function persistTaskGate(root, report, options) {
     report.planVersion = state.planVersion;
     report.approved = state.approved;
     report.approvedPlanHash = state.approvedPlanHash;
-  } catch {
-    // Non-blocking: read-only sandboxes still receive stdout decision.
+  } catch (error) {
+    report.ok = false;
+    report.action = 'BLOCKED';
+    report.blockingReason = error.message;
   }
 }
 
@@ -589,7 +608,7 @@ export function main(argv = process.argv.slice(2)) {
     callers: options.callers,
     publicApiChange: options.publicApiChange,
     stateOrConcurrency: options.stateOrConcurrency,
-    taskId: options.taskId,
+    taskId: options.taskId || process.env.SC_TASK_ID,
     planSummary: options.planSummary,
     acceptanceItems: options.acceptance,
   });

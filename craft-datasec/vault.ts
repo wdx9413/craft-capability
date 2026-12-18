@@ -51,7 +51,7 @@ function readPrivate(path: string): Buffer {
 
 /** Read-only approval lookup for PreToolUse: it never creates the session directory or key.
  * An absent session means no approval can exist, so the predicate is false without I/O. */
-export function readApprovals(root: string, session: string, host?: "claude" | "codex"): (name: string, value: string) => boolean {
+export function readApprovals(root: string, session: string, host?: "claude" | "codex" | "antigravity"): (name: string, value: string) => boolean {
   if (!session) return () => false;
   let base = root;
   if (host !== undefined) {
@@ -88,7 +88,7 @@ export function maskValue(value: string): string {
 
 export interface MappingPreview { rule: string; digest: string; preview: string }
 
-function sessionDirectory(root: string, host: "claude" | "codex" | undefined, sessionHash: string): string {
+function sessionDirectory(root: string, host: "claude" | "codex" | "antigravity" | undefined, sessionHash: string): string {
   if (!/^[a-f0-9]{64}$/.test(sessionHash)) throw new Error("Invalid session hash");
   let directory = root;
   if (host !== undefined) directory = join(root, host);
@@ -100,7 +100,7 @@ function sessionDirectory(root: string, host: "claude" | "codex" | undefined, se
 
 /** Decrypts this session's mappings to give the review CLI a masked preview and the digest the
  * allowlist uses. A preview is never the raw value. */
-export function listSessionMappings(root: string, host: "claude" | "codex" | undefined, sessionHash: string): MappingPreview[] {
+export function listSessionMappings(root: string, host: "claude" | "codex" | "antigravity" | undefined, sessionHash: string): MappingPreview[] {
   const directory = sessionDirectory(root, host, sessionHash);
   const key = readPrivate(join(directory, "key"));
   if (key.length !== 32) throw new Error("Invalid vault key");
@@ -172,7 +172,7 @@ export class TokenVault {
   private readonly allowed = new Set<string>();
   private readonly log: string;
   private closed = false;
-  constructor(root: string, session: string, host?: "claude" | "codex") {
+  constructor(root: string, session: string, host?: "claude" | "codex" | "antigravity") {
     if (!session) throw new Error("Missing session identity");
     privateDirectory(root);
     if (host !== undefined) {
@@ -322,7 +322,7 @@ export class TokenVault {
   }
 
   /** Used by the review CLI: it knows the session directory hash, never the raw value. */
-  static allowDigest(root: string, host: "claude" | "codex" | undefined, sessionHash: string, rule: string, digest: string): void {
+  static allowDigest(root: string, host: "claude" | "codex" | "antigravity" | undefined, sessionHash: string, rule: string, digest: string): void {
     writeAllow(sessionDirectory(root, host, sessionHash), rule, digest);
   }
 
@@ -377,7 +377,7 @@ export class TokenVault {
   }
 
   /** Session-end cleanup removes the mapping and key together. */
-  static removeSession(root: string, session: string, host?: "claude" | "codex"): void {
+  static removeSession(root: string, session: string, host?: "claude" | "codex" | "antigravity"): void {
     if (!session) throw new Error("Missing session identity");
     if (!existsSync(root)) return;
     if (!isPrivateDirectory(lstatSync(root))) throw new Error("Unsafe vault directory");

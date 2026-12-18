@@ -5,7 +5,9 @@
  * `craft-context`, and `craft-datasec` to surface latency, compression ratio,
  * breaker trips, recall hit rate, feedback closure rate, and datasec blocks.
  */
-import { readTraces, type TraceEvent, type TracePlugin } from "craft-common-base/trace";
+import { readTraces, type TraceEvent, type TracePlugin as BasePlugin } from "craft-common-base/trace";
+
+type TracePlugin = BasePlugin | "craft-slim";
 
 export interface PluginTraceSummary {
   readonly plugin: TracePlugin;
@@ -17,6 +19,7 @@ export interface PluginTraceSummary {
 }
 
 export interface TraceHealthReport {
+  readonly tasks: readonly TaskTotals[];
   readonly days: number;
   readonly total_events: number;
   readonly plugins: readonly PluginTraceSummary[];
@@ -38,6 +41,12 @@ function boolMetric(e: TraceEvent, key: string): boolean {
 }
 
 function summarizeHighlights(plugin: TracePlugin, events: readonly TraceEvent[]): Record<string, number | string> {
+  if (plugin === "craft-slim") {
+    const raw = events.reduce((n, e) => n + numMetric(e, "raw_chars"), 0);
+    const saved = raw - events.reduce((n, e) => n + numMetric(e, "slim_chars"), 0);
+    return { total_raw_chars: raw, total_saved_chars: saved, est_saved_tokens: Math.trunc(saved / 3),
+      avg_saved_pct: raw ? Number((saved * 100 / raw).toFixed(2)) : 0 };
+  }
   if (plugin === "craft-codebase") {
     const truncated = events.filter((e) => boolMetric(e, "truncated")).length;
     const escalated = events.filter((e) => boolMetric(e, "escalated_gt5")).length;
@@ -82,6 +91,10 @@ function summarizeHighlights(plugin: TracePlugin, events: readonly TraceEvent[])
     const conflicts = upserts.reduce((acc, e) => acc + numMetric(e, "conflict_count"), 0);
     return {
       recalls: recalls.length,
+      adoptions: events.filter(e=>e.cmd==="use" && e.outcome==="ok").length,
+      effective: feedbacks.filter(e=>e.metrics.feedback_outcome==="hit" && e.outcome==="ok").length,
+      misleading: feedbacks.filter(e=>e.metrics.feedback_outcome==="misleading").length,
+      unknown: feedbacks.filter(e=>e.metrics.feedback_outcome==="unknown").length,
       recall_hit_rate: recalls.length ? `${Math.round((recallHits / recalls.length) * 100)}%` : "n/a",
       feedbacks: feedbacks.length,
       feedback_closure_rate: recallHits ? `${Math.min(100, Math.round((feedbacks.length / recallHits) * 100))}%` : "n/a",
@@ -101,6 +114,44 @@ function summarizeHighlights(plugin: TracePlugin, events: readonly TraceEvent[])
   return {};
 }
 
+interface TaskTotals {
+  task_hash: string;
+  calls: number;
+  duration_ms: number;
+  net_saved_chars: number | null;
+  estimated_saved_tokens: number | null;
+  measured_tokens: number | null;
+  retries: number | null;
+  cost_usd: number | null;
+}
+
+function summarizeTasks(events: readonly TraceEvent[]): TaskTotals[] {
+  const groups = new Map<string, TraceEvent[]>();
+  for (const event of events) {
+    const key = event.metrics.task_hash;
+    if (typeof key !== "string" || !/^[a-f0-9]{24}$/.test(key)) continue;
+    const group = groups.get(key) ?? [];
+    group.push(event);
+    groups.set(key, group);
+  }
+  return Array.from(groups, ([task_hash, group]) => {
+    const slim = group.filter(e => String(e.plugin) === "craft-slim");
+    const sum = (key: string, rows = group) =>
+      rows.length && rows.every(e => Number.isFinite(e.metrics[key]) && numMetric(e,key) >= 0)
+        ? rows.reduce((n,e) => n + numMetric(e,key), 0) : null;
+    const raw = sum("raw_chars", slim);
+    const output = sum("slim_chars", slim);
+    const saved = raw === null || output === null ? null : raw - output;
+    return {
+      task_hash, calls: group.length,
+      duration_ms: group.reduce((n,e) => n + e.duration_ms, 0),
+      net_saved_chars: saved,
+      estimated_saved_tokens: saved === null ? null : Math.trunc(saved / 3),
+      measured_tokens: sum("measured_tokens"), retries: sum("retries"), cost_usd: sum("cost_usd"),
+    };
+  });
+}
+
 export function buildTraceHealthReport(options: {
   readonly days?: number;
   readonly plugin?: TracePlugin | "all";
@@ -109,14 +160,15 @@ export function buildTraceHealthReport(options: {
   readonly nowMs?: number;
 } = {}): TraceHealthReport {
   const days = Math.max(1, options.days ?? 7);
-  const events = readTraces({
+  const rawEvents = readTraces({
     days,
-    plugin: options.plugin ?? "all",
+    plugin: options.plugin === "craft-slim" ? "all" : options.plugin ?? "all",
     repoRoot: options.repoRoot,
     traceDir: options.traceDir,
     nowMs: options.nowMs,
   });
 
+  const events = options.plugin === "craft-slim" ? rawEvents.filter(e => String(e.plugin) === "craft-slim") : rawEvents;
   const byPlugin = new Map<TracePlugin, TraceEvent[]>();
   for (const e of events) {
     const list = byPlugin.get(e.plugin) ?? [];
@@ -139,7 +191,7 @@ export function buildTraceHealthReport(options: {
     });
   }
 
-  return { days, total_events: events.length, plugins };
+  return { days, total_events: events.length, plugins, tasks: summarizeTasks(events) };
 }
 
 export function formatTraceHealthReport(report: TraceHealthReport): string {
@@ -151,6 +203,9 @@ export function formatTraceHealthReport(report: TraceHealthReport): string {
   for (const p of report.plugins) {
     const hl = Object.entries(p.highlights).map(([k, v]) => `${k}=${v}`).join(" ");
     lines.push(`${p.plugin} | calls=${p.calls} p50=${p.p50_ms}ms p95=${p.p95_ms}ms | ${hl}`);
+  }
+  for (const task of report.tasks) {
+    lines.push(Object.entries(task).map(([k,v]) => k + "=" + (v ?? "unknown")).join(" "));
   }
   return lines.join("\n");
 }

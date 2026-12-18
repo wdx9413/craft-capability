@@ -1,3 +1,7 @@
+# Craft Usage CLI 0.31.0
+
+summary 按宿主和模型汇总。trace --plugin craft-slim 计算含页脚的净节省，字符换算仅为估计。audit --latest [--host codex|claude|antigravity|all] [--root DIR] 根据会话头尾的事件时间选择文件，没有时间时回退到修改时间。
+
 # @craft/capability-usage
 
 只读的宿主 token 用量统计能力包：从 Claude Code 与 Codex 的本地日志计算三类口径。
@@ -53,3 +57,7 @@ node scripts/smoke-real-logs.mjs --from "2026-12-01T00:00:00Z"  # 只读真实�
 ```
 
 本机真实日志 smoke（2026-12-07）：`schema=craft.usage-host.v1`，Claude 13459 requests / 4 days，Codex 254 requests / 5 days，0 unavailable sources。
+
+### Task totals
+
+Set SC_TASK_ID consistently for Slim, Context and Verify in one repository. `craft-usage trace --json` groups matching events under tasks using a hash of the resolved workspace path and task ID. Untagged events remain in plugin totals. Duration sums instrumented calls and can include overlapping work. Net characters include the Slim footer. Estimated token savings divide net characters by three. Measured tokens, retries and USD cost are null unless every event in the selected group supplies that metric. Trace groups are scoped to the selected plugin and time window.

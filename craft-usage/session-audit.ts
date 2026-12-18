@@ -40,7 +40,7 @@ export function auditSessionContent(raw: string, fileLabel = "(memory)"): Sessio
   let toolCalls = 0;
   let subagentCalls = 0;
   let compactions = 0;
-  let truncatedOutputs = 0;
+  let truncatedOutputs = 0, unmarked = 0;
   let hookEvents = 0;
   let peakTokens = 0;
   let contextWindow = 200_000;
@@ -124,7 +124,7 @@ export function auditSessionContent(raw: string, fileLabel = "(memory)"): Sessio
 
     const rawText = toStr(obj.content) || (payloadType.endsWith("_output") ? toStr(payload?.output) : "");
     if (rawText) {
-      if (TRUNCATED_RE.test(rawText)) truncatedOutputs += 1;
+      if (TRUNCATED_RE.test(rawText)) { truncatedOutputs++; if (!rawText.includes("[craft-slim]")) unmarked++; }
       if (HOOK_SIGNAL_RE.test(rawText)) hookEvents += 1;
     }
   }
@@ -141,6 +141,8 @@ export function auditSessionContent(raw: string, fileLabel = "(memory)"): Sessio
   }
 
   const recommendations: string[] = [];
+  if (unmarked) recommendations.push(`${unmarked} truncated outputs without [craft-slim] marker. Check hook activity.`);
+  if (cacheDenom > 0 && cacheHitRatePct < 20) recommendations.push("Cache hit rate below 20%. Check prompt stability.");
   if (peakUsagePct >= 75 || compactions > 0) {
     recommendations.push(`Context peaked at ${peakUsagePct}% (${compactions} compactions): trigger craft-handoff.mjs rollover at 75% to avoid compaction dilution.`);
   }

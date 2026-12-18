@@ -179,7 +179,9 @@ export function extractSignaturesFromDiff(diffText) {
 export function collectUnifiedDiff(repoRoot, options = {}) {
   const gitArgs = ["diff", "--unified=5"];
   if (options.staged) gitArgs.push("--staged");
-  else if (options.base) gitArgs.push(`${options.base}...HEAD`);
+  else if (options.base) gitArgs.push("--end-of-options", `${options.base}...HEAD`);
+  else gitArgs.push("HEAD");
+  gitArgs.push("--", ".", ":(exclude).craft", ":(exclude).scratch", ":(exclude).super-code");
   const res = spawnSync("git", gitArgs, {
     cwd: repoRoot,
     encoding: "utf8",
@@ -190,7 +192,20 @@ export function collectUnifiedDiff(repoRoot, options = {}) {
   if (res.error || res.status !== 0) {
     throw new Error(`git diff failed: ${(res.stderr || res.error?.message || "unknown error").trim()}`);
   }
-  return res.stdout || "";
+  let output = res.stdout || "";
+  if (options.base || options.staged) return output;
+  const settings = {cwd:repoRoot,encoding:"utf8",maxBuffer:8*1024*1024,timeout:10000};
+  const untracked = spawnSync("git", ["ls-files","-z","--others","--exclude-standard"],settings);
+  if (untracked.status !== 0) throw new Error("Cannot enumerate untracked files");
+  for (const file of untracked.stdout.split("\0")) {
+    if (!file || /^(?:\.craft|\.scratch|\.super-code)\//u.test(file)) continue;
+    if (/(?:^|\/)(?:\.env|id_rsa)|\.(pem|key)$/iu.test(file)) throw new Error("Untracked sensitive file requires local review");
+    const diff = spawnSync("git",["diff","--no-index","--no-ext-diff","--","/dev/null",file],settings);
+    if (diff.status !== 1 || diff.error) throw new Error("Cannot read untracked diff");
+    output += diff.stdout;
+    if (output.length > settings.maxBuffer) throw new Error("Review diff exceeds limit");
+  }
+  return output;
 }
 
 /** Build the strictly bounded, datasec-redacted isolated review prompt packet. */
@@ -343,7 +358,7 @@ export async function runReview(options, deps = {}) {
   const repoRoot = path.resolve(options.root);
   const scope = options.staged ? "staged" : (options.base ? "commit" : "workspace");
   const baseRef = options.base || "HEAD";
-  const taskId = options.taskId || readTaskState(repoRoot).taskId || null;
+  const taskId = options.taskId || process.env.SC_TASK_ID || readTaskState(repoRoot).taskId || null;
 
   if (options.recordVerdict) {
     const fp = computeTargetFingerprint(repoRoot, { scope, baseRef });
@@ -353,7 +368,7 @@ export async function runReview(options, deps = {}) {
     const verdict = options.recordVerdict;
     const modelLabel = options.model || "subagent";
     const summary = options.summary || verdict;
-    const status = !diffHash ? "unverified" : (verdict === "LGTM" ? "pass" : "fail");
+    const status = options.files?.length || options.codeOnly || !diffHash ? "unverified" : (verdict === "LGTM" ? "pass" : "fail");
     persistReviewOutcome(repoRoot, {
       verdict,
       model: modelLabel,
@@ -486,7 +501,7 @@ export async function runReview(options, deps = {}) {
   const diffHash = (afterFp.ok && afterFp.digest)
     ? afterFp.digest
     : (deps.diff !== undefined ? createHash("sha256").update(diff).digest("hex").slice(0, 16) : null);
-  const status = mutatedDuringRun || !diffHash ? "unverified" : (allLgtm ? "pass" : "fail");
+  const status = mutatedDuringRun || rawDiff.trim() !== diff.trim() || !diffHash ? "unverified" : (allLgtm ? "pass" : "fail");
   persistReviewOutcome(repoRoot, {
     verdict,
     model: modelLabel,

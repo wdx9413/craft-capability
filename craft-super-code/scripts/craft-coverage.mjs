@@ -200,7 +200,8 @@ export function evaluateDiffCoverage(covMap, changedMap, { lineThreshold = 100, 
 
   const lineRate = lineTotal === 0 ? 100 : Math.round((lineCovered / lineTotal) * 10000) / 100;
   const branchRate = branchTotal === 0 ? 100 : Math.round((branchCovered / branchTotal) * 10000) / 100;
-  const ok = lineRate >= lineThreshold && branchRate >= branchThreshold;
+  const ok = (lineThreshold === 100 ? lineCovered === lineTotal : lineRate >= lineThreshold)
+    && (branchThreshold === 100 ? branchCovered === branchTotal : branchRate >= branchThreshold);
 
   return {
     ok,
@@ -271,7 +272,7 @@ export function runCoverageGate(options) {
   const root = path.resolve(options.root);
   const scope = options.scope || "workspace";
   const baseRef = options.base || "HEAD";
-  const taskId = options.taskId || readTaskState(root).taskId || null;
+  const taskId = options.taskId || process.env.SC_TASK_ID || readTaskState(root).taskId || null;
   const beforeFp = computeTargetFingerprint(root, { scope, baseRef });
 
   const coveragePath = path.resolve(root, options.coverage);
@@ -289,23 +290,28 @@ export function runCoverageGate(options) {
 
   const diffArgs = scope === "staged"
     ? ["-C", root, "diff", "--cached", "--unified=0", "--no-color", baseRef]
-    : ["-C", root, "diff", "--unified=0", "--no-color", baseRef];
+    : ["-C", root, "diff", "--unified=0", "--no-color", baseRef, ...(scope === "commit" ? ["HEAD"] : [])];
   const diffText = options.diff
     ? fs.readFileSync(path.resolve(root, options.diff), "utf8")
     : execFileSync("git", diffArgs, { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
   const changed = parseChangedLines(diffText);
-  if (!options.diff && options.includeUntracked && scope === "workspace") addUntrackedFiles(root, changed);
+  if (!options.diff && (options.includeUntracked || taskId) && scope === "workspace") addUntrackedFiles(root, changed);
 
   const evalRes = evaluateDiffCoverage(covMap, changed, {
-    lineThreshold: options.lineThreshold,
-    branchThreshold: options.branchThreshold,
+    lineThreshold: taskId ? 100 : options.lineThreshold,
+    branchThreshold: taskId ? 100 : options.branchThreshold,
   });
   const afterFp = computeTargetFingerprint(root, { scope, baseRef });
   const mutatedDuringRun = Boolean(beforeFp.ok && afterFp.ok && beforeFp.digest !== afterFp.digest);
   const fileClasses = classifyChangedFiles(root, { fingerprint: afterFp });
+  const missingFiles = fileClasses.executableFiles.filter(f=>changed.get(f)?.size && !lookupFileCoverage(covMap,f));
   let status;
   let ok = evalRes.ok;
-  if (mutatedDuringRun) {
+  if (taskId && (options.diff || !beforeFp.ok || !afterFp.ok || missingFiles.length ||
+      (fileClasses.requiresCoverage && !evalRes.lines.total && !evalRes.branches.total))) {
+    status = "unverified";
+    ok = false;
+  } else if (mutatedDuringRun) {
     status = "unverified";
     ok = false;
   } else if (!evalRes.ok) {
@@ -320,6 +326,7 @@ export function runCoverageGate(options) {
     schema: "super-code.coverage.v2",
     at: new Date().toISOString(),
     root,
+    missingFiles,
     format,
     base: options.diff ? null : baseRef,
     scope,

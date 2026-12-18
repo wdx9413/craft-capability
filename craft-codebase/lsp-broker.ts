@@ -658,7 +658,7 @@ export class LazyLspBroker {
           );
         } catch (error) {
           const classified = classifyError(error);
-          if (classified.status === "unsupported") {
+          if (classified.status === "unsupported" || (reqKind === "implementation" && classified.status === "error" && supportedMethods.includes("references"))) {
             unsupportedCount += 1;
             lastUnsupportedReason = classified.message;
             continue;

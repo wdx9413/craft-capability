@@ -72,7 +72,7 @@ describe("context-guard.mjs", () => {
     assert.equal(result.code, 0);
     assert.equal(result.json.decision, "block");
     assert.match(result.json.stopReason || result.json.reason, /上下文已达 85%/);
-    assert.match(result.json.stopReason || result.json.reason, /handoff\.mjs generate --root \. --reason context-threshold/);
+    assert.match(result.json.stopReason || result.json.reason, /handoff\.mjs"? generate --root \. --reason context-threshold/);
   });
 
   it("未达阈值：advisory 放行", () => {

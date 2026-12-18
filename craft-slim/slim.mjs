@@ -397,6 +397,10 @@ export function compressOutput(rawText, options = {}) {
   const maxLines = Math.max(10, Number(options.maxLines || DEFAULT_MAX_LINES));
   const maxChars = Math.max(400, Number(options.maxChars || DEFAULT_MAX_CHARS));
   const root = path.resolve(options.root || process.cwd());
+  const taskId = (options.env ?? process.env).SC_TASK_ID;
+  const taskMetric = taskId ? {
+    task_hash: createHash("sha256").update(JSON.stringify([path.resolve(root), taskId])).digest("hex").slice(0, 24),
+  } : {};
   const saveRaw = options.saveRaw !== false;
   const lines = clean.split(/\r?\n/u);
   const kind = detectKind(options.hint || "auto", clean);
@@ -485,7 +489,7 @@ export function compressOutput(rawText, options = {}) {
     outcome: "ok",
     durationMs: performance.now() - started,
     repoRoot: root,
-    metrics: { kind, raw_chars: clean.length, slim_chars: text.length, saved_chars: savedChars, saved_pct: savedPct },
+    metrics: { ...taskMetric, kind, raw_chars: clean.length, slim_chars: text.length, saved_chars: savedChars, saved_pct: savedPct },
   }, { env: options.env, traceDir: options.traceDir });
 
   return {

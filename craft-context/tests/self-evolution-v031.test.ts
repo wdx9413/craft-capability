@@ -16,8 +16,8 @@ function makeTempDirs(prefix: string): { root: string; globalDir: string; cleanu
     root,
     globalDir,
     cleanup: () => {
-      fs.rmSync(root, { recursive: true, force: true });
-      fs.rmSync(globalDir, { recursive: true, force: true });
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 4 });
+      fs.rmSync(globalDir, { recursive: true, force: true, maxRetries: 4 });
     },
   };
 }
@@ -304,10 +304,12 @@ test("Breakpoint 1, 2, 3 regression suite: Decided/Decisions identical candidate
     assert.equal(predating.skipped, true);
     assert.match(predating.message, /predates current recall/);
 
+    assert.equal(store.feedbackFromVerify(new Date(recallNowMs).toISOString()).skipped, true);
+    const adopted = store.use({ id:e1.id, taskId:"task-pre", actionId:"check", nowIso:new Date(recallNowMs).toISOString() });
     // Fresh bound verify receipt scores once, and replaying across a second search deduplicates cleanly!
     fs.writeFileSync(
       path.join(tmpDir, "verify-last.json"),
-      JSON.stringify({ ok: true, at: new Date(recallNowMs + 1000).toISOString(), taskId: "task-pre", evidenceId: "ev-fresh-1", ctxSessionIds: [e1.id] }),
+      JSON.stringify({ ok: true, at: new Date(recallNowMs + 1000).toISOString(), taskId: "task-pre", evidenceId: "ev-fresh-1", ctxUseId: adopted.useId, ctxSessionIds: [e1.id] }),
       "utf8",
     );
     const fresh1 = store.feedbackFromVerify(new Date(recallNowMs + 2000).toISOString(), undefined, { taskId: "task-pre" });
@@ -434,7 +436,7 @@ test("Pure reads never mutate team files, hook records only displayed truncated 
     assert.ok(Array.isArray(agRes.injectSteps));
     assert.equal(fs.readFileSync(teamIndexPath, "utf8"), rawBefore);
   } finally {
-    fs.rmSync(base, { recursive: true, force: true });
+    fs.rmSync(base, { recursive: true, force: true, maxRetries: 4 });
   }
 });
 
@@ -632,15 +634,21 @@ test("Storage resilience & governance: optimistic revision conflict, index corru
       db.exec("CREATE TABLE records (kind TEXT, id TEXT, version INTEGER, payload TEXT);");
       const ins = db.prepare("INSERT INTO records (kind, id, version, payload) VALUES (?, ?, ?, ?)");
       ins.run("knowledge_claim", "k_forgotten", 1, JSON.stringify({ status: "active", statement: secretPhrase }));
+      ins.run("knowledge_claim","good",1,JSON.stringify({statement:"Use WAL for lock contention"}));
       ins.run("knowledge_claim", "k_badjson", 1, "{not-json");
+      ins.run("knowledge_claim","external",1,JSON.stringify({content_ref:{path:import.meta.filename}}));
       db.close();
       const migRes = store.migrateFromLegacy(legacyDir, "local");
       assert.equal(migRes.imported, 0);
       assert.equal(migRes.skipped, 1);
-      assert.equal(migRes.failed, 1);
+      assert.equal(migRes.planned,1);
+      assert.equal(migRes.failed, 2);
+      const preview = store.migrateFromLegacy(legacyDir,"local",true);
+      assert.equal(preview.snapshotPath,null);
+      assert.deepEqual(preview.manifest,migRes.manifest);
       assert.ok(migRes.snapshotPath && fs.existsSync(migRes.snapshotPath));
     } finally {
-      fs.rmSync(legacyDir, { recursive: true, force: true });
+      fs.rmSync(legacyDir, { recursive: true, force: true, maxRetries: 4 });
     }
   } finally {
     cleanup();

@@ -172,7 +172,7 @@ function detectSingleCommandHint(cmd) {
 export function isSensitiveCommand(command) {
   const cmd = String(command || "").trim();
   if (!cmd) return false;
-  if (SENSITIVE_CMD_RE.test(cmd)) return true;
+  if (SENSITIVE_CMD_RE.test(cmd) || /^(?:kubectl|docker)\s+logs\b/u.test(cmd)) return true;
   if (/^kubectl\b.*\b(?:get|describe)\s+(?:secrets?|cm|configmaps?)\b/iu.test(cmd)) return true;
   if (/^docker\s+inspect\b/iu.test(cmd)) {
     return !SAFE_DOCKER_INSPECT_FORMAT_RE.test(cmd);

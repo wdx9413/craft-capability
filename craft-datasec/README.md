@@ -1,14 +1,6 @@
-# Craft Datasec 子能力
+# Craft DataSec CLI 0.31.0
 
-独立的 TypeScript 脱敏核心、私有映射和宿主 hook 适配。没有 Context、Craft Store 或 MCP 依赖。
-
-安装包配置和使用边界见 [插件说明](../../plugins/craft-datasec/README.md)。
-
-- `rules.ts`：本地规则、重叠匹配选择、全角折叠及文本/JSON 脱敏；含扫描上限与邮箱正则限长。
-- `vault.ts`：宿主与会话隔离的 HMAC 占位符、AES-256-GCM 追加日志、旧库迁移、SessionEnd 与 TTL 清理。
-- `hook.ts`：Claude/Codex 契约、三种模式（silent/notify/ask）及本地编辑还原；ask 的逐值摘要由 `craft datasec review` 复核。
-- `../../bin/craft-datasec-hook.ts`：标准输入 JSON 到标准输出 JSON 的独立进程入口。
-- 插件 bundle 由 Craft 源码仓库的 `scripts/release/build-datasec-plugin.ts` 构建；该构建入口不属于此 npm 子能力包。
+默认仅启用手机号和邮箱。密钥、密码、JWT、私钥等内置规则默认关闭。实际拦截和替换取决于宿主事件与模式。源入口 cli.ts，由仓库 scripts/build-cli-plugins.mjs 打包。
 
 ```sh
 npm run build

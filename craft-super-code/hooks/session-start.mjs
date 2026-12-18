@@ -9,6 +9,7 @@
  *
  * Emits zero output (`{}`) when nothing needs recovery; always fails open.
  */
+import { readTaskState, getHeadSha } from "../scripts/lib/task-state.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -36,12 +37,17 @@ function resolveWorkspaceRoot(payload) {
 
 export function buildRecoverySummary(root, nowMs = Date.now()) {
   const lines = [];
+  const state = readTaskState(root,{taskId:process.env.SC_TASK_ID,nowMs});
+  if (state.taskId && state.task) {
+    const changed = state.task.baseSha && state.task.baseSha !== getHeadSha(root);
+    lines.push(`Task ${state.taskId}, plan v${state.task.planVersion}, delivery ${state.task.deliveryStatus}. ${state.effectiveApproved ? "Plan approved." : "Recheck plan approval."}${changed ? " HEAD changed, recheck evidence." : ""}`);
+  }
 
   const handoffIdx = readJsonSafe(path.join(root, ".super-code", "handoff-index.json"));
   if (handoffIdx && handoffIdx.status === "active" && typeof handoffIdx.path === "string") {
     const absHandoff = path.resolve(root, handoffIdx.path);
     const ts = Date.parse(String(handoffIdx.generated_at));
-    if (fs.existsSync(absHandoff) && Number.isFinite(ts) && nowMs - ts >= 0 && nowMs - ts <= FRESHNESS_MS) {
+    if (absHandoff.startsWith(path.resolve(root) + path.sep) && !state.stale && fs.existsSync(absHandoff) && Number.isFinite(ts) && nowMs - ts >= 0 && nowMs - ts <= FRESHNESS_MS) {
       lines.push(`Handoff active: read ${handoffIdx.path} before restarting work.`);
     }
   }

@@ -26,10 +26,11 @@
  *   craft-ctx forget --id <ID> [--apply] [--root DIR] [--json]
  *   craft-ctx check [--root DIR] [--json]
  *   craft-ctx maintain [--root DIR] [--stale-days 180] [--apply] [--json]
- *   craft-ctx migrate --from <LEGACY_CRAFT_DATA_DIR> [--scope global|team|local]
+ *   craft-ctx migrate --from <LEGACY_CRAFT_DATA_DIR> [--dry-run] [--scope global|team|local]
  */
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { createHash } from "node:crypto";
 import { recordTrace } from "craft-common-base/trace";
 import {
   CraftContextStore,
@@ -84,6 +85,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
   let fromVerify = false;
   let outcome: ContextFeedbackOutcome = "hit";
   let staleDays: number | undefined;
+  let dryRun = false;
   let apply = false;
   let fromDir = "";
   let targetPath: string | undefined;
@@ -99,7 +101,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
   let revision: number | undefined;
   let sourceSummary: string | undefined;
   let evidenceId: string | undefined;
-  let taskId: string | undefined;
+  let taskId: string | undefined = process.env.SC_TASK_ID;
   let recallId: string | undefined;
   let sessionId: string | undefined;
   let counterExample: string | undefined;
@@ -142,6 +144,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
     else if (arg === "--from-session") fromSession = true;
     else if (arg === "--from-verify") fromVerify = true;
     else if (arg === "--stale-days") staleDays = Number(argv[++i]);
+    else if (arg === "--dry-run") dryRun = true;
     else if (arg === "--apply") apply = true;
     else if (arg === "--all-projects") allProjects = true;
     else if (arg === "--include-drafts") includeDrafts = true;
@@ -167,8 +170,13 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
     else positional.push(arg);
   }
 
+  if (dryRun && cmd !== "migrate") return {exitCode:2,output:"--dry-run only supports migrate"};
   const started = performance.now();
+  const taskMetric: Record<string,string> = taskId ? {
+    task_hash: createHash("sha256").update(JSON.stringify([path.resolve(root), taskId])).digest("hex").slice(0, 24),
+  } : {};
   const store = new CraftContextStore(root, { globalDir });
+  const execute = (): {exitCode:number;output:string} => {
 
   if (cmd === "search") {
     const query = positional.join(" ");
@@ -190,10 +198,10 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
       outcome: "ok",
       durationMs: performance.now() - started,
       repoRoot: root,
-      metrics: {
+      metrics: { ...taskMetric,
         hit_count: res.items.length,
         top_score: res.items[0]?.score ?? 0,
-        injected_ids: res.items.map((i) => i.entry.id),
+
         output_chars: output.length,
         global_accessible: res.globalAccessible,
       },
@@ -257,7 +265,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
       outcome: res.ok ? "ok" : (res.status === "duplicate_check_required" ? "duplicate" : "denied"),
       durationMs: performance.now() - started,
       repoRoot: root,
-      metrics: {
+      metrics: { ...taskMetric,
         member: isNote ? "notes" : member,
         action: resolvedAction,
         status: res.status,
@@ -295,7 +303,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
       outcome: res.ok ? "ok" : "fail",
       durationMs: performance.now() - started,
       repoRoot: root,
-      metrics: { entry_id: useEntryId, task_id: taskId },
+      metrics: { ...taskMetric, adopted: res.ok },
     });
     return { exitCode: res.ok ? 0 : 1, output: json ? JSON.stringify(res, null, 2) : res.message };
   }
@@ -310,7 +318,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
         outcome: res.skipped ? "skipped" : (demotedCount > 0 ? "stale" : "ok"),
         durationMs: performance.now() - started,
         repoRoot: root,
-        metrics: { from_verify: true, count: res.results.length, demoted_stale: demotedCount },
+        metrics: { ...taskMetric, from_verify: true, count: res.results.length, demoted_stale: demotedCount },
       });
       return { exitCode: res.ok ? 0 : 1, output: json ? JSON.stringify(res, null, 2) : res.message };
     }
@@ -328,10 +336,10 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
       recordTrace({
         plugin: "craft-context",
         cmd: "feedback",
-        outcome: !res.ok ? "fail" : (res.demoted ? "stale" : "ok"),
+        outcome: !res.ok ? "fail" : res.skipped ? "skipped" : (res.demoted ? "stale" : "ok"),
         durationMs: performance.now() - started,
         repoRoot: root,
-        metrics: { from_use: true, feedback_outcome: outcome, paused: Boolean(res.paused), demoted_stale: res.demoted ? 1 : 0 },
+        metrics: { ...taskMetric, from_use: true, feedback_outcome: outcome, paused: Boolean(res.paused), demoted_stale: res.demoted ? 1 : 0 },
       });
       return { exitCode: res.ok ? 0 : 1, output: json ? JSON.stringify(res, null, 2) : res.message };
     }
@@ -349,7 +357,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
         outcome: res.skipped ? "skipped" : (demotedCount > 0 ? "stale" : "ok"),
         durationMs: performance.now() - started,
         repoRoot: root,
-        metrics: { from_session: true, feedback_outcome: outcome, count: res.results.length, demoted_stale: demotedCount },
+        metrics: { ...taskMetric, from_session: true, feedback_outcome: outcome, count: res.results.length, demoted_stale: demotedCount },
       });
       return { exitCode: res.ok ? 0 : 1, output: json ? JSON.stringify(res, null, 2) : res.message };
     }
@@ -366,10 +374,10 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
     recordTrace({
       plugin: "craft-context",
       cmd: "feedback",
-      outcome: !res.ok ? "fail" : (res.demoted ? "stale" : "ok"),
+      outcome: !res.ok ? "fail" : res.skipped ? "skipped" : (res.demoted ? "stale" : "ok"),
       durationMs: performance.now() - started,
       repoRoot: root,
-      metrics: { from_session: false, feedback_outcome: outcome, paused: Boolean(res.paused), demoted_stale: res.demoted ? 1 : 0 },
+      metrics: { ...taskMetric, from_session: false, feedback_outcome: outcome, paused: Boolean(res.paused), demoted_stale: res.demoted ? 1 : 0 },
     });
     return { exitCode: res.ok ? 0 : 1, output: json ? JSON.stringify(res, null, 2) : res.message };
   }
@@ -396,7 +404,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
       outcome: res.ok ? "ok" : "denied",
       durationMs: performance.now() - started,
       repoRoot: root,
-      metrics: { status: res.status },
+      metrics: { ...taskMetric, status: res.status },
     });
     return { exitCode: res.ok ? 0 : 1, output: json ? JSON.stringify(res, null, 2) : res.message };
   }
@@ -406,14 +414,14 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
       const rej = store.rejectCandidate(rejectId);
       return { exitCode: rej.ok ? 0 : 1, output: json ? JSON.stringify(rej, null, 2) : rej.message };
     }
-    const res = store.distill();
+    const res = store.distill(undefined, taskId);
     recordTrace({
       plugin: "craft-context",
       cmd: "distill",
       outcome: "ok",
       durationMs: performance.now() - started,
       repoRoot: root,
-      metrics: { candidates: res.count, skipped_tombstoned: res.skippedTombstoned },
+      metrics: { ...taskMetric, candidates: res.count, skipped_tombstoned: res.skippedTombstoned },
     });
     if (json) return { exitCode: 0, output: JSON.stringify(res, null, 2) };
     const lines = [`DISTILL | candidates=${res.count}`];
@@ -449,7 +457,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
       outcome: res.ok ? "ok" : "fail",
       durationMs: performance.now() - started,
       repoRoot: root,
-      metrics: { entry_id: revId },
+      metrics: { ...taskMetric, revoked: true },
     });
     return { exitCode: res.ok ? 0 : 1, output: json ? JSON.stringify(res, null, 2) : res.message };
   }
@@ -464,7 +472,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
       outcome: res.ok ? "ok" : "fail",
       durationMs: performance.now() - started,
       repoRoot: root,
-      metrics: { applied: res.applied, affected_count: res.affectedIds.length },
+      metrics: { ...taskMetric, applied: res.applied, affected_count: res.affectedIds.length },
     });
     return { exitCode: res.ok ? 0 : 1, output: json ? JSON.stringify(res, null, 2) : res.message };
   }
@@ -477,7 +485,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
       outcome: res.ok ? "ok" : "fail",
       durationMs: performance.now() - started,
       repoRoot: root,
-      metrics: {
+      metrics: { ...taskMetric,
         applied: res.applied,
         stale_candidates: res.staleCandidates.length,
         demoted_count: res.demotedIds.length,
@@ -503,7 +511,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
       outcome: res.ok ? "ok" : "fail",
       durationMs: performance.now() - started,
       repoRoot: root,
-      metrics: { active_count: res.activeCount, stale_count: res.staleCount, issues_count: res.issues.length },
+      metrics: { ...taskMetric, active_count: res.activeCount, stale_count: res.staleCount, issues_count: res.issues.length },
     });
     if (json) return { exitCode: res.ok ? 0 : 1, output: JSON.stringify(res, null, 2) };
     const lines = [`CHECK | active=${res.activeCount} stale=${res.staleCount} issues=${res.issues.length} — ${res.ok ? "OK" : "CONFLICTS"}`];
@@ -513,17 +521,19 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
 
   if (cmd === "migrate") {
     if (!fromDir) return { exitCode: 2, output: "craft-ctx migrate requires --from <legacy_craft_data_dir>" };
-    const res = store.migrateFromLegacy(fromDir, scopeTier ?? "local");
+    const res = store.migrateFromLegacy(fromDir, scopeTier ?? "local", dryRun);
+    if (dryRun) return {exitCode:res.failed ? 1 : 0,output:json ? JSON.stringify(res) :
+      `PREVIEW | planned=${res.planned} skipped=${res.skipped} failed=${res.failed}`};
     recordTrace({
       plugin: "craft-context",
       cmd: "migrate",
-      outcome: "ok",
+      outcome: res.failed ? "fail" : "ok",
       durationMs: performance.now() - started,
       repoRoot: root,
-      metrics: { imported: res.imported, skipped: res.skipped, failed: res.failed, sources: res.sources.length },
+      metrics: { ...taskMetric, imported: res.imported, skipped: res.skipped, failed: res.failed, sources: res.sources.length },
     });
     return {
-      exitCode: 0,
+      exitCode: res.failed ? 1 : 0,
       output: json
         ? JSON.stringify(res, null, 2)
         : `MIGRATED | imported=${res.imported} skipped=${res.skipped} failed=${res.failed} sources=${res.sources.length}`,
@@ -531,6 +541,10 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
   }
 
   return { exitCode: 2, output: `craft-ctx: unsupported command ${cmd}` };
+  };
+  if (["show","history","check","search"].includes(cmd)) return execute();
+  try { return dryRun ? execute() : store.withWriter(execute); }
+  catch (err) { return {exitCode:1,output:"craft-ctx: " + (err as Error).message}; }
 }
 
 const invokedDirectly = Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);

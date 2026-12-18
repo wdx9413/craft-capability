@@ -16,29 +16,20 @@
  *   - Caps consecutive automated rework interceptions at `MAX_REWORK_ROUNDS` (default 3).
  *   - Escape hatch: `SC_STOP_GATE=off`. Always fails open on unexpected errors.
  */
-import { spawnSync } from "node:child_process";
+
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { recordTrace } from "craft-common-base/trace";
 import { hasFreshHandoff } from "../scripts/handoff.mjs";
 import { tickLoop } from "../scripts/craft-loop.mjs";
-import { computeWorkspaceDiffFingerprint } from "../scripts/lib/diff-fingerprint.mjs";
+import { evaluateDeliveryEvidence, updateDeliveryStatus, readTaskState, bumpTaskReworkCounter, clearTaskReworkCounter } from "../scripts/lib/task-state.mjs";
 
 const DEFAULT_THRESHOLD = 0.75;
 const DEFAULT_CONTEXT_WINDOW = 200_000;
 const DEFAULT_TRANSCRIPT_MAX_BYTES = 1_200_000;
 const DEFAULT_MAX_REWORK_ROUNDS = 3;
 const TAIL_BYTES = 256 * 1024;
-
-function readJsonSafe(filePath) {
-  if (!fs.existsSync(filePath)) return null;
-  try {
-    return JSON.parse(fs.readFileSync(filePath, "utf8"));
-  } catch {
-    return null;
-  }
-}
 
 function toRatio(value) {
   const num = Number(value);
@@ -100,30 +91,6 @@ export function estimateContextUsage(input, env = process.env) {
   return null;
 }
 
-function hasSourceEdits(root) {
-  const res = spawnSync("git", ["status", "--porcelain"], { cwd: root, encoding: "utf8", timeout: 3_000, windowsHide: true });
-  if (res.status !== 0) return false;
-  return res.stdout
-    .split(/\r?\n/u)
-    .map((l) => l.slice(3).trim())
-    .filter(Boolean)
-    .some((rel) => !/^(?:\.craft|\.super-code|\.scratch)\//u.test(rel));
-}
-
-function bumpReworkCounter(root, key, maxRounds) {
-  const counterPath = path.join(root, ".craft", "tmp", "stop-rework.json");
-  const prev = readJsonSafe(counterPath);
-  const count = prev && prev.key === key ? prev.count + 1 : 1;
-  fs.mkdirSync(path.dirname(counterPath), { recursive: true });
-  fs.writeFileSync(counterPath, `${JSON.stringify({ key, count, at: new Date().toISOString() }, null, 2)}\n`, "utf8");
-  return count <= maxRounds;
-}
-
-function clearReworkCounter(root) {
-  const counterPath = path.join(root, ".craft", "tmp", "stop-rework.json");
-  if (fs.existsSync(counterPath)) fs.rmSync(counterPath, { force: true });
-}
-
 export function decideStopGate(input, options = {}) {
   const env = options.env || process.env;
   const nowMs = options.nowMs ?? Date.now();
@@ -139,12 +106,14 @@ export function decideStopGate(input, options = {}) {
   const host = isAntigravity ? "antigravity" : options.host;
   const maxRework = Math.max(1, Number(env.SC_MAX_REWORK_ROUNDS || DEFAULT_MAX_REWORK_ROUNDS));
 
+  const state = readTaskState(root, { taskId: env.SC_TASK_ID, nowMs });
+  const identity = { taskId: state.taskId };
   // 1) Context threshold guard -> trigger handoff rollover before compaction dilutes attention.
   const threshold = toRatio(env.SC_CONTEXT_THRESHOLD) ?? DEFAULT_THRESHOLD;
   const usage = estimateContextUsage(input, env);
   if (usage && usage.ratio >= threshold && !hasFreshHandoff(root, nowMs)) {
     const pct = Math.round(usage.ratio * 100);
-    if (bumpReworkCounter(root, "context_threshold", 2)) {
+    if (bumpTaskReworkCounter(root, "context_threshold", 2, identity)) {
       const reason = `Super Code stop-gate: 上下文水位已达 ${pct}%（阈值 ${Math.round(threshold * 100)}%，来源 ${usage.source}）。请立即运行 craft-handoff.mjs rollover --root . --reason context-threshold 生成交接清单并在同工作区开启新会话继续，避免上下文压缩稀释。`;
       recordTrace({ plugin: "craft-super-code", cmd: "stop-gate", host, outcome: "denied", durationMs: performance.now() - started, repoRoot: root, metrics: { reason: "context_threshold", usage_pct: pct } }, { env });
       return block(reason);
@@ -159,54 +128,25 @@ export function decideStopGate(input, options = {}) {
     return block(reason);
   }
 
-  // 3) Acceptance meter interception & rework (only when an approved dev task has source edits).
-  const gate = readJsonSafe(path.join(root, ".craft", "tmp", "task-gate.json"));
-  if (gate && gate.approved === true && hasSourceEdits(root)) {
-    const verify = readJsonSafe(path.join(root, ".craft", "tmp", "verify-last.json"));
-    if (verify && verify.exitCode === 3) {
-      // 3-strike circuit breaker tripped: allow stop so agent hands off diagnosis to human.
-      clearReworkCounter(root);
-      return allow();
+  if (state.effectiveApproved && (input?.cwd || options.root || input?.workspacePaths?.length || state.source === "task")) {
+    const report = evaluateDeliveryEvidence(root, { ...identity, env, nowMs });
+    const issue = report.blockingCheck;
+    if (issue && !report.breakerTripped && bumpTaskReworkCounter(root, issue.name, maxRework, identity)) {
+      const reasons = {
+        missing_verify: "尚未执行 craft-verify", verify_failed: "最近一次验证失败",
+        coverage_below_threshold: "增量覆盖率量具未达标", missing_coverage: "缺少增量覆盖率",
+        missing_review: "尚未对当前增量改动执行子代理 Code Review",
+        review_findings: "FINDINGS", stale_diff_hash: "有新改动，需重新验证",
+      };
+      const reason = reasons[issue.reason] || issue.reason;
+      recordTrace({ plugin: "craft-super-code", cmd: "stop-gate", host, outcome: "denied",
+        durationMs: performance.now() - started, repoRoot: root, metrics: { reason: issue.reason } }, { env });
+      return block(`Super Code: ${reason}。请重新运行 craft-${issue.name}.mjs。`);
     }
-    if (!verify || verify.ok !== true) {
-      if (bumpReworkCounter(root, "verify_rework", maxRework)) {
-        const detail = !verify ? "尚未执行 craft-verify.mjs" : `最近一次验证失败（exit ${verify.exitCode}）`;
-        const reason = `Super Code stop-gate: 验收量具拦截（${detail}）。请修复问题并重跑 craft-verify.mjs 直至 PASS 后再结束交付。`;
-        recordTrace({ plugin: "craft-super-code", cmd: "stop-gate", host, outcome: "denied", durationMs: performance.now() - started, repoRoot: root, metrics: { reason: "verify_rework" } }, { env });
-        return block(reason);
-      }
-    }
-    const cov = readJsonSafe(path.join(root, ".craft", "tmp", "coverage-last.json"));
-    if (cov && cov.ok === false) {
-      if (bumpReworkCounter(root, "coverage_rework", maxRework)) {
-        const reason = `Super Code stop-gate: 增量覆盖率量具未达标（行 ${cov.lines?.rate}% / 分支 ${cov.branches?.rate}%，要求 100%）。请补齐测试并重跑 craft-coverage.mjs 直至 PASS。`;
-        recordTrace({ plugin: "craft-super-code", cmd: "stop-gate", host, outcome: "denied", durationMs: performance.now() - started, repoRoot: root, metrics: { reason: "coverage_rework" } }, { env });
-        return block(reason);
-      }
-    }
-    const autoReviewMode = String(env.SC_AUTO_REVIEW || "auto").trim().toLowerCase();
-    const needsAutoReview = autoReviewMode === "always"
-      || (autoReviewMode !== "off" && gate.recommendedTier !== "L1");
-    if (needsAutoReview) {
-      const review = readJsonSafe(path.join(root, ".craft", "tmp", "review-last.json"));
-      const currentHash = computeWorkspaceDiffFingerprint(root);
-      const stale = Boolean(review && currentHash && review.diffHash && review.diffHash !== currentHash);
-      if (!review || review.verdict !== "LGTM" || stale) {
-        if (bumpReworkCounter(root, "review_rework", maxRework)) {
-          const detail = !review
-            ? "尚未对当前增量改动执行子代理 Code Review"
-            : stale
-              ? "上次评审后代码有新改动，需重审"
-              : `最近一次评审存在未修复项（${review.verdict}）`;
-          const reason = `Super Code stop-gate: 自动增量评审门禁拦截（${detail}）。请启动隔离只读子代理执行增量 Code Review（或运行 craft-review.mjs --backend auto），修复问题重验后通过 craft-review.mjs --record-verdict LGTM 落盘再结单。`;
-          recordTrace({ plugin: "craft-super-code", cmd: "stop-gate", host, outcome: "denied", durationMs: performance.now() - started, repoRoot: root, metrics: { reason: "review_rework" } }, { env });
-          return block(reason);
-        }
-      }
-    }
+    updateDeliveryStatus(root, issue ? "handed_off" : report.deliveryStatus, identity);
+    if (issue) return allow();
   }
-
-  clearReworkCounter(root);
+  clearTaskReworkCounter(root, identity);
   recordTrace({ plugin: "craft-super-code", cmd: "stop-gate", host, outcome: "ok", durationMs: performance.now() - started, repoRoot: root, metrics: { decision: "allow" } }, { env });
   return allow();
 }

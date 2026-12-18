@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { LazyLspBroker } from "../lsp-broker.ts";
 
-test("LazyLspBroker reuses warm session, auto-recycles on idle, and falls back to syntactic on timeout", async () => {
+test("LazyLspBroker releases each single-use session, and falls back to syntactic on timeout", async () => {
   let calls = 0;
   const broker = new LazyLspBroker({
     transport: async (_spec, method, _params) => {
@@ -20,12 +20,12 @@ test("LazyLspBroker reuses warm session, auto-recycles on idle, and falls back t
   const ok1 = await broker.query(spec, "textDocument/implementation", { symbol: "OrderService" });
   assert.equal(ok1.mode, "lsp");
   assert.equal(ok1.items.length, 1);
-  assert.equal(broker.activeCount(), 1);
+  assert.equal(broker.activeCount(), 0);
 
   const ok2 = await broker.query(spec, "textDocument/implementation", { symbol: "OrderService" });
   assert.equal(ok2.mode, "lsp");
   assert.equal(calls, 2);
-  assert.equal(broker.activeCount(), 1);
+  assert.equal(broker.activeCount(), 0);
 
   // Timeout gracefully falls back to syntactic
   const timedOut = await broker.query(spec, "textDocument/slow", {});
@@ -37,7 +37,7 @@ test("LazyLspBroker reuses warm session, auto-recycles on idle, and falls back t
   assert.equal(failed.mode, "syntactic_fallback");
   assert.match(failed.reason ?? "", /server crashed/);
 
-  // Idle timer auto-recycles the warm session
+  // No session survives after a timeout
   await new Promise((r) => setTimeout(r, 120));
   assert.equal(broker.activeCount(), 0);
 

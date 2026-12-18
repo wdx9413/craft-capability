@@ -121,7 +121,7 @@ test("生成回执：schema、head/tree/base、changed_files、命令哈希", ()
     assert.match(secondExpected.stderr, /hello-stderr/);
     assert.equal(second.stderr_sha256, sha256(secondExpected.stderr));
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 4 });
   }
 });
 
@@ -134,7 +134,7 @@ test("命令非零退出：回执照写，进程退出 1", () => {
     const receipt = readReceipt(dir);
     assert.equal(receipt.commands[0].exit_code, 3);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 4 });
   }
 });
 
@@ -147,7 +147,7 @@ test("--verify 与当前仓库一致时通过（退出 0）", () => {
     assert.equal(verified.json.ok, true);
     assert.deepEqual(verified.json.problems, []);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 4 });
   }
 });
 
@@ -164,7 +164,7 @@ test("--verify 在仓库改动后失败（退出 1）", () => {
     assert.ok(verified.json.problems.some((p) => p.includes("head 不一致")));
     assert.ok(verified.json.problems.some((p) => p.includes("tree 不一致")));
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 4 });
   }
 });
 
@@ -178,8 +178,8 @@ test("--out 越出 root 时拒绝（退出 2），不写文件", () => {
     assert.equal(fs.existsSync(target), false);
     assert.equal(run(["--root", dir, "--base", base, "--out", path.join("..", "receipt.json")]).code, 2);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-    fs.rmSync(outside, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 4 });
+    fs.rmSync(outside, { recursive: true, force: true, maxRetries: 4 });
   }
 });
 
@@ -190,7 +190,7 @@ test("非 git 仓库退出 2；base 不存在退出 2", () => {
     assert.equal(notRepo.code, 2);
     assert.match(notRepo.stderr, /不是 git 仓库/);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 4 });
   }
   const repo = makeRepo();
   try {
@@ -198,7 +198,7 @@ test("非 git 仓库退出 2；base 不存在退出 2", () => {
     assert.equal(badBase.code, 2);
     assert.match(badBase.stderr, /不存在/);
   } finally {
-    fs.rmSync(repo.dir, { recursive: true, force: true });
+    fs.rmSync(repo.dir, { recursive: true, force: true, maxRetries: 4 });
   }
 });
 
@@ -225,6 +225,6 @@ test("单 commit 仓库默认 base 用空树；--verify 缺文件退出 2；--he
     assert.equal(help.code, 0);
     assert.match(help.stdout, /pr-evidence\.mjs/);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 4 });
   }
 });

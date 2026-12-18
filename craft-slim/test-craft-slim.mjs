@@ -428,7 +428,8 @@ test("craft-slim enforces private raw-log permissions, size cap, scoped auto-pru
     assert.ok(removed >= 3); // 1 expired + overflow beyond 3
     assert.equal(fs.existsSync(expiredFile), false);
     assert.equal(fs.existsSync(userFile), true);
-    const remainingSlim = fs.readdirSync(slimDir).filter((n) => /^\d+-[a-f0-9]{8}\.log$/u.test(n));
+    assert.equal(fs.lstatSync(symTarget).isSymbolicLink(), true);
+    const remainingSlim = fs.readdirSync(slimDir).filter((n) => fs.lstatSync(path.join(slimDir, n)).isFile() && /^\d+-[a-f0-9]{8}\.log$/u.test(n));
     assert.equal(remainingSlim.length, 3);
     assert.equal(pruneSlimLogs(path.join(root, "does-not-exist")), 0);
 

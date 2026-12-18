@@ -2,7 +2,7 @@
 /**
  * craft-cb — High-density pipe-delimited code slicing & impact CLI.
  *
- * Strictly 4 commands:
+ * Commands: deps <file>, diff-impact [--base REF] [--staged] and
  *   craft-cb outline <file>
  *   craft-cb symbol <name> [scope]
  *   craft-cb read <file:start-end>
@@ -24,6 +24,7 @@ export interface CraftCbResult {
 function parseCraftCbArgs(argv: readonly string[], defaultRoot: string) {
   let root = defaultRoot;
   let maxItems: number | undefined;
+  let baseRef = "HEAD", staged = false;
   let useLsp = false;
   let json = false;
   let help = false;
@@ -32,6 +33,8 @@ function parseCraftCbArgs(argv: readonly string[], defaultRoot: string) {
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]!;
     if (arg === "--root") root = argv[++i] ?? "";
+    else if (arg === "--base") { baseRef = argv[++i] ?? ""; if (!baseRef || baseRef.startsWith("-")) throw new Error("invalid base"); }
+    else if (arg === "--staged") staged = true;
     else if (arg === "--max") maxItems = Number(argv[++i]);
     else if (arg === "--lsp") useLsp = true;
     else if (arg === "--json") json = true;
@@ -39,7 +42,7 @@ function parseCraftCbArgs(argv: readonly string[], defaultRoot: string) {
     else if (arg.startsWith("-")) throw new Error(`unknown option ${arg}`);
     else positional.push(arg);
   }
-  return { root, maxItems, useLsp, json, help, positional };
+  return { root, baseRef, staged, maxItems, useLsp, json, help, positional };
 }
 
 export function runCraftCb(argv: readonly string[], defaultRoot = process.cwd()): CraftCbResult {
@@ -52,18 +55,25 @@ export function runCraftCb(argv: readonly string[], defaultRoot = process.cwd())
   if (opts.help) {
     return {
       exitCode: 0,
-      output: "Usage: craft-cb <outline|symbol|read|impact> <target> [scope] [--root DIR] [--max N] [--lsp] [--json]",
+      output: "Usage: craft-cb <outline|symbol|read|impact|deps|diff-impact> <target> [scope] [--root DIR] [--max N] [--lsp] [--json]",
     };
   }
   const cmd = opts.positional[0];
-  const target = opts.positional[1];
+  const target = opts.positional[1] ?? (cmd === "diff-impact" ? opts.baseRef : "");
   if (!cmd || !target) {
-    return { exitCode: 2, output: "craft-cb: requires <outline|symbol|read|impact> and <target>" };
+    return { exitCode: 2, output: "craft-cb: requires <outline|symbol|read|impact|deps|diff-impact> and <target>" };
   }
 
   const started = performance.now();
   const index = new StructuralCodebaseIndex(opts.root);
   try {
+    if (cmd === "deps" || cmd === "diff-impact") {
+      const result = cmd === "deps" ? index.deps(target) : index.diffImpact(opts);
+      const output = opts.json ? JSON.stringify(result) : result.lines.join("\n");
+      recordTrace({ plugin: "craft-codebase", cmd, outcome: "ok", repoRoot: opts.root,
+        durationMs: performance.now() - started, metrics: { output_chars: output.length } });
+      return { exitCode: 0, output };
+    }
     if (cmd === "outline") {
       const lines = index.outline(target);
       const output = opts.json ? JSON.stringify({ lines }) : (lines.join("\n") || "(no symbols)");
@@ -162,10 +172,14 @@ export async function runCraftCbAsync(
 
   const index = new StructuralCodebaseIndex(opts.root);
   let lang: string | null = null;
+  let definition;
+  let locations: unknown = [];
   try {
-    const defLines = index.symbol(target);
-    const firstFile = defLines[0]?.split(":")[0];
-    if (firstFile) lang = detectLanguage(firstFile);
+    const defs = index.findSymbolLocations(target, opts.positional[2]);
+    if (defs.length === 1) {
+      definition = defs[0];
+      lang = detectLanguage(definition!.relPath);
+    }
   } finally {
     index.close();
   }
@@ -174,25 +188,24 @@ export async function runCraftCbAsync(
   const lspCfg = lang ? loadCraftConfig(path.resolve(opts.root)).codebase.lsp?.[lang] : undefined;
   let lspNote: string;
   let lspMode: "lsp" | "fallback" = "fallback";
-  if (!lang || !lspCfg) {
+  if (!definition || !lang || !lspCfg) {
     lspNote = `[syntactic] LSP not configured for ${lang ?? "unknown"} in .craft/config.yaml`;
   } else {
-    const res = await broker.query(
+    const res = await broker.querySymbol(
       {
         language: lang,
         command: lspCfg.command,
         args: lspCfg.args,
         cwd: path.resolve(opts.root),
-        idleTimeoutMs: lspCfg.idleTimeoutMs,
         queryTimeoutMs: lspCfg.queryTimeoutMs,
       },
-      "textDocument/implementation",
-      { symbol: target },
+      { relPath: definition.relPath, line: definition.startLine, symbolName: target },
     );
+    locations = res.items;
     broker.dispose();
     lspMode = res.mode === "lsp" ? "lsp" : "fallback";
     lspNote = res.mode === "lsp"
-      ? `[lsp:${lang}] ${res.items.length} semantic implementation/reference item(s)`
+      ? `[lsp:${lang}] ${res.items.length} semantic implementation/reference item(s) ${res.items.map(i => i.location).join(", ")}`
       : `[syntactic] LSP fallback (${res.reason ?? "unavailable"})`;
   }
   recordTrace({
@@ -206,7 +219,7 @@ export async function runCraftCbAsync(
 
   if (opts.json) {
     const parsed = JSON.parse(base.output) as Record<string, unknown>;
-    return { exitCode: 0, output: JSON.stringify({ ...parsed, lsp: lspNote }) };
+    return { exitCode: 0, output: JSON.stringify({ ...parsed, lsp: lspNote, locations }) };
   }
   return { exitCode: 0, output: `${base.output}\n${lspNote}` };
 }

@@ -190,7 +190,7 @@ test("craft-ctx enforces 4 redlines, datasec redaction, Top-2 Upsert dedup, weig
       assert.match(foundLegacy.output, /Redis/);
       assert.equal(foundLegacy.output.includes("13900001111"), false);
     } finally {
-      fs.rmSync(legacyDir, { recursive: true, force: true });
+      fs.rmSync(legacyDir, { recursive: true, force: true, maxRetries: 4 });
     }
 
     // craft-notes directory path auto-matching + craft-experience scenario matching
@@ -234,8 +234,8 @@ test("craft-ctx enforces 4 redlines, datasec redaction, Top-2 Upsert dedup, weig
     assert.equal(checkRes.exitCode, 1);
     assert.match(checkRes.output, /conflicting_rule/);
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-    fs.rmSync(globalDir, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 4 });
+    fs.rmSync(globalDir, { recursive: true, force: true, maxRetries: 4 });
   }
 });
 
@@ -345,8 +345,8 @@ test("craft-ctx full self-evolution loop: session feedback, stale revival dedup,
     assert.equal(k2.exitCode, 0);
     assert.match(k2.output, /CONFLICT \| conflicting_rule/);
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-    fs.rmSync(globalDir, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 4 });
+    fs.rmSync(globalDir, { recursive: true, force: true, maxRetries: 4 });
   }
 });
 
@@ -464,9 +464,10 @@ test("craft-ctx fixes same-repo false-positive dedup, supports --from-verify/--i
     assert.match(fvBare.output, /WARN.*skipped/);
 
     // Fresh task-bound verify-last.json selectively attributes hit ONLY to n1 via --from-verify --ids
+    const use0 = store.use({id: n1.entry!.id, taskId: "task-maint", actionId:"check"});
     fs.writeFileSync(
       path.join(tmpDir, "verify-last.json"),
-      JSON.stringify({ ok: true, at: new Date().toISOString(), taskId: "task-maint", evidenceId: "ev-maint-1", ctxSessionIds: [n1.entry!.id, n2.entry!.id] }),
+      JSON.stringify({ ok: true, at: new Date().toISOString(), taskId: "task-maint", ctxUseId: use0.useId, evidenceId: "ev-maint-1", ctxSessionIds: [n1.entry!.id, n2.entry!.id] }),
       "utf8",
     );
     const fvHit = runCraftCtx(["feedback", "--from-verify", "--ids", n1.entry!.id, "--root", root, "--global-dir", globalDir]);
@@ -476,18 +477,20 @@ test("craft-ctx fixes same-repo false-positive dedup, supports --from-verify/--i
 
     // Recall again and apply ok=false from verify-last.json with distinct evidenceIds (twice to hit demoted/stale branch)
     store.search("SQLite", { limit: 1, taskId: "task-maint-f1" });
+    const use1 = store.use({id: n2.entry!.id, taskId: "task-maint-f1", actionId:"check"});
     fs.writeFileSync(
       path.join(tmpDir, "verify-last.json"),
-      JSON.stringify({ ok: false, at: new Date().toISOString(), taskId: "task-maint-f1", evidenceId: "ev-fail-1", ctxSessionIds: [n2.entry!.id] }),
+      JSON.stringify({ ok: false, at: new Date().toISOString(), taskId: "task-maint-f1", ctxUseId: use1.useId, evidenceId: "ev-fail-1", ctxSessionIds: [n2.entry!.id] }),
       "utf8",
     );
     const fvFail = runCraftCtx(["feedback", "--from-verify", "--root", root, "--global-dir", globalDir, "--json"]);
     assert.equal(fvFail.exitCode, 0);
     assert.match(fvFail.output, /fails=1/);
     store.search("SQLite", { limit: 1, taskId: "task-maint-f2" });
+    const use2 = store.use({id: n2.entry!.id, taskId: "task-maint-f2", actionId:"check"});
     fs.writeFileSync(
       path.join(tmpDir, "verify-last.json"),
-      JSON.stringify({ ok: false, at: new Date().toISOString(), taskId: "task-maint-f2", evidenceId: "ev-fail-2", ctxSessionIds: [n2.entry!.id] }),
+      JSON.stringify({ ok: false, at: new Date().toISOString(), taskId: "task-maint-f2", ctxUseId: use2.useId, evidenceId: "ev-fail-2", ctxSessionIds: [n2.entry!.id] }),
       "utf8",
     );
     const fvStale = runCraftCtx(["feedback", "--from-verify", "--root", root, "--global-dir", globalDir]);
@@ -582,8 +585,8 @@ test("craft-ctx fixes same-repo false-positive dedup, supports --from-verify/--i
       assert.equal(mOkJson.exitCode, 0);
       assert.equal(JSON.parse(mOkJson.output).ok, true);
     } finally {
-      fs.rmSync(cleanRoot, { recursive: true, force: true });
-      fs.rmSync(cleanGlobal, { recursive: true, force: true });
+      fs.rmSync(cleanRoot, { recursive: true, force: true, maxRetries: 4 });
+      fs.rmSync(cleanGlobal, { recursive: true, force: true, maxRetries: 4 });
     }
 
     // Static tech-stack three-section note is rejected by fixed redline
@@ -705,7 +708,7 @@ test("craft-ctx fixes same-repo false-positive dedup, supports --from-verify/--i
         fs.writeFileSync(path.join(cleanDistillRoot, ".scratch", "super-code-handoff", "handoff.md"), "---\nstatus: active\n---\n\n## Goal\n- demo\n", "utf8");
         assert.equal(cleanStore.distill().count, 0);
       } finally {
-        fs.rmSync(cleanDistillRoot, { recursive: true, force: true });
+        fs.rmSync(cleanDistillRoot, { recursive: true, force: true, maxRetries: 4 });
       }
 
       // Distill candidates from verify drafts + active handoff ## Decisions (deduplicated)
@@ -754,10 +757,10 @@ test("craft-ctx fixes same-repo false-positive dedup, supports --from-verify/--i
       assert.ok(mCleanup.demotedIds.includes("mig_readme_01"));
       assert.ok(mCleanup.demotedIds.includes("mig_dup_01"));
     } finally {
-      fs.rmSync(legacyV2, { recursive: true, force: true });
+      fs.rmSync(legacyV2, { recursive: true, force: true, maxRetries: 4 });
     }
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-    fs.rmSync(globalDir, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 4 });
+    fs.rmSync(globalDir, { recursive: true, force: true, maxRetries: 4 });
   }
 });

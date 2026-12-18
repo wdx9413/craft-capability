@@ -133,13 +133,13 @@ export function dehydrateFailureLog(rawLog, options = {}) {
 }
 
 /** Persist full raw log under `.craft/tmp/verify-<ts>.log` and retain the 5 most recent logs. */
-export function persistRawVerifyLog(repoRoot, rawLog, now = new Date()) {
-  const tmpDir = path.join(repoRoot, ".craft", "tmp");
+export function persistRawVerifyLog(repoRoot, rawLog, now = new Date(), taskId) {
+  const tmpDir = path.join(repoRoot, ".craft", "tmp", ...(taskId ? ["tasks", taskId] : []));
   fs.mkdirSync(tmpDir, { recursive: true });
   const stamp = now.toISOString().replace(/[:.]/gu, "-");
   const fileName = `verify-${stamp}.log`;
   const fullPath = path.join(tmpDir, fileName);
-  fs.writeFileSync(fullPath, stripAnsi(rawLog), "utf8");
+  fs.writeFileSync(fullPath, stripAnsi(rawLog), {encoding:"utf8",mode:0o600,flag:"wx"});
 
   const existing = fs.readdirSync(tmpDir)
     .filter((name) => /^verify-.*\.log$/u.test(name))
@@ -148,5 +148,5 @@ export function persistRawVerifyLog(repoRoot, rawLog, now = new Date()) {
     const oldest = existing.shift();
     fs.rmSync(path.join(tmpDir, oldest), { force: true });
   }
-  return { fullPath, relativePath: `.craft/tmp/${fileName}` };
+  return { fullPath, relativePath: path.relative(repoRoot,fullPath).split(path.sep).join("/") };
 }

@@ -40,7 +40,8 @@ test("craft-usage audit analyzes Codex, Antigravity, and Claude sessions with su
   // Codex with 0 subagents -> UNDERUSED
   const codexUnder = auditSessionContent(codexLines.replace("spawn_agent('a')", "git diff"));
   assert.equal(codexUnder.subagentVerdict, "UNDERUSED");
-  assert.equal(codexUnder.recommendations.length, 4);
+  assert.equal(codexUnder.recommendations.length, 5);
+  assert.match(formatSessionAudit(codexUnder), /without \[craft-slim\]/);
   assert.match(formatSessionAudit(codexUnder), /UNDERUSED/);
 
   // 2) Antigravity session with overused subagents on tiny task + hook signal + CONTEXT_SUMMARY

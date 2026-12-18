@@ -47,14 +47,16 @@ export function handleContextHookPayload(
     if (!prompt) return {};
     const started = performance.now();
     const store = new CraftContextStore(cwd, { globalDir });
-    const res = store.search(prompt, { currentPath: cwd, limit: 3, recordRecall: false });
+    const taskId = process.env.SC_TASK_ID;
+  try { store.capturePending(taskId); } catch { /* Retry on next invocation, preserving recall. */ }
+  const res = store.search(prompt, { currentPath: cwd, limit: 3, recordRecall: false });
     const fullText = res.items.length > 0 ? formatSearchResults(res) : "";
     const text = fullText.slice(0, maxInjectChars);
     const displayed = res.items.length > 0 ? extractDisplayedItems(res.items, text) : [];
     if (displayed.length > 0) {
       store.recordDisplayEvent({
         query: prompt,
-        items: displayed,
+        items: displayed, taskId,
         host: "antigravity",
         truncated: fullText.length > maxInjectChars,
       });
@@ -95,6 +97,8 @@ export function handleContextHookPayload(
 
   const started = performance.now();
   const store = new CraftContextStore(cwd, { globalDir });
+  const taskId = process.env.SC_TASK_ID;
+  try { store.capturePending(taskId); } catch { /* Retry on next invocation, preserving recall. */ }
   const res = store.search(prompt, { currentPath: cwd, limit: 3, recordRecall: false });
   const fullText = res.items.length > 0 ? formatSearchResults(res) : "";
   const text = fullText.slice(0, maxInjectChars);
@@ -102,7 +106,7 @@ export function handleContextHookPayload(
   if (displayed.length > 0) {
     store.recordDisplayEvent({
       query: prompt,
-      items: displayed,
+      items: displayed, taskId,
       host: hostHint ?? "claude-codex",
       truncated: fullText.length > maxInjectChars,
     });

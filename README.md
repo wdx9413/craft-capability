@@ -1,22 +1,18 @@
-# craft-capability
+# Craft Capability 0.31.0
 
-独立的能力源码仓库。包含 6 个可单独打包的子能力：
+面向 Claude Code、Codex 和 Antigravity 的六个独立 CLI 插件。宿主通过命令和 Hook 按需调用。无需后台 MCP 服务。
 
-| 包 | npm 名 |
-|---|---|
-| `craft-knowledge` | `@craft/capability-knowledge` |
-| `craft-memory` | `@craft/capability-memory` |
-| `craft-experience` | `@craft/capability-experience` |
-| `craft-codebase` | `@craft/capability-codebase` |
-| `craft-datasec` | `@craft/capability-datasec` |
-| `craft-usage` | `@craft/capability-usage` |
-| `Craft Notes` (`craft-notes`) | `@craft/craft-notes` |
+| 插件 | 入口 | 用途 |
+| --- | --- | --- |
+| craft-context | craft-ctx | 记忆、笔记、经验和知识的检索、采用、验证、晋升和撤销 |
+| craft-super-code | craft-classify、craft-verify、craft-coverage、craft-review | 分级、授权、验证、评审和交接，含 craft-git、craft-contract、craft-diagnose |
+| craft-codebase | craft-cb | 语义位置、依赖、变更影响与测试定位 |
+| craft-slim | craft-slim | 对受支持的命令输出分级压缩，保留错误和退出状态 |
+| craft-usage | craft-usage | 三端 Token、费用估算、Trace 和会话审计 |
+| craft-datasec | hook | 默认只启用手机号和邮箱规则。其他内置规则默认关闭 |
 
-`Craft Notes` is the product and package name. Directory locations are one typed
-Note subtype stored as `craft_notes_location`; the old `file_dir_desc` collection
-is copied idempotently on first open so existing user data keeps its IDs and audit fields.
-
-评测套件是独立仓库 `craft-eval`，不在此仓库发布。
+Context 统一调用四个内部包的相关能力。memory、knowledge、experience 和 notes 保留内部领域实现，对外由 [Context](craft-context/README.md) 提供统一入口。
+[交付命令](craft-super-code/references/cli-tools.md) · [工具选择](craft-super-code/references/ecosystem-routing.md)
 
 ## 依赖边界
 
@@ -24,15 +20,16 @@ is copied idempotently on first open so existing user data keeps its IDs and aud
 公共包（含 `craft-common-ontology` 共享概念分类），或以包名引用本仓库内的其他子能力；
 `craft` 内核通过 npm 包依赖这些能力，不产生循环依赖。
 
-## 本地联调
+## 本地验证
 
-子能力通过 `package.json` 的 `craft-common-*` 版本依赖解析公共包，源码里不再有
-相对 `common/` 路径，也不需要在本地建 junction。
+Node.js ≥23，pnpm 版本见 package.json。使用已配置的 craft-common 包，先构建内部依赖和 DataSec，再执行以下命令。
 
-```text
-pnpm install
-node node_modules/typescript/bin/tsc --noEmit -p tsconfig.json
+```sh
+pnpm typecheck
+pnpm test:slim
+pnpm build:plugins
+pnpm test:plugins
+node --test craft-context/tests/*.test.ts craft-codebase/tests/*.test.ts craft-usage/tests/*.test.ts craft-datasec/tests/*.test.ts craft-super-code/scripts/test-*.mjs
 ```
 
-`tsconfig.json` 排除 `dist/` 与生成物。Datasec 的 Host 插件 bundle 由 Craft 仓库中的
-`scripts/release/build-datasec-plugin.ts` 构建，不属于本仓库子能力包的 typecheck。
+六包由 scripts/build-cli-plugins.mjs 写入 dist/plugins。市场仓库负责同步、校验、打包与发布。构建和同步本身不会安装到宿主或推送远端。

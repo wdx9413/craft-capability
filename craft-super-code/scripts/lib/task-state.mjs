@@ -39,8 +39,9 @@ function writeJsonAtomic(filePath, data) {
 }
 
 export function sanitizeTaskId(taskId) {
-  const cleaned = String(taskId || "").trim().replace(/[^A-Za-z0-9._-]+/gu, "-").replace(/^-+|-+$/gu, "");
-  return cleaned || "default";
+  const id = String(taskId ?? "");
+  if (!/^[\w-][\w.-]{0,127}$/u.test(id)) throw new Error("invalid task id");
+  return id;
 }
 
 export function getCurrentBranch(root) {
@@ -66,7 +67,12 @@ export function getHeadSha(root) {
 }
 
 export function getTaskDir(root, taskId) {
-  return path.join(root, ".craft", "tmp", "tasks", sanitizeTaskId(taskId));
+  let cursor = root;
+  for (const part of [".craft","tmp","tasks",sanitizeTaskId(taskId)]) {
+    cursor = path.join(cursor,part);
+    if (fs.lstatSync(cursor,{throwIfNoEntry:false})?.isSymbolicLink()) throw new Error("Unsafe task directory");
+  }
+  return cursor;
 }
 
 export function computePlanHash({
@@ -112,7 +118,7 @@ function evaluateTaskFreshness(task, { currentBranch, nowMs, ttlMs }) {
   if (task.branch && currentBranch && task.branch !== currentBranch) {
     staleReasons.push("branch_mismatch");
   }
-  const tsStr = task.updatedAt || task.at || null;
+  const tsStr = task.approvedAt || task.updatedAt || task.at || null;
   if (tsStr !== null) {
     const ts = Date.parse(String(tsStr));
     if (!Number.isFinite(ts) || nowMs - ts > ttlMs || nowMs - ts < -60_000) {
@@ -249,6 +255,7 @@ export function writeTaskState(root, input, options = {}) {
     planVersion,
     planHash: nextPlanHash,
     approvedPlanHash,
+    approvedAt: approved ? nowIso : null,
     gate: input.gate || prev?.gate || "plan",
     mode: input.mode || prev?.mode || "manual",
     action: input.action || prev?.action || (approved ? "IMPLEMENT" : "WAIT_PLAN"),
@@ -321,6 +328,7 @@ export function recordTaskEvidence(root, kind, receipt, options = {}) {
   const branch = receipt.branch !== undefined ? receipt.branch : getCurrentBranch(resolvedRoot);
   const enriched = {
     ...receipt,
+    planHash: activeState.task?.planHash,
     ...(taskId ? { taskId } : {}),
     ...(branch ? { branch } : {}),
   };
@@ -346,13 +354,13 @@ export function readTaskEvidence(root, kind, options = {}) {
   const taskId = options.taskId ? sanitizeTaskId(options.taskId) : null;
   if (taskId) {
     const perTask = readJsonSafe(path.join(getTaskDir(resolvedRoot, taskId), `${kind}-last.json`));
-    if (perTask) return perTask;
+    if (!perTask) return null;
+    const task = readJsonSafe(path.join(getTaskDir(resolvedRoot, taskId), "state.json"));
+    return task?.planHash === perTask.planHash && perTask.taskId === taskId ? perTask : null;
   }
   const legacy = readJsonSafe(path.join(resolvedRoot, ".craft", "tmp", `${kind}-last.json`));
   if (!legacy) return null;
-  if (taskId && legacy.taskId && sanitizeTaskId(legacy.taskId) !== taskId) {
-    return null;
-  }
+  
   return legacy;
 }
 
@@ -401,7 +409,7 @@ function checkReceiptFreshness(receipt, { fp, currentBranch, taskId }) {
 
 function isCoverageRequired({ root, task, fileClasses, options, env }) {
   if (!fileClasses.requiresCoverage) return false;
-  if (options.requireCoverage === true) return true;
+  if (task?.recommendedTier === "L3" || options.requireCoverage === true) return true;
   if (options.requireCoverage === false) return false;
   const envVal = String(env.SC_REQUIRE_COVERAGE || "").trim().toLowerCase();
   if (envVal === "1" || envVal === "true") return true;
@@ -452,9 +460,13 @@ export function evaluateDeliveryEvidence(root, options = {}) {
     });
   }
 
+  if (requestedScope === "workspace" && !fp.clean && fp.scope !== "commit"
+      && task?.baseSha && fp.headSha && task.baseSha !== fp.headSha) {
+    fp = {...fp, ok:false, status:"unknown", digest:null, unknownReasons:["mixed_committed_workspace"]};
+  }
   const fileClasses = classifyChangedFiles(resolvedRoot, { fingerprint: fp });
   const currentBranch = fp.branch || taskState.currentBranch;
-  const hasChanges = !fp.clean && (fp.status === "unknown" || fileClasses.hasAnyChanges);
+  const hasChanges = fp.status === "unknown" || (!fp.clean && fileClasses.hasAnyChanges);
 
   const verifyRec = readTaskEvidence(resolvedRoot, "verify", { taskId });
   const covRec = readTaskEvidence(resolvedRoot, "coverage", { taskId });
@@ -466,7 +478,7 @@ export function evaluateDeliveryEvidence(root, options = {}) {
     verify = { status: "not_applicable", reason: "no_changes", receipt: verifyRec };
   } else if (verifyRec && verifyRec.exitCode === 3) {
     verify = { status: "fail", reason: "circuit_breaker", breakerTripped: true, exitCode: 3, receipt: verifyRec };
-  } else if (fileClasses.isPureDocs) {
+  } else if (fp.status !== "unknown" && fileClasses.isPureDocs) {
     if (verifyRec && verifyRec.ok === false) {
       verify = { status: "fail", reason: "verify_failed", exitCode: verifyRec.exitCode ?? 1, receipt: verifyRec };
     } else {
@@ -478,7 +490,7 @@ export function evaluateDeliveryEvidence(root, options = {}) {
     verify = { status: "unverified", reason: "missing_verify", receipt: null };
   } else {
     const fresh = checkReceiptFreshness(verifyRec, { fp, currentBranch, taskId });
-    if (verifyRec.ok === false || verifyRec.status === "fail") {
+    if (verifyRec.ok !== true || verifyRec.status === "fail") {
       verify = { status: "fail", reason: "verify_failed", exitCode: verifyRec.exitCode ?? 1, receipt: verifyRec };
     } else if (!fresh.fresh || verifyRec.status === "unverified") {
       verify = { status: "unverified", reason: fresh.reasons[0] || "unverified", reasons: fresh.reasons, receipt: verifyRec };
@@ -492,9 +504,9 @@ export function evaluateDeliveryEvidence(root, options = {}) {
   let coverage;
   if (!hasChanges) {
     coverage = { status: "not_applicable", reason: "no_changes", required: false, receipt: covRec };
-  } else if (fileClasses.isPureDocs) {
+  } else if (fp.status !== "unknown" && fileClasses.isPureDocs) {
     coverage = { status: "not_applicable", reason: "pure_docs", required: false, receipt: covRec };
-  } else if (!fileClasses.requiresCoverage) {
+  } else if (fp.status !== "unknown" && !fileClasses.requiresCoverage) {
     coverage = { status: "not_applicable", reason: "no_executable_source", required: false, receipt: covRec };
   } else if (fp.status === "unknown") {
     coverage = { status: "unverified", reason: "target_unknown", required: covRequired, reasons: fp.unknownReasons, receipt: covRec };
@@ -502,7 +514,9 @@ export function evaluateDeliveryEvidence(root, options = {}) {
     coverage = covRequired
       ? { status: "unverified", reason: "missing_coverage", required: true, receipt: null }
       : { status: "not_applicable", reason: "coverage_optional", required: false, receipt: null };
-  } else if (covRec.ok === false || covRec.status === "fail") {
+  } else if (covRec.ok !== true || covRec.status === "fail" || [covRec.lines,covRec.branches].some(
+    item => !Number.isSafeInteger(item?.total) || item.total < 0 || item.covered !== item.total
+  ) || !(covRec.lines.total || covRec.branches.total)) {
     coverage = { status: "fail", reason: "coverage_below_threshold", required: covRequired, receipt: covRec };
   } else {
     const fresh = checkReceiptFreshness(covRec, { fp, currentBranch, taskId });
@@ -515,11 +529,11 @@ export function evaluateDeliveryEvidence(root, options = {}) {
 
   // 3) Review evaluation
   const autoReviewMode = String(options.autoReviewMode ?? env.SC_AUTO_REVIEW ?? "auto").trim().toLowerCase();
-  const needsReview = autoReviewMode === "always" || (autoReviewMode !== "off" && task?.recommendedTier !== "L1");
+  const needsReview = task?.recommendedTier === "L3" || autoReviewMode === "always" || (autoReviewMode !== "off" && task?.recommendedTier !== "L1");
   let review;
   if (!hasChanges) {
     review = { status: "not_applicable", reason: "no_changes", receipt: reviewRec };
-  } else if (fileClasses.isPureDocs && autoReviewMode !== "always") {
+  } else if (fp.status !== "unknown" && fileClasses.isPureDocs && autoReviewMode !== "always") {
     review = { status: "not_applicable", reason: "pure_docs", receipt: reviewRec };
   } else if (!needsReview) {
     review = { status: "not_applicable", reason: "review_not_required", receipt: reviewRec };

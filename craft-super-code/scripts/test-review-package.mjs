@@ -93,7 +93,7 @@ test("打包 commit 与 diff 到默认 .scratch/review-package.md", () => {
     assert.match(out, /\+line three/);
     assert.match(out, /\+brand new/);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   }
 });
 
@@ -106,7 +106,7 @@ test("--head 指定终点与 --out 自定义路径", () => {
     assert.equal(result.json.path, "out/pkg.md");
     assert.ok(fs.existsSync(path.join(dir, "out", "pkg.md")));
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   }
 });
 
@@ -127,7 +127,7 @@ test("超过 --max-bytes 时截断并在文件头注明", () => {
     assert.match(out, /已截断/);
     assert.match(out, /--max-bytes=400/);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   }
 });
 
@@ -141,7 +141,7 @@ test("--out 越出 root 时拒绝（退出 2），不写文件", () => {
     assert.equal(fs.existsSync(target), false);
     assert.equal(run(["--root", dir, "--base", base, "--out", path.join("..", "pkg.md")]).code, 2);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
     fs.rmSync(outside, { recursive: true, force: true });
   }
 });
@@ -153,7 +153,7 @@ test("非 git 仓库退出 2", () => {
     assert.equal(result.code, 2);
     assert.match(result.stderr, /不是 git 仓库/);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   }
 });
 
@@ -164,7 +164,7 @@ test("base 不存在退出 2", () => {
     assert.equal(result.code, 2);
     assert.match(result.stderr, /不存在/);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   }
 });
 
@@ -177,6 +177,6 @@ test("缺少 --base 退出 2；--max-bytes 非法退出 2；--help 输出用法"
     assert.equal(help.code, 0);
     assert.match(help.stdout, /review-package\.mjs/);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   }
 });

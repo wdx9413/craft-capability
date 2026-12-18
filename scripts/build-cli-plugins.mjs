@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Build all 5 self-contained, lightweight tri-host CLI plugins directly from
+ * Build all 6 self-contained, lightweight tri-host CLI plugins directly from
  * `craft-capability` (Option B: pure plugin-internal execution, zero OS/home
  * `~/.local/bin` side effects; optional host hooks where supported).
  *
@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 
 const CAP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const OUT_ROOT = path.join(CAP_ROOT, "dist", "plugins");
-const VERSION = "0.30.1";
+const VERSION = "0.31.0";
 
 function resolveEsbuildBin() {
   const direct = path.join(CAP_ROOT, "node_modules", ".bin", process.platform === "win32" ? "esbuild.cmd" : "esbuild");
@@ -197,7 +197,7 @@ const PLUGINS = [
     codexInterface: {
       displayName: "Craft Codebase",
       shortDescription: "Java / TS / Python / Go 符号级代码切片与调用影响面 CLI（craft-cb）。",
-      longDescription: "基于轻量结构索引与本地 SQLite WAL 的符号级代码感知插件，支持 outline/symbol/read/impact 与按需惰性 LSP 降级，零常驻 MCP。",
+      longDescription: "基于轻量结构索引与本地 SQLite WAL 的符号级代码感知插件，支持 outline/symbol/read/impact/deps/diff-impact 与按需惰性 LSP 降级，零常驻 MCP。",
       developerName: "wdx9413",
       category: "Developer Tools",
       capabilities: ["Symbol outline & slicing", "Annotation-aware read", "Bounded impact & lazy LSP"],
@@ -217,6 +217,7 @@ node "<plugin_root>/bin/craft-cb.mjs" <command> ...
 - Symbol definitions, interface implementations, call impact, large-file slices: use \`craft-cb.mjs\`.
 
 ## Commands (Pipe-Delimited Output)
+- deps <file> shows imports and reverse edges. diff-impact [--base REF] [--staged] reports symbols, calls and tests. Single-shot --lsp closes after each query.
 - \`outline <file>\` — class/method signatures & line ranges (no bodies).
 - \`symbol <name> [scope]\` — locate symbol declarations.
 - \`read <file:start-end>\` — read slice with contiguous Javadoc/JSDoc & annotations (\`@Transactional\`, \`@Async\`).
@@ -234,6 +235,10 @@ node "<plugin_root>/bin/craft-cb.mjs" <command> ...
       capabilities: ["L1/L2/L3 routing", "Dehydrated verify & 3-strike breaker", "Isolated L3 diff review"],
     },
     commands: [
+      ...["git","contract","diagnose"].map(tool => ({
+        name: "craft-" + tool, file: "craft-" + tool + ".mjs",
+        entry: path.join(CAP_ROOT, "craft-super-code", "scripts", "craft-" + tool + ".mjs"),
+      })),
       { name: "craft-verify", file: "craft-verify.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "scripts", "craft-verify.mjs") },
       { name: "craft-coverage", file: "craft-coverage.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "scripts", "craft-coverage.mjs") },
       { name: "craft-review", file: "craft-review.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "scripts", "craft-review.mjs") },
@@ -242,6 +247,9 @@ node "<plugin_root>/bin/craft-cb.mjs" <command> ...
       { name: "craft-handoff", file: "craft-handoff.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "scripts", "craft-handoff.mjs") },
     ],
     extraBundles: [
+      ...["ddl-check","docs-drift","contract-check"].map(tool => ({
+        file: tool + ".mjs", entry: path.join(CAP_ROOT, "craft-super-code", "scripts", tool + ".mjs"),
+      })),
       { file: "bash-guard.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "hooks", "bash-guard.mjs") },
       { file: "write-guard.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "hooks", "write-guard.mjs") },
       { file: "stop-gate.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "hooks", "stop-gate.mjs") },
@@ -296,7 +304,10 @@ node "<plugin_root>/bin/craft-cb.mjs" <command> ...
         ],
       },
     },
-    references: { "tiers.md": SUPER_CODE_TIERS_REF, "standards.md": SUPER_CODE_STANDARDS_REF },
+    references: {
+      "cli-tools.md": fs.readFileSync(path.join(CAP_ROOT,"craft-super-code/references/cli-tools.md"),"utf8"),
+      "ecosystem-routing.md": fs.readFileSync(path.join(CAP_ROOT,"craft-super-code/references/ecosystem-routing.md"),"utf8"),
+      "tiers.md": SUPER_CODE_TIERS_REF, "standards.md": SUPER_CODE_STANDARDS_REF },
     extraSkills: [
       {
         name: "craft-code-review",
@@ -342,6 +353,8 @@ node "<plugin_root>/bin/craft-handoff.mjs" rollover --root . --reason manual --h
     skillDesc: "AI-native development with manual gates by default or explicit auto mode. Use for features, fixes, refactors and verification. 人工门禁、全自动研发、分级验证与审查。",
     skillBody: `# craft-super-code
 
+Use bin/craft-git.mjs, craft-contract.mjs and craft-diagnose.mjs as detailed in references/cli-tools.md. For ecosystemHints read references/ecosystem-routing.md.
+
 ## Task modes and gates
 - Keep analysis-only requests read-only. For development, default to manual (人工门禁). Use auto (全自动) only when explicitly requested by the user for this task. Never infer auto from project files, prior tasks or silence. On resume recover the same task, approvals, scope and evidence, otherwise default to manual.
 - Define measurable acceptance criteria, scope, risks and tests. Run the plan gate below per repository before writing. Use recommendedTier or higher. Combine decisions in one short plan.
@@ -353,7 +366,7 @@ node "<plugin_root>/bin/craft-handoff.mjs" rollover --root . --reason manual --h
 ## Drive the task
 - Before edits, check each target repository's branch, status, diff and worktree list. Honor a user-specified branch or path. Otherwise create/reuse an isolated Git worktree on \`feat/csc-<slug>\` or \`fix/csc-<slug>\`. Respect permissions and preserve unrelated changes. Never force a checkout.
 - Run classification, implementation, project checks and tier-required review in each selected worktree. Verify actual commands. Auto-detection may run tests only. Report changed files, actual checks and remaining gaps.
-- **Two-tier Git delivery**: (1) After checks pass on an isolated \`feat/csc-*\` / \`fix/csc-*\` branch, stage ONLY task-related files (never \`git add -A\`), commit, and push that isolated branch to \`origin\` (no \`--force\`). (2) When the user asks to merge into any target branch \`<target>\` (e.g. \`pre\`, \`test\`, \`main\`), fetch latest \`origin/<target>\`, merge via a temporary \`--detach\` worktree without disturbing the main worktree, resolve conflicts strictly by semantic intent without adding extra features (escalate mutually-exclusive semantic conflicts), rerun \`craft-verify\` on the merged tree, and **ask the user before pushing to remote \`<target>\`**; push only after explicit "yes" confirmation, then clean up the temp worktree.
+- **Two-tier Git delivery** Use craft-git worktree and stage only for approved files. Never force-push. Respect explicit local-only scope. Preview target merges first, verify merged content, and ask the user before pushing to remote target branches.
 - Close the self-evolution loop: when \`craft-verify.mjs\` reports \`ctx_session\`, run \`craft-ctx feedback --from-verify\`; when \`draft_captured\` appears after a failure-to-pass recovery, review via \`craft-ctx maintain\` and \`upsert\` verified durable lessons. For multi-iteration tasks, track bounded state via \`craft-loop.mjs\`.
 - **Context-centric subagents (do not split by job role)**: keep L1/simple single-repo work in the main loop; delegate read-only subagents as tool-style helpers (returning distilled findings + file:line while the main loop owns state) ONLY when: (1) high-noise multi-repo exploration/log triage would pollute the main context, (2) independent directions (>=2 repos or backend/frontend/DB) benefit from parallel exploration, (3) tool/instruction conflicts persist after lazy loading, or (4) independent Verifier / incremental diff review (\`craft-code-review\`) needs a fresh context without author confirmation bias.
 - Read \`references/standards.md\` before writing code for engineering redlines, TDD, and 100% diff line/branch coverage rules. Hardware gates: \`write-guard\` blocks generated/lockfile hand-edits and unapproved \`WAIT_PLAN\` edits; \`stop-gate\` intercepts unverified/failed work, missing/stale incremental code review (auto-triggers subagent review / \`craft-review.mjs\`), or >=75% context usage and directs rework or \`craft-handoff.mjs rollover\` into a fresh same-workspace conversation. Use \`craft-code-review\` for manual subagent diff review and \`craft-rollover\` to open a linked fresh session across Antigravity/Claude/Codex.
@@ -385,7 +398,7 @@ These are separate invocations. Set MODE to manual or auto. Replace example file
     codexInterface: {
       displayName: "Craft Context",
       shortDescription: "零 LLM 跨会话记忆、知识、经验与目录注记统一入口（craft-ctx）。",
-      longDescription: "双层存储（全局 + 仓库）、四条写入红线、查重合并（UPDATE/SUPERSEDE）、正负反馈自动降级 stale 与一致性校验。",
+      longDescription: "个人、项目本地和团队分层存储、四条写入红线、查重合并（UPDATE/SUPERSEDE）、正负反馈自动降级 stale 与一致性校验。",
       developerName: "wdx9413",
       category: "Productivity",
       capabilities: ["Zero-LLM weighted recall", "Redline-gated Upsert", "Auto-stale self-evolution loop"],
@@ -417,10 +430,12 @@ These are separate invocations. Set MODE to manual or auto. Replace example file
 Invoke the bundled CLI directly from this plugin's root (\`<plugin_root>\` is two directories above this \`SKILL.md\`, i.e. \`../../bin/craft-ctx.mjs\`; on Claude Code \`\${CLAUDE_PLUGIN_ROOT}/bin/craft-ctx.mjs\`; on Codex \`\${PLUGIN_ROOT}/bin/craft-ctx.mjs\`):
 
 \`\`\`bash
-node "<plugin_root>/bin/craft-ctx.mjs" <search|upsert|note|feedback|check|maintain|distill|migrate> ...
+node "<plugin_root>/bin/craft-ctx.mjs" <search|show|upsert|note|use|feedback|check|maintain|distill|promote|history|revoke|forget|migrate> ...
 \`\`\`
 
 ## Commands
+- Record actual adoption via use --id ID --task TASK --action ACTION. Settle each use with feedback --use-id ID --outcome hit|misleading|unknown --evidence-id REF. Task success alone does not prove usefulness.
+- Inspect distill --task TASK. Promote stable IDs only with independent evidence. Explicit consent required before --confirm-share. Use history ID, revoke --id ID --event EVENT, forget --id ID (preview, then --apply on request).
 - Task start: \`search "<keywords>" [--path <dir>] [--error <sig>] [--all-projects]\` — zero-LLM weighted recall (strictly isolates foreign \`project/*\` scopes by default; auto-surfaces \`--always-top\` memory, error-fingerprint experience, and directory notes).
 - After verified troubleshooting: \`upsert --member <memory|knowledge|experience|notes> --kind <fact|rule|decision|term|preference|procedure> --scope <global|team|local> --scope-tag <tag> --tags <a,b> --summary <...> --conclusion <...> --boundary <...> --verify <...> [--path <file>] [--scenario KEY] [--always-top] --verified\` (when \`SIMILAR\` includes an \`active\` or \`stale\` note, re-run with \`--action update|supersede --target <id>\`).
 - Device/dir/file notes: \`note --subject <device|directory|file> --path <p> --scope <global|team|local> --summary <...> --conclusion <...> --boundary <...> --verify <...> --verified\`.
@@ -432,7 +447,7 @@ node "<plugin_root>/bin/craft-ctx.mjs" <search|upsert|note|feedback|check|mainta
     codexInterface: {
       displayName: "Craft DataSec",
       shortDescription: "零依赖本地敏感信息同步脱敏与拦截 Hook（三端统一）。",
-      longDescription: "在工具调用前后同步检测手机号、邮箱、密钥、密码、JWT 与私钥，本地零外传，支持 Claude Code、Codex 与 Antigravity。",
+      longDescription: "本地 Hook 默认仅启用手机号与邮箱规则，其他内置规则默认关闭。",
       developerName: "wdx9413",
       category: "Security",
       capabilities: ["Pre/PostToolUse redaction", "Zero-dependency local rules", "Tri-host native hooks"],
@@ -466,7 +481,7 @@ node "<plugin_root>/bin/craft-ctx.mjs" <search|upsert|note|feedback|check|mainta
       },
     },
     skillDesc: "Local zero-dependency sensitive text redaction hook (craft-datasec).",
-    skillBody: "# craft-datasec\n\nLocal synchronous redaction hook protecting outbound model prompts and durable context writes.",
+    skillBody: "# craft-datasec\n\nLocal hook. Only phone and email rules enabled by default. Other built-in rules are opt-in.",
   },
   {
     name: "craft-slim",
@@ -518,7 +533,7 @@ Shrink noisy command outputs (\`git diff/log/status\`, \`rg/grep\`, \`find/ls\`,
 node "<plugin_root>/bin/craft-slim.mjs" -- git diff HEAD
 npm test | node "<plugin_root>/bin/craft-slim.mjs" --hint log
 \`\`\`
-- Small outputs (\`<=80\` lines & \`<=6000\` chars) pass through untouched; compressed outputs save full lossless raw logs under \`.craft/tmp/slim/\`.`,
+- Logs are private, bounded by age and count. Small outputs (\`<=80\` lines & \`<=6000\` chars) pass through untouched; compressed outputs save full lossless raw logs under \`.craft/tmp/slim/\`.`,
   },
   {
     name: "craft-usage",
@@ -540,7 +555,7 @@ Invoke directly from this plugin's root (\`../../bin/craft-usage.mjs\`):
 \`\`\`bash
 node "<plugin_root>/bin/craft-usage.mjs" [summary] [--days 7] [--host all|claude|codex|antigravity] [--json]
 node "<plugin_root>/bin/craft-usage.mjs" trace [--days 7] [--plugin all|craft-codebase|craft-super-code|craft-context|craft-datasec|craft-slim|craft-usage] [--json]
-node "<plugin_root>/bin/craft-usage.mjs" audit <session.jsonl> [--json]
+node "<plugin_root>/bin/craft-usage.mjs" audit <session.jsonl|--latest> [--host all|codex|claude|antigravity] [--json]
 \`\`\``,
   },
 ];

@@ -346,6 +346,8 @@ export interface ContextForgetResult {
 }
 
 export interface ContextMigrateResult {
+  readonly planned: number;
+  readonly manifest: readonly { id: string; member: ContextMember; scope: string; sha256: string }[];
   readonly imported: number;
   readonly skipped: number;
   readonly failed: number;
@@ -709,6 +711,9 @@ export class CraftContextStore {
     options: { globalDir?: string; staleFailThreshold?: number; maxItems?: number; synonymsEnabled?: boolean } = {},
   ) {
     this.repoRoot = path.resolve(repoRoot);
+    for (const sub of [".craft", ".craft/context", ".craft/tmp", ".craft/tmp/tasks"]) {
+      if (fs.lstatSync(path.join(this.repoRoot, sub), {throwIfNoEntry:false})?.isSymbolicLink()) throw new Error("Context directory symlink rejected");
+    }
     const identity = computeRepoIdentity(this.repoRoot);
     this.repoId = identity.repoId;
     this.defaultRepoScope = identity.defaultRepoScope;
@@ -726,11 +731,40 @@ export class CraftContextStore {
     return path.join(this.repoRoot, ".craft", "context", tier);
   }
 
+  // Serialize CLI writers across the entire read/modify/write, including global entries.
+  withWriter<T>(work: () => T): T {
+    const locks: string[] = [];
+    try {
+      for (const dir of new Set([path.join(this.repoRoot, ".craft", "tmp"), this.globalDir])) {
+        if (dir === this.globalDir && !fs.existsSync(dir)) continue;
+        fs.mkdirSync(dir, { recursive:true, mode:0o700 });
+        const lock = path.join(dir, ".context-writer.lock");
+        for (let n=0; ; n++) {
+          try { fs.mkdirSync(lock, {mode:0o700}); break; }
+          catch (err) {
+            if ((err as NodeJS.ErrnoException).code !== "EEXIST" || n >= 80) throw err;
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10);
+          }
+        }
+        locks.push(lock);
+      }
+      return work();
+    } finally {
+      for (const lock of locks.reverse()) fs.rmdirSync(lock);
+    }
+  }
+
   private eventsPath(): string {
     return path.join(this.repoRoot, ".craft", "tmp", "context-events.jsonl");
   }
 
-  private sessionReceiptPath(): string {
+  private sessionReceiptPath(taskId?: string): string {
+    if (taskId) {
+      if (!/^[\w-][\w.-]*$/u.test(taskId)) throw new Error("Invalid task id");
+      const dir = path.join(this.repoRoot, ".craft", "tmp", "tasks", taskId);
+      if (fs.lstatSync(dir, {throwIfNoEntry:false})?.isSymbolicLink()) throw new Error("Task symlink rejected");
+      return path.join(dir, "ctx-session.json");
+    }
     return path.join(this.repoRoot, ".craft", "tmp", "ctx-session.json");
   }
 
@@ -763,6 +797,7 @@ export class CraftContextStore {
 
   private appendLocalEvent(event: ContextLocalEvent): void {
     const p = this.eventsPath();
+    if (fs.lstatSync(p,{throwIfNoEntry:false})?.isSymbolicLink()) throw new Error("Unsafe event log");
     fs.mkdirSync(path.dirname(p), { recursive: true });
     fs.appendFileSync(p, `${JSON.stringify(event)}\n`, "utf8");
   }
@@ -832,9 +867,11 @@ export class CraftContextStore {
     const rebuilt: ContextIndexEntry[] = [];
     const files = fs.readdirSync(notesDir).filter((f) => f.endsWith(".md")).sort();
     for (const fname of files) {
+      if (!fs.lstatSync(path.join(notesDir, fname)).isFile()) continue;
       const raw = fs.readFileSync(path.join(notesDir, fname), "utf8");
       const { meta, body } = parseNoteFrontmatter(raw);
       const id = meta.id || path.basename(fname, ".md");
+      if (fname !== id + ".md") continue;
       const conclusion = extractConclusionLine(body);
       const summary = meta.summary || conclusion || body.split("\n")[0]?.slice(0, 120) || id;
       if (this.isTombstoned(tombstones, id, summary, body)) continue;
@@ -908,9 +945,20 @@ export class CraftContextStore {
     return rebuilt;
   }
 
+  private notePath(tier: ContextScopeTier, entry: ContextIndexEntry): string {
+    if (entry.scopeTier !== tier || !/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/u.test(entry.id)
+        || entry.file !== `notes/${entry.id}.md`) throw new Error("Invalid note path or tier");
+    const full = path.join(this.tierDir(tier), entry.file);
+    if (fs.lstatSync(full, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("Note symlink rejected");
+    return full;
+  }
+
   private readTierEntries(tier: ContextScopeTier): { entries: ContextIndexEntry[]; accessible: boolean; recovered?: boolean } {
     const dir = this.tierDir(tier);
     const idxPath = path.join(dir, "index.yaml");
+    for (const item of [dir, idxPath, path.join(dir, "notes")]) {
+      if (fs.lstatSync(item, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("Unsafe context symlink");
+    }
     let raw: string;
     try {
       if (!fs.existsSync(idxPath)) return { entries: [], accessible: true };
@@ -920,6 +968,7 @@ export class CraftContextStore {
     }
     const parsed = parseIndexYamlStrict(raw);
     if (parsed.ok) {
+      for (const entry of parsed.entries) this.notePath(tier, entry);
       return { entries: parsed.entries.map(normalizeEntry), accessible: true };
     }
     // Index corruption recovery: preserve corrupt backup first, then deterministically rebuild from notes/*.md + local event log!
@@ -941,7 +990,7 @@ export class CraftContextStore {
   }
 
   private readBody(entry: ContextIndexEntry): string {
-    const full = path.join(this.tierDir(entry.scopeTier), entry.file);
+    const full = this.notePath(entry.scopeTier, entry);
     if (!fs.existsSync(full)) return entry.summary;
     const raw = fs.readFileSync(full, "utf8");
     const parts = raw.split(/^---$/mu);
@@ -973,7 +1022,7 @@ export class CraftContextStore {
       body,
       "",
     ];
-    atomicWriteFileSync(path.join(this.tierDir(norm.scopeTier), norm.file), lines.join("\n"));
+    atomicWriteFileSync(this.notePath(norm.scopeTier, norm), lines.join("\n"));
   }
 
   private findEntryAcrossTiers(id: string): { tier: ContextScopeTier; entries: ContextIndexEntry[]; index: number; entry: ContextIndexEntry } | null {
@@ -1026,7 +1075,7 @@ export class CraftContextStore {
       recallId,
       ...(input.taskId ? { taskId: input.taskId } : {}),
       ...(input.host ? { host: input.host } : {}),
-      query: input.query,
+      query: hashNormalizedText(input.query),
       truncated: input.truncated === true,
       entries: input.items.map((i) => ({ id: i.id, revision: i.revision })),
     });
@@ -1034,12 +1083,12 @@ export class CraftContextStore {
       recallId,
       at: nowIso,
       ...(input.taskId ? { taskId: input.taskId } : {}),
-      query: input.query,
+      query: hashNormalizedText(input.query),
       injectedIds: input.items.map((i) => i.id),
       entries: input.items.map((i) => ({ id: i.id, revision: i.revision })),
       settledIds: {},
     };
-    atomicWriteFileSync(this.sessionReceiptPath(), `${JSON.stringify(receipt, null, 2)}\n`);
+    atomicWriteFileSync(this.sessionReceiptPath(input.taskId), `${JSON.stringify(receipt, null, 2)}\n`);
     return recallId;
   }
 
@@ -1214,19 +1263,19 @@ export class CraftContextStore {
         at: nowIso,
         recallId,
         ...(options.taskId ? { taskId: options.taskId } : {}),
-        query,
+        query: hashNormalizedText(query),
         entries: entryRefs,
       });
       const receipt: SessionReceipt = {
         recallId,
         at: nowIso,
         ...(options.taskId ? { taskId: options.taskId } : {}),
-        query,
+        query: hashNormalizedText(query),
         injectedIds: selected.map((s) => s.entry.id),
         entries: entryRefs,
         settledIds: {},
       };
-      atomicWriteFileSync(this.sessionReceiptPath(), `${JSON.stringify(receipt, null, 2)}\n`);
+      atomicWriteFileSync(this.sessionReceiptPath(options.taskId), `${JSON.stringify(receipt, null, 2)}\n`);
     }
 
     return {
@@ -1260,6 +1309,7 @@ export class CraftContextStore {
     }
     const nowIso = input.nowIso ?? new Date().toISOString();
     const revision = input.revision ?? found.entry.revision ?? 1;
+    if (revision !== (found.entry.revision ?? 1)) return {ok:false,message:"Entry revision changed"};
     const useId = makeShortId("use", `${input.taskId}|${input.id}|${revision}|${input.actionId}|${nowIso}|${Math.random()}`);
     this.appendLocalEvent({
       eventId: makeShortId("evt", `use|${useId}`),
@@ -1565,6 +1615,9 @@ export class CraftContextStore {
     if (!useEv || !useEv.entryId) {
       return { ok: false, demoted: false, message: `use record not found: ${useId}` };
     }
+    if ((options.taskId && options.taskId !== useEv.taskId) || (options.revision && options.revision !== useEv.revision)) {
+      return { ok:false, demoted:false, message:"Use belongs to a different task or revision" };
+    }
     return this.feedback(useEv.entryId, outcome, nowIso, {
       ...options,
       useId,
@@ -1585,7 +1638,7 @@ export class CraftContextStore {
     onlyIds?: readonly string[],
     options: Omit<ContextFeedbackOptions, "source"> = {},
   ): SessionFeedbackResult {
-    const receiptPath = this.sessionReceiptPath();
+    const receiptPath = this.sessionReceiptPath(options.taskId);
     if (!fs.existsSync(receiptPath)) {
       return { ok: true, skipped: true, results: [], message: "FEEDBACK | no active ctx-session.json receipt" };
     }
@@ -1651,7 +1704,10 @@ export class CraftContextStore {
     onlyIds?: readonly string[],
     options: { taskId?: string } = {},
   ): SessionFeedbackResult {
-    const verifyPath = path.join(this.repoRoot, ".craft", "tmp", "verify-last.json");
+    const tmp = path.join(this.repoRoot, ".craft", "tmp");
+    const taskFile = options.taskId && /^[\w-][\w.-]*$/u.test(options.taskId)
+      ? path.join(tmp, "tasks", options.taskId, "verify-last.json") : undefined;
+    const verifyPath = taskFile && fs.existsSync(taskFile) ? taskFile : path.join(tmp, "verify-last.json");
     if (!fs.existsSync(verifyPath)) {
       return { ok: true, skipped: true, results: [], message: "FEEDBACK | no verify-last.json outcome found" };
     }
@@ -1661,6 +1717,8 @@ export class CraftContextStore {
       taskId?: unknown;
       evidenceId?: unknown;
       ctxSessionIds?: unknown;
+      ctxUseId?: string;
+      status?: string;
       commands?: unknown;
     };
     try {
@@ -1692,7 +1750,7 @@ export class CraftContextStore {
       };
     }
 
-    const receiptPath = this.sessionReceiptPath();
+    const receiptPath = this.sessionReceiptPath(options.taskId);
     let receipt: SessionReceipt | null = null;
     if (fs.existsSync(receiptPath)) {
       try {
@@ -1742,28 +1800,17 @@ export class CraftContextStore {
       }
     }
 
-    const evidenceId = typeof verifyData.evidenceId === "string" && verifyData.evidenceId.trim()
-      ? verifyData.evidenceId.trim()
-      : makeShortId("verify", JSON.stringify({ at: verifyAtStr, ok: verifyData.ok, taskId: effectiveTaskId ?? "", commands: verifyData.commands ?? [] }));
-
-    const outcome: ContextFeedbackOutcome = verifyData.ok ? "hit" : "fail";
-    let candidateIds: string[] = [];
-    const revById = new Map<string, number>();
-
-    if (taskUses.length > 0) {
-      for (const u of taskUses) {
-        candidateIds.push(u.entryId!);
-        if (u.revision) revById.set(u.entryId!, u.revision);
-      }
-    } else if (verifyCtxIds.length > 0) {
-      candidateIds = [...verifyCtxIds];
-      for (const e of receipt?.entries ?? []) revById.set(e.id, e.revision);
-    } else if (receipt && Array.isArray(receipt.injectedIds)) {
-      candidateIds = receipt.injectedIds.filter((v): v is string => typeof v === "string" && v.trim().length > 0);
-      for (const e of receipt.entries ?? []) revById.set(e.id, e.revision);
+    // Only a check explicitly linked to a prior action may score that revision.
+    const use = taskUses.find(e => e.useId && e.useId === verifyData.ctxUseId);
+    if (!verifyTaskId || !use?.entryId || !use.actionId || !use.revision || !Number.isFinite(Date.parse(use.at))
+        || Date.parse(use.at) > verifyMs || (verifyData.status && verifyData.status !== "pass")) {
+      return { ok: true, skipped: true, results: [], message: "FEEDBACK | no verified action binding; skipped scoring" };
     }
-
-    candidateIds = [...new Set(candidateIds)];
+    const evidenceId = typeof verifyData.evidenceId === "string" && verifyData.evidenceId.trim()
+      ? verifyData.evidenceId.trim() : use.useId!;
+    const outcome: ContextFeedbackOutcome = verifyData.ok ? "hit" : "fail";
+    let candidateIds = [use.entryId];
+    const revById = new Map([[use.entryId, use.revision]]);
     if (onlyIds && onlyIds.length > 0) {
       const allow = new Set(onlyIds);
       candidateIds = candidateIds.filter((id) => allow.has(id));
@@ -1782,7 +1829,7 @@ export class CraftContextStore {
       return { id, ok: res.ok, demoted: res.demoted, paused: res.paused, skipped: res.skipped, message: res.message };
     });
 
-    if (receipt && fs.existsSync(receiptPath)) {
+    if (receipt && receipt.taskId === effectiveTaskId && fs.existsSync(receiptPath)) {
       const settledIds = { ...(receipt.settledIds ?? {}) };
       for (const r of results) {
         if (r.ok && !r.skipped) {
@@ -1926,7 +1973,7 @@ export class CraftContextStore {
     const affectedDerivedIds: string[] = [];
     if (hasCounterExample) {
       for (const t of ["team", "local", "global"] as const) {
-        const loaded = this.readTierEntries(t).entries;
+        const loaded = t === tier ? entries : this.readTierEntries(t).entries;
         let mutated = false;
         for (let i = 0; i < loaded.length; i += 1) {
           const item = loaded[i]!;
@@ -1938,7 +1985,7 @@ export class CraftContextStore {
             }
           }
         }
-        if (mutated) this.writeTierEntries(t, loaded);
+        if (mutated && t !== tier) this.writeTierEntries(t, loaded);
       }
     }
 
@@ -2209,7 +2256,7 @@ export class CraftContextStore {
       if (info.tier !== "local") {
         this.appendTombstones("local", [tombstone]);
       }
-      const notePath = path.join(this.tierDir(info.tier), info.entry.file);
+      const notePath = this.notePath(info.tier, info.entry);
       if (fs.existsSync(notePath)) fs.rmSync(notePath, { force: true });
       const set = byTier.get(info.tier) ?? new Set<string>();
       set.add(aid);
@@ -2222,8 +2269,11 @@ export class CraftContextStore {
     }
 
     // Scrub affected IDs from local session receipt cache
-    const receiptPath = this.sessionReceiptPath();
-    if (fs.existsSync(receiptPath)) {
+    const taskDir = path.join(this.repoRoot, ".craft", "tmp", "tasks");
+    const taskReceipts = fs.existsSync(taskDir) ? fs.readdirSync(taskDir, {withFileTypes:true})
+      .filter(d=>d.isDirectory() && /^[\w-][\w.-]*$/u.test(d.name)).map(d=>this.sessionReceiptPath(d.name)) : [];
+    for (const receiptPath of [this.sessionReceiptPath(), ...taskReceipts]) {
+      if (!fs.existsSync(receiptPath)) continue;
       try {
         const receipt = JSON.parse(fs.readFileSync(receiptPath, "utf8")) as SessionReceipt;
         const filteredIds = Array.isArray(receipt.injectedIds)
@@ -2265,7 +2315,7 @@ export class CraftContextStore {
    * Read-only, snapshot-first, idempotent migration bridge from legacy `~/.craft_data/` SQLite
    * stores into `craft-ctx` `index.yaml` + Markdown, respecting forget tombstones.
    */
-  migrateFromLegacy(legacyDataDir: string, targetTier: ContextScopeTier = "global"): ContextMigrateResult {
+  migrateFromLegacy(legacyDataDir: string, targetTier: ContextScopeTier = "global", dryRun = false): ContextMigrateResult {
     const rootDir = path.resolve(legacyDataDir);
     const dbCandidates = [
       path.join(rootDir, "db", "craft.db"),
@@ -2285,15 +2335,30 @@ export class CraftContextStore {
     // Snapshot-first: back up existing index.yaml before mutating targetTier
     const tierDir = this.tierDir(targetTier);
     const idxPath = path.join(tierDir, "index.yaml");
-    let snapshotPath: string | null = null;
-    if (fs.existsSync(idxPath)) {
-      const snapDir = path.join(tierDir, ".snapshots", `pre-migrate-${Date.now()}`);
-      fs.mkdirSync(snapDir, { recursive: true });
-      snapshotPath = path.join(snapDir, "index.yaml");
-      fs.copyFileSync(idxPath, snapshotPath);
+    const snapshots = path.join(tierDir, ".snapshots");
+    for (const location of [tierDir, idxPath, snapshots, path.join(tierDir,"notes")]) {
+      if (fs.lstatSync(location,{throwIfNoEntry:false})?.isSymbolicLink()) throw new Error("Unsafe migration target");
     }
-
-    const existing = this.readTierEntries(targetTier).entries;
+    const original = fs.existsSync(idxPath) ? fs.readFileSync(idxPath,"utf8") : serializeIndexYaml([]);
+    const parsed = parseIndexYamlStrict(original);
+    if (!parsed.ok) throw new Error("Repair target index before migration");
+    const existing = parsed.entries.map(normalizeEntry);
+    for (const entry of existing) this.notePath(targetTier,entry);
+    let snapshotPath: string | null = null;
+    if (!dryRun) {
+      fs.mkdirSync(snapshots,{recursive:true,mode:0o700});
+      snapshotPath = path.join(fs.mkdtempSync(path.join(snapshots,"pre-migrate-")), "index.yaml");
+      fs.writeFileSync(snapshotPath,original,{flag:"wx",mode:0o600});
+    }
+    const pending: {entry:ContextIndexEntry;body:string}[] = [];
+    const boundedSource = (source:string) => {
+      const real = fs.realpathSync(path.resolve(rootDir,source));
+      const relative = path.relative(fs.realpathSync(rootDir),real);
+      if (relative.startsWith("..") || path.isAbsolute(relative) || !fs.statSync(real).isFile()) {
+        throw new Error("Legacy source outside data directory");
+      }
+      return real;
+    };
     const seenIds = new Set(existing.map((e) => e.id));
     const tombstones = this.readAllTombstones();
     let imported = 0;
@@ -2304,7 +2369,7 @@ export class CraftContextStore {
     for (const dbFile of dbCandidates) {
       let db: DatabaseSync | null = null;
       try {
-        db = new DatabaseSync(dbFile, { readOnly: true });
+        db = new DatabaseSync(boundedSource(dbFile), { readOnly: true });
         const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'records'").all();
         if (tables.length === 0) continue;
         const cols = (db.prepare("PRAGMA table_info(records)").all() as Array<{ name: string }>).map((c) => c.name);
@@ -2327,8 +2392,8 @@ export class CraftContextStore {
           let rawText = String(payload.statement ?? payload.content ?? payload.note ?? payload.summary ?? payload.title ?? "").trim();
           if (!rawText && payload.content_ref && typeof payload.content_ref === "object") {
             const refPath = (payload.content_ref as Record<string, unknown>).path;
-            if (typeof refPath === "string" && fs.existsSync(refPath)) {
-              rawText = fs.readFileSync(refPath, "utf8").replace(/^---[\s\S]*?---/u, "").trim();
+            if (typeof refPath === "string" && fs.existsSync(path.resolve(rootDir,refPath))) {
+              rawText = fs.readFileSync(boundedSource(refPath), "utf8").replace(/^---[\s\S]*?---/u, "").trim();
             }
           }
           if (!rawText) { skipped += 1; continue; }
@@ -2365,7 +2430,8 @@ export class CraftContextStore {
             file: `notes/${migratedId}.md`,
           });
           const body = `做法结论：${sanitized}\n触发边界：自历史 ${row.kind} (${row.id}) 迁移\n验证方式：历史已确认记录`;
-          this.writeNoteFile(entry, body.slice(0, 300));
+          if (fs.existsSync(this.notePath(targetTier,entry))) throw new Error("Would overwrite a note");
+          pending.push({entry,body:body.slice(0,300)});
           existing.push(entry);
           seenIds.add(migratedId);
           imported += 1;
@@ -2377,8 +2443,25 @@ export class CraftContextStore {
       }
     }
 
-    if (imported > 0) this.writeTierEntries(targetTier, existing);
-    return { imported, skipped, failed, snapshotPath, sources: dbCandidates };
+    const manifest = pending.map(({entry,body}) => ({
+      id:entry.id,member:entry.member,scope:entry.scopeTag,
+      sha256:createHash("sha256").update(body).digest("hex"),
+    }));
+    if (!dryRun && !failed && imported > 0) {
+      const created:string[] = [];
+      try {
+        for (const {entry,body} of pending) {
+          this.writeNoteFile(entry,body);
+          created.push(this.notePath(targetTier,entry));
+          if (this.readBody(entry) !== body.trim()) throw new Error("Note readback mismatch");
+        }
+        this.writeTierEntries(targetTier, existing);
+      } catch (error) {
+        for (const file of created) fs.rmSync(file,{force:true});
+        throw error;
+      }
+    }
+    return { planned:pending.length,manifest,imported:dryRun || failed ? 0 : imported, skipped, failed, snapshotPath, sources: dbCandidates };
   }
 
   /** Read pending troubleshooting experience drafts captured by `craft-verify` after FAIL -> PASS recovery. */
@@ -2536,6 +2619,11 @@ export class CraftContextStore {
     }
     const issues = checkConceptConsistency(records);
     const conflictIds = new Set<string>();
+    const normalize = (v: string) => v.trim().toLowerCase().replace(/^(?:never |do not |禁止|严禁)/u, "");
+    for (const entry of active) {
+      if (normalize(entry.summary) === normalize(summary)
+        && entry.summary.trim().toLowerCase() !== summary.trim().toLowerCase()) conflictIds.add(entry.id);
+    }
     for (const issue of issues) {
       if (issue.recordIds.includes("__candidate__")) {
         for (const rid of issue.recordIds) {
@@ -2566,7 +2654,18 @@ export class CraftContextStore {
    * Assigns deterministic stable `candidateId`, deduplicates across repeated runs via event cursor,
    * respects forget tombstones, and keeps unconfirmed decisions as `draft`.
    */
-  distill(nowIso = new Date().toISOString()): ContextDistillResult {
+  capturePending(taskId?: string): void {
+    const dir = path.join(this.repoRoot, ".craft", "tmp");
+    const ledger = taskId ? path.join(path.dirname(this.sessionReceiptPath(taskId)), "diagnose-ledger.json") : path.join(dir,"diagnose-ledger.json");
+    const inputs = [ledger, path.join(dir,"ctx-drafts.jsonl"),path.join(dir,"ctx-corrections.jsonl"),
+      path.join(this.repoRoot,".scratch","super-code-handoff","handoff.md")];
+    const stamp = fs.statSync(this.distillStatePath(),{throwIfNoEntry:false})?.mtimeMs ?? 0;
+    const files = inputs.map(f=>fs.lstatSync(f,{throwIfNoEntry:false})).filter(f=>f !== undefined);
+    if (!files.some(f=>f.mtimeMs > stamp) || files.some(f=>!f.isFile() || f.size>256*1024)) return;
+    this.withWriter(()=>this.distill(undefined,taskId));
+  }
+
+  distill(nowIso = new Date().toISOString(), selectedTask?: string): ContextDistillResult {
     const repoScope = this.defaultRepoScope;
     const tombstones = this.readAllTombstones();
     const state = this.readDistillState();
@@ -2588,11 +2687,11 @@ export class CraftContextStore {
       cand: Omit<ContextDistillCandidate, "evidenceCount" | "conflictIds">,
       sourceFingerprint: string,
     ): void => {
-      if (rejectedSet.has(cand.candidateId) || state.promotedIds[cand.candidateId]) return;
       if (this.isTombstoned(tombstones, undefined, cand.summary, cand.conclusion)) {
         skippedTombstoned += 1;
         return;
       }
+      if (rejectedSet.has(cand.candidateId) || state.promotedIds[cand.candidateId]) return;
       const existing = candidatesById.get(cand.candidateId);
       const alreadySeenFp = Boolean(state.seenFingerprints[sourceFingerprint]);
       state.seenFingerprints[sourceFingerprint] = cand.candidateId;
@@ -2619,6 +2718,7 @@ export class CraftContextStore {
 
     // 1. Verify recovery drafts & inline corrections from ctx-drafts.jsonl
     for (const draft of this.readPendingDrafts()) {
+      if (selectedTask && draft.taskId && draft.taskId !== selectedTask) continue;
       const safeSummary = sanitizeNoteText(draft.headline).replace(/"/gu, "'").trim().slice(0, 100);
       if (!safeSummary) continue;
       const isCorrection = draft.source === "user_correction";
@@ -2705,7 +2805,8 @@ export class CraftContextStore {
     }
 
     // 3. Confirmed root causes from `.craft/tmp/diagnose-ledger.json`
-    const ledgerPath = path.join(this.repoRoot, ".craft", "tmp", "diagnose-ledger.json");
+    if (selectedTask && !/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/u.test(selectedTask)) throw new Error("Invalid task");
+    const ledgerPath = path.join(this.repoRoot, ".craft", "tmp", ...(selectedTask ? ["tasks", selectedTask] : []), "diagnose-ledger.json");
     if (fs.existsSync(ledgerPath)) {
       try {
         const parsed = JSON.parse(fs.readFileSync(ledgerPath, "utf8")) as unknown;

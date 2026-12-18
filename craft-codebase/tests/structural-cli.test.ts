@@ -172,11 +172,30 @@ test("craft-cb supports outline, symbol, annotation-aware read, WAL incremental 
 
     fs.mkdirSync(path.join(root, ".craft"), { recursive: true });
     fs.writeFileSync(path.join(root, ".craft", "config.yaml"), "codebase:\n  lsp:\n    java:\n      command: jdtls\n", "utf8");
-    const fakeBroker = new LazyLspBroker({ transport: async () => [{ uri: "file:///OrderImpl.java" }] });
+    const fakeBroker = new LazyLspBroker({ transport: async (_, method, params) => { assert.ok(params.textDocument); assert.ok(params.position); return method === "textDocument/implementation" ? [{ uri: "file:///OrderImpl.java" }] : []; } });
     const cfgLsp = await runCraftCbAsync(["impact", "createOrder", "--lsp", "--root", root], root, fakeBroker);
     assert.equal(cfgLsp.exitCode, 0);
     assert.match(cfgLsp.output, /\[lsp:java\] 1 semantic/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("dependency edges and diff impact through CLI",async t=>{
+  const {execFileSync}=await import("node:child_process");
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),"craft-impact-"));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true,maxRetries:5}));
+  const git=(...args:string[])=>execFileSync("git",args,{cwd:root});
+  git("init","-q");
+  fs.writeFileSync(path.join(root,"a.ts"),"export function loadData() { return 1; }\n");
+  fs.writeFileSync(path.join(root,"b.ts"),"import { loadData } from './a';\nexport const v = loadData();\n");
+  git("add","a.ts","b.ts");
+  git("-c","user.name=Test","-c","user.email=test-local","commit","-qm","initial");
+  const deps=await runCraftCbAsync(["deps","a.ts","--json"],root);
+  assert.equal(JSON.parse(deps.output).importedBy.length,1);
+  fs.writeFileSync(path.join(root,"a.ts"),"export function loadData() { /* } */ return 2; }\n");
+  const result=await runCraftCbAsync(["diff-impact","--json"],root);
+  assert.equal(result.exitCode,0,result.output);
+  assert.equal(JSON.parse(result.output).changedSymbols[0].name,"loadData");
+  assert.equal(JSON.parse(result.output).resolvedCalls[0].file,"b.ts");
 });

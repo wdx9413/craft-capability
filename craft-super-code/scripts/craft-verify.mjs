@@ -12,12 +12,14 @@
  *   2 — Usage / config error
  *   3 — Circuit breaker open (3 consecutive failures of the same error hash)
  */
+import { Sanitizer, enabledBuiltinRules } from "@craft/capability-datasec/rules";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadCraftConfig } from "craft-common-base/craft-config";
 import { formatFullLogPointer, formatVerifyPass } from "craft-common-base/compact-output";
+import { createHash } from "node:crypto";
 import { recordTrace } from "craft-common-base/trace";
 import { dehydrateFailureLog, persistRawVerifyLog } from "./lib/log-dehydrate.mjs";
 import {
@@ -30,7 +32,7 @@ import {
 import { scanRepoAntiGaming } from "./gate-edit-check.mjs";
 import { runCoverageGate } from "./craft-coverage.mjs";
 import { computeTargetFingerprint } from "./lib/diff-fingerprint.mjs";
-import { readTaskState, recordTaskEvidence, updateDeliveryStatus } from "./lib/task-state.mjs";
+import { sanitizeTaskId, getTaskDir, readTaskState, recordTaskEvidence, updateDeliveryStatus } from "./lib/task-state.mjs";
 
 export function parseVerifyArgs(argv) {
   const args = {
@@ -57,6 +59,7 @@ export function parseVerifyArgs(argv) {
     else if (arg === "--mode") args.mode = argv[++i] || "";
     else if (arg === "--scope") args.scope = argv[++i] || "";
     else if (arg === "--base") args.base = argv[++i] || "";
+    else if (arg === "--ctx-use-id") args.ctxUseId = argv[++i];
     else if (arg === "--task-id") args.taskId = argv[++i] || null;
     else if (arg === "--cmd") args.command = argv[++i] || "";
     else if (arg === "--timeout-ms") args.timeoutMs = Number(argv[++i]);
@@ -256,8 +259,8 @@ export function summarizePassCount(rawOutput, commandCount) {
 }
 
 /** Read unconsumed `craft-ctx` recall receipt so `craft-verify` can surface feedback hints. */
-export function readActiveContextSession(repoRoot) {
-  const receiptPath = path.join(repoRoot, ".craft", "tmp", "ctx-session.json");
+export function readActiveContextSession(repoRoot, taskId) {
+  const receiptPath = path.join(taskId ? getTaskDir(repoRoot, taskId) : path.join(repoRoot, ".craft", "tmp"), "ctx-session.json");
   if (!fs.existsSync(receiptPath)) return [];
   try {
     const data = JSON.parse(fs.readFileSync(receiptPath, "utf8"));
@@ -289,16 +292,18 @@ function buildEvidenceMeta(beforeFp, afterFp, status) {
   };
 }
 
-function appendRecoveryDraft(repoRoot, failureEntry, commands, nowIso) {
+function appendRecoveryDraft(repoRoot, failureEntry, commands, nowIso, taskId) {
   const tmpDir = path.join(repoRoot, ".craft", "tmp");
   fs.mkdirSync(tmpDir, { recursive: true });
   const draftsPath = path.join(tmpDir, "ctx-drafts.jsonl");
+  const clean = new Sanitizer(enabledBuiltinRules("phone,email,api_key,password,jwt,private_key"), () => "[REDACTED]");
   const draft = {
     at: nowIso,
-    command: commands.join(" && "),
+    taskId,
+    command: clean.text(commands.join(" && ")),
     file: failureEntry.file,
     errorType: failureEntry.errorType,
-    headline: failureEntry.headline,
+    headline: clean.text(failureEntry.headline || "unknown"),
     strikes: failureEntry.strikes,
   };
   const existing = fs.existsSync(draftsPath)
@@ -316,16 +321,21 @@ export function runVerify(options, deps = {}) {
   const strikeLimit = craftConfig.verify.circuitBreakerLimit ?? DEFAULT_STRIKE_LIMIT;
   const scope = options.scope || "workspace";
   const baseRef = options.base || "HEAD";
-  const taskId = options.taskId || readTaskState(repoRoot).taskId || null;
+  const selected = options.taskId || process.env.SC_TASK_ID || readTaskState(repoRoot).taskId;
+  const taskId = selected ? sanitizeTaskId(selected) : null;
 
-  const priorBreaker = readBreakerState(repoRoot);
+  const taskMetric = taskId ? {
+    task_hash: createHash("sha256").update(JSON.stringify([path.resolve(repoRoot), taskId])).digest("hex").slice(0, 24),
+  } : {};
+  const breakerRoot = taskId ? getTaskDir(repoRoot, taskId) : repoRoot;
+  const priorBreaker = readBreakerState(breakerRoot);
   const priorFailure = priorBreaker.history.length > 0
     ? { ...priorBreaker.history[priorBreaker.history.length - 1], strikes: priorBreaker.strikes }
     : null;
 
-  if (options.reset) resetBreaker(repoRoot);
+  if (options.reset) resetBreaker(breakerRoot);
 
-  const preState = readBreakerState(repoRoot);
+  const preState = readBreakerState(breakerRoot);
   if (preState.tripped) {
     const snap = computeTargetFingerprint(repoRoot, { scope, baseRef });
     persistVerifyOutcome(repoRoot, {
@@ -344,7 +354,7 @@ export function runVerify(options, deps = {}) {
       outcome: "tripped",
       durationMs: 0,
       repoRoot,
-      metrics: { mode: options.mode, strikes: preState.strikes, breaker_tripped: true, error_type: preState.errorType ?? "unknown" },
+      metrics: { ...taskMetric, mode: options.mode, strikes: preState.strikes, breaker_tripped: true, error_type: preState.errorType ?? "unknown" },
     });
     return {
       exitCode: 3,
@@ -381,7 +391,7 @@ export function runVerify(options, deps = {}) {
   const runAntiGaming = options.antiGaming ?? craftConfig.verify.antiGaming ?? false;
 
   const beforeFp = computeTargetFingerprint(repoRoot, { scope, baseRef });
-  const activeCtxIds = readActiveContextSession(repoRoot);
+  const activeCtxIds = readActiveContextSession(repoRoot, taskId);
   let totalDurationMs = 0;
   let combinedRaw = "";
   for (const cmd of commands) {
@@ -390,14 +400,14 @@ export function runVerify(options, deps = {}) {
     const raw = [res.stdout, res.stderr, res.error].filter(Boolean).join("\n");
     combinedRaw += `${raw}\n`;
     if (res.exitCode !== 0) {
-      const saved = persistRawVerifyLog(repoRoot, raw);
+      const saved = persistRawVerifyLog(repoRoot, raw, new Date(), taskId);
       const dehydrated = dehydrateFailureLog(raw, { maxLines: maxLogLines });
-      const breaker = recordBreakerFailure(repoRoot, dehydrated.signature, { limit: strikeLimit });
+      const breaker = recordBreakerFailure(breakerRoot, dehydrated.signature, { limit: strikeLimit });
       const header = `FAIL | ${cmd} (exit ${res.exitCode}, ${(res.durationMs / 1000).toFixed(2)}s, strike ${breaker.strikes}/${strikeLimit})`;
       const pointer = formatFullLogPointer(saved.relativePath, dehydrated.totalLines);
       const bodyLines = [header, ...dehydrated.lines, pointer];
       if (activeCtxIds.length > 0) {
-        bodyLines.push(`ctx_session: ${activeCtxIds.join(",")} (if misleading, run craft-ctx feedback --from-session --outcome fail)`);
+        bodyLines.push(`ctx_session: ${activeCtxIds.join(",")} (if misleading, identify the specific --ids before feedback)`);
       }
       const rawLines = Math.max(1, dehydrated.totalLines);
       const outLines = dehydrated.lines.length;
@@ -421,7 +431,7 @@ export function runVerify(options, deps = {}) {
         outcome: breaker.tripped ? "tripped" : "fail",
         durationMs: totalDurationMs,
         repoRoot,
-        metrics: {
+        metrics: { ...taskMetric,
           mode: options.mode,
           raw_lines: rawLines,
           out_lines: outLines,
@@ -463,7 +473,7 @@ export function runVerify(options, deps = {}) {
         outcome: "denied",
         durationMs: totalDurationMs,
         repoRoot,
-        metrics: { mode: options.mode, anti_gaming_findings: anti.findings.length },
+        metrics: { ...taskMetric, mode: options.mode, anti_gaming_findings: anti.findings.length },
       });
       return { exitCode: 1, ok: false, breakerOpen: false, text: `FAIL | anti-gaming gate detected weakened checks\n${detail}`, findings: anti.findings };
     }
@@ -516,7 +526,7 @@ export function runVerify(options, deps = {}) {
       outcome: "fail",
       durationMs: totalDurationMs,
       repoRoot,
-      metrics: { mode: options.mode, mutated_during_run: true },
+      metrics: { ...taskMetric, mode: options.mode, mutated_during_run: true },
     });
     return {
       exitCode: 1,
@@ -528,8 +538,8 @@ export function runVerify(options, deps = {}) {
     };
   }
 
-  resetBreaker(repoRoot);
-  const capturedDraft = priorFailure ? appendRecoveryDraft(repoRoot, priorFailure, commands, nowIso) : null;
+  resetBreaker(breakerRoot);
+  const capturedDraft = priorFailure ? appendRecoveryDraft(repoRoot, priorFailure, commands, nowIso, taskId) : null;
   persistVerifyOutcome(repoRoot, {
     at: nowIso,
     ok: true,
@@ -538,6 +548,7 @@ export function runVerify(options, deps = {}) {
     recoveredFromFailure: Boolean(capturedDraft),
     ctxSessionIds: activeCtxIds,
     ...evidenceMeta,
+    ctxUseId: options.ctxUseId,
   }, taskId);
   const summary = summarizePassCount(combinedRaw, commands.length);
   const passBase = formatVerifyPass(summary, totalDurationMs);
@@ -555,7 +566,7 @@ export function runVerify(options, deps = {}) {
     outcome: "ok",
     durationMs: totalDurationMs,
     repoRoot,
-    metrics: { mode: options.mode, commands: commands.length, ctx_session_active: activeCtxIds.length > 0, draft_captured: Boolean(capturedDraft) },
+    metrics: { ...taskMetric, mode: options.mode, commands: commands.length, ctx_session_active: activeCtxIds.length > 0, draft_captured: Boolean(capturedDraft) },
   });
   return {
     exitCode: 0,

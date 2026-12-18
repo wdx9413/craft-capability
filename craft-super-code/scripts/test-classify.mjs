@@ -239,13 +239,13 @@ test('plan and acceptance gates distinguish waiting, repair, blocked and ready',
   gate(['--gate', 'plan'], 1, 'WAIT_PLAN');
   gate(['--mode', 'auto', '--gate', 'plan'], 0, 'IMPLEMENT');
   const accept = ['--gate', 'acceptance'];
-  gate([...accept, '--mode', 'manual', '--verify-exit', '0'], 1, 'WAIT_ACCEPTANCE');
+  gate([...accept, '--mode', 'manual', '--verify-exit', '0'], 1, 'BLOCKED');
   const auto = [...accept, '--mode', 'auto'];
   gate(auto, 1, 'BLOCKED');
   gate([...auto, '--verify-exit', '1'], 1, 'REPAIR');
   gate([...auto, '--verify-exit', '2'], 1, 'BLOCKED');
   gate([...auto, '--verify-exit', '3'], 1, 'STOP_BREAKER');
-  gate([...auto, '--verify-exit', '0'], 0, 'READY');
+  gate([...auto, '--verify-exit', '0'], 1, 'BLOCKED');
   gate([...auto, '--verify-exit', '0', '--review-verdict', 'FINDINGS'], 1, 'REPAIR');
   const l3 = [...auto, '--files', 'migrations/a.sql', '--verify-exit', '0'];
   gate(l3, 1, 'BLOCKED');
@@ -256,7 +256,7 @@ test('plan and acceptance gates distinguish waiting, repair, blocked and ready',
   }
   gate([...accept, '--verify-exit', '1'], 1, 'REPAIR');
   gate([...accept, '--verify-exit', '0', '--review-verdict', 'DRY_RUN'], 1, 'BLOCKED');
-  gate([...l3, '--review-verdict', 'LGTM'], 0, 'READY');
+  gate([...l3, '--review-verdict', 'LGTM'], 1, 'BLOCKED');
   assert.match(run(['--root', root, '--gate', 'plan']).stdout, /WAIT_PLAN/);
 });
 
@@ -287,10 +287,10 @@ test('plan gate persists task-gate.json with approval state without leaking auto
   const gAuto = JSON.parse(fs.readFileSync(path.join(root, '.craft', 'tmp', 'task-gate.json'), 'utf8'));
   assert.equal(gAuto.approved, true);
 
-  // Non-writable .craft path falls back gracefully without failing decision output
+  // Non-writable .craft cannot persist authorization
   const blockedRoot = makeRoot();
   fs.writeFileSync(path.join(blockedRoot, '.craft'), 'not-a-dir', 'utf8');
   const rFallback = run(['--root', blockedRoot, '--mode', 'auto', '--gate', 'plan', '--json']);
-  assert.equal(rFallback.code, 0);
-  assert.equal(JSON.parse(rFallback.stdout).action, 'IMPLEMENT');
+  assert.equal(rFallback.code, 1);
+  assert.equal(JSON.parse(rFallback.stdout).action, "BLOCKED");
 });

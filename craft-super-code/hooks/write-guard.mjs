@@ -38,15 +38,7 @@ function toRelPosix(targetPath, root) {
   return path.relative(root, abs).replace(/\\/gu, "/");
 }
 
-function readTaskGate(root) {
-  const gatePath = path.join(root, ".craft", "tmp", "task-gate.json");
-  if (!fs.existsSync(gatePath)) return null;
-  try {
-    return JSON.parse(fs.readFileSync(gatePath, "utf8"));
-  } catch {
-    return null;
-  }
-}
+import { readTaskState } from "../scripts/lib/task-state.mjs";
 
 export function decideWriteGuard(input, options = {}) {
   const env = options.env || process.env;
@@ -85,8 +77,9 @@ export function decideWriteGuard(input, options = {}) {
   // Redline 2: Enforce pending manual Plan Gate before editing repository code (allow .craft/.super-code/.scratch metadata).
   const isMetaPath = /^(?:\.craft|\.super-code|\.scratch)\//u.test(rel);
   if (!isMetaPath) {
-    const gate = readTaskGate(root);
-    if (gate && gate.gate === "plan" && gate.approved === false) {
+    const state = readTaskState(root, { taskId: env.SC_TASK_ID });
+    const gate = state.task;
+    if (gate && !state.stale && !state.effectiveApproved && (gate.gate === "plan" || state.source === "task")) {
       const reason = `Super Code write-guard: 当前任务处于 WAIT_PLAN 人工门禁（tier=${gate.recommendedTier}），尚未获得用户批准，禁止编辑 ${rel}。请先向用户呈现计划，获批后执行 craft-classify --gate plan --approve-plan 再修改。`;
       recordTrace({ plugin: "craft-super-code", cmd: "write-guard", host, outcome: "denied", durationMs: performance.now() - started, repoRoot: root, metrics: { rule: "unapproved_plan_gate", path: rel } }, { env });
       return deny(reason);

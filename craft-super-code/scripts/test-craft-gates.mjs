@@ -160,7 +160,7 @@ test("craft-coverage evaluates changed lines AND branches across LCOV, Cobertura
     assert.equal(coverageMain(["--coverage", lcovFile, "--root", root, "--include-untracked"]), 0);
     assert.match(execFileSync(process.execPath, [path.join(here, "craft-coverage.mjs"), "--help"], { encoding: "utf8" }), /Usage:/);
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   }
 });
 
@@ -242,7 +242,7 @@ test("write-guard blocks generated/lock files and unapproved WAIT_PLAN edits acr
     const subDefault = execFileSync(process.execPath, [path.join(here, "../hooks/write-guard.mjs")], { input: JSON.stringify({}), encoding: "utf8" });
     assert.equal(JSON.parse(subDefault).continue, true);
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   }
 });
 
@@ -303,11 +303,11 @@ test("stop-gate enforces context rollover, loop tick, verify/coverage rework, an
     // Next tick exhausts loop -> passes through
     assert.equal(decideStopGate({ cwd: root }).continue, true);
 
-    // Non-git approved task cleanly skips source-edit check (hasSourceEdits returns false)
+    // Non-git task has no verifiable Git snapshot
     const tmpDir = path.join(root, ".craft", "tmp");
     fs.mkdirSync(tmpDir, { recursive: true });
     fs.writeFileSync(path.join(tmpDir, "task-gate.json"), JSON.stringify({ gate: "plan", approved: true }), "utf8");
-    assert.deepEqual(decideStopGate({ hookEventName: "Stop", terminationReason: "NO_TOOL_CALL", cwd: root }, { host: "antigravity" }), {});
+    assert.deepEqual(decideStopGate({ hookEventName: "Stop", terminationReason: "NO_TOOL_CALL", cwd: root }, { host: "antigravity" }).reason.includes("target_unknown"), true);
 
     // 3) Approved dev task with source edits: missing verify -> fail verify -> breaker(3) allows -> coverage fail -> all pass
     execFileSync("git", ["init", "-q"], { cwd: root });
@@ -332,7 +332,7 @@ test("stop-gate enforces context rollover, loop tick, verify/coverage rework, an
     assert.deepEqual(decideStopGate({ hookEventName: "Stop", terminationReason: "NO_TOOL_CALL", cwd: root }, { host: "antigravity" }), {});
 
     // Verify pass + coverage fail -> blocks for rework, capped at 1
-    fs.writeFileSync(path.join(tmpDir, "verify-last.json"), JSON.stringify({ ok: true, exitCode: 0 }), "utf8");
+    fs.writeFileSync(path.join(tmpDir, "verify-last.json"), JSON.stringify({ ok: true, exitCode: 0, diffHash: computeWorkspaceDiffFingerprint(root) }), "utf8");
     fs.writeFileSync(path.join(tmpDir, "coverage-last.json"), JSON.stringify({ ok: false, lines: { rate: 80 }, branches: { rate: 50 } }), "utf8");
     const failCov = decideStopGate({ hookEventName: "Stop", terminationReason: "NO_TOOL_CALL", cwd: root }, { host: "antigravity", env: { SC_MAX_REWORK_ROUNDS: "1" } });
     assert.equal(failCov.decision, "continue");
@@ -341,7 +341,7 @@ test("stop-gate enforces context rollover, loop tick, verify/coverage rework, an
     assert.deepEqual(decideStopGate({ hookEventName: "Stop", terminationReason: "NO_TOOL_CALL", cwd: root }, { host: "antigravity", env: { SC_MAX_REWORK_ROUNDS: "1", SC_AUTO_REVIEW: "off" } }), {});
 
     // Coverage pass -> auto incremental review gate checks review-last.json & diffHash
-    fs.writeFileSync(path.join(tmpDir, "coverage-last.json"), JSON.stringify({ ok: true }), "utf8");
+    fs.writeFileSync(path.join(tmpDir, "coverage-last.json"), JSON.stringify({ ok: true, lines: { total: 2, covered: 2 }, branches: { total: 0, covered: 0 }, diffHash: computeWorkspaceDiffFingerprint(root) }), "utf8");
     const noRev = decideStopGate({ hookEventName: "Stop", terminationReason: "NO_TOOL_CALL", cwd: root }, { host: "antigravity" });
     assert.equal(noRev.decision, "continue");
     assert.match(noRev.reason, /尚未对当前增量改动执行子代理 Code Review/);
@@ -404,7 +404,7 @@ test("stop-gate enforces context rollover, loop tick, verify/coverage rework, an
     const subStopDef = execFileSync(process.execPath, [path.join(here, "../hooks/stop-gate.mjs")], { input: JSON.stringify({ cwd: root }), encoding: "utf8" });
     assert.equal(JSON.parse(subStopDef).continue, true);
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   }
 });
 
@@ -529,7 +529,7 @@ test("craft-handoff rollover generates handoff and spawns same-workspace Antigra
       const wsRoNoData = await runRollover({ root: wsRoot, reason: "manual", repos: ["repo-a"], dryRun: true }, { env: {} });
       assert.equal(wsRoNoData.multiRepo.length, 1);
     } finally {
-      fs.rmSync(wsRoot, { recursive: true, force: true });
+      fs.rmSync(wsRoot, { recursive: true, force: true, maxRetries: 5 });
     }
 
     assert.equal(await handoffCliMain(["rollover", "--root", root, "--host", "codex"], { env: {} }), 0);
@@ -558,7 +558,7 @@ test("craft-handoff rollover generates handoff and spawns same-workspace Antigra
     );
     assert.match(execFileSync(process.execPath, [path.join(here, "craft-handoff.mjs"), "--help"], { encoding: "utf8" }), /Usage:/);
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   }
 });
 
@@ -624,6 +624,6 @@ test("context-monitor stays silent below 70%, warns once at 70-79%, and instruct
     });
     assert.equal(subOut.trim(), "{}");
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   }
 });

@@ -53,7 +53,7 @@ test("persistRawVerifyLog keeps at most 5 recent logs", () => {
     const files = fs.readdirSync(path.join(root, ".craft", "tmp")).filter((f) => f.endsWith(".log"));
     assert.equal(files.length, 5);
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   }
 });
 
@@ -80,7 +80,7 @@ test("circuit breaker trips on 3rd identical failure, resets on different error 
     resetBreaker(root);
     assert.equal(readBreakerState(root).strikes, 0);
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   }
 });
 
@@ -176,7 +176,7 @@ test("craft-verify wraps config, auto-detect, single-line PASS, dehydrated FAIL,
       { exec: failExec },
     );
     assert.equal(failWithCtx.exitCode, 1);
-    assert.match(failWithCtx.text, /ctx_session: exp_abc123.*feedback --from-session --outcome fail/);
+    assert.match(failWithCtx.text, /ctx_session: exp_abc123.*identify the specific --ids before feedback/);
 
     fs.writeFileSync(
       path.join(root, ".craft", "tmp", "ctx-session.json"),
@@ -218,7 +218,7 @@ test("craft-verify wraps config, auto-detect, single-line PASS, dehydrated FAIL,
     assert.equal(covFail.exitCode, 1);
     assert.match(covFail.text, /FAIL \| diff-coverage/);
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   }
 });
 
@@ -286,13 +286,13 @@ test("explicit check modes never report success from a different check", async t
       const emptyProbe = runVerify({ root: badPkgRoot, mode: "all", probe: true });
       assert.match(emptyProbe.text, /stacks=unknown/);
     } finally {
-      fs.rmSync(badPkgRoot, { recursive: true, force: true });
+      fs.rmSync(badPkgRoot, { recursive: true, force: true, maxRetries: 5 });
     }
     const { spawnSync } = await import("node:child_process");
     const directHelp = spawnSync(process.execPath, [path.resolve("craft-super-code/scripts/craft-verify.mjs"), "--help"], { encoding: "utf8" });
     assert.equal(directHelp.status, 0);
   } finally {
-    fs.rmSync(mavenRoot, { recursive: true, force: true });
+    fs.rmSync(mavenRoot, { recursive: true, force: true, maxRetries: 5 });
   }
 });
 
