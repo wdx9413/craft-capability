@@ -9,7 +9,7 @@
  *      `cache_read_tokens`, `cache_write_tokens`, `reasoning_tokens`, `created_at`),
  *   2) Nested `usage` / `usageMetadata` and `timestamp` / `at` fixtures.
  */
-import { readdir, readFile } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type {
@@ -18,6 +18,7 @@ import type {
   InstructionInjection,
   TokenUsage,
   UnavailableReason,
+  UsageRange,
   UsageRecord,
 } from "./types.ts";
 
@@ -144,7 +145,11 @@ export function parseAntigravityLines(lines: readonly string[], conversationId =
 }
 
 /** Recursively read Antigravity `transcript.jsonl` files under the given brain roots. */
-export async function readAntigravityLogs(roots: readonly string[]): Promise<{ parsed: ParsedAntigravity; unavailable: readonly UnavailableReason[] }> {
+export async function readAntigravityLogs(
+  roots: readonly string[],
+  range?: UsageRange,
+): Promise<{ parsed: ParsedAntigravity; unavailable: readonly UnavailableReason[] }> {
+  const fromMs = range?.from ? Date.parse(range.from) : undefined;
   const allUsage: UsageRecord[] = [];
   const allCosts: ContextCostEvent[] = [];
   const allInstructions: InstructionInjection[] = [];
@@ -161,6 +166,10 @@ export async function readAntigravityLogs(roots: readonly string[]): Promise<{ p
     for (const convId of entries) {
       const logPath = join(root, convId, ".system_generated", "logs", "transcript.jsonl");
       try {
+        if (fromMs !== undefined && Number.isFinite(fromMs)) {
+          const st = await stat(logPath);
+          if (st.isFile() && st.mtimeMs < fromMs - 86_400_000) continue;
+        }
         const content = await readFile(logPath, "utf8");
         const parsed = parseAntigravityLines(content.split(/\r?\n/u), convId);
         allUsage.push(...parsed.usage);

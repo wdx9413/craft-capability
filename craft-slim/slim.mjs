@@ -18,11 +18,14 @@ const DEFAULT_MAX_CHARS = 6000;
 const DEFAULT_MAX_RAW_BYTES = 8 * 1024 * 1024;
 const DEFAULT_MAX_RAW_FILES = 50;
 const DEFAULT_MAX_RAW_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+const DEFAULT_SLIM_MAX_TOTAL_BYTES = 20 * 1024 * 1024;
 const VALID_KINDS = new Set(["auto", "diff", "status", "grep", "list", "json", "log"]);
 const FATAL_ERROR_RE = /error|fail|exception|panic|assert|fatal|traceback|✖|✘|\bERR\b/iu;
 const WARN_RE = /\bwarn(?:ing)?\b|deprecated|⚠/iu;
 const SLIM_LOG_FILE_RE = /^\d+-[a-f0-9]{8}\.log$/u;
 
+/** Prune `.craft/tmp/slim/*.log` so lossless raw logs never grow unbounded on disk. */
 export function stripAnsi(text) {
   return String(text ?? "").replace(/\x1b\[[0-9;]*[A-Za-z]/gu, "");
 }
@@ -213,6 +216,56 @@ function compressList(lines, maxLines) {
   return [...head, `... (${nonEmpty.length} paths; dirs: ${summary})`].join("\n");
 }
 
+function findArrayOutliers(arr) {
+  if (arr.length <= 4) return [];
+  const outliers = [];
+  const middle = arr.slice(2, -1);
+
+  // 1) Keep error/failure-shaped objects hidden in the middle of large JSON arrays
+  const errorIndices = new Set();
+  for (let i = 0; i < middle.length && outliers.length < 3; i += 1) {
+    const item = middle[i];
+    if (item && typeof item === "object") {
+      const flat = JSON.stringify(item);
+      if (/"(?:error|err|exception|failed|fatal)"|"(?:status|statusCode|code)"\s*:\s*(?:[45]\d\d|"fail|"err)/iu.test(flat)) {
+        outliers.push({ index: i + 2, reason: "error_item", value: summarizeJsonValue(item, 2) });
+        errorIndices.add(i);
+      }
+    }
+  }
+
+  // 2) Keep statistical numeric outliers (> 2 sigma) when array contains numbers
+  const numeric = middle.map((v, idx) => ({ v, idx })).filter((x) => typeof x.v === "number" && Number.isFinite(x.v));
+  if (numeric.length >= 6 && outliers.length < 3) {
+    const mean = numeric.reduce((s, x) => s + x.v, 0) / numeric.length;
+    const variance = numeric.reduce((s, x) => s + (x.v - mean) ** 2, 0) / numeric.length;
+    const sigma = Math.sqrt(variance);
+    if (sigma > 0) {
+      for (const x of numeric) {
+        if (Math.abs(x.v - mean) > 2 * sigma && outliers.length < 3) {
+          outliers.push({ index: x.idx + 2, reason: "statistical_outlier", value: x.v });
+        }
+      }
+    }
+  }
+
+  // 3) Keep schema-divergent object items (extra unexpected keys vs first element)
+  if (outliers.length < 3 && arr[0] && typeof arr[0] === "object" && !Array.isArray(arr[0])) {
+    const baseKeys = new Set(Object.keys(arr[0]));
+    for (let i = 0; i < middle.length && outliers.length < 3; i += 1) {
+      if (errorIndices.has(i)) continue;
+      const item = middle[i];
+      if (item && typeof item === "object" && !Array.isArray(item)) {
+        const extraKeys = Object.keys(item).filter((k) => !baseKeys.has(k));
+        if (extraKeys.length > 0) {
+          outliers.push({ index: i + 2, reason: `extra_keys:${extraKeys.slice(0, 3).join(",")}`, value: summarizeJsonValue(item, 2) });
+        }
+      }
+    }
+  }
+  return outliers;
+}
+
 function summarizeJsonValue(val, depth = 0) {
   if (val === null || typeof val !== "object") {
     const s = String(val);
@@ -221,9 +274,11 @@ function summarizeJsonValue(val, depth = 0) {
   if (depth >= 2) return Array.isArray(val) ? `[Array(${val.length})]` : `{Object(${Object.keys(val).length} keys)}`;
   if (Array.isArray(val)) {
     if (val.length <= 4) return val.map((item) => summarizeJsonValue(item, depth + 1));
+    const outliers = depth === 0 ? findArrayOutliers(val) : [];
     return {
       __arrayLength: val.length,
       first: val.slice(0, 2).map((item) => summarizeJsonValue(item, depth + 1)),
+      ...(outliers.length > 0 ? { outliers } : {}),
       last: summarizeJsonValue(val[val.length - 1], depth + 1),
     };
   }
@@ -284,6 +339,10 @@ function compressLog(lines, maxLines) {
   for (const idx of fatalIndices) {
     addIdx(idx - 1);
     addIdx(idx + 1);
+    for (let i = idx + 1; i < deduped.length && keepIdx.size < maxLines; i += 1) {
+      if (!/^\s*(?:at\s+|File "|Caused by:)/u.test(deduped[i])) break;
+      addIdx(i);
+    }
   }
 
   // Tier 3: warning / deprecation lines ONLY if remaining budget permits.
@@ -335,7 +394,7 @@ export function checkSlimGitIgnore(root, execSyncFn = spawnSync) {
 }
 
 export function pruneSlimLogs(dir, options = {}) {
-  const maxFiles = Math.max(1, Number(options.maxRawFiles || DEFAULT_MAX_RAW_FILES));
+  const maxFiles = Math.max(1, Number(options.maxRawFiles || options.maxFiles || process.env.CRAFT_SLIM_MAX_FILES || DEFAULT_MAX_RAW_FILES));
   const maxAgeMs = Math.max(1, Number(options.maxRawAgeMs || DEFAULT_MAX_RAW_AGE_MS));
   const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
   let removed = 0;
@@ -350,11 +409,17 @@ export function pruneSlimLogs(dir, options = {}) {
         fs.rmSync(full, { force: true });
         removed += 1;
       } else {
-        kept.push({ name, full, mtimeMs: st.mtimeMs });
+        kept.push({ name, full, size: st.size, mtimeMs: st.mtimeMs });
       }
     }
     kept.sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name));
-    for (const old of kept.slice(maxFiles)) {
+    const limit = Math.max(1024, Number(options.maxBytes ?? DEFAULT_SLIM_MAX_TOTAL_BYTES));
+    let bytes = 0;
+    for (const [index,old] of kept.entries()) {
+      if (index < maxFiles && bytes + old.size <= limit) {
+        bytes += old.size;
+        continue;
+      }
       fs.rmSync(old.full, { force: true });
       removed += 1;
     }
@@ -394,8 +459,13 @@ function persistRawLog(root, fileName, clean, options = {}) {
 export function compressOutput(rawText, options = {}) {
   const started = performance.now();
   const clean = stripAnsi(rawText);
-  const maxLines = Math.max(10, Number(options.maxLines || DEFAULT_MAX_LINES));
-  const maxChars = Math.max(400, Number(options.maxChars || DEFAULT_MAX_CHARS));
+  // Adaptive compression under high context-window pressure (inspired by `headroom`)
+  const pressurePct = Number(options.contextUsagePct ?? process.env.CRAFT_SLIM_CONTEXT_PCT ?? 0);
+  const pressureScale = Number.isFinite(pressurePct) && pressurePct >= 70 ? 0.55 : 1;
+  const baseMaxLines = Math.max(10, Number(options.maxLines || DEFAULT_MAX_LINES));
+  const baseMaxChars = Math.max(400, Number(options.maxChars || DEFAULT_MAX_CHARS));
+  const maxLines = Math.max(10, Math.round(baseMaxLines * pressureScale));
+  const maxChars = Math.max(400, Math.round(baseMaxChars * pressureScale));
   const root = path.resolve(options.root || process.cwd());
   const taskId = (options.env ?? process.env).SC_TASK_ID;
   const taskMetric = taskId ? {
@@ -415,6 +485,8 @@ export function compressOutput(rawText, options = {}) {
       rawChars: clean.length,
       slimChars: clean.length,
       savedChars: 0,
+      tokensBeforeEst: Math.ceil(clean.length / 3.5),
+      tokensAfterEst: Math.ceil(clean.length / 3.5),
       savedPct: 0,
       rawPath: null,
     };
@@ -483,13 +555,15 @@ export function compressOutput(rawText, options = {}) {
   const savedChars = Math.max(0, clean.length - text.length);
   savedPct = Math.max(0, Math.round((savedChars / Math.max(1, clean.length)) * 100));
 
+  const tokensBeforeEst = Math.ceil(clean.length / 3.5);
+  const tokensAfterEst = Math.ceil(text.length / 3.5);
   recordTrace({
     plugin: "craft-slim",
     cmd: "slim",
     outcome: "ok",
     durationMs: performance.now() - started,
     repoRoot: root,
-    metrics: { ...taskMetric, kind, raw_chars: clean.length, slim_chars: text.length, saved_chars: savedChars, saved_pct: savedPct },
+    metrics: { ...taskMetric, kind, tokens_before_est: tokensBeforeEst, tokens_after_est: tokensAfterEst, raw_chars: clean.length, slim_chars: text.length, saved_chars: savedChars, saved_pct: savedPct },
   }, { env: options.env, traceDir: options.traceDir });
 
   return {
@@ -501,6 +575,8 @@ export function compressOutput(rawText, options = {}) {
     rawChars: clean.length,
     slimChars: text.length,
     savedChars,
+    tokensBeforeEst,
+    tokensAfterEst,
     savedPct,
     rawPath,
     ...(rawTruncated ? { rawTruncated: true } : {}),

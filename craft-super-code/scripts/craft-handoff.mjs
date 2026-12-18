@@ -70,6 +70,8 @@ export function parseRolloverArgs(argv) {
     repos: [],
     title: "",
     model: "",
+    tags: [],
+    archiveSource: false,
     data: null,
     dryRun: false,
     json: false,
@@ -84,6 +86,8 @@ export function parseRolloverArgs(argv) {
     else if (arg === "--repos") args.repos = String(argv[++i] || "").split(",").map((s) => s.trim()).filter(Boolean);
     else if (arg === "--title") args.title = argv[++i];
     else if (arg === "--model") args.model = argv[++i];
+    else if (arg === "--tags") args.tags = String(argv[++i] || "").split(",").map((s) => s.trim()).filter(Boolean);
+    else if (arg === "--archive-source") args.archiveSource = true;
     else if (arg === "--data") args.data = argv[++i];
     else if (arg === "--dry-run") args.dryRun = true;
     else if (arg === "--json") args.json = true;
@@ -163,9 +167,10 @@ export async function runRollover(options, deps = {}) {
   }
 
   if ((hostPref === "auto" || hostPref === "antigravity") && antigravityReady) {
+    const mergedTags = [...new Set(["handoff-rollover", ...(Array.isArray(options.tags) ? options.tags : [])])];
     const body = {
       title,
-      tags: ["handoff-rollover"],
+      tags: mergedTags,
       prompt: [{ text: promptText }],
       ...(projectId ? { projectId } : {}),
       ...(options.model ? { model: options.model } : {}),
@@ -184,8 +189,25 @@ export async function runRollover(options, deps = {}) {
       const data = await res.json();
       const conversationId = data?.conversation?.id || data?.conversation?.conversationId || "";
       const conversationLink = conversationId ? `conversation://${conversationId}` : "";
-      recordTrace({ plugin: "craft-super-code", cmd: "handoff-rollover", host: "antigravity", outcome: "ok", durationMs: performance.now() - started, repoRoot: root, metrics: { mode: "antigravity_created", conversation_id: conversationId } }, { env });
-      return { exitCode: 0, ok: true, mode: "antigravity_created", handoffPath: relPath, sourceSession, conversationId, conversationLink, title, prompt: promptText, resumeCommands };
+      let sourceArchived = false;
+      if (options.archiveSource && sourceSession) {
+        try {
+          const arch = await fetchFn(`http://${lsAddress}/product.v1.ConversationService/UpdateConversation`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "Connect-Protocol-Version": "1",
+              "x-antigravity-csrf-token": csrfToken,
+            },
+            body: JSON.stringify({ conversationId: sourceSession, annotations: { archived: true, tags: ["rolled-over"] } }),
+          });
+          sourceArchived = Boolean(arch?.ok);
+        } catch {
+          sourceArchived = false;
+        }
+      }
+      recordTrace({ plugin: "craft-super-code", cmd: "handoff-rollover", host: "antigravity", outcome: "ok", durationMs: performance.now() - started, repoRoot: root, metrics: { mode: "antigravity_created", conversation_id: conversationId, source_archived: sourceArchived } }, { env });
+      return { exitCode: 0, ok: true, mode: "antigravity_created", handoffPath: relPath, sourceSession, sourceArchived, conversationId, conversationLink, title, prompt: promptText, resumeCommands };
     } catch (err) {
       const fallbackReason = err instanceof Error ? err.message : String(err);
       recordTrace({ plugin: "craft-super-code", cmd: "handoff-rollover", host: "antigravity", outcome: "skipped", durationMs: performance.now() - started, repoRoot: root, metrics: { mode: "manual_resume", fallback: fallbackReason } }, { env });

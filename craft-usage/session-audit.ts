@@ -4,6 +4,25 @@ import path from "node:path";
 export type AuditHost = "codex" | "antigravity" | "claude" | "unknown";
 export type SubagentVerdict = "UNDERUSED" | "OVERUSED" | "BALANCED";
 
+export interface CacheBreakEvent {
+  readonly turnIndex: number;
+  readonly hitRatePct: number;
+  readonly previousHitRatePct: number;
+  readonly uncachedInputTokens: number;
+}
+
+export interface ExpensivePromptEntry {
+  readonly promptIndex: number;
+  readonly preview: string;
+  readonly totalTokens: number;
+  readonly pctOfSession: number;
+}
+
+export interface SubagentTypeStats {
+  readonly calls: number;
+  readonly tokens: number;
+}
+
 export interface SessionAuditReport {
   readonly file: string;
   readonly host: AuditHost;
@@ -17,6 +36,9 @@ export interface SessionAuditReport {
   readonly contextWindow: number;
   readonly peakUsagePct: number;
   readonly cacheHitRatePct: number;
+  readonly cacheBreaks: readonly CacheBreakEvent[];
+  readonly topPrompts: readonly ExpensivePromptEntry[];
+  readonly subagentTypes: Readonly<Record<string, SubagentTypeStats>>;
   readonly subagentVerdict: SubagentVerdict;
   readonly recommendations: readonly string[];
 }
@@ -46,6 +68,46 @@ export function auditSessionContent(raw: string, fileLabel = "(memory)"): Sessio
   let contextWindow = 200_000;
   let totalInput = 0;
   let totalCacheRead = 0;
+  let totalAllTokens = 0;
+  let turnIndex = 0;
+  let prevTurnHitRate: number | null = null;
+  const cacheBreaks: CacheBreakEvent[] = [];
+  const promptBuckets: Array<{ promptIndex: number; preview: string; totalTokens: number }> = [];
+  const subagentTypes: Record<string, { calls: number; tokens: number }> = {};
+  let lastSubagentType: string | null = null;
+
+  const recordTurnUsage = (uncachedInput: number, cachedInput: number, totalTurnTokens: number) => {
+    turnIndex += 1;
+    totalAllTokens += totalTurnTokens;
+    const denom = uncachedInput + cachedInput;
+    if (denom >= 2000) {
+      const hitPct = Number(((cachedInput / denom) * 100).toFixed(1));
+      if (prevTurnHitRate !== null && prevTurnHitRate >= 70 && hitPct < prevTurnHitRate - 25) {
+        cacheBreaks.push({
+          turnIndex,
+          hitRatePct: hitPct,
+          previousHitRatePct: prevTurnHitRate,
+          uncachedInputTokens: uncachedInput,
+        });
+      }
+      prevTurnHitRate = hitPct;
+    }
+    if (promptBuckets.length === 0) {
+      promptBuckets.push({ promptIndex: 1, preview: "(initial turn)", totalTokens: 0 });
+    }
+    promptBuckets[promptBuckets.length - 1]!.totalTokens += totalTurnTokens;
+    if (lastSubagentType && subagentTypes[lastSubagentType]) {
+      subagentTypes[lastSubagentType]!.tokens += totalTurnTokens;
+      lastSubagentType = null;
+    }
+  };
+
+  const trackSubagentType = (rawName: string, extra?: string) => {
+    const key = (extra || rawName || "subagent").slice(0, 60);
+    if (!subagentTypes[key]) subagentTypes[key] = { calls: 0, tokens: 0 };
+    subagentTypes[key]!.calls += 1;
+    lastSubagentType = key;
+  };
 
   for (const line of lines) {
     let obj: Record<string, unknown>;
@@ -65,6 +127,18 @@ export function auditSessionContent(raw: string, fileLabel = "(memory)"): Sessio
       else if (obj.message && typeof obj.message === "object") host = "claude";
     }
 
+    if (type === "USER_INPUT" || (type === "user" && typeof obj.content === "string") || (obj.message && typeof obj.message === "object" && (obj.message as Record<string, unknown>).role === "user")) {
+      const msgObj = obj.message && typeof obj.message === "object" ? (obj.message as Record<string, unknown>) : null;
+      const userText = toStr(obj.text) || toStr(obj.content) || (typeof msgObj?.content === "string" ? msgObj.content : "");
+      if (userText.trim()) {
+        promptBuckets.push({
+          promptIndex: promptBuckets.length + 1,
+          preview: userText.replace(/\s+/gu, " ").trim().slice(0, 120),
+          totalTokens: 0,
+        });
+      }
+    }
+
     if (type === "compacted" || toStr(obj.content).includes("<CONTEXT_SUMMARY>")) {
       compactions += 1;
     }
@@ -78,8 +152,10 @@ export function auditSessionContent(raw: string, fileLabel = "(memory)"): Sessio
       if (tot > peakTokens) peakTokens = tot;
       const win = toNum(info.model_context_window);
       if (win > 0) contextWindow = win;
-      totalInput += Math.max(0, inp - cached);
+      const uncached = Math.max(0, inp - cached);
+      totalInput += uncached;
       totalCacheRead += cached;
+      recordTurnUsage(uncached, cached, tot);
     } else if (typeof obj.input_tokens === "number" || typeof obj.cache_read_tokens === "number") {
       const inp = toNum(obj.input_tokens);
       const cached = toNum(obj.cache_read_tokens);
@@ -87,6 +163,7 @@ export function auditSessionContent(raw: string, fileLabel = "(memory)"): Sessio
       if (tot > peakTokens) peakTokens = tot;
       totalInput += inp;
       totalCacheRead += cached;
+      recordTurnUsage(inp, cached, tot);
     } else if (obj.message && typeof obj.message === "object") {
       const msg = obj.message as Record<string, unknown>;
       const usage = (msg.usage && typeof msg.usage === "object" ? msg.usage : null) as Record<string, unknown> | null;
@@ -97,6 +174,7 @@ export function auditSessionContent(raw: string, fileLabel = "(memory)"): Sessio
         if (tot > peakTokens) peakTokens = tot;
         totalInput += inp;
         totalCacheRead += cached;
+        recordTurnUsage(inp, cached, tot);
       }
     }
 
@@ -104,11 +182,19 @@ export function auditSessionContent(raw: string, fileLabel = "(memory)"): Sessio
       toolCalls += 1;
       const toolName = toStr(payload?.name);
       const bodyStr = toStr(payload?.input) || toStr(payload?.arguments);
-      if (SUBAGENT_TOOL_RE.test(toolName) || /spawn_agent\(/u.test(bodyStr)) subagentCalls += 1;
+      if (SUBAGENT_TOOL_RE.test(toolName) || /spawn_agent\(/u.test(bodyStr)) {
+        subagentCalls += 1;
+        trackSubagentType(toolName);
+      }
     } else if (Array.isArray(obj.tool_calls)) {
       for (const tc of obj.tool_calls as Array<Record<string, unknown>>) {
         toolCalls += 1;
-        if (SUBAGENT_TOOL_RE.test(toStr(tc?.name))) subagentCalls += 1;
+        const name = toStr(tc?.name);
+        if (SUBAGENT_TOOL_RE.test(name)) {
+          subagentCalls += 1;
+          const args = tc?.args && typeof tc.args === "object" ? (tc.args as Record<string, unknown>) : null;
+          trackSubagentType(name, toStr(args?.TypeName) || toStr(args?.subagent_type));
+        }
       }
     } else if (obj.message && typeof obj.message === "object") {
       const content = (obj.message as Record<string, unknown>).content;
@@ -116,7 +202,12 @@ export function auditSessionContent(raw: string, fileLabel = "(memory)"): Sessio
         for (const block of content as Array<Record<string, unknown>>) {
           if (block?.type === "tool_use") {
             toolCalls += 1;
-            if (SUBAGENT_TOOL_RE.test(toStr(block.name))) subagentCalls += 1;
+            const name = toStr(block.name);
+            if (SUBAGENT_TOOL_RE.test(name)) {
+              subagentCalls += 1;
+              const inp = block.input && typeof block.input === "object" ? (block.input as Record<string, unknown>) : null;
+              trackSubagentType(name, toStr(inp?.subagent_type) || toStr(inp?.TypeName));
+            }
           }
         }
       }
@@ -140,16 +231,35 @@ export function auditSessionContent(raw: string, fileLabel = "(memory)"): Sessio
     subagentVerdict = "OVERUSED";
   }
 
+  const topPrompts: ExpensivePromptEntry[] = promptBuckets
+    .filter((b) => b.totalTokens > 0)
+    .map((b) => ({
+      promptIndex: b.promptIndex,
+      preview: b.preview,
+      totalTokens: b.totalTokens,
+      pctOfSession: totalAllTokens > 0 ? Number(((b.totalTokens / totalAllTokens) * 100).toFixed(1)) : 0,
+    }))
+    .sort((a, b) => b.totalTokens - a.totalTokens)
+    .slice(0, 10);
+
   const recommendations: string[] = [];
   if (unmarked) recommendations.push(`${unmarked} truncated outputs without [craft-slim] marker. Check hook activity.`);
   if (cacheDenom > 0 && cacheHitRatePct < 20) recommendations.push("Cache hit rate below 20%. Check prompt stability.");
   if (peakUsagePct >= 75 || compactions > 0) {
     recommendations.push(`Context peaked at ${peakUsagePct}% (${compactions} compactions): trigger craft-handoff.mjs rollover at 75% to avoid compaction dilution.`);
   }
+  if (cacheDenom >= 5000 && cacheHitRatePct < 85) {
+    recommendations.push(`Low prompt cache hit rate (${cacheHitRatePct}%, ${cacheBreaks.length} cache breaks): avoid mutating historical turns or prefix prompts mid-session.`);
+  }
   if (subagentVerdict === "UNDERUSED") {
     recommendations.push("Subagents UNDERUSED (0 calls on heavy session): delegate noisy multi-repo exploration and independent Verifier review to read-only subagents.");
   } else if (subagentVerdict === "OVERUSED") {
     recommendations.push("Subagents OVERUSED on a small task: keep L1/simple single-repo work in the main loop to save 3-10x tokens.");
+  }
+  for (const [sType, stats] of Object.entries(subagentTypes)) {
+    if (stats.calls > 0 && stats.tokens / stats.calls > 1_000_000) {
+      recommendations.push(`Expensive subagent type "${sType}" averaged ${Math.round(stats.tokens / stats.calls)} tokens/call: narrow its prompt & file scope.`);
+    }
   }
   if (truncatedOutputs >= 5) {
     recommendations.push(`${truncatedOutputs} truncated tool outputs detected: enable craft-slim and prefer craft-cb outline/read for large files.`);
@@ -171,6 +281,9 @@ export function auditSessionContent(raw: string, fileLabel = "(memory)"): Sessio
     contextWindow,
     peakUsagePct,
     cacheHitRatePct,
+    cacheBreaks: cacheBreaks.slice(0, 100),
+    topPrompts,
+    subagentTypes,
     subagentVerdict,
     recommendations,
   };
@@ -185,8 +298,12 @@ export function auditSessionFile(filePath: string): SessionAuditReport {
 export function formatSessionAudit(report: SessionAuditReport): string {
   const out = [
     `SESSION AUDIT | host=${report.host} | lines=${report.lines} | tools=${report.toolCalls} | subagents=${report.subagentCalls} (${report.subagentVerdict})`,
-    `CONTEXT | peak=${report.peakTokens}/${report.contextWindow} (${report.peakUsagePct}%) | compactions=${report.compactions} | cache_hit=${report.cacheHitRatePct}% | truncated=${report.truncatedOutputs} | hooks=${report.hookEvents}`,
+    `CONTEXT | peak=${report.peakTokens}/${report.contextWindow} (${report.peakUsagePct}%) | compactions=${report.compactions} | cache_hit=${report.cacheHitRatePct}% | cache_breaks=${report.cacheBreaks.length} | truncated=${report.truncatedOutputs} | hooks=${report.hookEvents}`,
   ];
+  if (report.topPrompts.length > 0) {
+    const top = report.topPrompts[0]!;
+    out.push(`TOP_PROMPT | #${top.promptIndex} ${top.pctOfSession}% (${top.totalTokens} tok): ${top.preview}`);
+  }
   for (const rec of report.recommendations) out.push(`  REC | ${rec}`);
   if (report.recommendations.length === 0) out.push("  REC | healthy session; no action needed");
   return out.join("\n");

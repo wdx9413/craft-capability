@@ -51,11 +51,17 @@ function readPrivate(path: string): Buffer {
 
 /** Read-only approval lookup for PreToolUse: it never creates the session directory or key.
  * An absent session means no approval can exist, so the predicate is false without I/O. */
-export function readApprovals(root: string, session: string, host?: "claude" | "codex" | "antigravity"): (name: string, value: string) => boolean {
+export type VaultHost = "claude" | "codex" | "antigravity";
+
+function isValidVaultHost(host: unknown): host is VaultHost {
+  return host === "claude" || host === "codex" || host === "antigravity";
+}
+
+export function readApprovals(root: string, session: string, host?: VaultHost): (name: string, value: string) => boolean {
   if (!session) return () => false;
   let base = root;
   if (host !== undefined) {
-    if (host !== "claude" && host !== "codex") throw new Error("Invalid vault Host");
+    if (!isValidVaultHost(host)) throw new Error("Invalid vault Host");
     base = join(root, host);
   }
   const directory = join(base, createHash("sha256").update(session).digest("hex"));
@@ -88,7 +94,7 @@ export function maskValue(value: string): string {
 
 export interface MappingPreview { rule: string; digest: string; preview: string }
 
-function sessionDirectory(root: string, host: "claude" | "codex" | "antigravity" | undefined, sessionHash: string): string {
+function sessionDirectory(root: string, host: VaultHost | undefined, sessionHash: string): string {
   if (!/^[a-f0-9]{64}$/.test(sessionHash)) throw new Error("Invalid session hash");
   let directory = root;
   if (host !== undefined) directory = join(root, host);
@@ -100,7 +106,7 @@ function sessionDirectory(root: string, host: "claude" | "codex" | "antigravity"
 
 /** Decrypts this session's mappings to give the review CLI a masked preview and the digest the
  * allowlist uses. A preview is never the raw value. */
-export function listSessionMappings(root: string, host: "claude" | "codex" | "antigravity" | undefined, sessionHash: string): MappingPreview[] {
+export function listSessionMappings(root: string, host: VaultHost | undefined, sessionHash: string): MappingPreview[] {
   const directory = sessionDirectory(root, host, sessionHash);
   const key = readPrivate(join(directory, "key"));
   if (key.length !== 32) throw new Error("Invalid vault key");
@@ -172,11 +178,11 @@ export class TokenVault {
   private readonly allowed = new Set<string>();
   private readonly log: string;
   private closed = false;
-  constructor(root: string, session: string, host?: "claude" | "codex" | "antigravity") {
+  constructor(root: string, session: string, host?: VaultHost) {
     if (!session) throw new Error("Missing session identity");
     privateDirectory(root);
     if (host !== undefined) {
-      if (host !== "claude" && host !== "codex") throw new Error("Invalid vault Host");
+      if (!isValidVaultHost(host)) throw new Error("Invalid vault Host");
       root = join(root, host);
       privateDirectory(root);
     }
@@ -322,7 +328,7 @@ export class TokenVault {
   }
 
   /** Used by the review CLI: it knows the session directory hash, never the raw value. */
-  static allowDigest(root: string, host: "claude" | "codex" | "antigravity" | undefined, sessionHash: string, rule: string, digest: string): void {
+  static allowDigest(root: string, host: VaultHost | undefined, sessionHash: string, rule: string, digest: string): void {
     writeAllow(sessionDirectory(root, host, sessionHash), rule, digest);
   }
 
@@ -377,12 +383,12 @@ export class TokenVault {
   }
 
   /** Session-end cleanup removes the mapping and key together. */
-  static removeSession(root: string, session: string, host?: "claude" | "codex" | "antigravity"): void {
+  static removeSession(root: string, session: string, host?: VaultHost): void {
     if (!session) throw new Error("Missing session identity");
     if (!existsSync(root)) return;
     if (!isPrivateDirectory(lstatSync(root))) throw new Error("Unsafe vault directory");
     if (host !== undefined) {
-      if (host !== "claude" && host !== "codex") throw new Error("Invalid vault Host");
+      if (!isValidVaultHost(host)) throw new Error("Invalid vault Host");
       root = join(root, host);
       if (!existsSync(root)) return;
       if (!isPrivateDirectory(lstatSync(root))) throw new Error("Unsafe vault directory");

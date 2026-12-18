@@ -15,6 +15,7 @@ import { recordTrace } from "craft-common-base/trace";
 import { StructuralCodebaseIndex } from "./structural-index.ts";
 import { LazyLspBroker } from "./lsp-broker.ts";
 import { detectLanguage } from "./structural-parser.ts";
+import { formatArchHotspots, scanArchHotspots } from "./arch-hotspots.ts";
 
 export interface CraftCbResult {
   readonly exitCode: number;
@@ -55,13 +56,27 @@ export function runCraftCb(argv: readonly string[], defaultRoot = process.cwd())
   if (opts.help) {
     return {
       exitCode: 0,
-      output: "Usage: craft-cb <outline|symbol|read|impact|deps|diff-impact> <target> [scope] [--root DIR] [--max N] [--lsp] [--json]",
+      output: "Usage: craft-cb <outline|symbol|read|impact|deps|diff-impact|hotspots> [target] [scope] [--root DIR] [--max N] [--lsp] [--json]",
     };
   }
   const cmd = opts.positional[0];
   const target = opts.positional[1] ?? (cmd === "diff-impact" ? opts.baseRef : "");
+  if (cmd === "hotspots") {
+    const started = performance.now();
+    const report = scanArchHotspots(opts.root, { maxCandidates: opts.maxItems });
+    const output = opts.json ? JSON.stringify(report, null, 2) : formatArchHotspots(report);
+    recordTrace({
+      plugin: "craft-codebase",
+      cmd: "hotspots",
+      outcome: "ok",
+      durationMs: performance.now() - started,
+      repoRoot: opts.root,
+      metrics: { candidates: report.candidates.length, output_chars: output.length },
+    });
+    return { exitCode: 0, output };
+  }
   if (!cmd || !target) {
-    return { exitCode: 2, output: "craft-cb: requires <outline|symbol|read|impact|deps|diff-impact> and <target>" };
+    return { exitCode: 2, output: "craft-cb: requires <outline|symbol|read|impact|deps|diff-impact|hotspots> and <target>" };
   }
 
   const started = performance.now();

@@ -494,3 +494,43 @@ test('字符串里的 -- 与分号不当作注释/语句边界', () => {
     cleanup(dir);
   }
 });
+
+test('RDS / DBProxy / 数据链路新增硬规则：CREATE INDEX / SET autocommit=0 / REPLACE INTO / 无 WHERE DML / 分表命名 / PII 加密', () => {
+  const dir = makeRoot();
+  try {
+    writeSql(dir, 'rds-dbproxy.sql', `CREATE INDEX idx_uid ON g_order_01 (uid);
+SET autocommit = 0;
+REPLACE INTO g_order_1 (id, uid) VALUES (1, 2);
+DELETE FROM g_order_1;
+UPDATE g_order_1 SET status = 1;
+CREATE TABLE \`g_order_01\` (
+  \`id\` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键',
+  \`phone\` VARCHAR(32) NOT NULL DEFAULT '' COMMENT '用户手机号',
+  \`phone_enc\` VARCHAR(128) NOT NULL DEFAULT '' COMMENT '加密存储手机号',
+  PRIMARY KEY (\`id\`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='补零分表';
+CREATE TABLE \`g_order_1_2\` (
+  \`id\` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键',
+  PRIMARY KEY (\`id\`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='多级分表';
+CREATE TABLE \`g_order_1\` (
+  \`id\` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键',
+  \`id_card_hash\` VARCHAR(64) NOT NULL DEFAULT '' COMMENT '身份证哈希',
+  PRIMARY KEY (\`id\`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='合规分表';
+`);
+    const result = run(['--root', dir, '--files', 'rds-dbproxy.sql', '--json']);
+    assert.equal(result.code, 1);
+    const r = rules(result);
+    assert.ok(r.has('index.create-syntax'), 'CREATE INDEX 必须拦截');
+    assert.ok(r.has('dbproxy.autocommit'), 'SET autocommit=0 必须拦截');
+    assert.ok(r.has('dml.replace-into'), 'REPLACE INTO 应告警');
+    assert.ok(r.has('dml.missing-where'), '无 WHERE 的 DELETE/UPDATE 必须拦截');
+    const shardingMsgs = result.json.violations.filter((v) => v.rule === 'table.sharding').map((v) => v.message);
+    assert.equal(shardingMsgs.length, 2, `仅 g_order_01 与 g_order_1_2 应触发分表违规，g_order_1 合规: ${JSON.stringify(shardingMsgs)}`);
+    const piiMsgs = result.json.violations.filter((v) => v.rule === 'column.pii-encryption').map((v) => v.message);
+    assert.equal(piiMsgs.length, 1, `仅未加密 phone 应触发 PII 告警，phone_enc/id_card_hash 豁免: ${JSON.stringify(piiMsgs)}`);
+  } finally {
+    cleanup(dir);
+  }
+});

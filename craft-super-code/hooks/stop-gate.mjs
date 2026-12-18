@@ -23,7 +23,7 @@ import { fileURLToPath } from "node:url";
 import { recordTrace } from "craft-common-base/trace";
 import { hasFreshHandoff } from "../scripts/handoff.mjs";
 import { tickLoop } from "../scripts/craft-loop.mjs";
-import { evaluateDeliveryEvidence, updateDeliveryStatus, readTaskState, bumpTaskReworkCounter, clearTaskReworkCounter } from "../scripts/lib/task-state.mjs";
+import { readTaskEvidence, evaluateDeliveryEvidence, updateDeliveryStatus, readTaskState, bumpTaskReworkCounter, clearTaskReworkCounter } from "../scripts/lib/task-state.mjs";
 
 const DEFAULT_THRESHOLD = 0.75;
 const DEFAULT_CONTEXT_WINDOW = 200_000;
@@ -128,6 +128,15 @@ export function decideStopGate(input, options = {}) {
     return block(reason);
   }
 
+  if (!state.exists && !env.SC_TASK_ID && (input?.cwd || options.root || input?.workspacePaths?.length)) {
+    const last = readTaskEvidence(root, "verify");
+    if (last?.ok === false && !last.taskId && last.exitCode !== 3) {
+      const report = evaluateDeliveryEvidence(root, { env, nowMs });
+      if (report.fileClasses.executableFiles.length && bumpTaskReworkCounter(root, "unfixed_verify_softstart", maxRework, identity)) {
+        return block("Super Code: 源码有改动且最近一次验证失败，即使未开启 task-gate 也请修复后重跑 craft-verify。");
+      }
+    }
+  }
   if (state.effectiveApproved && (input?.cwd || options.root || input?.workspacePaths?.length || state.source === "task")) {
     const report = evaluateDeliveryEvidence(root, { ...identity, env, nowMs });
     const issue = report.blockingCheck;
@@ -153,7 +162,8 @@ export function decideStopGate(input, options = {}) {
 
 export function processRawStopGate(raw, options = {}) {
   try {
-    const payload = JSON.parse(raw.trim() || "{}");
+    if (!raw.trim()) return options.host === "antigravity" ? {} : { continue: true };
+    const payload = JSON.parse(raw);
     return decideStopGate(payload, options);
   } catch {
     return options.host === "antigravity" ? {} : { continue: true };

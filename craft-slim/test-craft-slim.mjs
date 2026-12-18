@@ -582,3 +582,56 @@ test("craft-slim-hook supports safe cd&&cmd, expanded read-only whitelist, and -
     "node \"/bin/craft-slim.mjs\" --hint auto -- docker inspect --format '{{.State.Status}}' web",
   );
 });
+test("craft-slim preserves JSON array outliers, contiguous stack frames, and adapts to context pressure", () => {
+  // Large JSON array with an error item buried in the middle
+  const items = Array.from({ length: 40 }, (_, i) => ({ id: i, status: 200, ms: 10 }));
+  items[20] = { id: 20, status: 500, error: "database deadlock", ms: 9999 };
+  const jsonRes = compressOutput(JSON.stringify(items, null, 2), { maxLines: 30, saveRaw: false });
+  assert.equal(jsonRes.compressed, true);
+  assert.match(jsonRes.text, /database deadlock|error_item/);
+  assert.ok(jsonRes.tokensBeforeEst > jsonRes.tokensAfterEst);
+
+  // Numeric statistical outlier preserved
+  const nums = [...Array(25).fill(10), 9999, ...Array(25).fill(10)];
+  const numRes = compressOutput(JSON.stringify(nums, null, 2), { maxLines: 15, saveRaw: false });
+  assert.match(numRes.text, /9999/);
+
+  // Contiguous stack trace preserved under log compression
+  const logLines = [
+    ...Array.from({ length: 40 }, (_, i) => `INFO step ${i}`),
+    "ERROR failed to connect",
+    "    at connectDb (src/db.ts:42:11)",
+    "    at initServer (src/server.ts:18:5)",
+    ...Array.from({ length: 40 }, (_, i) => `INFO cleanup ${i}`),
+  ].join("\n");
+  const logRes = compressOutput(logLines, { maxLines: 25, saveRaw: false });
+  assert.match(logRes.text, /at connectDb/);
+  assert.match(logRes.text, /at initServer/);
+
+  // Adaptive pressure tightens budget at >= 70% context usage
+  const bigLog = Array.from({ length: 70 }, (_, i) => `INFO line ${i}`).join("\n");
+  const normal = compressOutput(bigLog, { maxLines: 80, maxChars: 6000, contextUsagePct: 40, saveRaw: false });
+  const pressured = compressOutput(bigLog, { maxLines: 80, maxChars: 6000, contextUsagePct: 80, saveRaw: false });
+  assert.equal(normal.compressed, false);
+  assert.equal(pressured.compressed, true);
+
+  // Rolling log pruning caps both file count and total bytes
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "craft-slim-prune-"));
+  try {
+    for (let i = 0; i < 6; i += 1) {
+      const p = path.join(tmpDir, `${i}-aaaaaaaa.log`);
+      fs.writeFileSync(p, "x".repeat(600), "utf8");
+      const t = new Date(Date.now() - (10 - i) * 1000);
+      fs.utimesSync(p, t, t);
+    }
+    const removedByCount = pruneSlimLogs(tmpDir, { maxFiles: 3, maxBytes: 100_000 });
+    assert.equal(removedByCount, 3);
+    assert.deepEqual(fs.readdirSync(tmpDir).sort(), ["3-aaaaaaaa.log", "4-aaaaaaaa.log", "5-aaaaaaaa.log"]);
+
+    const removedByBytes = pruneSlimLogs(tmpDir, { maxFiles: 10, maxBytes: 1024 });
+    assert.equal(removedByBytes, 2);
+    assert.deepEqual(fs.readdirSync(tmpDir), ["5-aaaaaaaa.log"]);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

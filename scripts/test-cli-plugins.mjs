@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { buildAllCliPlugins } from "./build-cli-plugins.mjs";
+import { evaluateSkillTriggers, recommendPluginsForRepo, runAblationComparison } from "./eval-skill-triggers.mjs";
 
 test("shipped Super Code hook generates a usable handoff outside the source tree", t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "craft-package-"));
@@ -41,13 +42,47 @@ test("shipped Super Code hook generates a usable handoff outside the source tree
   assert.match(skill, /WAIT_ACCEPTANCE/);
   const linked = path.join(root, "linked-plugin");
   fs.symlinkSync(dir, linked, "junction");
-  for (const command of ["craft-review", "craft-verify", "craft-loop", "craft-coverage", "craft-handoff"]) {
+  for (const command of ["craft-review", "craft-verify", "craft-security", "craft-ddl-check", "craft-worktree", "craft-loop", "craft-coverage", "craft-handoff"]) {
     const help = execFileSync(process.execPath, [path.join(linked, "bin", command + ".mjs"), "--help"], { encoding: "utf8" });
-    assert.match(help, /Usage:/);
+    assert.match(help, /Usage:|ddl-check/);
   }
   assert.ok(fs.existsSync(path.join(dir, "skills/craft-super-code/references/standards.md")));
   assert.ok(fs.existsSync(path.join(dir, "skills/craft-code-review/SKILL.md")));
+  assert.ok(fs.existsSync(path.join(dir, "skills/craft-security/SKILL.md")));
   assert.ok(fs.existsSync(path.join(dir, "skills/craft-rollover/SKILL.md")));
+  // Verify bundled write-guard hard-blocks SQL injection on Antigravity PreToolUse
+  const sqliGuardOut = execFileSync(process.execPath, [path.join(dir, "bin/write-guard.mjs"), "--host", "antigravity"], {
+    cwd: root,
+    input: JSON.stringify({
+      hookEventName: "PreToolUse",
+      workspacePaths: [root],
+      toolCall: { name: "write_file", args: { Path: path.join(root, "src/dao.py"), Content: 'cur.execute(f"SELECT * FROM users WHERE id={uid}")' } },
+    }),
+    encoding: "utf8",
+  });
+  assert.equal(JSON.parse(sqliGuardOut).decision, "deny");
+  assert.match(JSON.parse(sqliGuardOut).reason, /SECURITY AUTO-FIX/);
+  // Verify bundled write-guard hard-blocks non-compliant .sql DDL on Antigravity PreToolUse
+  const ddlGuardOut = execFileSync(process.execPath, [path.join(dir, "bin/write-guard.mjs"), "--host", "antigravity"], {
+    cwd: root,
+    input: JSON.stringify({
+      hookEventName: "PreToolUse",
+      workspacePaths: [root],
+      toolCall: { name: "write_file", args: { Path: path.join(root, "db/init.sql"), Content: "CREATE INDEX idx_a ON g_order_01 (a);\n" } },
+    }),
+    encoding: "utf8",
+  });
+  assert.equal(JSON.parse(ddlGuardOut).decision, "deny");
+  assert.match(JSON.parse(ddlGuardOut).reason, /DDL AUTO-FIX/);
+  // Verify all built plugin SKILL.md trigger descriptions pass benchmark, ablation check & recommender
+  const triggerEval = evaluateSkillTriggers(plugins);
+  assert.equal(triggerEval.failed, 0, `trigger eval failed: ${JSON.stringify(triggerEval.rows.filter((r) => !r.passed))}`);
+  assert.equal(triggerEval.passRate, 100);
+  const ablation = runAblationComparison(plugins);
+  assert.equal(ablation.profiles.length, 3);
+  assert.equal(ablation.profiles.find((p) => p.profile === "domain_only")?.passRate, 100);
+  const rec = recommendPluginsForRepo(root);
+  assert.ok(rec.recommendations.some((r) => r.plugin === "craft-context"));
   const slimDir = path.join(plugins, "craft-slim");
   assert.ok(fs.existsSync(path.join(slimDir, "bin/craft-slim.mjs")));
   assert.ok(fs.existsSync(path.join(slimDir, "bin/craft-slim-hook.mjs")));

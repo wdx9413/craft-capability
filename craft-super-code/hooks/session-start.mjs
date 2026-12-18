@@ -14,9 +14,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { recordTrace } from "craft-common-base/trace";
+import { summarizeActiveWorktrees } from "../scripts/lib/git-topology.mjs";
 
 const FRESHNESS_MS = 24 * 60 * 60 * 1000;
-const MAX_SUMMARY_CHARS = 600;
+const MAX_SUMMARY_CHARS = 900;
 
 function readJsonSafe(filePath) {
   if (!fs.existsSync(filePath)) return null;
@@ -69,12 +70,20 @@ export function buildRecoverySummary(root, nowMs = Date.now()) {
     }
   }
 
+  try {
+    const wtSummary = summarizeActiveWorktrees(root);
+    if (wtSummary) lines.push(wtSummary);
+  } catch {
+    // fail open if git is unavailable
+  }
+
   return lines.length > 0 ? lines.join("\n").slice(0, MAX_SUMMARY_CHARS) : "";
 }
 
 export function processRawSessionStart(raw, hostHint) {
   try {
-    const payload = JSON.parse(raw.trim() || "{}");
+    if (!raw.trim()) return {};
+    const payload = JSON.parse(raw);
     return handleSessionStart(payload, hostHint);
   } catch {
     return {};

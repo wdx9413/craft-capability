@@ -32,6 +32,7 @@ import {
   type ThreeSectionNoteInput,
 } from "craft-common-ontology";
 import { Sanitizer, enabledBuiltinRules } from "@craft/capability-datasec/rules";
+import { assessDistillCandidate, type DistillActionTier, type DistillConfidence } from "./context-governance.ts";
 
 export type ContextMember = "memory" | "knowledge" | "experience" | "notes";
 export type ContextScopeTier = "global" | "team" | "local";
@@ -93,6 +94,8 @@ export interface ContextIndexEntry {
   readonly subjectType?: NoteSubjectType;
   readonly targetPath?: string;
   readonly sourceHead?: string;
+  readonly branchRef?: string;
+  readonly worktreePath?: string;
   readonly scenarioKey?: string;
   readonly relations?: readonly ContextRelation[];
 }
@@ -120,7 +123,7 @@ export interface ContextDraftRecord {
 export interface ContextStaleCandidate {
   readonly id: string;
   readonly scopeTier: ContextScopeTier;
-  readonly reason: "target_missing" | "code_changed" | "aged_unused" | "readme_bloat" | "duplicate_summary" | "unused_impressions" | "paused_review";
+  readonly reason: "target_missing" | "code_changed" | "branch_deleted" | "worktree_missing" | "aged_unused" | "readme_bloat" | "duplicate_summary" | "unused_impressions" | "paused_review";
   readonly detail: string;
 }
 
@@ -130,6 +133,9 @@ export interface ContextDistillCandidate {
   readonly member: ContextMember;
   readonly concept: ConceptKind;
   readonly trustState: "draft" | "candidate" | "trial";
+  readonly stage?: "fact" | "knowledge";
+  readonly confidence?: DistillConfidence;
+  readonly actionTier?: DistillActionTier;
   readonly summary: string;
   readonly conclusion: string;
   readonly boundary: string;
@@ -197,6 +203,7 @@ export interface ContextMaintainResult {
   readonly demotedIds: readonly string[];
   readonly consistencyIssues: readonly ConceptConsistencyIssue[];
   readonly pendingDrafts: readonly ContextDraftRecord[];
+  readonly autoReconciledFeedback?: number;
 }
 
 export interface ContextSearchResult {
@@ -236,6 +243,8 @@ export interface ContextUpsertInput {
   readonly nowIso?: string;
   readonly subjectType?: NoteSubjectType;
   readonly targetPath?: string;
+  readonly branchRef?: string;
+  readonly worktreePath?: string;
   readonly scenarioKey?: string;
   readonly alwaysTop?: boolean;
   readonly relations?: readonly ContextRelation[];
@@ -248,6 +257,7 @@ export interface ContextUpsertResponse {
   readonly similar?: readonly ContextIndexEntry[];
   readonly violations?: readonly { code: string; message: string }[];
   readonly warnings?: readonly ConceptConsistencyIssue[];
+  readonly consumedDrafts?: number;
   readonly message: string;
 }
 
@@ -650,6 +660,29 @@ function hasGitPathChanged(repoRoot: string, fromHead: string, targetPath: strin
     windowsHide: true,
   });
   return res.status === 0 && res.stdout.trim().length > 0;
+}
+
+function isGitRepository(repoRoot: string): boolean {
+  const res = spawnSync("git", ["rev-parse", "--is-inside-work-tree"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+    timeout: 3_000,
+    windowsHide: true,
+  });
+  return res.status === 0 && res.stdout.trim() === "true";
+}
+
+function doesGitBranchExist(repoRoot: string, branchRef: string): boolean {
+  for (const ref of [`refs/heads/${branchRef}`, `refs/remotes/origin/${branchRef}`]) {
+    const res = spawnSync("git", ["show-ref", "--verify", "--quiet", ref], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      timeout: 3_000,
+      windowsHide: true,
+    });
+    if (res.status === 0) return true;
+  }
+  return false;
 }
 
 function extractConclusionLine(body: string): string {
@@ -1115,6 +1148,7 @@ export class CraftContextStore {
   ): ContextSearchResponse {
     const limit = Math.max(1, Math.min(3, options.limit ?? this.maxItems));
     const nowMs = options.nowMs ?? Date.now();
+    if (options.taskId) this.feedbackFromVerify(new Date(nowMs).toISOString(), undefined, {taskId:options.taskId});
     const synonymsEnabled = options.noSynonyms === true ? false : this.synonymsEnabledDefault;
     const currentPathNorm = (options.currentPath ? path.relative(this.repoRoot, path.resolve(this.repoRoot, options.currentPath)) : "")
       .replace(/\\/gu, "/")
@@ -1482,6 +1516,8 @@ export class CraftContextStore {
         ...(input.subjectType !== undefined ? { subjectType: input.subjectType } : {}),
         ...(input.targetPath !== undefined ? { targetPath: normTargetPath } : {}),
         ...(sourceHead ? { sourceHead } : {}),
+        ...(input.branchRef !== undefined ? { branchRef: input.branchRef.trim() || undefined } : {}),
+        ...(input.worktreePath !== undefined ? { worktreePath: input.worktreePath.trim() || undefined } : {}),
         ...(input.scenarioKey !== undefined ? { scenarioKey: input.scenarioKey } : {}),
         ...(input.relations !== undefined ? { relations: input.relations } : {}),
       });
@@ -1501,12 +1537,14 @@ export class CraftContextStore {
         ...(input.taskId ? { taskId: input.taskId } : {}),
         ...(input.evidenceId ? { evidenceId: input.evidenceId } : {}),
       });
+      const consumedDrafts = this.consumeMatchingDrafts(updated, redline.formattedBody);
       const warnings = this.collectConsistencyWarnings(updated);
       return {
         ok: true,
         status: "updated",
         entry: updated,
         ...(warnings.length > 0 ? { warnings } : {}),
+        ...(consumedDrafts > 0 ? { consumedDrafts } : {}),
         message: `UPDATED | ${updated.id}@r${nextRev} | ${updated.summary}`,
       };
     }
@@ -1569,6 +1607,8 @@ export class CraftContextStore {
       ...(input.subjectType ? { subjectType: input.subjectType } : {}),
       ...(normTargetPath ? { targetPath: normTargetPath } : {}),
       ...(sourceHead ? { sourceHead } : {}),
+      ...(input.branchRef?.trim() ? { branchRef: input.branchRef.trim() } : {}),
+      ...(input.worktreePath?.trim() ? { worktreePath: input.worktreePath.trim() } : {}),
       ...(input.scenarioKey ? { scenarioKey: input.scenarioKey } : {}),
       ...(input.alwaysTop ? { alwaysTop: true } : {}),
     });
@@ -1594,12 +1634,14 @@ export class CraftContextStore {
       ...(input.taskId ? { taskId: input.taskId } : {}),
       ...(input.evidenceId ? { evidenceId: input.evidenceId } : {}),
     });
+    const consumedDrafts = this.consumeMatchingDrafts(created, redline.formattedBody);
     const warnings = this.collectConsistencyWarnings(created);
     return {
       ok: true,
       status: action === "supersede" ? "superseded" : "created",
       entry: created,
       ...(warnings.length > 0 ? { warnings } : {}),
+      ...(consumedDrafts > 0 ? { consumedDrafts } : {}),
       message: `${action === "supersede" ? "SUPERSEDED" : "CREATED"} | ${created.id}@r1 [${created.trustState}] | ${created.summary}`,
     };
   }
@@ -1691,6 +1733,53 @@ export class CraftContextStore {
     const ok = results.every((r) => r.ok);
     const skippedAll = results.every((r) => r.skipped === true);
     return { ok, skipped: skippedAll, results, message: results.map((r) => r.message).join("\n") };
+  }
+
+  /** Remove consumed recovery drafts from `.craft/tmp/ctx-drafts.jsonl` once captured into a verified note. */
+  private consumeMatchingDrafts(entry: ContextIndexEntry, body: string): number {
+    const draftsPath = path.join(this.repoRoot, ".craft", "tmp", "ctx-drafts.jsonl");
+    if (!fs.existsSync(draftsPath)) return 0;
+    const rawLines = fs.readFileSync(draftsPath, "utf8").split(/\r?\n/u).filter((l) => l.trim());
+    if (rawLines.length === 0) return 0;
+    const entrySummaryLower = entry.summary.toLowerCase();
+    const entryBodyLower = body.toLowerCase();
+    const entryTargetLower = (entry.targetPath ?? "").toLowerCase();
+    const entryScenarioLower = (entry.scenarioKey ?? "").toLowerCase();
+    const entryTagsLower = new Set(entry.tags.map((t) => t.toLowerCase()));
+
+    const kept: string[] = [];
+    let removed = 0;
+    for (const line of rawLines) {
+      let matched = false;
+      try {
+        const draft = JSON.parse(line) as Partial<ContextDraftRecord>;
+        const err = typeof draft.errorType === "string" ? draft.errorType.trim().toLowerCase() : "";
+        const file = typeof draft.file === "string" ? draft.file.trim().toLowerCase() : "";
+        const headline = typeof draft.headline === "string" ? draft.headline.trim().toLowerCase() : "";
+        const errMatch = Boolean(err && err !== "unknown_error" && (entryScenarioLower === err || entryTagsLower.has(err)));
+        const fileMatch = Boolean(file && file !== "unknown" && (
+          entryTargetLower === file
+          || entrySummaryLower.includes(file)
+          || entryBodyLower.includes(file)
+        ));
+        const headPrefix = headline.slice(0, 40);
+        const sumPrefix = entrySummaryLower.slice(0, 40);
+        const headlineMatch = headline.length >= 8 && (
+          (headPrefix.length >= 8 && entrySummaryLower.includes(headPrefix))
+          || (sumPrefix.length >= 8 && headline.includes(sumPrefix))
+        );
+        matched = errMatch || fileMatch || headlineMatch;
+      } catch {
+        matched = false;
+      }
+      if (matched) removed += 1;
+      else kept.push(line);
+    }
+    if (removed > 0) {
+      if (kept.length === 0) fs.rmSync(draftsPath, { force: true });
+      else fs.writeFileSync(draftsPath, `${kept.join("\n")}\n`, "utf8");
+    }
+    return removed;
   }
 
   /**
@@ -2503,7 +2592,10 @@ export class CraftContextStore {
     const apply = options.apply === true;
     const nowMs = options.nowMs ?? Date.now();
     const nowIso = new Date(nowMs).toISOString();
+    const autoReconciledFeedback = apply && process.env.SC_TASK_ID ? this.feedbackFromVerify(nowIso, undefined, {taskId:process.env.SC_TASK_ID}).results.length : 0;
     const consistency = this.checkConsistency();
+    const gitRepo = isGitRepository(this.repoRoot);
+    const currentRepoScope = `repo/${path.basename(this.repoRoot).toLowerCase()}`;
     const staleCandidates: ContextStaleCandidate[] = [];
     const demotedIds: string[] = [];
     const localImpressions = this.computeLocalImpressionCounts();
@@ -2542,6 +2634,19 @@ export class CraftContextStore {
           }
         }
 
+        const belongsToCurrentRepo = tier !== "global" || entry.scopeTag.toLowerCase() === currentRepoScope;
+        if (!candidate && belongsToCurrentRepo && gitRepo && entry.branchRef) {
+          if (!doesGitBranchExist(this.repoRoot, entry.branchRef)) {
+            candidate = { id: entry.id, scopeTier: tier, reason: "branch_deleted", detail: `git branch deleted: ${entry.branchRef}` };
+          }
+        }
+        if (!candidate && belongsToCurrentRepo && entry.worktreePath) {
+          const absWt = path.isAbsolute(entry.worktreePath) ? entry.worktreePath : path.resolve(this.repoRoot, entry.worktreePath);
+          if (!fs.existsSync(absWt)) {
+            candidate = { id: entry.id, scopeTier: tier, reason: "worktree_missing", detail: `worktree removed: ${entry.worktreePath}` };
+          }
+        }
+
         const effectiveImpressions = (entry.impressionCount ?? 0) + (localImpressions.get(entry.id) ?? 0);
         if (!candidate && entry.hitCount === 0 && effectiveImpressions >= 10) {
           candidate = { id: entry.id, scopeTier: tier, reason: "unused_impressions", detail: `injected ${effectiveImpressions} times with 0 hits` };
@@ -2576,6 +2681,7 @@ export class CraftContextStore {
       demotedIds,
       consistencyIssues: consistency.issues,
       pendingDrafts,
+      ...(autoReconciledFeedback > 0 ? { autoReconciledFeedback } : {}),
     };
   }
 
@@ -2710,6 +2816,7 @@ export class CraftContextStore {
       const conflictIds = this.detectCandidateConflicts(cand.summary, cand.conclusion, cand.concept, subject);
       candidatesById.set(cand.candidateId, {
         ...cand,
+        ...assessDistillCandidate({source:cand.source,detail:cand.detail}),
         evidenceRefs: mergedEvidence,
         evidenceCount: distinctTaskEvidenceCount(mergedEvidence),
         conflictIds,
@@ -3186,7 +3293,7 @@ export function formatSearchResults(res: ContextSearchResponse): string {
   const lines: string[] = [];
   if (res.note) lines.push(`NOTE | ${res.note}`);
   if (res.items.length === 0) {
-    lines.push("(no relevant context notes)");
+    lines.push("(no relevant context notes recalled for this query/scope; verify current code directly)");
     return lines.join("\n");
   }
   for (const item of res.items) {

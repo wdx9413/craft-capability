@@ -33,6 +33,7 @@ import { scanRepoAntiGaming } from "./gate-edit-check.mjs";
 import { runCoverageGate } from "./craft-coverage.mjs";
 import { computeTargetFingerprint } from "./lib/diff-fingerprint.mjs";
 import { sanitizeTaskId, getTaskDir, readTaskState, recordTaskEvidence, updateDeliveryStatus } from "./lib/task-state.mjs";
+import { scanChanges as scanSecurityChanges } from "./craft-security.mjs";
 
 export function parseVerifyArgs(argv) {
   const args = {
@@ -45,6 +46,7 @@ export function parseVerifyArgs(argv) {
     timeoutMs: null,
     maxLogLines: null,
     antiGaming: null,
+    securityScan: null,
     coverage: null,
     includeUntracked: false,
     checkAllScripts: false,
@@ -66,6 +68,8 @@ export function parseVerifyArgs(argv) {
     else if (arg === "--max-lines") args.maxLogLines = Number(argv[++i]);
     else if (arg === "--no-anti-gaming") args.antiGaming = false;
     else if (arg === "--anti-gaming") args.antiGaming = true;
+    else if (arg === "--no-security") args.securityScan = false;
+    else if (arg === "--security") args.securityScan = true;
     else if (arg === "--coverage") args.coverage = argv[++i];
     else if (arg === "--include-untracked") args.includeUntracked = true;
     else if (arg === "--check-all-scripts") args.checkAllScripts = true;
@@ -476,6 +480,38 @@ export function runVerify(options, deps = {}) {
         metrics: { ...taskMetric, mode: options.mode, anti_gaming_findings: anti.findings.length },
       });
       return { exitCode: 1, ok: false, breakerOpen: false, text: `FAIL | anti-gaming gate detected weakened checks\n${detail}`, findings: anti.findings };
+    }
+  }
+
+  const runSecurity = options.securityScan === true || (options.securityScan !== false && options.mode === "all");
+  if (runSecurity) {
+    const secFindings = (deps.securityScan ? deps.securityScan(repoRoot) : scanSecurityChanges(repoRoot))
+      .filter((f) => f.action === "block");
+    if (secFindings.length > 0) {
+      const detail = secFindings.slice(0, 10).map((f) => `  ${f.severity} ${f.file}:${f.line} [${f.ruleName}/${f.cwe}] ${f.fixHint}`).join("\n");
+      persistVerifyOutcome(repoRoot, {
+        at: new Date().toISOString(),
+        ok: false,
+        exitCode: 1,
+        commands,
+        recoveredFromFailure: false,
+        ctxSessionIds: activeCtxIds,
+      });
+      recordTrace({
+        plugin: "craft-super-code",
+        cmd: "verify",
+        outcome: "denied",
+        durationMs: totalDurationMs,
+        repoRoot,
+        metrics: { mode: options.mode, security_findings: secFindings.length },
+      });
+      return {
+        exitCode: 1,
+        ok: false,
+        breakerOpen: false,
+        text: `FAIL | security gate detected ${secFindings.length} blocking vulnerability(ies) (auto-fix required)\n${detail}`,
+        securityFindings: secFindings,
+      };
     }
   }
 

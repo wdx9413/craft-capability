@@ -1,4 +1,4 @@
-import { readdir, readFile } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type {
@@ -579,8 +579,14 @@ async function readLines(
   path: string,
   unavailable: UnavailableReason[],
   host: "claude" | "codex",
+  fromMs?: number,
 ): Promise<string[] | undefined> {
   try {
+    if (fromMs !== undefined) {
+      const st = await stat(path);
+      // Fast-path prune files whose mtime is >24h older than the requested lower bound.
+      if (st.isFile() && st.mtimeMs < fromMs - 86_400_000) return [];
+    }
     return (await readFile(path, "utf8")).split("\n");
   } catch (error) {
     unavailable.push({ host, path, reason: `unreadable: ${(error as Error).message}` });
@@ -623,7 +629,7 @@ export async function readHostLogs(roots: HostLogRoots, range?: UsageRange): Pro
   const craftCodebaseToolIds = new Set<string>();
   for (const root of roots.claude) {
     for (const path of await collectJsonlFiles(root, unavailable, "claude")) {
-      const lines = await readLines(path, unavailable, "claude");
+      const lines = await readLines(path, unavailable, "claude", fromMs);
       if (!lines) continue;
       const parsed = parseClaudeLines(lines);
       for (const block of parsed.usage) {
@@ -660,7 +666,7 @@ export async function readHostLogs(roots: HostLogRoots, range?: UsageRange): Pro
   const codexInstructions: InstructionInjection[] = [];
   for (const root of roots.codex) {
     for (const path of await collectJsonlFiles(root, unavailable, "codex")) {
-      const lines = await readLines(path, unavailable, "codex");
+      const lines = await readLines(path, unavailable, "codex", fromMs);
       if (!lines) continue;
       const parsed = parseCodexLines(lines);
       for (const block of parsed.usage) if (inRange(block.at, fromMs, toMs)) codexUsage.push(block);

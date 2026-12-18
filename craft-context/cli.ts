@@ -42,6 +42,7 @@ import {
   type ContextTrustState,
   type NoteSubjectType,
 } from "./context-cli-store.ts";
+import { auditRepoInstructions, formatDocsAuditReport, validateScoutPayload } from "./context-governance.ts";
 import type { ConceptKind } from "craft-common-ontology";
 
 const VALID_OUTCOMES = new Set<ContextFeedbackOutcome>(["hit", "fail", "misleading", "unknown"]);
@@ -89,6 +90,8 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
   let apply = false;
   let fromDir = "";
   let targetPath: string | undefined;
+  let branchRef: string | undefined;
+  let worktreePath: string | undefined;
   let subjectType: NoteSubjectType | undefined;
   let scenarioKey: string | undefined;
   let allProjects = false;
@@ -108,6 +111,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
   let narrowBoundary: string | undefined;
   let confirmShare = false;
   const relations: ContextRelation[] = [];
+  let inputJson = "";
   const positional: string[] = [];
 
   for (let i = 1; i < argv.length; i += 1) {
@@ -116,6 +120,8 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
     else if (arg === "--global-dir") globalDir = argv[++i] ?? "";
     else if (arg === "--from") fromDir = argv[++i] ?? "";
     else if (arg === "--path") targetPath = argv[++i] ?? "";
+    else if (arg === "--branch") branchRef = argv[++i] ?? "";
+    else if (arg === "--worktree") worktreePath = argv[++i] ?? "";
     else if (arg === "--subject") subjectType = (argv[++i] ?? "directory") as NoteSubjectType;
     else if (arg === "--scenario") scenarioKey = argv[++i] ?? "";
     else if (arg === "--json") json = true;
@@ -166,6 +172,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
     else if (arg === "--supports") relations.push({ kind: "supports", targetId: argv[++i] ?? "" });
     else if (arg === "--contradicts") relations.push({ kind: "contradicts", targetId: argv[++i] ?? "" });
     else if (arg === "--outcome") outcome = (argv[++i] ?? "hit") as ContextFeedbackOutcome;
+    else if (arg === "--input") inputJson = argv[++i] ?? "";
     else if (arg.startsWith("-")) return { exitCode: 2, output: `craft-ctx: unknown option ${arg}` };
     else positional.push(arg);
   }
@@ -255,6 +262,8 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
       forceNew,
       subjectType: resolvedSubject,
       targetPath,
+      branchRef,
+      worktreePath,
       scenarioKey,
       alwaysTop,
       ...(relations.length > 0 ? { relations } : {}),
@@ -517,6 +526,34 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
     const lines = [`CHECK | active=${res.activeCount} stale=${res.staleCount} issues=${res.issues.length} — ${res.ok ? "OK" : "CONFLICTS"}`];
     for (const issue of res.issues) lines.push(`  CONFLICT | ${issue.kind} | ${issue.detail} (${issue.recordIds.join(",")})`);
     return { exitCode: res.ok ? 0 : 1, output: lines.join("\n") };
+  }
+
+  if (cmd === "audit-docs") {
+    const report = auditRepoInstructions(root);
+    recordTrace({
+      plugin: "craft-context",
+      cmd: "audit-docs",
+      outcome: "ok",
+      durationMs: performance.now() - started,
+      repoRoot: root,
+      metrics: { files: report.filesFound, avg_score: report.averageScore },
+    });
+    return { exitCode: 0, output: json ? JSON.stringify(report, null, 2) : formatDocsAuditReport(report) };
+  }
+
+  if (cmd === "validate-scout") {
+    if (!inputJson) return { exitCode: 2, output: "craft-ctx validate-scout requires --input '<json array>'" };
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(inputJson);
+    } catch {
+      return { exitCode: 2, output: "craft-ctx validate-scout: invalid JSON in --input" };
+    }
+    const res = validateScoutPayload(parsed, { repoRoot: root });
+    return {
+      exitCode: res.ok ? 0 : 1,
+      output: json ? JSON.stringify(res, null, 2) : (res.ok ? `SCOUT_OK | items=${res.items.length}` : `SCOUT_REJECTED | ${res.rejectedReason}`),
+    };
   }
 
   if (cmd === "migrate") {

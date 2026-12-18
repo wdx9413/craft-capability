@@ -28,6 +28,8 @@ import {
 } from "./aggregate.ts";
 import { estimateCostUsd, loadPricingTable, type PricingTable } from "./pricing.ts";
 import { buildTraceHealthReport, formatTraceHealthReport } from "./trace-report.ts";
+import { collectGitReceipt, type GitReceiptSummary } from "./git-receipt.ts";
+import { renderUsageHtmlReport, writeUsageHtmlReport, type HtmlFindingItem } from "./html-report.ts";
 
 export interface ModelSummaryRow {
   readonly host: string;
@@ -92,6 +94,8 @@ export async function runCraftUsage(argv: readonly string[], env: Record<string,
   let plugin: TracePlugin | "all" = "all";
   let root: string | undefined;
   let traceDir: string | undefined;
+  let htmlPath: string | undefined;
+  let withGit = false;
   let json = false;
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -99,7 +103,7 @@ export async function runCraftUsage(argv: readonly string[], env: Record<string,
     if (arg === "--help" || arg === "-h") {
       return {
         exitCode: 0,
-        output: "Usage: craft-usage [summary|trace|audit <session.jsonl|--latest>] [--days N] [--host all|claude|codex|antigravity] [--plugin all|craft-codebase|craft-super-code|craft-context|craft-datasec|craft-slim|craft-usage] [--root DIR] [--json]",
+        output: "Usage: craft-usage [summary|trace|audit <session.jsonl|--latest>] [--days N] [--host all|claude|codex|antigravity] [--plugin all|craft-codebase|craft-super-code|craft-context|craft-datasec|craft-slim|craft-usage] [--root DIR] [--with-git] [--html FILE] [--json]",
       };
     } else if (arg === "summary" || arg === "trace" || arg === "audit") {
       subcmd = arg;
@@ -125,6 +129,11 @@ export async function runCraftUsage(argv: readonly string[], env: Record<string,
       root = argv[++i] ?? "";
     } else if (arg === "--trace-dir") {
       traceDir = argv[++i] ?? "";
+    } else if (arg === "--with-git") {
+      withGit = true;
+    } else if (arg === "--html") {
+      htmlPath = argv[++i] ?? "";
+      if (!htmlPath) return { exitCode: 2, output: "craft-usage: --html requires an output path" };
     } else if (arg === "--json") {
       json = true;
     } else if (subcmd === "audit" && !arg.startsWith("-") && !auditFile) {
@@ -142,6 +151,22 @@ export async function runCraftUsage(argv: readonly string[], env: Record<string,
       return { exitCode: 2, output: `craft-usage audit: session file not found: ${auditFile || "(missing)"}` };
     }
     const report = { ...auditSessionFile(auditFile), ...(selected ? { selectedBy: selected.source } : {}) };
+    if (htmlPath) {
+      const findings: HtmlFindingItem[] = report.recommendations.map((rec) => ({
+        kind: rec.includes("healthy") ? "good" : "bad",
+        figure: `${report.cacheHitRatePct}%`,
+        text: rec,
+      }));
+      writeUsageHtmlReport(
+        htmlPath,
+        renderUsageHtmlReport({
+          title: `Craft Session Audit — ${path.basename(report.file)}`,
+          subtitle: `host=${report.host} | peak=${report.peakUsagePct}% | cache_hit=${report.cacheHitRatePct}% | cache_breaks=${report.cacheBreaks.length}`,
+          data: report as unknown as Record<string, unknown>,
+          findings,
+        }),
+      );
+    }
     return { exitCode: 0, output: json ? JSON.stringify(report, null, 2) : formatSessionAudit(report) + (selected ? "\nSelected by " + selected.source : "") };
   }
 
@@ -159,7 +184,7 @@ export async function runCraftUsage(argv: readonly string[], env: Record<string,
     : await readHostLogs(roots, { from });
   const agy = host === "claude" || host === "codex"
     ? { parsed: { usage: [], contextCosts: [], instructions: [] }, unavailable: [] }
-    : await readAntigravityLogs(resolveAntigravityLogRoots(env));
+    : await readAntigravityLogs(resolveAntigravityLogRoots(env), { from });
 
   const ccReport = buildUsageReport({
     logs,
@@ -193,6 +218,10 @@ export async function runCraftUsage(argv: readonly string[], env: Record<string,
 
   const permissionDenied = [...logs.unavailable, ...agy.unavailable].filter((u) => /EPERM|EACCES|operation not permitted|permission denied/iu.test(u.reason));
 
+  const gitReceipt: GitReceiptSummary | null = withGit
+    ? collectGitReceipt(root ?? process.cwd(), { days })
+    : null;
+
   const summary = {
     days,
     host,
@@ -212,8 +241,43 @@ export async function runCraftUsage(argv: readonly string[], env: Record<string,
       craft_codebase: totalTokens(agyCodebase),
       craft_super_code: totalTokens(agySuperCode),
     },
+    ...(gitReceipt ? { git_receipt: gitReceipt } : {}),
     ...(permissionDenied.length > 0 ? { permission_denied_roots: permissionDenied.map((u) => u.path) } : {}),
   };
+
+  if (htmlPath) {
+    const csvRows: string[][] = [
+      ["host", "model", "requests", "input_tokens", "output_tokens", "cache_read_tokens", "est_usd"],
+      ...byModel.map((m) => [
+        m.host,
+        m.model,
+        String(m.requests),
+        String(m.tokens.input_tokens ?? 0),
+        String(m.tokens.output_tokens ?? 0),
+        String(m.tokens.cache_read_tokens ?? 0),
+        m.est_usd === null ? "unpriced" : m.est_usd.toFixed(4),
+      ]),
+    ];
+    const htmlFindings: HtmlFindingItem[] = [];
+    if (gitReceipt) {
+      const commitLabel = gitReceipt.gitUnavailable ? "?" : (gitReceipt.commitsWithOurWork === null ? "–" : String(gitReceipt.commitsWithOurWork));
+      htmlFindings.push({
+        kind: gitReceipt.gitUnavailable ? "bad" : "good",
+        figure: commitLabel,
+        text: `Git receipt for ${gitReceipt.repoLabel}: ${commitLabel} commits in ${days}d window (${gitReceipt.gitActiveDayOverlap ?? "?"} active commit days).`,
+      });
+    }
+    writeUsageHtmlReport(
+      htmlPath,
+      renderUsageHtmlReport({
+        title: `Craft Usage Report (${days}d, host=${host})`,
+        subtitle: `Models=${byModel.length} | Est USD=$${summary.estimated_usd_total.toFixed(4)} | Self-contained local report (zero network calls)`,
+        data: summary as unknown as Record<string, unknown>,
+        findings: htmlFindings,
+        csvRows,
+      }),
+    );
+  }
 
   if (json) return { exitCode: 0, output: JSON.stringify(summary, null, 2) };
 
@@ -222,6 +286,13 @@ export async function runCraftUsage(argv: readonly string[], env: Record<string,
     `claude+codex | total: ${fmtTokens(summary.claude_codex.total)} | ctx: in=${summary.claude_codex.craft_context.input_tokens ?? 0} cb: in=${summary.claude_codex.craft_codebase.input_tokens ?? 0} sc: in=${summary.claude_codex.craft_super_code.input_tokens ?? 0}`,
     `antigravity  | responses=${summary.antigravity.responses} | total: ${fmtTokens(summary.antigravity.total)} | ctx: in=${summary.antigravity.craft_context.input_tokens ?? 0} cb: in=${summary.antigravity.craft_codebase.input_tokens ?? 0} sc: in=${summary.antigravity.craft_super_code.input_tokens ?? 0}`,
   ];
+  if (gitReceipt) {
+    const commitDisplay = gitReceipt.gitUnavailable ? "?" : (gitReceipt.commitsWithOurWork === null ? "–" : String(gitReceipt.commitsWithOurWork));
+    lines.push(`git_receipt  | repo=${gitReceipt.repoLabel} | commits=${commitDisplay} | active_commit_days=${gitReceipt.gitActiveDayOverlap ?? (gitReceipt.gitUnavailable ? "?" : "–")}`);
+  }
+  if (htmlPath) {
+    lines.push(`html_report  | ${path.resolve(htmlPath)}`);
+  }
   if (byModel.length > 0) {
     lines.push("by_model:");
     for (const m of byModel.slice(0, 12)) {

@@ -376,6 +376,18 @@ test("stop-gate enforces context rollover, loop tick, verify/coverage rework, an
     fs.writeFileSync(path.join(tmpDir, "review-last.json"), JSON.stringify({ verdict: "LGTM", diffHash: fp }), "utf8");
     assert.deepEqual(decideStopGate({ hookEventName: "Stop", terminationReason: "NO_TOOL_CALL", cwd: root }, { host: "antigravity" }), {});
 
+    // Soft-start bypass protection: without task-gate.json, dirty edits + failed verify-last.json STILL block stop
+    fs.rmSync(path.join(tmpDir, "task-gate.json"), { force: true });
+    fs.writeFileSync(path.join(tmpDir, "verify-last.json"), JSON.stringify({ ok: false, exitCode: 1 }), "utf8");
+    const softBlock = decideStopGate({ hookEventName: "Stop", terminationReason: "NO_TOOL_CALL", cwd: root }, { host: "antigravity", env: { SC_MAX_REWORK_ROUNDS: "5" } });
+    assert.equal(softBlock.decision, "continue");
+    assert.match(softBlock.reason, /即使未开启 task-gate/);
+    // Breaker exit 3 still allows stop even without task-gate
+    fs.writeFileSync(path.join(tmpDir, "verify-last.json"), JSON.stringify({ ok: false, exitCode: 3 }), "utf8");
+    assert.deepEqual(decideStopGate({ hookEventName: "Stop", terminationReason: "NO_TOOL_CALL", cwd: root }, { host: "antigravity" }), {});
+    // Restore passing verify-last.json for cleanup checks below
+    fs.writeFileSync(path.join(tmpDir, "verify-last.json"), JSON.stringify({ ok: true, exitCode: 0 }), "utf8");
+
     // Clean git repo fingerprint returns null; untracked-only repo produces non-null hash with empty tracked diff
     for (const f of [trClaude, trAgy, trCodex, trBytes]) fs.rmSync(f, { force: true });
     execFileSync("git", ["checkout", "--", "app.ts"], { cwd: root });

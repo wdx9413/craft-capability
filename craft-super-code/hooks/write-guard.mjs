@@ -2,12 +2,15 @@
 /**
  * write-guard.mjs — Tri-host PreToolUse hard gate for file edits.
  *
- * Enforces two deterministic engineering redlines before any write/edit tool runs:
+ * Enforces three deterministic engineering redlines before any write/edit tool runs:
  *   1) Never hand-edit lockfiles, vendor directories, or build outputs
  *      (bypassable via SC_ALLOW_GENERATED=1 when explicitly authorized).
  *   2) Enforce Plan Gate: if `.craft/tmp/task-gate.json` exists with
  *      `gate === "plan"` and `approved === false`, deny code edits until
  *      the plan is approved (`craft-classify --gate plan --approve-plan` or auto mode).
+ *   3) Hard-block high-risk SQL injection and dangerous security sinks on source
+ *      writes so the agent immediately rewrites safely without human intervention
+ *      (bypassable per-line with `craft-sec-ok: <reason>` or `SC_SEC_GUARD=off`).
  *
  * Escape hatch: `SC_WRITE_GUARD=off`. Always fails open on unexpected errors.
  */
@@ -15,6 +18,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { recordTrace } from "craft-common-base/trace";
+import { scanContentForSecurity } from "../scripts/lib/security-patterns.mjs";
+import { scanSqlTextForDdl } from "../scripts/ddl-check.mjs";
 
 const WRITE_TOOLS = new Set(["write", "edit", "multiedit", "notebookedit", "write_file", "edit_file", "apply_patch"]);
 
@@ -31,6 +36,31 @@ function extractTargetPath(toolInput) {
   const patchText = typeof toolInput.input === "string" ? toolInput.input : (typeof toolInput.patch === "string" ? toolInput.patch : "");
   const patchMatch = /^\*\*\*\s+(?:Update|Add|Delete)\s+File:\s*(.+)$/mu.exec(patchText);
   return patchMatch ? patchMatch[1].trim() : "";
+}
+
+function extractWriteContent(toolInput) {
+  if (!toolInput || typeof toolInput !== "object") return "";
+  const chunks = [];
+  for (const key of ["Content", "content", "Replacement", "new_string", "new_source", "newText"]) {
+    if (typeof toolInput[key] === "string" && toolInput[key].trim()) chunks.push(toolInput[key]);
+  }
+  const editLists = [toolInput.Edits, toolInput.edits].filter(Array.isArray);
+  for (const list of editLists) {
+    for (const item of list) {
+      const val = item?.Replacement ?? item?.new_string ?? item?.newText;
+      if (typeof val === "string" && val.trim()) chunks.push(val);
+    }
+  }
+  const patchText = typeof toolInput.input === "string" ? toolInput.input : (typeof toolInput.patch === "string" ? toolInput.patch : "");
+  if (patchText) {
+    const added = patchText
+      .split(/\r?\n/u)
+      .filter((line) => line.startsWith("+") && !line.startsWith("+++"))
+      .map((line) => line.slice(1))
+      .join("\n");
+    if (added.trim()) chunks.push(added);
+  }
+  return chunks.join("\n");
 }
 
 function toRelPosix(targetPath, root) {
@@ -83,6 +113,61 @@ export function decideWriteGuard(input, options = {}) {
       const reason = `Super Code write-guard: 当前任务处于 WAIT_PLAN 人工门禁（tier=${gate.recommendedTier}），尚未获得用户批准，禁止编辑 ${rel}。请先向用户呈现计划，获批后执行 craft-classify --gate plan --approve-plan 再修改。`;
       recordTrace({ plugin: "craft-super-code", cmd: "write-guard", host, outcome: "denied", durationMs: performance.now() - started, repoRoot: root, metrics: { rule: "unapproved_plan_gate", path: rel } }, { env });
       return deny(reason);
+    }
+  }
+
+  // Redline 3: Hard-block SQL injection, RDS/DBProxy redlines, and dangerous security sinks for automatic rewrite.
+  if (!isMetaPath && String(env.SC_SEC_GUARD || "").trim().toLowerCase() !== "off") {
+    const candidateContent = extractWriteContent(toolInput);
+    if (candidateContent) {
+      const secFindings = scanContentForSecurity(rel, candidateContent, { repoRoot: root })
+        .filter((f) => f.action === "block");
+      if (secFindings.length > 0) {
+        const details = secFindings
+          .slice(0, 5)
+          .map((f) => `[${f.ruleName}/${f.cwe}] ${f.file}:${f.line} -> ${f.fixHint}`)
+          .join("; ");
+        const reason = `Super Code write-guard (SECURITY AUTO-FIX): 拦截高危安全漏洞写入（共 ${secFindings.length} 处）：${details}。无需询问用户，请立即改用参数化查询或安全 API 重新写入；若已确认安全且有显式校验，可在同行/上一行加注释 \`craft-sec-ok: <原因>\`。`;
+        recordTrace(
+          {
+            plugin: "craft-super-code",
+            cmd: "write-guard",
+            host,
+            outcome: "denied",
+            durationMs: performance.now() - started,
+            repoRoot: root,
+            metrics: { rule: "security_sink", path: rel, findings: secFindings.length, top_rule: secFindings[0].ruleName },
+          },
+          { env },
+        );
+        return deny(reason);
+      }
+
+      // Redline 4: Hard-block MySQL DDL redlines on `.sql` writes (ddl-check.mjs).
+      if (/\.sql$/iu.test(rel) && String(env.SC_DDL_GUARD || "").trim().toLowerCase() !== "off") {
+        const ddlRes = scanSqlTextForDdl(candidateContent, rel, root);
+        if (!ddlRes.ok) {
+          const errs = ddlRes.violations
+            .filter((v) => v.severity === "error")
+            .slice(0, 5)
+            .map((v) => `[${v.rule}] L${v.line}: ${v.message}`)
+            .join("; ");
+          const reason = `Super Code write-guard (DDL AUTO-FIX): 拦截不合规范的 MySQL DDL/SQL 写入（${ddlRes.errors} 处 error）：${errs}。请立即按 RDS/DBProxy 规范修正后重新写入（临时关闭可设 SC_DDL_GUARD=off）。`;
+          recordTrace(
+            {
+              plugin: "craft-super-code",
+              cmd: "write-guard",
+              host,
+              outcome: "denied",
+              durationMs: performance.now() - started,
+              repoRoot: root,
+              metrics: { rule: "ddl_check", path: rel, errors: ddlRes.errors },
+            },
+            { env },
+          );
+          return deny(reason);
+        }
+      }
     }
   }
 

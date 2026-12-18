@@ -171,3 +171,58 @@ test("session-start hook stays silent on clean repo and injects compact recovery
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("craft-loop supports append-only claims ledger, rolling summary, sentinel checks, and FLOOR stop", async () => {
+  const { appendLedgerClaim, checkAnswerSentinels, loopLedgerPath, loopSummaryPath, main, writeLoopSummary } = await import("./craft-loop.mjs");
+  const { parseRolloverArgs, runRollover } = await import("./craft-handoff.mjs");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "craft-loop-ledger-"));
+  try {
+    const c1 = appendLedgerClaim(root, { status: "PROVED", text: "SQL queries parameterized", locator: "src/dao.ts:12" });
+    const c2 = appendLedgerClaim(root, { status: "RETRACT", text: "Dynamic sort still open", retractId: c1.id });
+    assert.equal(c1.id, 1);
+    assert.equal(c2.id, 2);
+    const ledger = fs.readFileSync(loopLedgerPath(root), "utf8");
+    assert.match(ledger, /^1\. PROVED: SQL queries parameterized — src\/dao\.ts:12/m);
+    assert.match(ledger, /^2\. RETRACT 1: Dynamic sort still open/m);
+
+    const sum = writeLoopSummary(root, "Round 2 summary: all core endpoints fixed.");
+    assert.ok(sum.bytes > 0);
+    assert.match(fs.readFileSync(loopSummaryPath(root), "utf8"), /Round 2 summary/);
+
+    const waveDir = path.join(root, "wave");
+    fs.mkdirSync(waveDir, { recursive: true });
+    fs.writeFileSync(path.join(waveDir, "q1.answer.md"), "Proof body\n=== END OF ANSWER q1 ===\n", "utf8");
+    fs.writeFileSync(path.join(waveDir, "q2.answer.md"), "Cut off half way without sentinel", "utf8");
+    const chk = checkAnswerSentinels(waveDir, ["q1", "q2", "q3"], { floor: 3 });
+    assert.equal(chk.answered, 1);
+    assert.equal(chk.partial, 1);
+    assert.equal(chk.noAnswer, 1);
+    assert.equal(chk.floorTripped, true);
+    assert.ok(fs.existsSync(path.join(waveDir, "q2.partial.md")));
+    assert.equal(main(["check-answers", "--dir", waveDir, "--stems", "q1,q2,q3", "--floor", "3"]), 3);
+    assert.equal(main(["claim", "--root", root, "--status", "OPEN", "--text", "Verify edge case"]), 0);
+    assert.equal(main(["summary", "--root", root, "--text", "Updated summary"]), 0);
+
+    // Rollover tags + archive-source
+    const parsed = parseRolloverArgs(["--tags", "sec,l3", "--archive-source"]);
+    assert.deepEqual(parsed.tags, ["sec", "l3"]);
+    assert.equal(parsed.archiveSource, true);
+    const calls = [];
+    const roll = await runRollover(
+      { root, reason: "manual", host: "antigravity", fromSession: "conv-old", tags: ["l3"], archiveSource: true },
+      {
+        env: { ...process.env, ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:9999", ANTIGRAVITY_CSRF_TOKEN: "tok" },
+        fetch: async (url, init) => {
+          calls.push({ url, body: JSON.parse(init.body) });
+          return { ok: true, json: async () => ({ conversation: { id: "conv-new" } }) };
+        },
+      },
+    );
+    assert.equal(roll.sourceArchived, true);
+    assert.equal(calls.length, 2);
+    assert.ok(calls[0].body.tags.includes("l3"));
+    assert.match(calls[1].url, /UpdateConversation$/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
