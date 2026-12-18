@@ -1,0 +1,43 @@
+craft-context/context-cli-store.ts
+  s_1507403c40edfb::t_c450a991963455 131,2766,2769,2780,2782,2892-2893,2918,3054
+craft-super-code/hooks/pre-compact.mjs
+  s_1507403c40edfb::t_197162327248c3 60-61
+craft-super-code/hooks/session-start.mjs
+  s_1507403c40edfb::t_ccf69e46979ca0 98-101
+craft-super-code/hooks/stop-gate.mjs
+  s_1507403c40edfb::t_41944aed0f6960 108-111
+craft-super-code/hooks/write-guard.mjs
+  s_1507403c40edfb::t_2c58bb12227cd0 98-104
+craft-super-code/scripts/classify.mjs
+  s_1507403c40edfb::t_77dc217558a311 18,456
+craft-super-code/scripts/craft-git.mjs
+  s_1507403c40edfb::t_187b5b43b584e2 2-3,19-24,31-32
+craft-super-code/scripts/craft-worktree.mjs
+  s_1507403c40edfb::t_8208d6fa50bfba 46,72,95,104,107,147-150
+craft-super-code/scripts/lib/continuity.mjs
+  s_1507403c40edfb::t_8389c4cd0b94b4 6,10,15,17-18,22-25,27-36,39-40,42-49,59,76,80,84-86,91-92,101-102,104-106,108,114-115,121-122,124-128,130-134,140-141,143-150,153,155-157,159-168,170-172,174,181,183-186,188-189,193-201,204-207,218-221,223,225-230,238,241-245,250-251,255,265,272,274,278,280-291,304-309,312-314
+craft-super-code/scripts/lib/git-topology.mjs
+  s_1507403c40edfb::t_b7c3aa1becb148 194,208-209,247,270,278-279,300,316,336-338,383-387,419,423-424,433,440,454-455,461-465,468-469,536-544,563-565,573,575-576,578
+craft-super-code/scripts/lib/worktree-snapshot.mjs
+  s_1507403c40edfb::t_69cc687f5c3b1b 7,13-16,21,24-28,31-32,34,36-42,44,46,51,57-58,60-62,64-67,72-77,79-80,83-84,86-87,90-91,94-100,103-106,111,113,115,117,119,121-123,125-126,128,132-139
+craft-super-code/scripts/test-continuity.mjs
+  s_1507403c40edfb::t_2b647530e25953 1-11,22,30-31,63-64,101-102,125-126,154-155,186-187,197-198,201-202
+craft-super-code/scripts/test-tools-031.mjs
+  s_1507403c40edfb::t_0b20d743a304db 36-37
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8-2612172125.163",
+  "base_commit_sha": "82f346a214d17b0beccd02637de3c94c0ba9bb71",
+  "prompts": {},
+  "sessions": {
+    "s_1507403c40edfb": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a28950-3e19-7341-b4b2-2feee6788d41",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "weidongxuan <weidongxuan@didiglobal.com>"
+    }
+  }
+}
