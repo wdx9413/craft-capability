@@ -29,11 +29,16 @@ import {
 } from "./lib/circuit-breaker.mjs";
 import { scanRepoAntiGaming } from "./gate-edit-check.mjs";
 import { runCoverageGate } from "./craft-coverage.mjs";
+import { computeTargetFingerprint } from "./lib/diff-fingerprint.mjs";
+import { readTaskState, recordTaskEvidence, updateDeliveryStatus } from "./lib/task-state.mjs";
 
 export function parseVerifyArgs(argv) {
   const args = {
     root: process.cwd(),
     mode: "all",
+    scope: "workspace",
+    base: "HEAD",
+    taskId: null,
     command: null,
     timeoutMs: null,
     maxLogLines: null,
@@ -50,6 +55,9 @@ export function parseVerifyArgs(argv) {
     const arg = argv[i];
     if (arg === "--root") args.root = argv[++i] || "";
     else if (arg === "--mode") args.mode = argv[++i] || "";
+    else if (arg === "--scope") args.scope = argv[++i] || "";
+    else if (arg === "--base") args.base = argv[++i] || "";
+    else if (arg === "--task-id") args.taskId = argv[++i] || null;
     else if (arg === "--cmd") args.command = argv[++i] || "";
     else if (arg === "--timeout-ms") args.timeoutMs = Number(argv[++i]);
     else if (arg === "--max-lines") args.maxLogLines = Number(argv[++i]);
@@ -66,6 +74,9 @@ export function parseVerifyArgs(argv) {
   }
   if (!["all", "build", "lint", "typecheck", "test"].includes(args.mode)) {
     throw new Error(`invalid mode: ${args.mode}`);
+  }
+  if (!["workspace", "staged", "commit"].includes(args.scope)) {
+    throw new Error(`invalid scope: ${args.scope}`);
   }
   return args;
 }
@@ -259,10 +270,23 @@ export function readActiveContextSession(repoRoot) {
 
 const MAX_CTX_DRAFTS = 20;
 
-function persistVerifyOutcome(repoRoot, outcome) {
-  const tmpDir = path.join(repoRoot, ".craft", "tmp");
-  fs.mkdirSync(tmpDir, { recursive: true });
-  fs.writeFileSync(path.join(tmpDir, "verify-last.json"), `${JSON.stringify(outcome, null, 2)}\n`, "utf8");
+function persistVerifyOutcome(repoRoot, outcome, taskId = null) {
+  return recordTaskEvidence(repoRoot, "verify", outcome, { taskId });
+}
+
+function buildEvidenceMeta(beforeFp, afterFp, status) {
+  const mutatedDuringRun = Boolean(beforeFp.ok && afterFp.ok && beforeFp.digest !== afterFp.digest);
+  return {
+    scope: afterFp.scope,
+    baseSha: afterFp.baseSha,
+    branch: afterFp.branch,
+    beforeDigest: beforeFp.digest,
+    afterDigest: afterFp.digest,
+    diffHash: afterFp.ok ? afterFp.digest : null,
+    targetStatus: afterFp.status,
+    mutatedDuringRun,
+    status: mutatedDuringRun && status === "pass" ? "unverified" : status,
+  };
 }
 
 function appendRecoveryDraft(repoRoot, failureEntry, commands, nowIso) {
@@ -290,6 +314,9 @@ export function runVerify(options, deps = {}) {
   const execFn = deps.exec ?? defaultExec;
   const craftConfig = loadCraftConfig(repoRoot);
   const strikeLimit = craftConfig.verify.circuitBreakerLimit ?? DEFAULT_STRIKE_LIMIT;
+  const scope = options.scope || "workspace";
+  const baseRef = options.base || "HEAD";
+  const taskId = options.taskId || readTaskState(repoRoot).taskId || null;
 
   const priorBreaker = readBreakerState(repoRoot);
   const priorFailure = priorBreaker.history.length > 0
@@ -300,6 +327,17 @@ export function runVerify(options, deps = {}) {
 
   const preState = readBreakerState(repoRoot);
   if (preState.tripped) {
+    const snap = computeTargetFingerprint(repoRoot, { scope, baseRef });
+    persistVerifyOutcome(repoRoot, {
+      at: new Date().toISOString(),
+      ok: false,
+      exitCode: 3,
+      breakerTripped: true,
+      commands: [],
+      recoveredFromFailure: false,
+      ...buildEvidenceMeta(snap, snap, "fail"),
+    }, taskId);
+    updateDeliveryStatus(repoRoot, "handed_off", { taskId });
     recordTrace({
       plugin: "craft-super-code",
       cmd: "verify",
@@ -342,6 +380,7 @@ export function runVerify(options, deps = {}) {
     : (craftConfig.verify.maxLogLines ?? 35);
   const runAntiGaming = options.antiGaming ?? craftConfig.verify.antiGaming ?? false;
 
+  const beforeFp = computeTargetFingerprint(repoRoot, { scope, baseRef });
   const activeCtxIds = readActiveContextSession(repoRoot);
   let totalDurationMs = 0;
   let combinedRaw = "";
@@ -363,15 +402,19 @@ export function runVerify(options, deps = {}) {
       const rawLines = Math.max(1, dehydrated.totalLines);
       const outLines = dehydrated.lines.length;
       const compressionPct = Math.max(0, Math.round(((rawLines - outLines) / rawLines) * 100));
+      const afterFp = computeTargetFingerprint(repoRoot, { scope, baseRef });
       persistVerifyOutcome(repoRoot, {
         at: new Date().toISOString(),
         ok: false,
         exitCode: breaker.tripped ? 3 : 1,
+        breakerTripped: breaker.tripped,
         commands,
         recoveredFromFailure: false,
         signature: dehydrated.signature,
         ctxSessionIds: activeCtxIds,
-      });
+        ...buildEvidenceMeta(beforeFp, afterFp, "fail"),
+      }, taskId);
+      if (breaker.tripped) updateDeliveryStatus(repoRoot, "handed_off", { taskId });
       recordTrace({
         plugin: "craft-super-code",
         cmd: "verify",
@@ -404,6 +447,16 @@ export function runVerify(options, deps = {}) {
     }
     if (!anti.ok) {
       const detail = anti.findings.slice(0, 10).map((f) => `  ${f.severity.toUpperCase()} ${f.file}:${f.line} [${f.rule}] ${f.evidence}`).join("\n");
+      const afterFp = computeTargetFingerprint(repoRoot, { scope, baseRef });
+      persistVerifyOutcome(repoRoot, {
+        at: new Date().toISOString(),
+        ok: false,
+        exitCode: 1,
+        commands,
+        recoveredFromFailure: false,
+        ctxSessionIds: activeCtxIds,
+        ...buildEvidenceMeta(beforeFp, afterFp, "fail"),
+      }, taskId);
       recordTrace({
         plugin: "craft-super-code",
         cmd: "verify",
@@ -421,13 +474,16 @@ export function runVerify(options, deps = {}) {
     const covRes = covGate({
       coverage: options.coverage,
       root: repoRoot,
-      base: "HEAD",
+      base: baseRef,
+      scope,
+      taskId,
       diff: null,
       includeUntracked: options.includeUntracked === true,
       lineThreshold: 100,
       branchThreshold: 100,
     });
     if (covRes.exitCode !== 0) {
+      const afterFp = computeTargetFingerprint(repoRoot, { scope, baseRef });
       persistVerifyOutcome(repoRoot, {
         at: new Date().toISOString(),
         ok: false,
@@ -435,13 +491,44 @@ export function runVerify(options, deps = {}) {
         commands,
         recoveredFromFailure: false,
         ctxSessionIds: activeCtxIds,
-      });
+        ...buildEvidenceMeta(beforeFp, afterFp, "fail"),
+      }, taskId);
       return { exitCode: covRes.exitCode, ok: false, breakerOpen: false, text: covRes.text, coverage: covRes.report };
     }
   }
 
-  resetBreaker(repoRoot);
+  const afterFp = computeTargetFingerprint(repoRoot, { scope, baseRef });
+  const evidenceMeta = buildEvidenceMeta(beforeFp, afterFp, "pass");
   const nowIso = new Date().toISOString();
+  if (evidenceMeta.mutatedDuringRun) {
+    persistVerifyOutcome(repoRoot, {
+      at: nowIso,
+      ok: false,
+      exitCode: 1,
+      commands,
+      recoveredFromFailure: false,
+      ctxSessionIds: activeCtxIds,
+      ...evidenceMeta,
+    }, taskId);
+    recordTrace({
+      plugin: "craft-super-code",
+      cmd: "verify",
+      outcome: "fail",
+      durationMs: totalDurationMs,
+      repoRoot,
+      metrics: { mode: options.mode, mutated_during_run: true },
+    });
+    return {
+      exitCode: 1,
+      ok: false,
+      breakerOpen: false,
+      mutatedDuringRun: true,
+      diffHash: evidenceMeta.diffHash,
+      text: `UNVERIFIED | workspace mutated during verification (before=${evidenceMeta.beforeDigest} after=${evidenceMeta.afterDigest})`,
+    };
+  }
+
+  resetBreaker(repoRoot);
   const capturedDraft = priorFailure ? appendRecoveryDraft(repoRoot, priorFailure, commands, nowIso) : null;
   persistVerifyOutcome(repoRoot, {
     at: nowIso,
@@ -450,7 +537,8 @@ export function runVerify(options, deps = {}) {
     commands,
     recoveredFromFailure: Boolean(capturedDraft),
     ctxSessionIds: activeCtxIds,
-  });
+    ...evidenceMeta,
+  }, taskId);
   const summary = summarizePassCount(combinedRaw, commands.length);
   const passBase = formatVerifyPass(summary, totalDurationMs);
   const passParts = [passBase];

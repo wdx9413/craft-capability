@@ -1,0 +1,577 @@
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { classifyChangedFiles, computeTargetFingerprint } from "./diff-fingerprint.mjs";
+
+export const TASK_STATE_SCHEMA = "super-code.task-state.v1";
+export const ACTIVE_TASK_SCHEMA = "super-code.active-task.v1";
+export const TASK_GATE_SCHEMA = "super-code.task-gate.v1";
+export const TASK_TTL_MS = 24 * 60 * 60 * 1000;
+export const EVIDENCE_STATUSES = ["pass", "fail", "unverified", "not_applicable"];
+export const DELIVERY_STATUSES = ["pending", "passed", "failed", "handed_off"];
+
+const COVERAGE_TOOLING_FILES = [
+  "package.json",
+  "pyproject.toml",
+  "pytest.ini",
+  "pom.xml",
+  "go.mod",
+  "build.gradle",
+  "build.gradle.kts",
+];
+
+function readJsonSafe(filePath) {
+  if (!fs.existsSync(filePath)) return null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeJsonAtomic(filePath, data) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}\n`, "utf8");
+  fs.renameSync(tmpPath, filePath);
+}
+
+export function sanitizeTaskId(taskId) {
+  const cleaned = String(taskId || "").trim().replace(/[^A-Za-z0-9._-]+/gu, "-").replace(/^-+|-+$/gu, "");
+  return cleaned || "default";
+}
+
+export function getCurrentBranch(root) {
+  const res = spawnSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], {
+    cwd: root,
+    encoding: "utf8",
+    timeout: 3_000,
+    windowsHide: true,
+  });
+  if (res.error || res.status !== 0) return null;
+  return res.stdout.trim() || null;
+}
+
+export function getHeadSha(root) {
+  const res = spawnSync("git", ["rev-parse", "--verify", "HEAD"], {
+    cwd: root,
+    encoding: "utf8",
+    timeout: 3_000,
+    windowsHide: true,
+  });
+  if (res.error || res.status !== 0) return null;
+  return res.stdout.trim() || null;
+}
+
+export function getTaskDir(root, taskId) {
+  return path.join(root, ".craft", "tmp", "tasks", sanitizeTaskId(taskId));
+}
+
+export function computePlanHash({
+  planSummary = "",
+  files = [],
+  keywords = [],
+  recommendedTier = "L1",
+  acceptanceItems = [],
+  publicApiChange = false,
+  stateOrConcurrency = false,
+} = {}) {
+  const canonical = {
+    planSummary: String(planSummary || "").trim(),
+    files: [...new Set((Array.isArray(files) ? files : []).map((f) => String(f).replace(/\\/gu, "/").trim()).filter(Boolean))].sort(),
+    keywords: [...new Set((Array.isArray(keywords) ? keywords : []).map((k) => String(k).trim().toLowerCase()).filter(Boolean))].sort(),
+    recommendedTier: String(recommendedTier || "L1"),
+    acceptanceItems: [...new Set((Array.isArray(acceptanceItems) ? acceptanceItems : []).map((a) => String(a).trim()).filter(Boolean))].sort(),
+    publicApiChange: publicApiChange === true,
+    stateOrConcurrency: stateOrConcurrency === true,
+  };
+  return createHash("sha256").update(JSON.stringify(canonical)).digest("hex").slice(0, 16);
+}
+
+export function generateTaskId(root, branch, seed = "") {
+  const payload = `${path.resolve(root)}\0${branch || "detached"}\0${seed || "task"}`;
+  return `task-${createHash("sha256").update(payload).digest("hex").slice(0, 10)}`;
+}
+
+export function hasCoverageTooling(root) {
+  for (const name of COVERAGE_TOOLING_FILES) {
+    if (fs.existsSync(path.join(root, name))) return true;
+  }
+  try {
+    const entries = fs.readdirSync(root);
+    return entries.some((name) => name.startsWith("jest.config.") || name.startsWith("vitest.config."));
+  } catch {
+    return false;
+  }
+}
+
+function evaluateTaskFreshness(task, { currentBranch, nowMs, ttlMs }) {
+  const staleReasons = [];
+  if (task.branch && currentBranch && task.branch !== currentBranch) {
+    staleReasons.push("branch_mismatch");
+  }
+  const tsStr = task.updatedAt || task.at || null;
+  if (tsStr !== null) {
+    const ts = Date.parse(String(tsStr));
+    if (!Number.isFinite(ts) || nowMs - ts > ttlMs || nowMs - ts < -60_000) {
+      staleReasons.push("expired_ttl");
+    }
+  }
+  const planChanged = Boolean(
+    task.planHash
+    && (
+      (task.approvedPlanHash && task.planHash !== task.approvedPlanHash)
+      || (task.approved === true && !task.approvedPlanHash && task.schema === TASK_STATE_SCHEMA)
+    ),
+  );
+  const stale = staleReasons.length > 0;
+  const effectiveApproved = Boolean(task.approved === true && !stale && !planChanged);
+  return { stale, staleReasons, planChanged, effectiveApproved };
+}
+
+/**
+ * Read active or explicit task state. Falls back to legacy `.craft/tmp/task-gate.json`
+ * when no `active-task.json` exists. Missing, stale, or branch-mismatched state is
+ * NEVER treated as approved (`effectiveApproved: false`).
+ */
+export function readTaskState(root, options = {}) {
+  const resolvedRoot = path.resolve(root);
+  const nowMs = options.nowMs ?? Date.now();
+  const ttlMs = options.ttlMs ?? TASK_TTL_MS;
+  const currentBranch = options.currentBranch !== undefined ? options.currentBranch : getCurrentBranch(resolvedRoot);
+  const tmpDir = path.join(resolvedRoot, ".craft", "tmp");
+
+  let task = null;
+  let source = "none";
+  let taskId = options.taskId ? sanitizeTaskId(options.taskId) : null;
+
+  if (taskId) {
+    task = readJsonSafe(path.join(getTaskDir(resolvedRoot, taskId), "state.json"));
+    if (task) source = "task";
+  } else {
+    const active = readJsonSafe(path.join(tmpDir, "active-task.json"));
+    if (active && typeof active.taskId === "string" && active.taskId.trim()) {
+      taskId = sanitizeTaskId(active.taskId);
+      task = readJsonSafe(path.join(getTaskDir(resolvedRoot, taskId), "state.json"));
+      if (task) source = "task";
+    }
+    if (!task) {
+      const legacy = readJsonSafe(path.join(tmpDir, "task-gate.json"));
+      if (legacy) {
+        task = legacy;
+        source = "legacy";
+        taskId = typeof legacy.taskId === "string" && legacy.taskId.trim() ? sanitizeTaskId(legacy.taskId) : null;
+      }
+    }
+  }
+
+  if (!task) {
+    return {
+      exists: false,
+      source: "none",
+      taskId: null,
+      task: null,
+      currentBranch,
+      stale: false,
+      staleReasons: [],
+      planChanged: false,
+      effectiveApproved: false,
+    };
+  }
+
+  const freshness = evaluateTaskFreshness(task, { currentBranch, nowMs, ttlMs });
+  return {
+    exists: true,
+    source,
+    taskId,
+    task,
+    currentBranch,
+    ...freshness,
+  };
+}
+
+/**
+ * Create or update per-worktree task state, active pointer, and backward-compatible
+ * `.craft/tmp/task-gate.json` mirror. A material plan change (`planHash !== prev.planHash`)
+ * increments `planVersion` and reopens plan approval unless explicitly approved in this call.
+ */
+export function writeTaskState(root, input, options = {}) {
+  const resolvedRoot = path.resolve(root);
+  const nowIso = options.nowIso || new Date().toISOString();
+  const branch = input.branch !== undefined ? input.branch : getCurrentBranch(resolvedRoot);
+  const currentHead = input.baseSha !== undefined ? input.baseSha : getHeadSha(resolvedRoot);
+
+  const tmpDir = path.join(resolvedRoot, ".craft", "tmp");
+  const existingActive = !input.taskId ? readTaskState(resolvedRoot, { currentBranch: branch }) : null;
+  let taskId;
+  if (input.taskId) {
+    taskId = sanitizeTaskId(input.taskId);
+  } else if (existingActive && existingActive.exists && existingActive.taskId && !existingActive.stale) {
+    taskId = existingActive.taskId;
+  } else {
+    taskId = generateTaskId(resolvedRoot, branch, input.planHash || input.planSummary || (input.scopeFiles || []).join(","));
+  }
+
+  const taskDir = getTaskDir(resolvedRoot, taskId);
+  const prev = readJsonSafe(path.join(taskDir, "state.json"));
+  const nextPlanHash = input.planHash || computePlanHash({
+    planSummary: input.planSummary,
+    files: input.scopeFiles || input.files || [],
+    keywords: input.keywords || [],
+    recommendedTier: input.recommendedTier || prev?.recommendedTier || "L1",
+    acceptanceItems: input.acceptanceItems || [],
+    publicApiChange: input.publicApiChange,
+    stateOrConcurrency: input.stateOrConcurrency,
+  });
+
+  const planChanged = Boolean(prev && prev.planHash && prev.planHash !== nextPlanHash);
+  const planVersion = prev ? (planChanged ? (prev.planVersion || 1) + 1 : (prev.planVersion || 1)) : 1;
+
+  let approved;
+  let approvedPlanHash = prev?.approvedPlanHash || null;
+  if (options.approvePlan === true || input.approved === true) {
+    approved = true;
+    approvedPlanHash = nextPlanHash;
+  } else if (planChanged) {
+    // Material plan change reopens ONLY affected plan approval.
+    approved = false;
+  } else if (input.approved === false) {
+    approved = false;
+  } else {
+    approved = Boolean(prev?.approved && approvedPlanHash === nextPlanHash);
+  }
+
+  const state = {
+    schema: TASK_STATE_SCHEMA,
+    taskId,
+    planVersion,
+    planHash: nextPlanHash,
+    approvedPlanHash,
+    gate: input.gate || prev?.gate || "plan",
+    mode: input.mode || prev?.mode || "manual",
+    action: input.action || prev?.action || (approved ? "IMPLEMENT" : "WAIT_PLAN"),
+    recommendedTier: input.recommendedTier || prev?.recommendedTier || "L1",
+    approved,
+    scopeFiles: Array.isArray(input.scopeFiles) ? input.scopeFiles : (Array.isArray(input.files) ? input.files : (prev?.scopeFiles || [])),
+    acceptanceItems: Array.isArray(input.acceptanceItems) ? input.acceptanceItems : (prev?.acceptanceItems || []),
+    planSummary: input.planSummary !== undefined ? String(input.planSummary) : (prev?.planSummary || ""),
+    branch,
+    baseSha: prev?.baseSha || currentHead || null,
+    requireCoverage: input.requireCoverage !== undefined ? Boolean(input.requireCoverage) : Boolean(prev?.requireCoverage),
+    deliveryStatus: input.deliveryStatus || prev?.deliveryStatus || "pending",
+    evidence: prev?.evidence || { verify: null, coverage: null, review: null },
+    updatedAt: nowIso,
+  };
+
+  writeJsonAtomic(path.join(taskDir, "state.json"), state);
+  writeJsonAtomic(path.join(tmpDir, "active-task.json"), {
+    schema: ACTIVE_TASK_SCHEMA,
+    taskId,
+    branch,
+    updatedAt: nowIso,
+  });
+  writeJsonAtomic(path.join(tmpDir, "task-gate.json"), {
+    schema: TASK_GATE_SCHEMA,
+    at: nowIso,
+    updatedAt: nowIso,
+    taskId,
+    planVersion: state.planVersion,
+    planHash: state.planHash,
+    approvedPlanHash: state.approvedPlanHash,
+    gate: state.gate,
+    mode: state.mode,
+    action: state.action,
+    recommendedTier: state.recommendedTier,
+    approved: state.approved,
+    branch: state.branch,
+    baseSha: state.baseSha,
+    files: state.scopeFiles,
+    acceptanceItems: state.acceptanceItems,
+    requireCoverage: state.requireCoverage,
+    deliveryStatus: state.deliveryStatus,
+  });
+  return state;
+}
+
+export function updateDeliveryStatus(root, deliveryStatus, options = {}) {
+  const resolvedRoot = path.resolve(root);
+  const stateInfo = readTaskState(resolvedRoot, { taskId: options.taskId });
+  if (!stateInfo.exists) return null;
+  const nowIso = options.nowIso || new Date().toISOString();
+  const nextTask = { ...stateInfo.task, deliveryStatus, updatedAt: nowIso };
+  const tmpDir = path.join(resolvedRoot, ".craft", "tmp");
+  if (stateInfo.source === "task" && stateInfo.taskId) {
+    writeJsonAtomic(path.join(getTaskDir(resolvedRoot, stateInfo.taskId), "state.json"), nextTask);
+  }
+  const legacyPath = path.join(tmpDir, "task-gate.json");
+  const legacy = readJsonSafe(legacyPath);
+  if (legacy && (!stateInfo.taskId || !legacy.taskId || legacy.taskId === stateInfo.taskId)) {
+    writeJsonAtomic(legacyPath, { ...legacy, deliveryStatus, updatedAt: nowIso });
+  }
+  return nextTask;
+}
+
+export function recordTaskEvidence(root, kind, receipt, options = {}) {
+  const resolvedRoot = path.resolve(root);
+  const tmpDir = path.join(resolvedRoot, ".craft", "tmp");
+  const activeState = readTaskState(resolvedRoot, { taskId: options.taskId });
+  const taskId = options.taskId ? sanitizeTaskId(options.taskId) : activeState.taskId;
+  const branch = receipt.branch !== undefined ? receipt.branch : getCurrentBranch(resolvedRoot);
+  const enriched = {
+    ...receipt,
+    ...(taskId ? { taskId } : {}),
+    ...(branch ? { branch } : {}),
+  };
+
+  writeJsonAtomic(path.join(tmpDir, `${kind}-last.json`), enriched);
+  if (taskId) {
+    const taskDir = getTaskDir(resolvedRoot, taskId);
+    const taskFile = path.join(taskDir, `${kind}-last.json`);
+    writeJsonAtomic(taskFile, enriched);
+    const statePath = path.join(taskDir, "state.json");
+    const taskState = readJsonSafe(statePath);
+    if (taskState) {
+      const evidence = { ...(taskState.evidence || {}), [kind]: { path: path.relative(resolvedRoot, taskFile).replace(/\\/gu, "/"), status: enriched.status || null, diffHash: enriched.diffHash || null, at: enriched.at || new Date().toISOString() } };
+      const deliveryStatus = kind === "verify" && enriched.exitCode === 3 ? "handed_off" : taskState.deliveryStatus;
+      writeJsonAtomic(statePath, { ...taskState, evidence, deliveryStatus });
+    }
+  }
+  return enriched;
+}
+
+export function readTaskEvidence(root, kind, options = {}) {
+  const resolvedRoot = path.resolve(root);
+  const taskId = options.taskId ? sanitizeTaskId(options.taskId) : null;
+  if (taskId) {
+    const perTask = readJsonSafe(path.join(getTaskDir(resolvedRoot, taskId), `${kind}-last.json`));
+    if (perTask) return perTask;
+  }
+  const legacy = readJsonSafe(path.join(resolvedRoot, ".craft", "tmp", `${kind}-last.json`));
+  if (!legacy) return null;
+  if (taskId && legacy.taskId && sanitizeTaskId(legacy.taskId) !== taskId) {
+    return null;
+  }
+  return legacy;
+}
+
+export function bumpTaskReworkCounter(root, key, maxRounds, options = {}) {
+  const resolvedRoot = path.resolve(root);
+  const taskId = options.taskId ? sanitizeTaskId(options.taskId) : null;
+  const counterPath = taskId
+    ? path.join(getTaskDir(resolvedRoot, taskId), "stop-rework.json")
+    : path.join(resolvedRoot, ".craft", "tmp", "stop-rework.json");
+  const prev = readJsonSafe(counterPath);
+  const count = prev && prev.key === key ? prev.count + 1 : 1;
+  writeJsonAtomic(counterPath, { key, count, taskId, at: new Date().toISOString() });
+  return count <= maxRounds;
+}
+
+export function clearTaskReworkCounter(root, options = {}) {
+  const resolvedRoot = path.resolve(root);
+  const taskId = options.taskId ? sanitizeTaskId(options.taskId) : null;
+  const paths = [path.join(resolvedRoot, ".craft", "tmp", "stop-rework.json")];
+  if (taskId) paths.push(path.join(getTaskDir(resolvedRoot, taskId), "stop-rework.json"));
+  for (const p of paths) {
+    if (fs.existsSync(p)) fs.rmSync(p, { force: true });
+  }
+}
+
+function checkReceiptFreshness(receipt, { fp, currentBranch, taskId }) {
+  const reasons = [];
+  if (receipt.mutatedDuringRun === true || (receipt.beforeDigest && receipt.afterDigest && receipt.beforeDigest !== receipt.afterDigest)) {
+    reasons.push("mutated_during_run");
+  }
+  if (receipt.taskId && taskId && sanitizeTaskId(receipt.taskId) !== sanitizeTaskId(taskId)) {
+    reasons.push("task_mismatch");
+  }
+  if (receipt.branch && currentBranch && receipt.branch !== currentBranch) {
+    reasons.push("branch_mismatch");
+  }
+  if (receipt.scope && receipt.scope !== fp.scope) {
+    reasons.push("scope_mismatch");
+  }
+  const recordedHash = receipt.diffHash ?? receipt.afterDigest ?? null;
+  if (!recordedHash || !fp.digest || recordedHash !== fp.digest) {
+    reasons.push("stale_diff_hash");
+  }
+  return { fresh: reasons.length === 0, reasons, recordedHash };
+}
+
+function isCoverageRequired({ root, task, fileClasses, options, env }) {
+  if (!fileClasses.requiresCoverage) return false;
+  if (options.requireCoverage === true) return true;
+  if (options.requireCoverage === false) return false;
+  const envVal = String(env.SC_REQUIRE_COVERAGE || "").trim().toLowerCase();
+  if (envVal === "1" || envVal === "true") return true;
+  if (envVal === "0" || envVal === "off" || envVal === "false") return false;
+  if (task?.requireCoverage === true) return true;
+  if (task?.recommendedTier === "L3") return true;
+  if (task?.recommendedTier === "L2" && hasCoverageTooling(root)) return true;
+  return false;
+}
+
+/**
+ * Shared delivery evidence evaluator used by verify, coverage, review, stop-gate,
+ * and `craft-git evidence`. Every check returns explicit status:
+ * `pass` | `fail` | `unverified` | `not_applicable`.
+ */
+export function evaluateDeliveryEvidence(root, options = {}) {
+  const resolvedRoot = path.resolve(root);
+  const env = options.env || process.env;
+  const nowMs = options.nowMs ?? Date.now();
+  const requestedScope = options.scope || "workspace";
+
+  const taskState = readTaskState(resolvedRoot, { taskId: options.taskId, nowMs });
+  const task = taskState.task;
+  const taskId = taskState.taskId;
+
+  let fp = computeTargetFingerprint(resolvedRoot, {
+    scope: requestedScope,
+    baseRef: options.baseRef,
+    targetRef: options.targetRef,
+    maxBytes: options.maxBytes,
+  });
+
+  // Clean committed workspace: if task started at an earlier commit, evaluate the committed diff.
+  if (
+    requestedScope === "workspace"
+    && fp.ok
+    && fp.clean
+    && options.checkCommittedOnClean !== false
+    && task?.baseSha
+    && fp.headSha
+    && task.baseSha !== fp.headSha
+  ) {
+    fp = computeTargetFingerprint(resolvedRoot, {
+      scope: "commit",
+      baseRef: task.baseSha,
+      targetRef: "HEAD",
+      maxBytes: options.maxBytes,
+    });
+  }
+
+  const fileClasses = classifyChangedFiles(resolvedRoot, { fingerprint: fp });
+  const currentBranch = fp.branch || taskState.currentBranch;
+  const hasChanges = !fp.clean && (fp.status === "unknown" || fileClasses.hasAnyChanges);
+
+  const verifyRec = readTaskEvidence(resolvedRoot, "verify", { taskId });
+  const covRec = readTaskEvidence(resolvedRoot, "coverage", { taskId });
+  const reviewRec = readTaskEvidence(resolvedRoot, "review", { taskId });
+
+  // 1) Verify evaluation
+  let verify;
+  if (!hasChanges) {
+    verify = { status: "not_applicable", reason: "no_changes", receipt: verifyRec };
+  } else if (verifyRec && verifyRec.exitCode === 3) {
+    verify = { status: "fail", reason: "circuit_breaker", breakerTripped: true, exitCode: 3, receipt: verifyRec };
+  } else if (fileClasses.isPureDocs) {
+    if (verifyRec && verifyRec.ok === false) {
+      verify = { status: "fail", reason: "verify_failed", exitCode: verifyRec.exitCode ?? 1, receipt: verifyRec };
+    } else {
+      verify = { status: "not_applicable", reason: "pure_docs", receipt: verifyRec };
+    }
+  } else if (fp.status === "unknown") {
+    verify = { status: "unverified", reason: "target_unknown", reasons: fp.unknownReasons, receipt: verifyRec };
+  } else if (!verifyRec) {
+    verify = { status: "unverified", reason: "missing_verify", receipt: null };
+  } else {
+    const fresh = checkReceiptFreshness(verifyRec, { fp, currentBranch, taskId });
+    if (verifyRec.ok === false || verifyRec.status === "fail") {
+      verify = { status: "fail", reason: "verify_failed", exitCode: verifyRec.exitCode ?? 1, receipt: verifyRec };
+    } else if (!fresh.fresh || verifyRec.status === "unverified") {
+      verify = { status: "unverified", reason: fresh.reasons[0] || "unverified", reasons: fresh.reasons, receipt: verifyRec };
+    } else {
+      verify = { status: "pass", reason: "ok", diffHash: fresh.recordedHash, receipt: verifyRec };
+    }
+  }
+
+  // 2) Coverage evaluation
+  const covRequired = hasChanges && isCoverageRequired({ root: resolvedRoot, task, fileClasses, options, env });
+  let coverage;
+  if (!hasChanges) {
+    coverage = { status: "not_applicable", reason: "no_changes", required: false, receipt: covRec };
+  } else if (fileClasses.isPureDocs) {
+    coverage = { status: "not_applicable", reason: "pure_docs", required: false, receipt: covRec };
+  } else if (!fileClasses.requiresCoverage) {
+    coverage = { status: "not_applicable", reason: "no_executable_source", required: false, receipt: covRec };
+  } else if (fp.status === "unknown") {
+    coverage = { status: "unverified", reason: "target_unknown", required: covRequired, reasons: fp.unknownReasons, receipt: covRec };
+  } else if (!covRec) {
+    coverage = covRequired
+      ? { status: "unverified", reason: "missing_coverage", required: true, receipt: null }
+      : { status: "not_applicable", reason: "coverage_optional", required: false, receipt: null };
+  } else if (covRec.ok === false || covRec.status === "fail") {
+    coverage = { status: "fail", reason: "coverage_below_threshold", required: covRequired, receipt: covRec };
+  } else {
+    const fresh = checkReceiptFreshness(covRec, { fp, currentBranch, taskId });
+    if (!fresh.fresh || covRec.status === "unverified") {
+      coverage = { status: "unverified", reason: fresh.reasons[0] || "stale_diff_hash", reasons: fresh.reasons, required: covRequired, receipt: covRec };
+    } else {
+      coverage = { status: "pass", reason: "ok", required: covRequired, diffHash: fresh.recordedHash, receipt: covRec };
+    }
+  }
+
+  // 3) Review evaluation
+  const autoReviewMode = String(options.autoReviewMode ?? env.SC_AUTO_REVIEW ?? "auto").trim().toLowerCase();
+  const needsReview = autoReviewMode === "always" || (autoReviewMode !== "off" && task?.recommendedTier !== "L1");
+  let review;
+  if (!hasChanges) {
+    review = { status: "not_applicable", reason: "no_changes", receipt: reviewRec };
+  } else if (fileClasses.isPureDocs && autoReviewMode !== "always") {
+    review = { status: "not_applicable", reason: "pure_docs", receipt: reviewRec };
+  } else if (!needsReview) {
+    review = { status: "not_applicable", reason: "review_not_required", receipt: reviewRec };
+  } else if (fp.status === "unknown") {
+    review = { status: "unverified", reason: "target_unknown", reasons: fp.unknownReasons, receipt: reviewRec };
+  } else if (!reviewRec) {
+    review = { status: "unverified", reason: "missing_review", receipt: null };
+  } else {
+    const fresh = checkReceiptFreshness(reviewRec, { fp, currentBranch, taskId });
+    if (!fresh.fresh || reviewRec.status === "unverified") {
+      review = { status: "unverified", reason: fresh.reasons[0] || "stale_diff_hash", reasons: fresh.reasons, receipt: reviewRec };
+    } else if (reviewRec.verdict === "FINDINGS" || reviewRec.status === "fail") {
+      review = { status: "fail", reason: "review_findings", verdict: reviewRec.verdict || "FINDINGS", receipt: reviewRec };
+    } else if (reviewRec.verdict !== "LGTM") {
+      review = { status: "unverified", reason: "review_not_lgtm", verdict: reviewRec.verdict || "UNKNOWN", receipt: reviewRec };
+    } else {
+      review = { status: "pass", reason: "ok", verdict: "LGTM", diffHash: fresh.recordedHash, receipt: reviewRec };
+    }
+  }
+
+  const checks = { verify, coverage, review };
+  const breakerTripped = verify.breakerTripped === true;
+  const ordered = [
+    ["verify", verify],
+    ["coverage", coverage],
+    ["review", review],
+  ];
+  const blockingEntry = ordered.find(([, c]) => c.status === "fail" || c.status === "unverified") || null;
+  const allSatisfied = ordered.every(([, c]) => c.status === "pass" || c.status === "not_applicable");
+  const hasFailure = ordered.some(([, c]) => c.status === "fail");
+
+  let deliveryStatus;
+  if (breakerTripped) {
+    deliveryStatus = "handed_off";
+  } else if (hasFailure) {
+    deliveryStatus = "failed";
+  } else if (allSatisfied && (!taskState.exists || taskState.effectiveApproved)) {
+    deliveryStatus = "passed";
+  } else {
+    deliveryStatus = "pending";
+  }
+
+  return {
+    ok: deliveryStatus === "passed",
+    deliveryStatus,
+    breakerTripped,
+    taskId,
+    taskState,
+    scope: fp.scope,
+    fingerprint: fp,
+    fileClasses,
+    checks,
+    blockingCheck: blockingEntry ? { name: blockingEntry[0], ...blockingEntry[1] } : null,
+  };
+}

@@ -12,6 +12,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { recordTrace } from "craft-common-base/trace";
+import { classifyChangedFiles, computeTargetFingerprint } from "./lib/diff-fingerprint.mjs";
+import { readTaskState, recordTaskEvidence } from "./lib/task-state.mjs";
 
 class UsageError extends Error {}
 
@@ -225,6 +227,8 @@ export function parseCoverageArgs(argv) {
     coverage: null,
     root: process.cwd(),
     base: "HEAD",
+    scope: "workspace",
+    taskId: null,
     diff: null,
     includeUntracked: false,
     lineThreshold: 100,
@@ -237,6 +241,8 @@ export function parseCoverageArgs(argv) {
     if (arg === "--coverage") args.coverage = argv[++i];
     else if (arg === "--root") args.root = argv[++i];
     else if (arg === "--base") args.base = argv[++i];
+    else if (arg === "--scope") args.scope = argv[++i] || "";
+    else if (arg === "--task-id") args.taskId = argv[++i] || null;
     else if (arg === "--diff") args.diff = argv[++i];
     else if (arg === "--include-untracked") args.includeUntracked = true;
     else if (arg === "--line-threshold") args.lineThreshold = Number(argv[++i]);
@@ -247,6 +253,9 @@ export function parseCoverageArgs(argv) {
   }
   if (!args.help) {
     if (!args.coverage) throw new UsageError("--coverage is required");
+    if (!["workspace", "staged", "commit"].includes(args.scope)) {
+      throw new UsageError(`invalid --scope: ${args.scope}`);
+    }
     if (!Number.isFinite(args.lineThreshold) || args.lineThreshold < 0 || args.lineThreshold > 100) {
       throw new UsageError("--line-threshold must be 0..100");
     }
@@ -260,6 +269,11 @@ export function parseCoverageArgs(argv) {
 export function runCoverageGate(options) {
   const started = performance.now();
   const root = path.resolve(options.root);
+  const scope = options.scope || "workspace";
+  const baseRef = options.base || "HEAD";
+  const taskId = options.taskId || readTaskState(root).taskId || null;
+  const beforeFp = computeTargetFingerprint(root, { scope, baseRef });
+
   const coveragePath = path.resolve(root, options.coverage);
   if (!fs.existsSync(coveragePath)) {
     return { exitCode: 2, text: `craft-coverage: coverage file not found: ${coveragePath}` };
@@ -273,28 +287,56 @@ export function runCoverageGate(options) {
   else if (format === "coveragepy-json") covMap = parseCoveragePyJson(rawCov);
   else return { exitCode: 2, text: "craft-coverage: unsupported coverage format (expected lcov, Cobertura XML, JaCoCo XML, or coverage.py JSON)" };
 
+  const diffArgs = scope === "staged"
+    ? ["-C", root, "diff", "--cached", "--unified=0", "--no-color", baseRef]
+    : ["-C", root, "diff", "--unified=0", "--no-color", baseRef];
   const diffText = options.diff
     ? fs.readFileSync(path.resolve(root, options.diff), "utf8")
-    : execFileSync("git", ["-C", root, "diff", "--unified=0", "--no-color", options.base], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
+    : execFileSync("git", diffArgs, { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
   const changed = parseChangedLines(diffText);
-  if (!options.diff && options.includeUntracked) addUntrackedFiles(root, changed);
+  if (!options.diff && options.includeUntracked && scope === "workspace") addUntrackedFiles(root, changed);
 
   const evalRes = evaluateDiffCoverage(covMap, changed, {
     lineThreshold: options.lineThreshold,
     branchThreshold: options.branchThreshold,
   });
+  const afterFp = computeTargetFingerprint(root, { scope, baseRef });
+  const mutatedDuringRun = Boolean(beforeFp.ok && afterFp.ok && beforeFp.digest !== afterFp.digest);
+  const fileClasses = classifyChangedFiles(root, { fingerprint: afterFp });
+  let status;
+  let ok = evalRes.ok;
+  if (mutatedDuringRun) {
+    status = "unverified";
+    ok = false;
+  } else if (!evalRes.ok) {
+    status = "fail";
+  } else if (evalRes.lines.total === 0 && evalRes.branches.total === 0 && fileClasses.isPureDocs) {
+    status = "not_applicable";
+  } else {
+    status = "pass";
+  }
+
   const report = {
     schema: "super-code.coverage.v2",
     at: new Date().toISOString(),
     root,
     format,
-    base: options.diff ? null : options.base,
+    base: options.diff ? null : baseRef,
+    scope,
+    baseSha: afterFp.baseSha,
+    branch: afterFp.branch,
+    beforeDigest: beforeFp.digest,
+    afterDigest: afterFp.digest,
+    diffHash: afterFp.ok ? afterFp.digest : null,
+    targetStatus: afterFp.status,
+    mutatedDuringRun,
+    status,
+    ...(taskId ? { taskId } : {}),
     ...evalRes,
+    ok,
   };
 
-  const tmpDir = path.join(root, ".craft", "tmp");
-  fs.mkdirSync(tmpDir, { recursive: true });
-  fs.writeFileSync(path.join(tmpDir, "coverage-last.json"), `${JSON.stringify(report, null, 2)}\n`, "utf8");
+  recordTaskEvidence(root, "coverage", report, { taskId });
 
   recordTrace({
     plugin: "craft-super-code",

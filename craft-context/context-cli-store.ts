@@ -3,12 +3,14 @@
  *
  * Composes all 4 Craft Context members (`memory`, `knowledge`, `experience`,
  * `notes`) onto the shared `craft-common-ontology` 6-concept taxonomy, with:
- *   - Two-level storage: global (`~/.craft-context/`) + repo (`<repo>/.craft/context/{team,local}/`)
- *   - Compact `index.yaml` (<= 20 tokens per entry) + <= 300-char 3-section Markdown notes
- *   - Zero-LLM local weighted BM25 scoring (exact scope > BM25/tags > verified > decay * feedback)
- *   - Deterministic 4-redline gate + `craft-datasec` redaction
- *   - Mandatory Top 1-2 similarity Upsert (`UPDATE` / `SUPERSEDE`) before create
- *   - Negative feedback auto-demotion to `stale` after 2 consecutive failures
+ *   - Three-tier storage: global (`~/.craft-context/`) + repo (`<repo>/.craft/context/{team,local}/`)
+ *   - Worktree-stable `repoId` (derived from `git rev-parse --git-common-dir`) isolating same-basename repos
+ *   - Pure reads: `search()`, `show()`, `history()`, and `hook.ts` NEVER mutate `index.yaml`
+ *   - Local append-only event log (`.craft/tmp/context-events.jsonl`) for recalls, displays, uses, feedback, revokes, and revisions
+ *   - Atomic file writes + optimistic `expectedRevision` conflict checks + index corruption backup & deterministic rebuild
+ *   - Zero-LLM local retrieval: exact path/error/symbol/scope > BM25 (CJK 2-gram + English stemming) > guarded engineering synonyms
+ *   - Deterministic 4-redline gate + `craft-datasec` redaction + anti-replay bodyless forget tombstones
+ *   - Full self-evolution loop: `distill` (`## Decided` & `## Decisions`, verify drafts, diagnose ledger, corrections) -> `promote` (stable candidateId, independent-task evidence, `--confirm-share`) -> `use` -> `feedback` (per-entry settlement, counter-example pause & narrow/split) -> `revoke`
  */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -19,12 +21,23 @@ import { DatabaseSync } from "node:sqlite";
 import { Bm25Index } from "craft-common-base/bm25";
 import { loadCraftConfig } from "craft-common-base/craft-config";
 import { formatPipeLine } from "craft-common-base/compact-output";
-import { checkConceptConsistency, checkWriteRedlines, isConceptKind, isStaticCodeFact, isTransientFlake, type ConceptConsistencyIssue, type ConceptKind, type ThreeSectionNoteInput } from "craft-common-ontology";
+import {
+  checkConceptConsistency,
+  checkWriteRedlines,
+  isConceptKind,
+  isStaticCodeFact,
+  isTransientFlake,
+  type ConceptConsistencyIssue,
+  type ConceptKind,
+  type ThreeSectionNoteInput,
+} from "craft-common-ontology";
 import { Sanitizer, enabledBuiltinRules } from "@craft/capability-datasec/rules";
 
 export type ContextMember = "memory" | "knowledge" | "experience" | "notes";
 export type ContextScopeTier = "global" | "team" | "local";
 export type ContextEntryStatus = "active" | "stale" | "superseded";
+export type ContextTrustState = "draft" | "candidate" | "trial" | "active" | "paused" | "stale" | "superseded" | "forgotten";
+export type ContextFeedbackOutcome = "hit" | "fail" | "misleading" | "unknown";
 
 export type NoteSubjectType = "device" | "directory" | "file";
 
@@ -33,8 +46,28 @@ export interface ContextRelation {
   readonly targetId: string;
 }
 
+export interface ContextEvidenceRef {
+  readonly evidenceId: string;
+  readonly taskId?: string;
+  readonly targetDigest?: string;
+  readonly kind?: "verify" | "fail_to_pass" | "authoritative" | "user_confirmed" | "use_feedback" | "counter_example" | "legacy";
+  readonly summary?: string;
+  readonly recordedAt: string;
+}
+
+export interface ContextCounterExample {
+  readonly id: string;
+  readonly text: string;
+  readonly taskId?: string;
+  readonly evidenceId?: string;
+  readonly revision: number;
+  readonly recordedAt: string;
+}
+
 export interface ContextIndexEntry {
   readonly id: string;
+  readonly revision?: number;
+  readonly repoId?: string;
   readonly member: ContextMember;
   readonly concept: ConceptKind;
   readonly scopeTier: ContextScopeTier;
@@ -43,6 +76,11 @@ export interface ContextIndexEntry {
   readonly summary: string;
   readonly verified: boolean;
   readonly status: ContextEntryStatus;
+  readonly trustState?: ContextTrustState;
+  readonly needsVerification?: boolean;
+  readonly sourceSummary?: string;
+  readonly evidenceRefs?: readonly ContextEvidenceRef[];
+  readonly counterExamples?: readonly ContextCounterExample[];
   readonly hitCount: number;
   readonly failCount: number;
   readonly consecutiveFails: number;
@@ -59,6 +97,14 @@ export interface ContextIndexEntry {
   readonly relations?: readonly ContextRelation[];
 }
 
+export interface ContextTombstone {
+  readonly id: string;
+  readonly summaryHash: string;
+  readonly contentHash?: string;
+  readonly forgottenAt: string;
+  readonly scopeTier: ContextScopeTier;
+}
+
 export interface ContextDraftRecord {
   readonly at: string;
   readonly command: string;
@@ -66,27 +112,80 @@ export interface ContextDraftRecord {
   readonly errorType: string;
   readonly headline: string;
   readonly strikes: number;
+  readonly taskId?: string;
+  readonly evidenceId?: string;
+  readonly source?: string;
 }
 
 export interface ContextStaleCandidate {
   readonly id: string;
   readonly scopeTier: ContextScopeTier;
-  readonly reason: "target_missing" | "code_changed" | "aged_unused" | "readme_bloat" | "duplicate_summary" | "unused_impressions";
+  readonly reason: "target_missing" | "code_changed" | "aged_unused" | "readme_bloat" | "duplicate_summary" | "unused_impressions" | "paused_review";
   readonly detail: string;
 }
 
 export interface ContextDistillCandidate {
-  readonly source: "verify_draft" | "handoff_decision";
+  readonly candidateId: string;
+  readonly source: "verify_draft" | "handoff_decision" | "diagnose_root_cause" | "user_correction";
   readonly member: ContextMember;
   readonly concept: ConceptKind;
+  readonly trustState: "draft" | "candidate" | "trial";
   readonly summary: string;
+  readonly conclusion: string;
+  readonly boundary: string;
+  readonly verification: string;
   readonly detail: string;
+  readonly targetScope: ContextScopeTier;
+  readonly scopeTag: string;
+  readonly tags: readonly string[];
+  readonly scenarioKey?: string;
+  readonly targetPath?: string;
+  readonly evidenceRefs: readonly ContextEvidenceRef[];
+  readonly evidenceCount: number;
+  readonly missingConditions: readonly string[];
+  readonly conflictIds: readonly string[];
   readonly suggestedCommand: string;
 }
 
 export interface ContextDistillResult {
   readonly count: number;
   readonly candidates: readonly ContextDistillCandidate[];
+  readonly skippedTombstoned: number;
+}
+
+export interface ContextRegressionCaseDraft {
+  readonly entryId: string;
+  readonly revision: number;
+  readonly triggerCondition: string;
+  readonly positiveCase: string;
+  readonly negativeCase: string;
+  readonly rollbackMethod: string;
+}
+
+export interface ContextPromoteInput {
+  readonly candidateId?: string;
+  readonly entryId?: string;
+  readonly scopeTier?: ContextScopeTier;
+  readonly confirmShare?: boolean;
+  readonly expectedRevision?: number;
+  readonly conclusion?: string;
+  readonly boundary?: string;
+  readonly verification?: string;
+  readonly taskId?: string;
+  readonly evidenceId?: string;
+  readonly action?: "create" | "update" | "supersede";
+  readonly targetId?: string;
+  readonly nowIso?: string;
+}
+
+export interface ContextPromoteResult {
+  readonly ok: boolean;
+  readonly status: "promoted" | "confirmation_required" | "conflict_paused" | "revision_conflict" | "insufficient_evidence" | "rejected";
+  readonly entry?: ContextIndexEntry;
+  readonly missingConditions?: readonly string[];
+  readonly conflictIds?: readonly string[];
+  readonly regressionCaseDraft?: ContextRegressionCaseDraft;
+  readonly message: string;
 }
 
 export interface ContextMaintainResult {
@@ -104,12 +203,15 @@ export interface ContextSearchResult {
   readonly entry: ContextIndexEntry;
   readonly body: string;
   readonly score: number;
+  readonly hitReason: readonly string[];
 }
 
 export interface ContextSearchResponse {
   readonly items: readonly ContextSearchResult[];
   readonly globalAccessible: boolean;
   readonly note: string | null;
+  readonly synonymsEnabled: boolean;
+  readonly recallId?: string;
 }
 
 export interface ContextUpsertInput {
@@ -121,6 +223,13 @@ export interface ContextUpsertInput {
   readonly summary: string;
   readonly sections: ThreeSectionNoteInput;
   readonly verified: boolean;
+  readonly draft?: boolean;
+  readonly trustState?: ContextTrustState;
+  readonly expectedRevision?: number;
+  readonly sourceSummary?: string;
+  readonly evidenceId?: string;
+  readonly taskId?: string;
+  readonly counterExample?: string;
   readonly action?: "create" | "update" | "supersede";
   readonly targetId?: string;
   readonly forceNew?: boolean;
@@ -134,7 +243,7 @@ export interface ContextUpsertInput {
 
 export interface ContextUpsertResponse {
   readonly ok: boolean;
-  readonly status: "created" | "updated" | "superseded" | "duplicate_check_required" | "rejected";
+  readonly status: "created" | "updated" | "superseded" | "duplicate_check_required" | "revision_conflict" | "rejected";
   readonly entry?: ContextIndexEntry;
   readonly similar?: readonly ContextIndexEntry[];
   readonly violations?: readonly { code: string; message: string }[];
@@ -142,19 +251,331 @@ export interface ContextUpsertResponse {
   readonly message: string;
 }
 
+export interface ContextUseInput {
+  readonly id: string;
+  readonly taskId: string;
+  readonly actionId: string;
+  readonly revision?: number;
+  readonly recallId?: string;
+  readonly sessionId?: string;
+  readonly nowIso?: string;
+}
+
+export interface ContextUseResult {
+  readonly ok: boolean;
+  readonly useId?: string;
+  readonly entryId?: string;
+  readonly revision?: number;
+  readonly taskId?: string;
+  readonly actionId?: string;
+  readonly message: string;
+}
+
+export interface ContextFeedbackOptions {
+  readonly taskId?: string;
+  readonly useId?: string;
+  readonly evidenceId?: string;
+  readonly counterExample?: string;
+  readonly narrowBoundary?: string;
+  readonly splitScenario?: {
+    readonly summary: string;
+    readonly conclusion: string;
+    readonly boundary: string;
+    readonly verification: string;
+    readonly tags?: readonly string[];
+  };
+  readonly revision?: number;
+  readonly source?: "direct" | "use" | "session" | "verify";
+}
+
+export interface ContextFeedbackResult {
+  readonly ok: boolean;
+  readonly skipped?: boolean;
+  readonly eventId?: string;
+  readonly entry?: ContextIndexEntry;
+  readonly demoted: boolean;
+  readonly paused?: boolean;
+  readonly promotionEligible?: boolean;
+  readonly affectedDerivedIds?: readonly string[];
+  readonly splitEntry?: ContextIndexEntry;
+  readonly message: string;
+}
+
 export interface SessionFeedbackResult {
   readonly ok: boolean;
   readonly skipped: boolean;
-  readonly results: readonly { id: string; ok: boolean; demoted: boolean; message: string }[];
+  readonly results: readonly { id: string; ok: boolean; demoted: boolean; paused?: boolean; skipped?: boolean; message: string }[];
   readonly message: string;
+}
+
+export interface ContextShowResult {
+  readonly ok: boolean;
+  readonly entry?: ContextIndexEntry;
+  readonly body?: string;
+  readonly message: string;
+}
+
+export interface ContextHistoryResult {
+  readonly ok: boolean;
+  readonly entry?: ContextIndexEntry;
+  readonly revisions: readonly ContextLocalEvent[];
+  readonly uses: readonly ContextLocalEvent[];
+  readonly feedbacks: readonly ContextLocalEvent[];
+  readonly revokes: readonly ContextLocalEvent[];
+  readonly incomingRelations: readonly { fromId: string; kind: ContextRelation["kind"] }[];
+  readonly message: string;
+}
+
+export interface ContextRevokeResult {
+  readonly ok: boolean;
+  readonly entry?: ContextIndexEntry;
+  readonly revokedEventId?: string;
+  readonly message: string;
+}
+
+export interface ContextForgetResult {
+  readonly ok: boolean;
+  readonly applied: boolean;
+  readonly targetId: string;
+  readonly scopeTier?: ContextScopeTier;
+  readonly derivedIds: readonly string[];
+  readonly affectedIds: readonly string[];
+  readonly tombstoneHashes?: readonly string[];
+  readonly eventCount: number;
+  readonly message: string;
+}
+
+export interface ContextMigrateResult {
+  readonly imported: number;
+  readonly skipped: number;
+  readonly failed: number;
+  readonly snapshotPath: string | null;
+  readonly sources: readonly string[];
+}
+
+export interface ContextLocalEvent {
+  readonly eventId: string;
+  readonly type: "recall" | "display" | "use" | "feedback" | "revoke" | "revision";
+  readonly at: string;
+  readonly recallId?: string;
+  readonly useId?: string;
+  readonly taskId?: string;
+  readonly sessionId?: string;
+  readonly actionId?: string;
+  readonly entryId?: string;
+  readonly revision?: number;
+  readonly query?: string;
+  readonly host?: string;
+  readonly truncated?: boolean;
+  readonly entries?: readonly { id: string; revision: number }[];
+  readonly outcome?: ContextFeedbackOutcome;
+  readonly evidenceId?: string;
+  readonly counterExample?: string;
+  readonly source?: "direct" | "use" | "session" | "verify";
+  readonly revokedEventId?: string;
+  readonly action?: "create" | "update" | "supersede" | "promote" | "narrow";
+  readonly summary?: string;
+  readonly boundary?: string;
+  readonly sourceSummary?: string;
+}
+
+interface SessionReceipt {
+  recallId?: string;
+  at?: string;
+  taskId?: string;
+  query?: string;
+  injectedIds?: unknown;
+  entries?: Array<{ id: string; revision: number }>;
+  consumed?: boolean;
+  settledIds?: Record<string, { outcome: string; at: string; eventId?: string; revision?: number }>;
+  feedbackOutcome?: string;
+  feedbackIds?: string[];
+  feedbackAt?: string;
+}
+
+interface DistillState {
+  seenFingerprints: Record<string, string>;
+  rejectedIds: string[];
+  promotedIds: Record<string, string>;
+  candidates: Record<string, ContextDistillCandidate>;
 }
 
 const VALID_MEMBERS = new Set<ContextMember>(["memory", "knowledge", "experience", "notes"]);
 const DATASEC_RULES = enabledBuiltinRules("phone,email,api_key,password,jwt,private_key");
+const VERIFY_FRESHNESS_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Curated ~25-group engineering synonym map for zero-LLM bilingual recall.
+ * Synonyms are always downweighted relative to exact/primary BM25 matches and
+ * preserve `hitReason` so callers can inspect or disable them (`--no-synonyms`).
+ */
+export const ENGINEERING_SYNONYM_GROUPS: Readonly<Record<string, readonly string[]>> = {
+  auth: ["auth", "authentication", "authorization", "oauth", "jwt", "token", "鉴权", "认证", "授权", "登录态"],
+  test: ["test", "unittest", "pytest", "vitest", "jest", "junit", "单测", "测试", "单元测试", "用例"],
+  build: ["build", "compile", "bundle", "webpack", "vite", "gradle", "maven", "构建", "编译", "打包"],
+  cache: ["cache", "redis", "memo", "ttl", "缓存", "过期缓存"],
+  migration: ["migration", "migrate", "ddl", "schema", "alter", "迁移", "表结构"],
+  perf: ["perf", "performance", "latency", "slow", "oom", "gc", "性能", "慢查询", "延迟", "内存溢出"],
+  db: ["db", "database", "sql", "mysql", "postgres", "sqlite", "数据库", "查库", "锁表"],
+  tx: ["tx", "transaction", "transactional", "rollback", "事务", "回滚"],
+  git: ["git", "worktree", "branch", "commit", "merge", "rebase", "分支", "提交", "合并", "工作树"],
+  stage: ["staged", "staging", "暂存", "暂存区"],
+  untracked: ["untracked", "workspace", "working-tree", "未跟踪", "工作区"],
+  fingerprint: ["fingerprint", "digest", "hash", "checksum", "指纹", "摘要", "哈希"],
+  docker: ["docker", "container", "colima", "k8s", "kubernetes", "容器", "镜像"],
+  lock: ["lock", "deadlock", "mutex", "contention", "busy_timeout", "死锁", "锁冲突", "锁超时"],
+  config: ["config", "env", "dotenv", "yaml", "settings", "配置", "环境变量"],
+  log: ["log", "logging", "trace", "stacktrace", "日志", "堆栈", "链路"],
+  error: ["error", "exception", "panic", "crash", "fail", "bug", "报错", "异常", "故障", "失败"],
+  lint: ["lint", "eslint", "prettier", "typecheck", "tsc", "静态检查", "类型检查"],
+  ci: ["ci", "pipeline", "workflow", "流水线", "持续集成"],
+  security: ["security", "secret", "credential", "redact", "pii", "安全", "脱敏", "凭据", "密钥"],
+  api: ["api", "endpoint", "route", "rest", "grpc", "graphql", "接口", "路由", "契约"],
+  async: ["async", "concurrent", "race", "parallel", "thread", "并发", "竞态", "异步"],
+  dep: ["dependency", "deps", "package", "pnpm", "npm", "yarn", "lockfile", "依赖", "锁文件"],
+  coverage: ["coverage", "jacoco", "istanbul", "覆盖率"],
+  review: ["review", "audit", "gate", "verify", "验收", "评审", "门禁", "校验"],
+};
+
+const SYNONYM_TERM_TO_GROUPS = (() => {
+  const map = new Map<string, string[]>();
+  for (const [group, terms] of Object.entries(ENGINEERING_SYNONYM_GROUPS)) {
+    for (const raw of terms) {
+      const term = raw.toLowerCase();
+      const list = map.get(term) ?? [];
+      list.push(group);
+      map.set(term, list);
+    }
+  }
+  return map;
+})();
 
 function sanitizeNoteText(text: string): string {
   const sanitizer = new Sanitizer(DATASEC_RULES, (name) => `[REDACTED_${name.toUpperCase()}]`);
   return sanitizer.text(text);
+}
+
+function hashNormalizedText(text: string): string {
+  return createHash("sha256").update(text.trim().toLowerCase().replace(/\s+/gu, " ")).digest("hex");
+}
+
+function makeShortId(prefix: string, seed: string): string {
+  return `${prefix}_${createHash("sha256").update(seed).digest("hex").slice(0, 12)}`;
+}
+
+function atomicWriteFileSync(filePath: string, content: string): void {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmpPath = path.join(dir, `.${path.basename(filePath)}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 8)}.tmp`);
+  fs.writeFileSync(tmpPath, content, "utf8");
+  fs.renameSync(tmpPath, filePath);
+}
+
+/** Compute worktree-stable repository identity and canonical repo name. */
+export function computeRepoIdentity(repoRoot: string): { repoId: string; repoName: string; defaultRepoScope: string } {
+  const resolved = path.resolve(repoRoot);
+  const res = spawnSync("git", ["rev-parse", "--git-common-dir"], {
+    cwd: resolved,
+    encoding: "utf8",
+    timeout: 3_000,
+    windowsHide: true,
+  });
+  let identityPath = resolved;
+  let repoName = path.basename(resolved);
+  if (res.status === 0 && res.stdout.trim()) {
+    const commonDir = path.resolve(resolved, res.stdout.trim());
+    identityPath = commonDir;
+    repoName = path.basename(commonDir) === ".git" ? path.basename(path.dirname(commonDir)) : path.basename(commonDir);
+  }
+  try {
+    identityPath = fs.realpathSync(identityPath);
+  } catch {
+    // keep resolved path if symlink resolution fails
+  }
+  const repoId = makeShortId("repo", identityPath);
+  return { repoId, repoName, defaultRepoScope: `repo/${repoName.toLowerCase()}` };
+}
+
+/** Lightweight zero-LLM English suffix stemmer preserving original tokens. */
+export function stemEnglishWord(word: string): string {
+  const lower = word.toLowerCase();
+  if (lower.length < 4 || !/^[a-z]+$/u.test(lower)) return lower;
+  if (lower.endsWith("ies") && lower.length > 4) return `${lower.slice(0, -3)}y`;
+  if (lower.endsWith("ing") && lower.length > 5) return lower.slice(0, -3);
+  if (lower.endsWith("ed") && lower.length > 4) return lower.slice(0, -2);
+  if (lower.endsWith("es") && lower.length > 4) return lower.slice(0, -2);
+  if (lower.endsWith("s") && !lower.endsWith("ss") && lower.length > 3) return lower.slice(0, -1);
+  return lower;
+}
+
+/** Expand text with CJK 2-grams and English stems while preserving original terms. */
+export function expandPrimaryText(text: string): string {
+  const parts: string[] = [text];
+  const asciiWords = text.toLowerCase().match(/[a-z]{4,}/gu) ?? [];
+  for (const w of asciiWords) {
+    const stem = stemEnglishWord(w);
+    if (stem !== w) parts.push(stem);
+  }
+  const hanRuns = text.match(/\p{Script=Han}{2,}/gu) ?? [];
+  for (const run of hanRuns) {
+    for (let i = 0; i < run.length - 1; i += 1) {
+      parts.push(run.slice(i, i + 2));
+    }
+  }
+  return parts.join(" ");
+}
+
+/** Detect matching engineering synonym groups for downweighted recall expansion. */
+export function detectSynonymGroups(text: string, disabledGroups?: ReadonlySet<string>): string[] {
+  const lower = text.toLowerCase();
+  const matched = new Set<string>();
+  const words = lower.match(/[a-z0-9_-]+/gu) ?? [];
+  for (const w of words) {
+    const direct = SYNONYM_TERM_TO_GROUPS.get(w);
+    if (direct) {
+      for (const g of direct) {
+        if (!disabledGroups?.has(g)) matched.add(g);
+      }
+    }
+    const stemmed = stemEnglishWord(w);
+    if (stemmed !== w) {
+      const fromStem = SYNONYM_TERM_TO_GROUPS.get(stemmed);
+      if (fromStem) {
+        for (const g of fromStem) {
+          if (!disabledGroups?.has(g)) matched.add(g);
+        }
+      }
+    }
+  }
+  for (const [group, terms] of Object.entries(ENGINEERING_SYNONYM_GROUPS)) {
+    if (disabledGroups?.has(group) || matched.has(group)) continue;
+    for (const term of terms) {
+      if (/\p{Script=Han}/u.test(term) && lower.includes(term)) {
+        matched.add(group);
+        break;
+      }
+    }
+  }
+  return [...matched].sort();
+}
+
+function extractQuerySymbols(query: string): string[] {
+  const raw = query.match(/(?:@[A-Za-z_]\w*|[A-Za-z_][\w.-]*[/_.:-][\w./:-]+|[a-z]+(?:[A-Z][a-z0-9]+)+|[A-Z]{2,}[0-9]{2,}|[A-Za-z]+_[A-Za-z0-9_]+)/gu) ?? [];
+  return [...new Set(raw.map((s) => s.toLowerCase()))];
+}
+
+function normalizeEntry(raw: ContextIndexEntry): ContextIndexEntry {
+  const revision = typeof raw.revision === "number" && raw.revision >= 1 ? raw.revision : 1;
+  const trustState: ContextTrustState = raw.trustState
+    ?? (raw.status === "superseded" ? "superseded" : raw.status === "stale" ? "stale" : "active");
+  const hasProvenance = Boolean(raw.sourceSummary) || Boolean(raw.evidenceRefs && raw.evidenceRefs.length > 0);
+  const needsVerification = raw.needsVerification !== undefined ? raw.needsVerification : !hasProvenance;
+  return {
+    ...raw,
+    revision,
+    trustState,
+    needsVerification,
+  };
 }
 
 function serializeIndexYaml(entries: readonly ContextIndexEntry[]): string {
@@ -167,18 +588,39 @@ function serializeIndexYaml(entries: readonly ContextIndexEntry[]): string {
   return `${lines.join("\n")}\n`;
 }
 
-function parseIndexYaml(raw: string): ContextIndexEntry[] {
+function parseIndexYamlStrict(raw: string): { ok: true; entries: ContextIndexEntry[] } | { ok: false; error: string } {
+  const normalized = raw.replace(/\r\n/gu, "\n");
+  const lines = normalized.split("\n");
+  let sawEntriesHeader = false;
   const entries: ContextIndexEntry[] = [];
-  for (const line of raw.replace(/\r\n/gu, "\n").split("\n")) {
+  for (const line of lines) {
     const trimmed = line.trim();
-    if (!trimmed.startsWith("- {")) continue;
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    if (trimmed === "entries:") {
+      sawEntriesHeader = true;
+      continue;
+    }
+    if (!sawEntriesHeader) {
+      return { ok: false, error: `unexpected line before entries header: ${trimmed.slice(0, 40)}` };
+    }
+    if (trimmed === "[]") continue;
+    if (!trimmed.startsWith("- ")) {
+      return { ok: false, error: `malformed index line: ${trimmed.slice(0, 40)}` };
+    }
     try {
-      entries.push(JSON.parse(trimmed.slice(2)) as ContextIndexEntry);
+      const parsed = JSON.parse(trimmed.slice(2)) as Partial<ContextIndexEntry>;
+      if (!parsed || typeof parsed !== "object" || typeof parsed.id !== "string" || typeof parsed.member !== "string" || typeof parsed.summary !== "string") {
+        return { ok: false, error: "index record missing required fields (id, member, summary)" };
+      }
+      entries.push(parsed as ContextIndexEntry);
     } catch {
-      // ignore corrupted line
+      return { ok: false, error: `invalid JSON in index record: ${trimmed.slice(0, 40)}` };
     }
   }
-  return entries;
+  if (!sawEntriesHeader) {
+    return { ok: false, error: "missing entries: header" };
+  }
+  return { ok: true, entries };
 }
 
 function freshnessFactor(updatedAt: string, nowMs: number): number {
@@ -213,26 +655,70 @@ function extractConclusionLine(body: string): string {
   return match ? match[1]!.trim() : "";
 }
 
-function feedbackFactor(entry: ContextIndexEntry): number {
+function replaceBoundaryLine(body: string, newBoundary: string): string {
+  if (/^触发边界[：:]\s*.+$/mu.test(body)) {
+    return body.replace(/^触发边界[：:]\s*.+$/mu, `触发边界：${newBoundary}`);
+  }
+  return `${body}\n触发边界：${newBoundary}`;
+}
+
+function feedbackFactor(entry: ContextIndexEntry, effectiveImpressions: number): number {
   const positive = Math.min(0.4, entry.hitCount * 0.05);
   const penalty = Math.min(0.6, entry.failCount * 0.25);
-  const impressionDecay = entry.hitCount === 0 && (entry.impressionCount ?? 0) >= 6 ? 0.25 : 0;
+  const impressionDecay = entry.hitCount === 0 && effectiveImpressions >= 6 ? 0.25 : 0;
   return Math.max(0.2, 1 + positive - penalty - impressionDecay);
+}
+
+function distinctTaskEvidenceCount(refs: readonly ContextEvidenceRef[] | undefined): number {
+  if (!refs || refs.length === 0) return 0;
+  const keys = new Set<string>();
+  for (const r of refs) {
+    if (r.kind === "counter_example") continue;
+    keys.add(r.taskId ? `task:${r.taskId}` : `ev:${r.evidenceId}`);
+  }
+  return keys.size;
+}
+
+function parseNoteFrontmatter(raw: string): { meta: Record<string, string>; body: string } {
+  const norm = raw.replace(/\r\n/gu, "\n");
+  if (!norm.startsWith("---\n")) return { meta: {}, body: norm.trim() };
+  const endIdx = norm.indexOf("\n---\n", 4);
+  if (endIdx === -1) return { meta: {}, body: norm.trim() };
+  const header = norm.slice(4, endIdx);
+  const body = norm.slice(endIdx + 5).trim();
+  const meta: Record<string, string> = {};
+  for (const line of header.split("\n")) {
+    const colon = line.indexOf(":");
+    if (colon === -1) continue;
+    meta[line.slice(0, colon).trim()] = line.slice(colon + 1).trim();
+  }
+  return { meta, body };
 }
 
 export class CraftContextStore {
   readonly repoRoot: string;
+  readonly repoId: string;
+  readonly defaultRepoScope: string;
   readonly globalDir: string;
   readonly staleFailThreshold: number;
   readonly maxItems: number;
+  readonly synonymsEnabledDefault: boolean;
 
-  constructor(repoRoot: string, options: { globalDir?: string; staleFailThreshold?: number; maxItems?: number } = {}) {
+  constructor(
+    repoRoot: string,
+    options: { globalDir?: string; staleFailThreshold?: number; maxItems?: number; synonymsEnabled?: boolean } = {},
+  ) {
     this.repoRoot = path.resolve(repoRoot);
+    const identity = computeRepoIdentity(this.repoRoot);
+    this.repoId = identity.repoId;
+    this.defaultRepoScope = identity.defaultRepoScope;
     const cfg = loadCraftConfig(this.repoRoot).context;
     const rawGlobal = options.globalDir ?? process.env.CRAFT_CTX_GLOBAL_DIR ?? cfg.globalDir ?? path.join(os.homedir(), ".craft-context");
     this.globalDir = path.resolve(rawGlobal.startsWith("~/") ? path.join(os.homedir(), rawGlobal.slice(2)) : rawGlobal);
     this.staleFailThreshold = Math.max(1, options.staleFailThreshold ?? cfg.staleFailThreshold ?? 2);
     this.maxItems = Math.max(1, Math.min(3, options.maxItems ?? cfg.maxItems ?? 3));
+    const envNoSyn = process.env.CRAFT_CTX_NO_SYNONYMS === "1" || process.env.CRAFT_CTX_NO_SYNONYMS === "true";
+    this.synonymsEnabledDefault = options.synonymsEnabled ?? !envNoSyn;
   }
 
   tierDir(tier: ContextScopeTier): string {
@@ -240,21 +726,218 @@ export class CraftContextStore {
     return path.join(this.repoRoot, ".craft", "context", tier);
   }
 
-  private readTierEntries(tier: ContextScopeTier): { entries: ContextIndexEntry[]; accessible: boolean } {
-    const dir = this.tierDir(tier);
+  private eventsPath(): string {
+    return path.join(this.repoRoot, ".craft", "tmp", "context-events.jsonl");
+  }
+
+  private sessionReceiptPath(): string {
+    return path.join(this.repoRoot, ".craft", "tmp", "ctx-session.json");
+  }
+
+  private distillStatePath(): string {
+    return path.join(this.repoRoot, ".craft", "tmp", "ctx-distill-state.json");
+  }
+
+  private tombstonesPath(tier: ContextScopeTier): string {
+    return path.join(this.tierDir(tier), "tombstones.json");
+  }
+
+  readLocalEvents(): ContextLocalEvent[] {
+    const p = this.eventsPath();
+    if (!fs.existsSync(p)) return [];
+    const events: ContextLocalEvent[] = [];
+    for (const line of fs.readFileSync(p, "utf8").split(/\r?\n/u)) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      try {
+        const parsed = JSON.parse(trimmed) as ContextLocalEvent;
+        if (parsed && typeof parsed.eventId === "string" && typeof parsed.type === "string") {
+          events.push(parsed);
+        }
+      } catch {
+        // ignore malformed event line
+      }
+    }
+    return events;
+  }
+
+  private appendLocalEvent(event: ContextLocalEvent): void {
+    const p = this.eventsPath();
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.appendFileSync(p, `${JSON.stringify(event)}\n`, "utf8");
+  }
+
+  private computeLocalImpressionCounts(): Map<string, number> {
+    const counts = new Map<string, number>();
+    for (const ev of this.readLocalEvents()) {
+      if ((ev.type === "recall" || ev.type === "display") && Array.isArray(ev.entries)) {
+        for (const item of ev.entries) {
+          counts.set(item.id, (counts.get(item.id) ?? 0) + 1);
+        }
+      }
+    }
+    return counts;
+  }
+
+  private readTierTombstones(tier: ContextScopeTier): ContextTombstone[] {
+    const p = this.tombstonesPath(tier);
+    if (!fs.existsSync(p)) return [];
     try {
-      const idxPath = path.join(dir, "index.yaml");
+      const parsed = JSON.parse(fs.readFileSync(p, "utf8")) as unknown;
+      return Array.isArray(parsed) ? (parsed as ContextTombstone[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private readAllTombstones(): ContextTombstone[] {
+    const out: ContextTombstone[] = [];
+    for (const tier of ["local", "team", "global"] as const) {
+      out.push(...this.readTierTombstones(tier));
+    }
+    return out;
+  }
+
+  private appendTombstones(tier: ContextScopeTier, added: readonly ContextTombstone[]): void {
+    const existing = this.readTierTombstones(tier);
+    const seen = new Set(existing.map((t) => `${t.id}:${t.summaryHash}`));
+    const merged = [...existing];
+    for (const item of added) {
+      const key = `${item.id}:${item.summaryHash}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        merged.push(item);
+      }
+    }
+    atomicWriteFileSync(this.tombstonesPath(tier), `${JSON.stringify(merged, null, 2)}\n`);
+  }
+
+  private isTombstoned(tombstones: readonly ContextTombstone[], id?: string, summary?: string, body?: string): boolean {
+    const sumHash = summary ? hashNormalizedText(summary) : "";
+    const bodyHash = body ? hashNormalizedText(body) : "";
+    return tombstones.some((t) =>
+      (id && t.id === id)
+      || (sumHash && t.summaryHash === sumHash)
+      || (bodyHash && t.contentHash && t.contentHash === bodyHash),
+    );
+  }
+
+  private rebuildTierIndex(tier: ContextScopeTier): ContextIndexEntry[] {
+    const notesDir = path.join(this.tierDir(tier), "notes");
+    if (!fs.existsSync(notesDir)) return [];
+    const tombstones = this.readAllTombstones();
+    const events = this.readLocalEvents();
+    const revokedIds = new Set(events.filter((e) => e.type === "revoke" && e.revokedEventId).map((e) => e.revokedEventId!));
+
+    const rebuilt: ContextIndexEntry[] = [];
+    const files = fs.readdirSync(notesDir).filter((f) => f.endsWith(".md")).sort();
+    for (const fname of files) {
+      const raw = fs.readFileSync(path.join(notesDir, fname), "utf8");
+      const { meta, body } = parseNoteFrontmatter(raw);
+      const id = meta.id || path.basename(fname, ".md");
+      const conclusion = extractConclusionLine(body);
+      const summary = meta.summary || conclusion || body.split("\n")[0]?.slice(0, 120) || id;
+      if (this.isTombstoned(tombstones, id, summary, body)) continue;
+
+      const member: ContextMember = VALID_MEMBERS.has(meta.member as ContextMember) ? (meta.member as ContextMember) : "notes";
+      const concept: ConceptKind = isConceptKind(meta.concept ?? "") ? (meta.concept as ConceptKind) : "fact";
+      const status: ContextEntryStatus = meta.status === "stale" || meta.status === "superseded" ? meta.status : "active";
+      const trustState: ContextTrustState = (meta.trust_state as ContextTrustState) || (status === "superseded" ? "superseded" : status === "stale" ? "stale" : "active");
+      const revision = Number(meta.revision) >= 1 ? Number(meta.revision) : 1;
+      const tags = meta.tags ? meta.tags.split(",").map((t) => t.trim()).filter(Boolean) : [];
+
+      let hitCount = 0;
+      let failCount = 0;
+      let consecutiveFails = 0;
+      let effectiveStatus = status;
+      let effectiveTrust = trustState;
+      const counterExamples: ContextCounterExample[] = [];
+      for (const ev of events) {
+        if (ev.type !== "feedback" || ev.entryId !== id || revokedIds.has(ev.eventId)) continue;
+        if (ev.outcome === "hit") {
+          hitCount += 1;
+          consecutiveFails = 0;
+        } else if (ev.outcome === "fail") {
+          failCount += 1;
+          consecutiveFails += 1;
+          if (consecutiveFails >= this.staleFailThreshold) {
+            effectiveStatus = "stale";
+            effectiveTrust = "stale";
+          }
+        } else if (ev.outcome === "misleading") {
+          failCount += 1;
+          effectiveTrust = "paused";
+          if (ev.counterExample) {
+            counterExamples.push({
+              id: makeShortId("ce", `${id}|${ev.eventId}`),
+              text: ev.counterExample,
+              taskId: ev.taskId,
+              evidenceId: ev.evidenceId,
+              revision: ev.revision ?? revision,
+              recordedAt: ev.at,
+            });
+          }
+        }
+      }
+
+      rebuilt.push(normalizeEntry({
+        id,
+        revision,
+        ...(meta.repo_id ? { repoId: meta.repo_id } : {}),
+        member,
+        concept,
+        scopeTier: tier,
+        scopeTag: meta.scope || this.defaultRepoScope,
+        tags,
+        summary,
+        verified: meta.verified === "true",
+        status: effectiveStatus,
+        trustState: effectiveTrust,
+        ...(meta.source_summary ? { sourceSummary: meta.source_summary } : {}),
+        ...(counterExamples.length > 0 ? { counterExamples } : {}),
+        hitCount,
+        failCount,
+        consecutiveFails,
+        updatedAt: meta.updated_at || new Date().toISOString(),
+        file: `notes/${fname}`,
+        ...(meta.target_path ? { targetPath: meta.target_path } : {}),
+        ...(meta.scenario_key ? { scenarioKey: meta.scenario_key } : {}),
+        ...(meta.always_top === "true" ? { alwaysTop: true } : {}),
+      }));
+    }
+    return rebuilt;
+  }
+
+  private readTierEntries(tier: ContextScopeTier): { entries: ContextIndexEntry[]; accessible: boolean; recovered?: boolean } {
+    const dir = this.tierDir(tier);
+    const idxPath = path.join(dir, "index.yaml");
+    let raw: string;
+    try {
       if (!fs.existsSync(idxPath)) return { entries: [], accessible: true };
-      return { entries: parseIndexYaml(fs.readFileSync(idxPath, "utf8")), accessible: true };
+      raw = fs.readFileSync(idxPath, "utf8");
     } catch {
       return { entries: [], accessible: false };
     }
+    const parsed = parseIndexYamlStrict(raw);
+    if (parsed.ok) {
+      return { entries: parsed.entries.map(normalizeEntry), accessible: true };
+    }
+    // Index corruption recovery: preserve corrupt backup first, then deterministically rebuild from notes/*.md + local event log!
+    const ts = Date.now();
+    let backupPath = path.join(dir, `index.yaml.corrupt-${ts}`);
+    let seq = 1;
+    while (fs.existsSync(backupPath)) {
+      backupPath = path.join(dir, `index.yaml.corrupt-${ts}-${seq++}`);
+    }
+    fs.copyFileSync(idxPath, backupPath);
+    const rebuilt = this.rebuildTierIndex(tier);
+    atomicWriteFileSync(idxPath, serializeIndexYaml(rebuilt));
+    return { entries: rebuilt, accessible: true, recovered: true };
   }
 
   private writeTierEntries(tier: ContextScopeTier, entries: readonly ContextIndexEntry[]): void {
     const dir = this.tierDir(tier);
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, "index.yaml"), serializeIndexYaml(entries), "utf8");
+    atomicWriteFileSync(path.join(dir, "index.yaml"), serializeIndexYaml(entries));
   }
 
   private readBody(entry: ContextIndexEntry): string {
@@ -266,34 +949,55 @@ export class CraftContextStore {
   }
 
   private writeNoteFile(entry: ContextIndexEntry, body: string): void {
-    const dir = path.join(this.tierDir(entry.scopeTier), "notes");
-    fs.mkdirSync(dir, { recursive: true });
-    const frontmatter = [
+    const norm = normalizeEntry(entry);
+    const lines = [
       "---",
-      `id: ${entry.id}`,
-      `member: ${entry.member}`,
-      `concept: ${entry.concept}`,
-      `scope: ${entry.scopeTag}`,
-      `status: ${entry.status}`,
-      `verified: ${entry.verified}`,
-      `updated_at: ${entry.updatedAt}`,
+      `id: ${norm.id}`,
+      `revision: ${norm.revision}`,
+      ...(norm.repoId ? [`repo_id: ${norm.repoId}`] : []),
+      `member: ${norm.member}`,
+      `concept: ${norm.concept}`,
+      `scope: ${norm.scopeTag}`,
+      ...(norm.tags.length > 0 ? [`tags: ${norm.tags.join(",")}`] : []),
+      `summary: ${norm.summary}`,
+      `status: ${norm.status}`,
+      `trust_state: ${norm.trustState}`,
+      `verified: ${norm.verified}`,
+      ...(norm.sourceSummary ? [`source_summary: ${norm.sourceSummary}`] : []),
+      ...(norm.targetPath ? [`target_path: ${norm.targetPath}`] : []),
+      ...(norm.scenarioKey ? [`scenario_key: ${norm.scenarioKey}`] : []),
+      ...(norm.alwaysTop ? ["always_top: true"] : []),
+      `updated_at: ${norm.updatedAt}`,
       "---",
       "",
       body,
       "",
-    ].join("\n");
-    fs.writeFileSync(path.join(this.tierDir(entry.scopeTier), entry.file), frontmatter, "utf8");
+    ];
+    atomicWriteFileSync(path.join(this.tierDir(norm.scopeTier), norm.file), lines.join("\n"));
   }
 
-  private loadAllActive(includeStale = false): { entries: ContextIndexEntry[]; globalAccessible: boolean } {
+  private findEntryAcrossTiers(id: string): { tier: ContextScopeTier; entries: ContextIndexEntry[]; index: number; entry: ContextIndexEntry } | null {
+    for (const tier of ["team", "local", "global"] as const) {
+      const loaded = this.readTierEntries(tier);
+      const index = loaded.entries.findIndex((e) => e.id === id);
+      if (index !== -1) {
+        return { tier, entries: loaded.entries, index, entry: loaded.entries[index]! };
+      }
+    }
+    return null;
+  }
+
+  private loadAllActive(options: { includeStale?: boolean; includeDrafts?: boolean } = {}): { entries: ContextIndexEntry[]; globalAccessible: boolean } {
     const all: ContextIndexEntry[] = [];
     let globalAccessible = true;
     for (const tier of ["team", "local", "global"] as const) {
       const loaded = this.readTierEntries(tier);
       if (tier === "global" && !loaded.accessible) globalAccessible = false;
       for (const entry of loaded.entries) {
-        if (entry.status === "superseded") continue;
-        if (!includeStale && entry.status === "stale") continue;
+        const ts = entry.trustState ?? "active";
+        if (entry.status === "superseded" || ts === "superseded" || ts === "forgotten") continue;
+        if (!options.includeStale && (entry.status === "stale" || ts === "stale" || ts === "paused")) continue;
+        if (!options.includeDrafts && (ts === "draft" || ts === "candidate")) continue;
         all.push(entry);
       }
     }
@@ -301,10 +1005,48 @@ export class CraftContextStore {
   }
 
   /**
-   * Zero-LLM local weighted recall:
-   *   always-top memory > error-fingerprint experience > exact scope / dir note > BM25 & tag overlap.
-   * Strictly isolates foreign `project/*` / `repo/*` scopes unless `allProjects: true`.
-   * Returns Top 2-3 notes and writes `.craft/tmp/ctx-session.json` receipt.
+   * Record actually displayed entries (e.g. after hook output truncation) in the
+   * local event log and session receipt without touching any team index files.
+   */
+  recordDisplayEvent(input: {
+    query: string;
+    items: readonly { id: string; revision: number }[];
+    host?: string;
+    taskId?: string;
+    truncated?: boolean;
+    nowMs?: number;
+  }): string | null {
+    if (input.items.length === 0) return null;
+    const nowIso = new Date(input.nowMs ?? Date.now()).toISOString();
+    const recallId = makeShortId("rec", `${nowIso}|${input.query}|${input.items.map((i) => `${i.id}@${i.revision}`).join(",")}`);
+    this.appendLocalEvent({
+      eventId: makeShortId("evt", `display|${recallId}|${Math.random()}`),
+      type: "display",
+      at: nowIso,
+      recallId,
+      ...(input.taskId ? { taskId: input.taskId } : {}),
+      ...(input.host ? { host: input.host } : {}),
+      query: input.query,
+      truncated: input.truncated === true,
+      entries: input.items.map((i) => ({ id: i.id, revision: i.revision })),
+    });
+    const receipt: SessionReceipt = {
+      recallId,
+      at: nowIso,
+      ...(input.taskId ? { taskId: input.taskId } : {}),
+      query: input.query,
+      injectedIds: input.items.map((i) => i.id),
+      entries: input.items.map((i) => ({ id: i.id, revision: i.revision })),
+      settledIds: {},
+    };
+    atomicWriteFileSync(this.sessionReceiptPath(), `${JSON.stringify(receipt, null, 2)}\n`);
+    return recallId;
+  }
+
+  /**
+   * Pure-read zero-LLM weighted recall:
+   *   always-top memory > exact error/path/symbol/scope > BM25 (CJK 2-gram + EN stem) > downweighted synonyms.
+   * NEVER mutates `team/index.yaml`, `local/index.yaml`, or `global/index.yaml`.
    */
   search(
     query: string,
@@ -313,47 +1055,89 @@ export class CraftContextStore {
       currentPath?: string;
       limit?: number;
       includeStale?: boolean;
+      includeDrafts?: boolean;
       allProjects?: boolean;
       errorKey?: string;
+      taskId?: string;
+      noSynonyms?: boolean;
+      recordRecall?: boolean;
       nowMs?: number;
     } = {},
   ): ContextSearchResponse {
     const limit = Math.max(1, Math.min(3, options.limit ?? this.maxItems));
     const nowMs = options.nowMs ?? Date.now();
+    const synonymsEnabled = options.noSynonyms === true ? false : this.synonymsEnabledDefault;
     const currentPathNorm = (options.currentPath ? path.relative(this.repoRoot, path.resolve(this.repoRoot, options.currentPath)) : "")
       .replace(/\\/gu, "/")
       .replace(/^\.\//u, "");
     const activeScopeTags = new Set<string>([
+      this.defaultRepoScope,
       `repo/${path.basename(this.repoRoot).toLowerCase()}`,
       `device/${process.platform}`,
       ...(options.scopeTags ?? []).map((t) => t.toLowerCase()),
     ]);
 
-    const { entries, globalAccessible } = this.loadAllActive(options.includeStale === true);
+    const { entries, globalAccessible } = this.loadAllActive({
+      includeStale: options.includeStale === true,
+      includeDrafts: options.includeDrafts === true,
+    });
     if (entries.length === 0) {
       return {
         items: [],
         globalAccessible,
+        synonymsEnabled,
         note: globalAccessible ? null : "global ~/.craft-context unavailable in sandbox; searched repo context only",
       };
     }
 
-    const bm25 = new Bm25Index();
+    const bodyById = new Map<string, string>();
+    const primaryBm25 = new Bm25Index();
+    const synonymBm25 = new Bm25Index();
+    const entrySynGroups = new Map<string, string[]>();
+
     for (const entry of entries) {
-      bm25.add(entry.id, `${entry.scopeTag} ${entry.tags.join(" ")} ${entry.summary} ${entry.member} ${entry.concept} ${entry.scenarioKey ?? ""} ${entry.targetPath ?? ""}`);
+      const body = this.readBody(entry);
+      bodyById.set(entry.id, body);
+      const rawDoc = `${entry.scopeTag} ${entry.tags.join(" ")} ${entry.summary} ${entry.member} ${entry.concept} ${entry.scenarioKey ?? ""} ${entry.targetPath ?? ""} ${body}`;
+      primaryBm25.add(entry.id, expandPrimaryText(rawDoc));
+      if (synonymsEnabled) {
+        const groups = detectSynonymGroups(rawDoc);
+        entrySynGroups.set(entry.id, groups);
+        if (groups.length > 0) {
+          synonymBm25.add(entry.id, groups.map((g) => `syngrp_${g}`).join(" "));
+        }
+      }
     }
+
     const effectiveQuery = query.trim() || (options.errorKey ?? "").trim();
-    const bm25Map = effectiveQuery ? new Map(bm25.score(effectiveQuery).map((h) => [h.id, h.score])) : new Map<string, number>();
+    const primaryMap = effectiveQuery
+      ? new Map(primaryBm25.score(expandPrimaryText(effectiveQuery)).map((h) => [h.id, h.score]))
+      : new Map<string, number>();
+
+    const querySynGroups = synonymsEnabled && effectiveQuery ? detectSynonymGroups(effectiveQuery) : [];
+    const synonymMap = synonymsEnabled && querySynGroups.length > 0 && synonymBm25.size > 0
+      ? new Map(synonymBm25.score(querySynGroups.map((g) => `syngrp_${g}`).join(" ")).map((h) => [h.id, h.score]))
+      : new Map<string, number>();
+
     const queryLower = query.toLowerCase();
+    const querySymbols = extractQuerySymbols(query);
     const errorKeyLower = (options.errorKey ?? "").trim().toLowerCase();
+    const localImpressions = this.computeLocalImpressionCounts();
 
     const scored: ContextSearchResult[] = [];
     for (const entry of entries) {
-      const scopeExact = activeScopeTags.has(entry.scopeTag.toLowerCase()) ? 1 : 0;
-      const isForeignProjectScope = /^(?:project|repo)\//u.test(entry.scopeTag.toLowerCase()) && scopeExact === 0;
+      const scopeTagLower = entry.scopeTag.toLowerCase();
+      const isProjectScoped = /^(?:project|repo)\//u.test(scopeTagLower);
+      const foreignByRepoId = Boolean(isProjectScoped && entry.repoId && entry.repoId !== this.repoId);
+      const sameByRepoId = Boolean(isProjectScoped && entry.repoId && entry.repoId === this.repoId);
+      const scopeExact = !foreignByRepoId && (sameByRepoId || activeScopeTags.has(scopeTagLower)) ? 1 : 0;
+      const isForeignProjectScope = isProjectScoped && (foreignByRepoId || scopeExact === 0);
       if (isForeignProjectScope && options.allProjects !== true) continue;
 
-      const textScore = bm25Map.get(entry.id) ?? 0;
+      const body = bodyById.get(entry.id) ?? entry.summary;
+      const searchableLower = `${entry.scenarioKey ?? ""} ${entry.tags.join(" ")} ${entry.summary} ${entry.targetPath ?? ""} ${body}`.toLowerCase();
+      const textScore = primaryMap.get(entry.id) ?? 0;
+      const synScore = synonymMap.get(entry.id) ?? 0;
       const tagHits = entry.tags.filter((t) => queryLower.includes(t.toLowerCase()) || activeScopeTags.has(t.toLowerCase())).length;
       const notePathMatch = entry.member === "notes" && entry.targetPath
         ? (
@@ -364,54 +1148,139 @@ export class CraftContextStore {
         )
         : 0;
       const scenarioMatch = entry.member === "experience" && entry.scenarioKey && queryLower.includes(entry.scenarioKey.toLowerCase()) ? 1 : 0;
-      const errorMatch = errorKeyLower && entry.member === "experience"
-        && `${entry.scenarioKey ?? ""} ${entry.tags.join(" ")} ${entry.summary}`.toLowerCase().includes(errorKeyLower)
-        ? 1
-        : 0;
+      const errorMatch = errorKeyLower && searchableLower.includes(errorKeyLower) ? 1 : 0;
+      const symbolMatch = querySymbols.some((sym) => searchableLower.includes(sym)) ? 1 : 0;
       const alwaysTopBoost = entry.alwaysTop === true && entry.member === "memory" ? 1 : 0;
 
-      if (query.trim() && textScore === 0 && scopeExact === 0 && tagHits === 0 && notePathMatch === 0 && scenarioMatch === 0 && errorMatch === 0 && alwaysTopBoost === 0) continue;
+      if (
+        query.trim()
+        && textScore === 0
+        && synScore === 0
+        && scopeExact === 0
+        && tagHits === 0
+        && notePathMatch === 0
+        && scenarioMatch === 0
+        && errorMatch === 0
+        && symbolMatch === 0
+        && alwaysTopBoost === 0
+      ) {
+        continue;
+      }
 
+      const hitReason: string[] = [];
+      if (alwaysTopBoost) hitReason.push("always_top");
+      if (errorMatch) hitReason.push("exact_error");
+      if (notePathMatch) hitReason.push("exact_path");
+      if (symbolMatch) hitReason.push("exact_symbol");
+      if (scenarioMatch) hitReason.push("exact_scenario");
+      if (scopeExact) hitReason.push("exact_scope");
+      if (textScore > 0) hitReason.push("bm25");
+      if (synScore > 0) {
+        const overlap = querySynGroups.filter((g) => (entrySynGroups.get(entry.id) ?? []).includes(g));
+        for (const g of overlap) hitReason.push(`synonym:${g}`);
+      }
+      if (tagHits > 0) hitReason.push("tag_overlap");
+
+      const trustBonus = entry.trustState === "trial" ? 1.5 : (entry.verified ? 2.5 : 0.5);
       const scopePenalty = isForeignProjectScope ? 0.25 : 1;
-      const base = (alwaysTopBoost * 15) + (errorMatch * 14) + (scopeExact * 12) + (notePathMatch * 10) + (scenarioMatch * 8) + (textScore * 3) + (tagHits * 2) + (entry.verified ? 2.5 : 0.5);
-      const finalScore = Number((base * scopePenalty * freshnessFactor(entry.updatedAt, nowMs) * feedbackFactor(entry)).toFixed(4));
-      scored.push({ entry, body: this.readBody(entry), score: finalScore });
+      const errorWeight = entry.member === "experience" ? 14 : 10;
+      const base =
+        (alwaysTopBoost * 15)
+        + (errorMatch * errorWeight)
+        + (scopeExact * 12)
+        + (notePathMatch * 10)
+        + (scenarioMatch * 8)
+        + (symbolMatch * 6)
+        + (textScore * 3)
+        + (synScore * 1.2)
+        + (tagHits * 2)
+        + trustBonus;
+      const effectiveImpressions = (entry.impressionCount ?? 0) + (localImpressions.get(entry.id) ?? 0);
+      const finalScore = Number((base * scopePenalty * freshnessFactor(entry.updatedAt, nowMs) * feedbackFactor(entry, effectiveImpressions)).toFixed(4));
+      scored.push({ entry, body, score: finalScore, hitReason });
     }
 
     scored.sort((a, b) => b.score - a.score || a.entry.id.localeCompare(b.entry.id));
     const selected = scored.slice(0, limit);
 
-    // Record injected IDs in session receipt and bump impression counters for zero-hit decay.
-    if (selected.length > 0) {
-      const tmpDir = path.join(this.repoRoot, ".craft", "tmp");
-      fs.mkdirSync(tmpDir, { recursive: true });
-      fs.writeFileSync(
-        path.join(tmpDir, "ctx-session.json"),
-        `${JSON.stringify({ at: new Date(nowMs).toISOString(), query, injectedIds: selected.map((s) => s.entry.id), consumed: false }, null, 2)}\n`,
-        "utf8",
-      );
-      const byTier = new Map<ContextScopeTier, Set<string>>();
-      for (const item of selected) {
-        const set = byTier.get(item.entry.scopeTier) ?? new Set<string>();
-        set.add(item.entry.id);
-        byTier.set(item.entry.scopeTier, set);
-      }
-      for (const [tier, idSet] of byTier.entries()) {
-        const tierEntries = this.readTierEntries(tier).entries;
-        for (let i = 0; i < tierEntries.length; i += 1) {
-          const item = tierEntries[i]!;
-          if (idSet.has(item.id)) {
-            tierEntries[i] = { ...item, impressionCount: (item.impressionCount ?? 0) + 1 };
-          }
-        }
-        this.writeTierEntries(tier, tierEntries);
-      }
+    let recallId: string | undefined;
+    if (selected.length > 0 && options.recordRecall !== false) {
+      const nowIso = new Date(nowMs).toISOString();
+      const entryRefs = selected.map((s) => ({ id: s.entry.id, revision: s.entry.revision ?? 1 }));
+      recallId = makeShortId("rec", `${nowIso}|${query}|${entryRefs.map((e) => `${e.id}@${e.revision}`).join(",")}`);
+      this.appendLocalEvent({
+        eventId: makeShortId("evt", `recall|${recallId}|${Math.random()}`),
+        type: "recall",
+        at: nowIso,
+        recallId,
+        ...(options.taskId ? { taskId: options.taskId } : {}),
+        query,
+        entries: entryRefs,
+      });
+      const receipt: SessionReceipt = {
+        recallId,
+        at: nowIso,
+        ...(options.taskId ? { taskId: options.taskId } : {}),
+        query,
+        injectedIds: selected.map((s) => s.entry.id),
+        entries: entryRefs,
+        settledIds: {},
+      };
+      atomicWriteFileSync(this.sessionReceiptPath(), `${JSON.stringify(receipt, null, 2)}\n`);
     }
 
     return {
       items: selected,
       globalAccessible,
+      synonymsEnabled,
+      ...(recallId ? { recallId } : {}),
       note: globalAccessible ? null : "global ~/.craft-context unavailable in sandbox; searched repo context only",
+    };
+  }
+
+  /** Pure read of an entry's metadata and full markdown body (never records adoption or impressions). */
+  show(id: string): ContextShowResult {
+    const found = this.findEntryAcrossTiers(id);
+    if (!found) {
+      return { ok: false, message: `note not found: ${id}` };
+    }
+    return {
+      ok: true,
+      entry: found.entry,
+      body: this.readBody(found.entry),
+      message: `SHOW | ${found.entry.id}@r${found.entry.revision ?? 1} [${found.entry.scopeTier}:${found.entry.scopeTag}] ${found.entry.trustState}`,
+    };
+  }
+
+  /** Record explicit adoption of a specific entry revision within a task & action. */
+  use(input: ContextUseInput): ContextUseResult {
+    const found = this.findEntryAcrossTiers(input.id);
+    if (!found) {
+      return { ok: false, message: `note not found: ${input.id}` };
+    }
+    const nowIso = input.nowIso ?? new Date().toISOString();
+    const revision = input.revision ?? found.entry.revision ?? 1;
+    const useId = makeShortId("use", `${input.taskId}|${input.id}|${revision}|${input.actionId}|${nowIso}|${Math.random()}`);
+    this.appendLocalEvent({
+      eventId: makeShortId("evt", `use|${useId}`),
+      type: "use",
+      at: nowIso,
+      useId,
+      taskId: input.taskId,
+      ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+      ...(input.recallId ? { recallId: input.recallId } : {}),
+      entryId: found.entry.id,
+      revision,
+      actionId: input.actionId,
+    });
+    return {
+      ok: true,
+      useId,
+      entryId: found.entry.id,
+      revision,
+      taskId: input.taskId,
+      actionId: input.actionId,
+      message: `USE | ${useId} | ${found.entry.id}@r${revision} task=${input.taskId} action=${input.actionId}`,
     };
   }
 
@@ -444,8 +1313,8 @@ export class CraftContextStore {
   }
 
   /**
-   * Enforce 4 write redlines + datasec redaction + mandatory Top 1-2 Upsert
-   * (`UPDATE` / `SUPERSEDE`) before persisting.
+   * Enforce 4 write redlines + datasec redaction + optimistic revision check +
+   * mandatory Top 1-2 Upsert (`UPDATE` / `SUPERSEDE`) before persisting.
    */
   upsert(input: ContextUpsertInput): ContextUpsertResponse {
     if (!VALID_MEMBERS.has(input.member)) {
@@ -454,15 +1323,20 @@ export class CraftContextStore {
     if (!isConceptKind(input.concept)) {
       return { ok: false, status: "rejected", message: `invalid concept kind: ${input.concept}` };
     }
+    if (input.draft === true && input.scopeTier === "team") {
+      return { ok: false, status: "rejected", message: "draft observations can only be saved to local/global scope, not team" };
+    }
 
+    const isDraft = input.draft === true || input.trustState === "draft";
+    const summaryClean = sanitizeNoteText(input.summary).trim().replace(/\s+/gu, " ").slice(0, 120);
     const sanitizedSections: ThreeSectionNoteInput = {
-      conclusion: sanitizeNoteText(input.sections.conclusion),
-      boundary: sanitizeNoteText(input.sections.boundary),
-      verification: sanitizeNoteText(input.sections.verification),
+      conclusion: sanitizeNoteText(input.sections.conclusion || (isDraft ? summaryClean : "")),
+      boundary: sanitizeNoteText(input.sections.boundary || (isDraft ? (input.targetPath || input.scopeTag || "本地观察") : "")),
+      verification: sanitizeNoteText(input.sections.verification || (isDraft ? "待核实草稿" : "")),
     };
     const redline = checkWriteRedlines({
-      text: sanitizeNoteText(input.summary),
-      verified: input.verified,
+      text: summaryClean,
+      verified: isDraft ? true : input.verified,
       sections: sanitizedSections,
       requireThreeSections: true,
     });
@@ -478,7 +1352,6 @@ export class CraftContextStore {
     const nowIso = input.nowIso ?? new Date().toISOString();
     const tierEntries = this.readTierEntries(input.scopeTier).entries;
     const action = input.action ?? "create";
-    const summaryClean = sanitizeNoteText(input.summary).trim().replace(/\s+/gu, " ").slice(0, 120);
 
     if (action === "create" && !input.forceNew) {
       const similar = this.findSimilar(input.scopeTier, input.scopeTag, input.tags, summaryClean);
@@ -492,21 +1365,68 @@ export class CraftContextStore {
       }
     }
 
+    const newEvidenceRef: ContextEvidenceRef | undefined = input.evidenceId
+      ? {
+        evidenceId: input.evidenceId,
+        ...(input.taskId ? { taskId: input.taskId } : {}),
+        kind: "verify",
+        summary: sanitizeNoteText(input.sections.verification || "verified"),
+        recordedAt: nowIso,
+      }
+      : undefined;
+
+    const shouldStampRepoId = input.scopeTag.toLowerCase() === this.defaultRepoScope
+      || input.scopeTag.toLowerCase() === `repo/${path.basename(this.repoRoot).toLowerCase()}`;
+
     if (action === "update") {
       const idx = tierEntries.findIndex((e) => e.id === input.targetId);
       if (idx === -1) return { ok: false, status: "rejected", message: `target note not found: ${input.targetId ?? "(none)"}` };
-      const old = tierEntries[idx]!;
+      const old = normalizeEntry(tierEntries[idx]!);
+      const currentRev = old.revision ?? 1;
+      if (input.expectedRevision !== undefined && currentRev !== input.expectedRevision) {
+        return {
+          ok: false,
+          status: "revision_conflict",
+          entry: old,
+          message: `revision conflict on ${old.id}: expected r${input.expectedRevision}, actual r${currentRev}; please re-read before retrying`,
+        };
+      }
+      const nextRev = currentRev + 1;
       const normTargetPath = input.targetPath !== undefined ? input.targetPath.replace(/\\/gu, "/").replace(/^\.\//u, "") : old.targetPath;
       const sourceHead = normTargetPath ? readGitHeadShort(this.repoRoot) : undefined;
-      const updated: ContextIndexEntry = {
+      const mergedEvidence = newEvidenceRef
+        ? [...(old.evidenceRefs ?? []).filter((e) => e.evidenceId !== newEvidenceRef.evidenceId), newEvidenceRef]
+        : old.evidenceRefs;
+      const nextCounterExamples = input.counterExample
+        ? [
+          ...(old.counterExamples ?? []),
+          {
+            id: makeShortId("ce", `${old.id}|${nextRev}|${input.counterExample}`),
+            text: sanitizeNoteText(input.counterExample),
+            ...(input.taskId ? { taskId: input.taskId } : {}),
+            ...(input.evidenceId ? { evidenceId: input.evidenceId } : {}),
+            revision: nextRev,
+            recordedAt: nowIso,
+          },
+        ]
+        : old.counterExamples;
+      const nextTrust: ContextTrustState = isDraft ? "draft" : (input.trustState ?? "active");
+      const updated = normalizeEntry({
         ...old,
+        revision: nextRev,
+        ...(old.repoId ? { repoId: old.repoId } : (shouldStampRepoId ? { repoId: this.repoId } : {})),
         member: input.member,
         concept: input.concept,
         scopeTag: input.scopeTag,
         tags: [...new Set(input.tags.map((t) => t.trim()).filter(Boolean))],
         summary: summaryClean,
-        verified: input.verified,
+        verified: isDraft ? false : input.verified,
         status: "active",
+        trustState: nextTrust,
+        needsVerification: isDraft ? true : !(input.sourceSummary || old.sourceSummary || (mergedEvidence && mergedEvidence.length > 0)),
+        ...(input.sourceSummary !== undefined ? { sourceSummary: sanitizeNoteText(input.sourceSummary) } : {}),
+        ...(mergedEvidence ? { evidenceRefs: mergedEvidence } : {}),
+        ...(nextCounterExamples ? { counterExamples: nextCounterExamples } : {}),
         consecutiveFails: 0,
         updatedAt: nowIso,
         ...(input.subjectType !== undefined ? { subjectType: input.subjectType } : {}),
@@ -514,81 +1434,173 @@ export class CraftContextStore {
         ...(sourceHead ? { sourceHead } : {}),
         ...(input.scenarioKey !== undefined ? { scenarioKey: input.scenarioKey } : {}),
         ...(input.relations !== undefined ? { relations: input.relations } : {}),
-      };
+      });
       tierEntries[idx] = updated;
       this.writeNoteFile(updated, redline.formattedBody);
       this.writeTierEntries(input.scopeTier, tierEntries);
+      this.appendLocalEvent({
+        eventId: makeShortId("evt", `rev|${updated.id}|${nextRev}|${nowIso}`),
+        type: "revision",
+        at: nowIso,
+        entryId: updated.id,
+        revision: nextRev,
+        action: "update",
+        summary: updated.summary,
+        boundary: sanitizedSections.boundary,
+        ...(updated.sourceSummary ? { sourceSummary: updated.sourceSummary } : {}),
+        ...(input.taskId ? { taskId: input.taskId } : {}),
+        ...(input.evidenceId ? { evidenceId: input.evidenceId } : {}),
+      });
       const warnings = this.collectConsistencyWarnings(updated);
       return {
         ok: true,
         status: "updated",
         entry: updated,
         ...(warnings.length > 0 ? { warnings } : {}),
-        message: `UPDATED | ${updated.id} | ${updated.summary}`,
+        message: `UPDATED | ${updated.id}@r${nextRev} | ${updated.summary}`,
       };
     }
 
-    const id = `${input.member.slice(0, 3)}_${createHash("sha256").update(`${input.scopeTag}|${summaryClean}|${nowIso}`).digest("hex").slice(0, 10)}`;
+    if (action === "supersede") {
+      const idx = tierEntries.findIndex((e) => e.id === input.targetId);
+      if (idx === -1) return { ok: false, status: "rejected", message: `target note not found for supersede: ${input.targetId ?? "(none)"}` };
+      const old = normalizeEntry(tierEntries[idx]!);
+      if (input.expectedRevision !== undefined && (old.revision ?? 1) !== input.expectedRevision) {
+        return {
+          ok: false,
+          status: "revision_conflict",
+          entry: old,
+          message: `revision conflict on ${old.id}: expected r${input.expectedRevision}, actual r${old.revision ?? 1}; please re-read before retrying`,
+        };
+      }
+    }
+
+    const id = `${input.member.slice(0, 3)}_${createHash("sha256").update(`${input.scopeTag}|${summaryClean}|${nowIso}|${Math.random()}`).digest("hex").slice(0, 10)}`;
     const file = `notes/${id}.md`;
     const normTargetPath = input.targetPath ? input.targetPath.replace(/\\/gu, "/").replace(/^\.\//u, "") : undefined;
     const sourceHead = normTargetPath ? readGitHeadShort(this.repoRoot) : undefined;
-    const created: ContextIndexEntry = {
+    const initialTrust: ContextTrustState = isDraft ? "draft" : (input.trustState ?? "active");
+    const counterExamples: ContextCounterExample[] | undefined = input.counterExample
+      ? [{
+        id: makeShortId("ce", `${id}|1|${input.counterExample}`),
+        text: sanitizeNoteText(input.counterExample),
+        ...(input.taskId ? { taskId: input.taskId } : {}),
+        ...(input.evidenceId ? { evidenceId: input.evidenceId } : {}),
+        revision: 1,
+        recordedAt: nowIso,
+      }]
+      : undefined;
+
+    const created = normalizeEntry({
       id,
+      revision: 1,
+      ...(shouldStampRepoId ? { repoId: this.repoId } : {}),
       member: input.member,
       concept: input.concept,
       scopeTier: input.scopeTier,
       scopeTag: input.scopeTag,
       tags: [...new Set(input.tags.map((t) => t.trim()).filter(Boolean))],
       summary: summaryClean,
-      verified: input.verified,
+      verified: isDraft ? false : input.verified,
       status: "active",
+      trustState: initialTrust,
+      needsVerification: isDraft ? true : !(input.sourceSummary || newEvidenceRef),
+      ...(input.sourceSummary ? { sourceSummary: sanitizeNoteText(input.sourceSummary) } : {}),
+      ...(newEvidenceRef ? { evidenceRefs: [newEvidenceRef] } : {}),
+      ...(counterExamples ? { counterExamples } : {}),
       hitCount: 0,
       failCount: 0,
       consecutiveFails: 0,
       updatedAt: nowIso,
       file,
-      ...(action === "supersede" && input.targetId ? { supersedes: input.targetId, relations: [...(input.relations ?? []), { kind: "supersedes" as const, targetId: input.targetId }] } : (input.relations?.length ? { relations: input.relations } : {})),
+      ...(action === "supersede" && input.targetId
+        ? { supersedes: input.targetId, relations: [...(input.relations ?? []), { kind: "supersedes" as const, targetId: input.targetId }] }
+        : (input.relations?.length ? { relations: input.relations } : {})),
       ...(input.subjectType ? { subjectType: input.subjectType } : {}),
       ...(normTargetPath ? { targetPath: normTargetPath } : {}),
       ...(sourceHead ? { sourceHead } : {}),
       ...(input.scenarioKey ? { scenarioKey: input.scenarioKey } : {}),
       ...(input.alwaysTop ? { alwaysTop: true } : {}),
-    };
+    });
 
     if (action === "supersede") {
       const idx = tierEntries.findIndex((e) => e.id === input.targetId);
-      if (idx === -1) return { ok: false, status: "rejected", message: `target note not found for supersede: ${input.targetId ?? "(none)"}` };
-      tierEntries[idx] = { ...tierEntries[idx]!, status: "superseded", supersededBy: id, updatedAt: nowIso };
+      tierEntries[idx] = { ...tierEntries[idx]!, status: "superseded", trustState: "superseded", supersededBy: id, updatedAt: nowIso };
     }
 
     tierEntries.push(created);
     this.writeNoteFile(created, redline.formattedBody);
     this.writeTierEntries(input.scopeTier, tierEntries);
+    this.appendLocalEvent({
+      eventId: makeShortId("evt", `rev|${created.id}|1|${nowIso}`),
+      type: "revision",
+      at: nowIso,
+      entryId: created.id,
+      revision: 1,
+      action: action === "supersede" ? "supersede" : "create",
+      summary: created.summary,
+      boundary: sanitizedSections.boundary,
+      ...(created.sourceSummary ? { sourceSummary: created.sourceSummary } : {}),
+      ...(input.taskId ? { taskId: input.taskId } : {}),
+      ...(input.evidenceId ? { evidenceId: input.evidenceId } : {}),
+    });
     const warnings = this.collectConsistencyWarnings(created);
     return {
       ok: true,
       status: action === "supersede" ? "superseded" : "created",
       entry: created,
       ...(warnings.length > 0 ? { warnings } : {}),
-      message: `${action === "supersede" ? "SUPERSEDED" : "CREATED"} | ${created.id} | ${created.summary}`,
+      message: `${action === "supersede" ? "SUPERSEDED" : "CREATED"} | ${created.id}@r1 [${created.trustState}] | ${created.summary}`,
     };
   }
 
-  /** Apply hit/fail feedback to notes recorded in `.craft/tmp/ctx-session.json` once per recall receipt. */
-  feedbackFromSession(outcome: "hit" | "fail", nowIso = new Date().toISOString(), onlyIds?: readonly string[]): SessionFeedbackResult {
-    const receiptPath = path.join(this.repoRoot, ".craft", "tmp", "ctx-session.json");
+  /** Apply feedback bound to a prior `use` event ID. */
+  feedbackFromUse(
+    useId: string,
+    outcome: ContextFeedbackOutcome,
+    nowIso = new Date().toISOString(),
+    options: Omit<ContextFeedbackOptions, "useId" | "source"> = {},
+  ): ContextFeedbackResult {
+    const useEv = this.readLocalEvents().find((e) => e.type === "use" && e.useId === useId);
+    if (!useEv || !useEv.entryId) {
+      return { ok: false, demoted: false, message: `use record not found: ${useId}` };
+    }
+    return this.feedback(useEv.entryId, outcome, nowIso, {
+      ...options,
+      useId,
+      taskId: options.taskId ?? useEv.taskId,
+      revision: options.revision ?? useEv.revision,
+      source: "use",
+    });
+  }
+
+  /**
+   * Apply per-entry settled feedback to notes recorded in `.craft/tmp/ctx-session.json`.
+   * Uses a per-entry `settledIds` map (Breakpoint 3 fix) so settling id1 never blocks id2
+   * and retrying an already-settled ID never double-counts.
+   */
+  feedbackFromSession(
+    outcome: ContextFeedbackOutcome,
+    nowIso = new Date().toISOString(),
+    onlyIds?: readonly string[],
+    options: Omit<ContextFeedbackOptions, "source"> = {},
+  ): SessionFeedbackResult {
+    const receiptPath = this.sessionReceiptPath();
     if (!fs.existsSync(receiptPath)) {
       return { ok: true, skipped: true, results: [], message: "FEEDBACK | no active ctx-session.json receipt" };
     }
-    let receipt: { at?: string; query?: string; injectedIds?: unknown; consumed?: boolean };
+    let receipt: SessionReceipt;
     try {
-      receipt = JSON.parse(fs.readFileSync(receiptPath, "utf8")) as { at?: string; query?: string; injectedIds?: unknown; consumed?: boolean };
+      receipt = JSON.parse(fs.readFileSync(receiptPath, "utf8")) as SessionReceipt;
     } catch {
       return { ok: false, skipped: true, results: [], message: "FEEDBACK | malformed ctx-session.json receipt" };
     }
-    if (receipt.consumed === true) {
+    // Backward compat for legacy boolean-consumed receipts lacking settledIds map
+    if (receipt.consumed === true && !receipt.settledIds) {
       return { ok: true, skipped: true, results: [], message: "FEEDBACK | current session receipt already recorded" };
     }
+    const settledIds: Record<string, { outcome: string; at: string; eventId?: string; revision?: number }> = { ...(receipt.settledIds ?? {}) };
+    const revById = new Map((receipt.entries ?? []).map((e) => [e.id, e.revision]));
     let ids = Array.isArray(receipt.injectedIds)
       ? [...new Set(receipt.injectedIds.filter((v): v is string => typeof v === "string" && v.trim().length > 0))]
       : [];
@@ -597,77 +1609,663 @@ export class CraftContextStore {
       ids = ids.filter((id) => allow.has(id));
     }
     if (ids.length === 0) {
-      return { ok: true, skipped: true, results: [], message: "FEEDBACK | no injected note IDs in session receipt" };
+      return { ok: true, skipped: true, results: [], message: "FEEDBACK | no matching injected note IDs in session receipt" };
     }
-    const results = ids.map((id) => {
-      const res = this.feedback(id, outcome, nowIso);
-      return { id, ok: res.ok, demoted: res.demoted, message: res.message };
+    const pendingIds = ids.filter((id) => !settledIds[id]);
+    if (pendingIds.length === 0) {
+      return { ok: true, skipped: true, results: [], message: "FEEDBACK | current session receipt already recorded for requested IDs" };
+    }
+
+    const results = pendingIds.map((id) => {
+      const res = this.feedback(id, outcome, nowIso, {
+        ...options,
+        taskId: options.taskId ?? receipt.taskId,
+        revision: options.revision ?? revById.get(id),
+        source: "session",
+      });
+      if (res.ok && !res.skipped) {
+        settledIds[id] = { outcome, at: nowIso, eventId: res.eventId, revision: revById.get(id) };
+      }
+      return { id, ok: res.ok, demoted: res.demoted, paused: res.paused, skipped: res.skipped, message: res.message };
     });
-    fs.writeFileSync(
+
+    const allInjected = Array.isArray(receipt.injectedIds) ? receipt.injectedIds.filter((v): v is string => typeof v === "string") : [];
+    const allSettled = allInjected.length > 0 && allInjected.every((id) => Boolean(settledIds[id]));
+    atomicWriteFileSync(
       receiptPath,
-      `${JSON.stringify({ ...receipt, consumed: true, feedbackOutcome: outcome, feedbackIds: ids, feedbackAt: nowIso }, null, 2)}\n`,
-      "utf8",
+      `${JSON.stringify({ ...receipt, settledIds, consumed: allSettled, feedbackOutcome: outcome, feedbackAt: nowIso }, null, 2)}\n`,
     );
     const ok = results.every((r) => r.ok);
-    const summary = results.map((r) => r.message).join("\n");
-    return { ok, skipped: false, results, message: summary };
+    const skippedAll = results.every((r) => r.skipped === true);
+    return { ok, skipped: skippedAll, results, message: results.map((r) => r.message).join("\n") };
   }
 
-  /** Apply session feedback automatically from `.craft/tmp/verify-last.json` emitted by `craft-verify`. */
-  feedbackFromVerify(nowIso = new Date().toISOString(), onlyIds?: readonly string[]): SessionFeedbackResult {
+  /**
+   * Apply verified feedback from `.craft/tmp/verify-last.json` (Breakpoint 2 fix):
+   * Validates freshness (<= 24h and not older than recall), task/usage binding,
+   * and deduplicates by `(taskId, entryId, revision, evidenceId)`.
+   * Warns and skips cleanly when receipt is stale, unrelated, or lacks binding.
+   */
+  feedbackFromVerify(
+    nowIso = new Date().toISOString(),
+    onlyIds?: readonly string[],
+    options: { taskId?: string } = {},
+  ): SessionFeedbackResult {
     const verifyPath = path.join(this.repoRoot, ".craft", "tmp", "verify-last.json");
     if (!fs.existsSync(verifyPath)) {
       return { ok: true, skipped: true, results: [], message: "FEEDBACK | no verify-last.json outcome found" };
     }
-    let verifyData: { ok?: unknown };
+    let verifyData: {
+      ok?: unknown;
+      at?: unknown;
+      taskId?: unknown;
+      evidenceId?: unknown;
+      ctxSessionIds?: unknown;
+      commands?: unknown;
+    };
     try {
-      verifyData = JSON.parse(fs.readFileSync(verifyPath, "utf8")) as { ok?: unknown };
+      verifyData = JSON.parse(fs.readFileSync(verifyPath, "utf8")) as typeof verifyData;
     } catch {
       return { ok: false, skipped: true, results: [], message: "FEEDBACK | malformed verify-last.json" };
     }
     if (typeof verifyData.ok !== "boolean") {
       return { ok: false, skipped: true, results: [], message: "FEEDBACK | verify-last.json missing boolean ok" };
     }
-    return this.feedbackFromSession(verifyData.ok ? "hit" : "fail", nowIso, onlyIds);
-  }
 
-  /** Record hit/fail feedback; 2 consecutive failures automatically downgrade entry to `stale`. */
-  feedback(id: string, outcome: "hit" | "fail", nowIso = new Date().toISOString()): { ok: boolean; entry?: ContextIndexEntry; demoted: boolean; message: string } {
-    for (const tier of ["team", "local", "global"] as const) {
-      const entries = this.readTierEntries(tier).entries;
-      const idx = entries.findIndex((e) => e.id === id);
-      if (idx === -1) continue;
-      const current = entries[idx]!;
-      const consecutiveFails = outcome === "fail" ? current.consecutiveFails + 1 : 0;
-      const demoted = outcome === "fail" && consecutiveFails >= this.staleFailThreshold;
-      const updated: ContextIndexEntry = {
-        ...current,
-        hitCount: outcome === "hit" ? current.hitCount + 1 : current.hitCount,
-        failCount: outcome === "fail" ? current.failCount + 1 : current.failCount,
-        consecutiveFails,
-        status: demoted ? "stale" : current.status,
-        updatedAt: nowIso,
-      };
-      entries[idx] = updated;
-      this.writeTierEntries(tier, entries);
+    const nowMs = Date.parse(nowIso);
+    const verifyAtStr = typeof verifyData.at === "string" ? verifyData.at : "";
+    const verifyMs = verifyAtStr ? Date.parse(verifyAtStr) : Number.NaN;
+    if (!Number.isFinite(verifyMs)) {
       return {
         ok: true,
-        entry: updated,
-        demoted,
-        message: demoted
-          ? `STALE | ${updated.id} auto-demoted after ${consecutiveFails} consecutive failures`
-          : `FEEDBACK | ${updated.id} | hits=${updated.hitCount} fails=${updated.failCount}`,
+        skipped: true,
+        results: [],
+        message: "FEEDBACK | WARN verify-last.json lacks valid timestamp/evidence binding; skipped scoring (supply --use-id or --evidence-id)",
       };
     }
-    return { ok: false, demoted: false, message: `note not found: ${id}` };
+    if (nowMs - verifyMs > VERIFY_FRESHNESS_MS || verifyMs - nowMs > 60_000) {
+      return {
+        ok: true,
+        skipped: true,
+        results: [],
+        message: `FEEDBACK | WARN verify-last.json is stale (${verifyAtStr}); skipped scoring`,
+      };
+    }
+
+    const receiptPath = this.sessionReceiptPath();
+    let receipt: SessionReceipt | null = null;
+    if (fs.existsSync(receiptPath)) {
+      try {
+        receipt = JSON.parse(fs.readFileSync(receiptPath, "utf8")) as SessionReceipt;
+      } catch {
+        receipt = null;
+      }
+    }
+
+    const verifyTaskId = typeof verifyData.taskId === "string" && verifyData.taskId.trim() ? verifyData.taskId.trim() : undefined;
+    const requestedTaskId = options.taskId ?? receipt?.taskId;
+    if (verifyTaskId && requestedTaskId && verifyTaskId !== requestedTaskId) {
+      return {
+        ok: true,
+        skipped: true,
+        results: [],
+        message: `FEEDBACK | WARN verify-last.json belongs to unrelated task (${verifyTaskId} != ${requestedTaskId}); skipped scoring`,
+      };
+    }
+
+    const effectiveTaskId = verifyTaskId ?? requestedTaskId;
+    const verifyCtxIds = Array.isArray(verifyData.ctxSessionIds)
+      ? verifyData.ctxSessionIds.filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+      : [];
+    const taskUses = effectiveTaskId
+      ? this.readLocalEvents().filter((e) => e.type === "use" && e.taskId === effectiveTaskId && e.entryId)
+      : [];
+    const hasBinding = Boolean(verifyData.evidenceId) || verifyCtxIds.length > 0 || taskUses.length > 0 || Boolean(verifyTaskId && receipt?.taskId === verifyTaskId);
+    if (!hasBinding) {
+      return {
+        ok: true,
+        skipped: true,
+        results: [],
+        message: "FEEDBACK | WARN verify-last.json lacks task/usage/session binding; skipped scoring (run craft-ctx use or provide evidence)",
+      };
+    }
+
+    if (receipt?.at) {
+      const recallMs = Date.parse(receipt.at);
+      if (Number.isFinite(recallMs) && verifyMs < recallMs - 5_000 && taskUses.length === 0) {
+        return {
+          ok: true,
+          skipped: true,
+          results: [],
+          message: `FEEDBACK | WARN verify-last.json (${verifyAtStr}) predates current recall (${receipt.at}); skipped scoring`,
+        };
+      }
+    }
+
+    const evidenceId = typeof verifyData.evidenceId === "string" && verifyData.evidenceId.trim()
+      ? verifyData.evidenceId.trim()
+      : makeShortId("verify", JSON.stringify({ at: verifyAtStr, ok: verifyData.ok, taskId: effectiveTaskId ?? "", commands: verifyData.commands ?? [] }));
+
+    const outcome: ContextFeedbackOutcome = verifyData.ok ? "hit" : "fail";
+    let candidateIds: string[] = [];
+    const revById = new Map<string, number>();
+
+    if (taskUses.length > 0) {
+      for (const u of taskUses) {
+        candidateIds.push(u.entryId!);
+        if (u.revision) revById.set(u.entryId!, u.revision);
+      }
+    } else if (verifyCtxIds.length > 0) {
+      candidateIds = [...verifyCtxIds];
+      for (const e of receipt?.entries ?? []) revById.set(e.id, e.revision);
+    } else if (receipt && Array.isArray(receipt.injectedIds)) {
+      candidateIds = receipt.injectedIds.filter((v): v is string => typeof v === "string" && v.trim().length > 0);
+      for (const e of receipt.entries ?? []) revById.set(e.id, e.revision);
+    }
+
+    candidateIds = [...new Set(candidateIds)];
+    if (onlyIds && onlyIds.length > 0) {
+      const allow = new Set(onlyIds);
+      candidateIds = candidateIds.filter((id) => allow.has(id));
+    }
+    if (candidateIds.length === 0) {
+      return { ok: true, skipped: true, results: [], message: "FEEDBACK | no bound note IDs to score from verify-last.json" };
+    }
+
+    const results = candidateIds.map((id) => {
+      const res = this.feedback(id, outcome, nowIso, {
+        taskId: effectiveTaskId,
+        evidenceId,
+        revision: revById.get(id),
+        source: "verify",
+      });
+      return { id, ok: res.ok, demoted: res.demoted, paused: res.paused, skipped: res.skipped, message: res.message };
+    });
+
+    if (receipt && fs.existsSync(receiptPath)) {
+      const settledIds = { ...(receipt.settledIds ?? {}) };
+      for (const r of results) {
+        if (r.ok && !r.skipped) {
+          settledIds[r.id] = { outcome, at: nowIso, revision: revById.get(r.id) };
+        }
+      }
+      atomicWriteFileSync(receiptPath, `${JSON.stringify({ ...receipt, settledIds, feedbackAt: nowIso }, null, 2)}\n`);
+    }
+
+    const skippedAll = results.every((r) => r.skipped === true);
+    const ok = results.every((r) => r.ok);
+    return { ok, skipped: skippedAll, results, message: results.map((r) => r.message).join("\n") };
   }
 
   /**
-   * Read-only, idempotent migration bridge from legacy `~/.craft_data/` SQLite
-   * stores (`memory_ledger`, `knowledge_claim`, `experience_procedure`,
-   * `craft_note`, `craft_notes_location`) into `craft-ctx` `index.yaml` + Markdown.
+   * Record per-entry feedback (`hit` | `fail` | `misleading` | `unknown`), with:
+   *   - Deduplication by `(taskId, entryId, revision, evidenceId)`
+   *   - Immediate `paused` trustState on explicit counter-example (`misleading` or `--counter-example`) + derived entry check
+   *   - Optional boundary narrowing & split-scenario creation preserving unaffected scope
+   *   - Auto-demotion to `stale` after `staleFailThreshold` consecutive failures
    */
-  migrateFromLegacy(legacyDataDir: string, targetTier: ContextScopeTier = "global"): { imported: number; skipped: number; sources: readonly string[] } {
+  feedback(
+    id: string,
+    outcome: ContextFeedbackOutcome,
+    nowIso = new Date().toISOString(),
+    options: ContextFeedbackOptions = {},
+  ): ContextFeedbackResult {
+    const found = this.findEntryAcrossTiers(id);
+    if (!found) {
+      return { ok: false, demoted: false, message: `note not found: ${id}` };
+    }
+    const { tier, entries, index } = found;
+    const current = normalizeEntry(found.entry);
+    const currentRev = current.revision ?? 1;
+    const targetRev = options.revision ?? currentRev;
+
+    // Deduplicate by (taskId, entryId, revision, evidenceId)
+    if (options.evidenceId) {
+      const events = this.readLocalEvents();
+      const revokedIds = new Set(events.filter((e) => e.type === "revoke" && e.revokedEventId).map((e) => e.revokedEventId!));
+      const duplicate = events.some((e) =>
+        e.type === "feedback"
+        && !revokedIds.has(e.eventId)
+        && e.entryId === current.id
+        && (e.revision ?? 1) === targetRev
+        && (e.taskId ?? "") === (options.taskId ?? "")
+        && e.evidenceId === options.evidenceId,
+      );
+      if (duplicate) {
+        return {
+          ok: true,
+          skipped: true,
+          entry: current,
+          demoted: false,
+          message: `FEEDBACK | skipped duplicate evidence (${options.evidenceId}) for ${current.id}@r${targetRev}`,
+        };
+      }
+    }
+
+    const eventId = makeShortId("evt", `fb|${current.id}|${targetRev}|${outcome}|${options.evidenceId ?? ""}|${nowIso}|${Math.random()}`);
+    this.appendLocalEvent({
+      eventId,
+      type: "feedback",
+      at: nowIso,
+      entryId: current.id,
+      revision: targetRev,
+      outcome,
+      ...(options.taskId ? { taskId: options.taskId } : {}),
+      ...(options.useId ? { useId: options.useId } : {}),
+      ...(options.evidenceId ? { evidenceId: options.evidenceId } : {}),
+      ...(options.counterExample ? { counterExample: sanitizeNoteText(options.counterExample) } : {}),
+      source: options.source ?? "direct",
+    });
+
+    // If feedback targets an older revision than current, record it in ledger without misattributing to the new revision
+    if (targetRev !== currentRev) {
+      return {
+        ok: true,
+        skipped: true,
+        eventId,
+        entry: current,
+        demoted: false,
+        message: `FEEDBACK | recorded for superseded revision r${targetRev} (current is r${currentRev}); current revision unchanged`,
+      };
+    }
+
+    if (outcome === "unknown") {
+      return {
+        ok: true,
+        eventId,
+        entry: current,
+        demoted: false,
+        message: `FEEDBACK | ${current.id}@r${currentRev} | outcome=unknown (neutral; hits=${current.hitCount} fails=${current.failCount})`,
+      };
+    }
+
+    const hasCounterExample = outcome === "misleading" || Boolean(options.counterExample);
+    const nextEvidenceRefs = [...(current.evidenceRefs ?? [])];
+    if (options.evidenceId && outcome === "hit") {
+      const dupEv = nextEvidenceRefs.some((e) => e.evidenceId === options.evidenceId && (e.taskId ?? "") === (options.taskId ?? ""));
+      if (!dupEv) {
+        nextEvidenceRefs.push({
+          evidenceId: options.evidenceId,
+          ...(options.taskId ? { taskId: options.taskId } : {}),
+          kind: options.useId ? "use_feedback" : "verify",
+          recordedAt: nowIso,
+        });
+      }
+    }
+
+    const nextCounterExamples = [...(current.counterExamples ?? [])];
+    if (hasCounterExample) {
+      const ceText = sanitizeNoteText(options.counterExample || "marked misleading");
+      nextCounterExamples.push({
+        id: makeShortId("ce", `${current.id}|${currentRev}|${eventId}`),
+        text: ceText,
+        ...(options.taskId ? { taskId: options.taskId } : {}),
+        ...(options.evidenceId ? { evidenceId: options.evidenceId } : {}),
+        revision: currentRev,
+        recordedAt: nowIso,
+      });
+    }
+
+    const isFailLike = outcome === "fail" || outcome === "misleading";
+    const consecutiveFails = outcome === "fail" ? current.consecutiveFails + 1 : (outcome === "hit" ? 0 : current.consecutiveFails);
+    const demoted = outcome === "fail" && consecutiveFails >= this.staleFailThreshold;
+    let nextRevision = currentRev;
+    let nextTrust: ContextTrustState = current.trustState ?? "active";
+    let nextStatus: ContextEntryStatus = current.status;
+    let paused = false;
+
+    if (hasCounterExample) {
+      nextTrust = "paused";
+      paused = true;
+    } else if (demoted) {
+      nextStatus = "stale";
+      nextTrust = "stale";
+    }
+
+    // Check derived entries across all tiers when a counter-example pauses an entry
+    const affectedDerivedIds: string[] = [];
+    if (hasCounterExample) {
+      for (const t of ["team", "local", "global"] as const) {
+        const loaded = this.readTierEntries(t).entries;
+        let mutated = false;
+        for (let i = 0; i < loaded.length; i += 1) {
+          const item = loaded[i]!;
+          if (item.relations?.some((r) => r.kind === "derives_from" && r.targetId === current.id)) {
+            affectedDerivedIds.push(item.id);
+            if (!item.needsVerification) {
+              loaded[i] = { ...item, needsVerification: true, updatedAt: nowIso };
+              mutated = true;
+            }
+          }
+        }
+        if (mutated) this.writeTierEntries(t, loaded);
+      }
+    }
+
+    // Optional immediate boundary narrowing to keep unaffected scope active while recording counter-example
+    let bodyToWrite: string | null = null;
+    if (options.narrowBoundary) {
+      const cleanBoundary = sanitizeNoteText(options.narrowBoundary);
+      bodyToWrite = replaceBoundaryLine(this.readBody(current), cleanBoundary);
+      nextRevision = currentRev + 1;
+      nextTrust = current.trustState === "trial" ? "trial" : "active";
+      nextStatus = "active";
+      paused = false;
+      this.appendLocalEvent({
+        eventId: makeShortId("evt", `narrow|${current.id}|${nextRevision}|${nowIso}`),
+        type: "revision",
+        at: nowIso,
+        entryId: current.id,
+        revision: nextRevision,
+        action: "narrow",
+        summary: current.summary,
+        boundary: cleanBoundary,
+        ...(options.taskId ? { taskId: options.taskId } : {}),
+        ...(options.evidenceId ? { evidenceId: options.evidenceId } : {}),
+      });
+    }
+
+    const updated = normalizeEntry({
+      ...current,
+      revision: nextRevision,
+      hitCount: outcome === "hit" ? current.hitCount + 1 : current.hitCount,
+      failCount: isFailLike ? current.failCount + 1 : current.failCount,
+      consecutiveFails,
+      status: nextStatus,
+      trustState: nextTrust,
+      ...(nextEvidenceRefs.length > 0 ? { evidenceRefs: nextEvidenceRefs } : {}),
+      ...(nextCounterExamples.length > 0 ? { counterExamples: nextCounterExamples } : {}),
+      updatedAt: nowIso,
+    });
+    entries[index] = updated;
+    if (bodyToWrite !== null) {
+      this.writeNoteFile(updated, bodyToWrite);
+    }
+    this.writeTierEntries(tier, entries);
+
+    // Optional split-scenario entry for counter-example (so both scenarios recall the right entry!)
+    let splitEntry: ContextIndexEntry | undefined;
+    if (options.splitScenario) {
+      const splitRes = this.upsert({
+        member: current.member,
+        concept: current.concept,
+        scopeTier: current.scopeTier,
+        scopeTag: current.scopeTag,
+        tags: [...new Set([...(options.splitScenario.tags ?? current.tags), "counter-example"])],
+        summary: options.splitScenario.summary,
+        sections: {
+          conclusion: options.splitScenario.conclusion,
+          boundary: options.splitScenario.boundary,
+          verification: options.splitScenario.verification,
+        },
+        verified: true,
+        trustState: "active",
+        sourceSummary: `split counter-example from ${current.id}@r${currentRev}`,
+        evidenceId: options.evidenceId,
+        taskId: options.taskId,
+        relations: [{ kind: "contradicts", targetId: current.id }],
+        forceNew: true,
+        nowIso,
+      });
+      if (splitRes.ok) splitEntry = splitRes.entry;
+    }
+
+    const promotionEligible = updated.trustState === "trial" && distinctTaskEvidenceCount(updated.evidenceRefs) >= 2;
+    const message = paused
+      ? `PAUSED | ${updated.id}@r${updated.revision} paused due to counter-example${affectedDerivedIds.length > 0 ? ` (derived to re-verify: ${affectedDerivedIds.join(",")})` : ""}`
+      : demoted
+        ? `STALE | ${updated.id} auto-demoted after ${consecutiveFails} consecutive failures`
+        : options.narrowBoundary
+          ? `NARROWED | ${updated.id}@r${updated.revision} boundary narrowed & counter-example preserved${splitEntry ? ` (split=${splitEntry.id})` : ""}`
+          : `FEEDBACK | ${updated.id}@r${updated.revision} | hits=${updated.hitCount} fails=${updated.failCount}${promotionEligible ? " [promotion-eligible]" : ""}`;
+
+    return {
+      ok: true,
+      eventId,
+      entry: updated,
+      demoted,
+      paused,
+      promotionEligible,
+      ...(affectedDerivedIds.length > 0 ? { affectedDerivedIds } : {}),
+      ...(splitEntry ? { splitEntry } : {}),
+      message,
+    };
+  }
+
+  /** Show revisions, uses, feedbacks, revokes, evidence, and relations for an entry (pure read). */
+  history(id: string): ContextHistoryResult {
+    const found = this.findEntryAcrossTiers(id);
+    if (!found) {
+      return { ok: false, revisions: [], uses: [], feedbacks: [], revokes: [], incomingRelations: [], message: `note not found: ${id}` };
+    }
+    const events = this.readLocalEvents().filter((e) => e.entryId === id);
+    const revisions = events.filter((e) => e.type === "revision");
+    const uses = events.filter((e) => e.type === "use");
+    const feedbacks = events.filter((e) => e.type === "feedback");
+    const revokes = events.filter((e) => e.type === "revoke");
+
+    const incomingRelations: { fromId: string; kind: ContextRelation["kind"] }[] = [];
+    for (const tier of ["team", "local", "global"] as const) {
+      for (const other of this.readTierEntries(tier).entries) {
+        for (const rel of other.relations ?? []) {
+          if (rel.targetId === id) {
+            incomingRelations.push({ fromId: other.id, kind: rel.kind });
+          }
+        }
+      }
+    }
+    return {
+      ok: true,
+      entry: found.entry,
+      revisions,
+      uses,
+      feedbacks,
+      revokes,
+      incomingRelations,
+      message: `HISTORY | ${found.entry.id}@r${found.entry.revision ?? 1} [${found.entry.trustState}] revisions=${revisions.length} uses=${uses.length} feedbacks=${feedbacks.length} revokes=${revokes.length}`,
+    };
+  }
+
+  /** Undo a mistaken feedback event and deterministically recompute hit/fail/trustState. */
+  revoke(id: string, eventId?: string, nowIso = new Date().toISOString()): ContextRevokeResult {
+    const found = this.findEntryAcrossTiers(id);
+    if (!found) {
+      return { ok: false, message: `note not found: ${id}` };
+    }
+    const events = this.readLocalEvents();
+    const alreadyRevoked = new Set(events.filter((e) => e.type === "revoke" && e.entryId === id && e.revokedEventId).map((e) => e.revokedEventId!));
+    const activeFeedbacks = events.filter((e) => e.type === "feedback" && e.entryId === id && !alreadyRevoked.has(e.eventId));
+    const target = eventId
+      ? activeFeedbacks.find((e) => e.eventId === eventId)
+      : activeFeedbacks[activeFeedbacks.length - 1];
+    if (!target) {
+      return { ok: false, message: `no revocable feedback event found for ${id}${eventId ? ` (event=${eventId})` : ""}` };
+    }
+
+    this.appendLocalEvent({
+      eventId: makeShortId("evt", `revoke|${id}|${target.eventId}|${nowIso}`),
+      type: "revoke",
+      at: nowIso,
+      entryId: id,
+      revokedEventId: target.eventId,
+    });
+
+    const remaining = activeFeedbacks.filter((e) => e.eventId !== target.eventId);
+    const current = normalizeEntry(found.entry);
+    const nextHitCount = target.outcome === "hit" ? Math.max(0, current.hitCount - 1) : current.hitCount;
+    const nextFailCount = target.outcome === "fail" || target.outcome === "misleading"
+      ? Math.max(0, current.failCount - 1)
+      : current.failCount;
+
+    let consecutiveFails = 0;
+    for (const ev of remaining) {
+      if (ev.outcome === "fail") consecutiveFails += 1;
+      else if (ev.outcome === "hit") consecutiveFails = 0;
+    }
+
+    const nextEvidenceRefs = target.evidenceId
+      ? (current.evidenceRefs ?? []).filter((ref) => !(ref.evidenceId === target.evidenceId && ref.recordedAt === target.at))
+      : current.evidenceRefs;
+    const nextCounterExamples = target.outcome === "misleading" || target.counterExample
+      ? (current.counterExamples ?? []).filter((ce) => ce.recordedAt !== target.at)
+      : current.counterExamples;
+
+    let nextStatus = current.status;
+    let nextTrust = current.trustState ?? "active";
+    if (nextStatus === "stale" && consecutiveFails < this.staleFailThreshold) {
+      nextStatus = "active";
+      nextTrust = "active";
+    }
+    if (nextTrust === "paused" && (!nextCounterExamples || nextCounterExamples.length === 0)) {
+      nextTrust = "active";
+    }
+
+    const updated = normalizeEntry({
+      ...current,
+      hitCount: nextHitCount,
+      failCount: nextFailCount,
+      consecutiveFails,
+      status: nextStatus,
+      trustState: nextTrust,
+      ...(nextEvidenceRefs ? { evidenceRefs: nextEvidenceRefs } : {}),
+      ...(nextCounterExamples ? { counterExamples: nextCounterExamples } : {}),
+      updatedAt: nowIso,
+    });
+    found.entries[found.index] = updated;
+    this.writeTierEntries(found.tier, found.entries);
+    return {
+      ok: true,
+      entry: updated,
+      revokedEventId: target.eventId,
+      message: `REVOKED | ${target.eventId} on ${updated.id} | hits=${updated.hitCount} fails=${updated.failCount} trust=${updated.trustState}`,
+    };
+  }
+
+  /**
+   * Preview (`apply=false`) or execute (`apply=true`) forgetting an entry and its
+   * derived records, writing bodyless anti-replay hash tombstones so old handoffs
+   * or drafts can never resurrect the forgotten content.
+   */
+  forget(id: string, apply = false, nowIso = new Date().toISOString()): ContextForgetResult {
+    const found = this.findEntryAcrossTiers(id);
+    if (!found) {
+      return { ok: false, applied: false, targetId: id, derivedIds: [], affectedIds: [], eventCount: 0, message: `note not found: ${id}` };
+    }
+
+    // Collect derived entries transitively across all tiers
+    const allById = new Map<string, { tier: ContextScopeTier; entry: ContextIndexEntry }>();
+    for (const tier of ["team", "local", "global"] as const) {
+      for (const e of this.readTierEntries(tier).entries) {
+        allById.set(e.id, { tier, entry: e });
+      }
+    }
+    const derivedIds: string[] = [];
+    const queue = [id];
+    const visited = new Set<string>([id]);
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      for (const [otherId, info] of allById.entries()) {
+        if (visited.has(otherId)) continue;
+        if (info.entry.relations?.some((r) => r.kind === "derives_from" && r.targetId === cur)) {
+          visited.add(otherId);
+          derivedIds.push(otherId);
+          queue.push(otherId);
+        }
+      }
+    }
+
+    const affectedIds = [id, ...derivedIds];
+    const eventCount = this.readLocalEvents().filter((e) => e.entryId && visited.has(e.entryId)).length;
+
+    if (!apply) {
+      return {
+        ok: true,
+        applied: false,
+        targetId: id,
+        scopeTier: found.tier,
+        derivedIds,
+        affectedIds,
+        eventCount,
+        message: `FORGET_PREVIEW | ${id} [${found.tier}:${found.entry.scopeTag}] derived=${derivedIds.length} events=${eventCount} (re-run with --apply to erase)`,
+      };
+    }
+
+    const tombstoneHashes: string[] = [];
+    const byTier = new Map<ContextScopeTier, Set<string>>();
+    for (const aid of affectedIds) {
+      const info = allById.get(aid)!;
+      const body = this.readBody(info.entry);
+      const summaryHash = hashNormalizedText(info.entry.summary);
+      const contentHash = hashNormalizedText(body);
+      const tombstone: ContextTombstone = {
+        id: aid,
+        summaryHash,
+        contentHash,
+        forgottenAt: nowIso,
+        scopeTier: info.tier,
+      };
+      tombstoneHashes.push(summaryHash);
+      this.appendTombstones(info.tier, [tombstone]);
+      if (info.tier !== "local") {
+        this.appendTombstones("local", [tombstone]);
+      }
+      const notePath = path.join(this.tierDir(info.tier), info.entry.file);
+      if (fs.existsSync(notePath)) fs.rmSync(notePath, { force: true });
+      const set = byTier.get(info.tier) ?? new Set<string>();
+      set.add(aid);
+      byTier.set(info.tier, set);
+    }
+
+    for (const [tier, idSet] of byTier.entries()) {
+      const remaining = this.readTierEntries(tier).entries.filter((e) => !idSet.has(e.id));
+      this.writeTierEntries(tier, remaining);
+    }
+
+    // Scrub affected IDs from local session receipt cache
+    const receiptPath = this.sessionReceiptPath();
+    if (fs.existsSync(receiptPath)) {
+      try {
+        const receipt = JSON.parse(fs.readFileSync(receiptPath, "utf8")) as SessionReceipt;
+        const filteredIds = Array.isArray(receipt.injectedIds)
+          ? receipt.injectedIds.filter((v) => typeof v === "string" && !visited.has(v))
+          : [];
+        const filteredEntries = (receipt.entries ?? []).filter((e) => !visited.has(e.id));
+        atomicWriteFileSync(receiptPath, `${JSON.stringify({ ...receipt, injectedIds: filteredIds, entries: filteredEntries }, null, 2)}\n`);
+      } catch {
+        // ignore malformed cache
+      }
+    }
+
+    // Scrub matching candidates from distill state cache
+    const state = this.readDistillState();
+    const tombstones = this.readAllTombstones();
+    let stateMutated = false;
+    for (const [cid, cand] of Object.entries(state.candidates)) {
+      if (this.isTombstoned(tombstones, undefined, cand.summary, cand.conclusion)) {
+        delete state.candidates[cid];
+        stateMutated = true;
+      }
+    }
+    if (stateMutated) this.writeDistillState(state);
+
+    return {
+      ok: true,
+      applied: true,
+      targetId: id,
+      scopeTier: found.tier,
+      derivedIds,
+      affectedIds,
+      tombstoneHashes,
+      eventCount,
+      message: `FORGOTTEN | ${id} (+${derivedIds.length} derived) erased and tombstoned`,
+    };
+  }
+
+  /**
+   * Read-only, snapshot-first, idempotent migration bridge from legacy `~/.craft_data/` SQLite
+   * stores into `craft-ctx` `index.yaml` + Markdown, respecting forget tombstones.
+   */
+  migrateFromLegacy(legacyDataDir: string, targetTier: ContextScopeTier = "global"): ContextMigrateResult {
     const rootDir = path.resolve(legacyDataDir);
     const dbCandidates = [
       path.join(rootDir, "db", "craft.db"),
@@ -684,10 +2282,23 @@ export class CraftContextStore {
       craft_notes_location: { member: "notes", concept: "fact" },
     };
 
+    // Snapshot-first: back up existing index.yaml before mutating targetTier
+    const tierDir = this.tierDir(targetTier);
+    const idxPath = path.join(tierDir, "index.yaml");
+    let snapshotPath: string | null = null;
+    if (fs.existsSync(idxPath)) {
+      const snapDir = path.join(tierDir, ".snapshots", `pre-migrate-${Date.now()}`);
+      fs.mkdirSync(snapDir, { recursive: true });
+      snapshotPath = path.join(snapDir, "index.yaml");
+      fs.copyFileSync(idxPath, snapshotPath);
+    }
+
     const existing = this.readTierEntries(targetTier).entries;
     const seenIds = new Set(existing.map((e) => e.id));
+    const tombstones = this.readAllTombstones();
     let imported = 0;
     let skipped = 0;
+    let failed = 0;
     const nowIso = new Date().toISOString();
 
     for (const dbFile of dbCandidates) {
@@ -709,7 +2320,7 @@ export class CraftContextStore {
           latestSeen.add(dedupKey);
 
           let payload: Record<string, unknown>;
-          try { payload = JSON.parse(row.payload) as Record<string, unknown>; } catch { skipped += 1; continue; }
+          try { payload = JSON.parse(row.payload) as Record<string, unknown>; } catch { failed += 1; continue; }
           const status = String(payload.status ?? "active");
           if (["revoked", "expired", "superseded", "rejected", "archived"].includes(status)) { skipped += 1; continue; }
 
@@ -725,13 +2336,17 @@ export class CraftContextStore {
           const sanitized = sanitizeNoteText(rawText).replace(/\s+/gu, " ").slice(0, 260);
           if (isStaticCodeFact(sanitized) || isTransientFlake(sanitized)) { skipped += 1; continue; }
           const migratedId = `mig_${createHash("sha256").update(dedupKey).digest("hex").slice(0, 10)}`;
-          if (seenIds.has(migratedId)) { skipped += 1; continue; }
+          if (seenIds.has(migratedId) || this.isTombstoned(tombstones, migratedId, sanitized.slice(0, 120), sanitized)) {
+            skipped += 1;
+            continue;
+          }
 
           const conceptRaw = typeof payload.concept_kind === "string" && isConceptKind(payload.concept_kind) ? payload.concept_kind : mapped.concept;
           const scopeObj = payload.scope && typeof payload.scope === "object" ? payload.scope as Record<string, unknown> : {};
           const scopeTag = typeof scopeObj.id === "string" && scopeObj.id ? `${String(scopeObj.kind ?? "project")}/${scopeObj.id}` : `legacy/${mapped.member}`;
-          const entry: ContextIndexEntry = {
+          const entry = normalizeEntry({
             id: migratedId,
+            revision: 1,
             member: mapped.member,
             concept: conceptRaw,
             scopeTier: targetTier,
@@ -740,12 +2355,15 @@ export class CraftContextStore {
             summary: sanitized.slice(0, 120),
             verified: status === "confirmed" || status === "reviewed" || status === "active",
             status: "active",
+            trustState: "active",
+            needsVerification: true,
+            sourceSummary: `migrated from ${row.kind}:${row.id}`,
             hitCount: 0,
             failCount: 0,
             consecutiveFails: 0,
             updatedAt: typeof payload.updated_at === "string" ? payload.updated_at : nowIso,
             file: `notes/${migratedId}.md`,
-          };
+          });
           const body = `做法结论：${sanitized}\n触发边界：自历史 ${row.kind} (${row.id}) 迁移\n验证方式：历史已确认记录`;
           this.writeNoteFile(entry, body.slice(0, 300));
           existing.push(entry);
@@ -753,14 +2371,14 @@ export class CraftContextStore {
           imported += 1;
         }
       } catch {
-        skipped += 1;
+        failed += 1;
       } finally {
         db?.close();
       }
     }
 
     if (imported > 0) this.writeTierEntries(targetTier, existing);
-    return { imported, skipped, sources: dbCandidates };
+    return { imported, skipped, failed, snapshotPath, sources: dbCandidates };
   }
 
   /** Read pending troubleshooting experience drafts captured by `craft-verify` after FAIL -> PASS recovery. */
@@ -781,6 +2399,9 @@ export class CraftContextStore {
             errorType: typeof parsed.errorType === "string" ? parsed.errorType : "unknown_error",
             headline: parsed.headline,
             strikes: typeof parsed.strikes === "number" ? parsed.strikes : 1,
+            ...(typeof parsed.taskId === "string" ? { taskId: parsed.taskId } : {}),
+            ...(typeof parsed.evidenceId === "string" ? { evidenceId: parsed.evidenceId } : {}),
+            ...(typeof parsed.source === "string" ? { source: parsed.source } : {}),
           });
         }
       } catch {
@@ -792,7 +2413,7 @@ export class CraftContextStore {
 
   /**
    * Zero-LLM maintenance pass (code-anchored staleness, unused-age decay,
-   * ontology conflict audit, and pending verify-recovery draft summary).
+   * local-event impression decay, ontology conflict audit, and pending draft summary).
    */
   maintain(options: { staleDays?: number; apply?: boolean; nowMs?: number } = {}): ContextMaintainResult {
     const staleDays = Math.max(1, options.staleDays ?? 180);
@@ -802,6 +2423,7 @@ export class CraftContextStore {
     const consistency = this.checkConsistency();
     const staleCandidates: ContextStaleCandidate[] = [];
     const demotedIds: string[] = [];
+    const localImpressions = this.computeLocalImpressionCounts();
 
     for (const tier of ["team", "local", "global"] as const) {
       const entries = this.readTierEntries(tier).entries;
@@ -812,7 +2434,10 @@ export class CraftContextStore {
         if (entry.status !== "active") continue;
         let candidate: ContextStaleCandidate | null = null;
 
-        if (entry.tags.includes("migrated") && /^#\s+/u.test(entry.summary)) {
+        if (entry.trustState === "paused") {
+          candidate = { id: entry.id, scopeTier: tier, reason: "paused_review", detail: "entry paused pending counter-example review" };
+        }
+        if (!candidate && entry.tags.includes("migrated") && /^#\s+/u.test(entry.summary)) {
           candidate = { id: entry.id, scopeTier: tier, reason: "readme_bloat", detail: "migrated Markdown README heading excerpt" };
         }
         const summaryKey = `${entry.scopeTag.toLowerCase()}::${entry.summary.trim().toLowerCase()}`;
@@ -834,8 +2459,9 @@ export class CraftContextStore {
           }
         }
 
-        if (!candidate && entry.hitCount === 0 && (entry.impressionCount ?? 0) >= 10) {
-          candidate = { id: entry.id, scopeTier: tier, reason: "unused_impressions", detail: `injected ${entry.impressionCount} times with 0 hits` };
+        const effectiveImpressions = (entry.impressionCount ?? 0) + (localImpressions.get(entry.id) ?? 0);
+        if (!candidate && entry.hitCount === 0 && effectiveImpressions >= 10) {
+          candidate = { id: entry.id, scopeTier: tier, reason: "unused_impressions", detail: `injected ${effectiveImpressions} times with 0 hits` };
         }
 
         if (!candidate && entry.hitCount === 0) {
@@ -847,8 +2473,8 @@ export class CraftContextStore {
 
         if (candidate) {
           staleCandidates.push(candidate);
-          if (apply) {
-            entries[i] = { ...entry, status: "stale", updatedAt: nowIso };
+          if (apply && candidate.reason !== "paused_review") {
+            entries[i] = { ...entry, status: "stale", trustState: "stale", updatedAt: nowIso };
             demotedIds.push(entry.id);
             mutated = true;
           }
@@ -870,59 +2496,573 @@ export class CraftContextStore {
     };
   }
 
-  /** Distill candidate lessons from pending verify-recovery drafts & active handoff decisions (read-only; never auto-writes). */
-  distill(): ContextDistillResult {
-    const repoScope = `repo/${path.basename(this.repoRoot).toLowerCase()}`;
-    const seen = new Set<string>();
-    const candidates: ContextDistillCandidate[] = [];
+  private readDistillState(): DistillState {
+    const p = this.distillStatePath();
+    if (!fs.existsSync(p)) {
+      return { seenFingerprints: {}, rejectedIds: [], promotedIds: {}, candidates: {} };
+    }
+    try {
+      const parsed = JSON.parse(fs.readFileSync(p, "utf8")) as Partial<DistillState>;
+      return {
+        seenFingerprints: parsed.seenFingerprints ?? {},
+        rejectedIds: Array.isArray(parsed.rejectedIds) ? parsed.rejectedIds : [],
+        promotedIds: parsed.promotedIds ?? {},
+        candidates: parsed.candidates ?? {},
+      };
+    } catch {
+      return { seenFingerprints: {}, rejectedIds: [], promotedIds: {}, candidates: {} };
+    }
+  }
 
-    for (const draft of this.readPendingDrafts()) {
-      const key = `draft:${draft.errorType}:${draft.headline}`.toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
-      const safeSummary = draft.headline.replace(/"/gu, "'").slice(0, 100);
-      candidates.push({
-        source: "verify_draft",
-        member: "experience",
-        concept: "procedure",
-        summary: safeSummary,
-        detail: `${draft.file} [${draft.errorType}] (cmd: ${draft.command})`,
-        suggestedCommand: `craft-ctx upsert --member experience --kind procedure --scope local --scope-tag ${repoScope} --tags ${draft.errorType} --scenario ${draft.errorType} --summary "${safeSummary}" --conclusion "<root-cause & fix>" --boundary "${draft.file}" --verify "${draft.command || "craft-verify PASS"}" --verified`,
-      });
+  private writeDistillState(state: DistillState): void {
+    atomicWriteFileSync(this.distillStatePath(), `${JSON.stringify(state, null, 2)}\n`);
+  }
+
+  private detectCandidateConflicts(summary: string, conclusion: string, concept: ConceptKind, subject: string): string[] {
+    const active = this.loadAllActive({ includeStale: false, includeDrafts: false }).entries;
+    const records: Array<{ id: string; concept_kind: ConceptKind; statement: string; subject: string }> = [
+      { id: "__candidate__", concept_kind: concept, statement: summary, subject },
+    ];
+    if (conclusion && conclusion.toLowerCase() !== summary.toLowerCase()) {
+      records.push({ id: "__candidate__", concept_kind: concept, statement: conclusion, subject });
+    }
+    for (const entry of active) {
+      const entrySub = entry.tags[0] ?? entry.scopeTag;
+      records.push({ id: entry.id, concept_kind: entry.concept, statement: entry.summary, subject: entrySub });
+      const c = extractConclusionLine(this.readBody(entry));
+      if (c && c.toLowerCase() !== entry.summary.toLowerCase()) {
+        records.push({ id: entry.id, concept_kind: entry.concept, statement: c, subject: entrySub });
+      }
+    }
+    const issues = checkConceptConsistency(records);
+    const conflictIds = new Set<string>();
+    for (const issue of issues) {
+      if (issue.recordIds.includes("__candidate__")) {
+        for (const rid of issue.recordIds) {
+          if (rid !== "__candidate__") conflictIds.add(rid);
+        }
+      }
+    }
+    return [...conflictIds];
+  }
+
+  /** Reject a distilled candidate by stable `candidateId` so it is excluded from future distill output. */
+  rejectCandidate(candidateId: string): { ok: boolean; message: string } {
+    const state = this.readDistillState();
+    if (!state.rejectedIds.includes(candidateId)) {
+      state.rejectedIds.push(candidateId);
+    }
+    delete state.candidates[candidateId];
+    this.writeDistillState(state);
+    return { ok: true, message: `REJECTED | ${candidateId}` };
+  }
+
+  /**
+   * Distill candidate lessons from:
+   *   1. `.craft/tmp/ctx-drafts.jsonl` (verify FAIL->PASS drafts & user corrections)
+   *   2. `.scratch/super-code-handoff/handoff.md` (BOTH `## Decided` AND `## Decisions` — Breakpoint 1 fix!)
+   *   3. `.craft/tmp/diagnose-ledger.json` (confirmed root causes)
+   *   4. `.craft/tmp/ctx-corrections.jsonl` (user correction drafts)
+   * Assigns deterministic stable `candidateId`, deduplicates across repeated runs via event cursor,
+   * respects forget tombstones, and keeps unconfirmed decisions as `draft`.
+   */
+  distill(nowIso = new Date().toISOString()): ContextDistillResult {
+    const repoScope = this.defaultRepoScope;
+    const tombstones = this.readAllTombstones();
+    const state = this.readDistillState();
+    const rejectedSet = new Set(state.rejectedIds);
+    const candidatesById = new Map<string, ContextDistillCandidate>();
+    let skippedTombstoned = 0;
+
+    // Seed with existing un-promoted, un-rejected, non-tombstoned candidates from cursor state
+    for (const [cid, existing] of Object.entries(state.candidates)) {
+      if (rejectedSet.has(cid) || state.promotedIds[cid]) continue;
+      if (this.isTombstoned(tombstones, undefined, existing.summary, existing.conclusion)) {
+        skippedTombstoned += 1;
+        continue;
+      }
+      candidatesById.set(cid, existing);
     }
 
+    const upsertCandidate = (
+      cand: Omit<ContextDistillCandidate, "evidenceCount" | "conflictIds">,
+      sourceFingerprint: string,
+    ): void => {
+      if (rejectedSet.has(cand.candidateId) || state.promotedIds[cand.candidateId]) return;
+      if (this.isTombstoned(tombstones, undefined, cand.summary, cand.conclusion)) {
+        skippedTombstoned += 1;
+        return;
+      }
+      const existing = candidatesById.get(cand.candidateId);
+      const alreadySeenFp = Boolean(state.seenFingerprints[sourceFingerprint]);
+      state.seenFingerprints[sourceFingerprint] = cand.candidateId;
+
+      const mergedEvidence: ContextEvidenceRef[] = [...(existing?.evidenceRefs ?? [])];
+      if (!alreadySeenFp || !existing) {
+        for (const ev of cand.evidenceRefs) {
+          const dup = mergedEvidence.some((e) =>
+            (ev.taskId && e.taskId === ev.taskId) || e.evidenceId === ev.evidenceId,
+          );
+          if (!dup) mergedEvidence.push(ev);
+        }
+      }
+
+      const subject = cand.tags[0] ?? cand.scopeTag;
+      const conflictIds = this.detectCandidateConflicts(cand.summary, cand.conclusion, cand.concept, subject);
+      candidatesById.set(cand.candidateId, {
+        ...cand,
+        evidenceRefs: mergedEvidence,
+        evidenceCount: distinctTaskEvidenceCount(mergedEvidence),
+        conflictIds,
+      });
+    };
+
+    // 1. Verify recovery drafts & inline corrections from ctx-drafts.jsonl
+    for (const draft of this.readPendingDrafts()) {
+      const safeSummary = sanitizeNoteText(draft.headline).replace(/"/gu, "'").trim().slice(0, 100);
+      if (!safeSummary) continue;
+      const isCorrection = draft.source === "user_correction";
+      const source = isCorrection ? "user_correction" : "verify_draft";
+      const keySeed = `${source}|${draft.errorType.toLowerCase()}|${safeSummary.toLowerCase()}`;
+      const candidateId = makeShortId("cand", keySeed);
+      const evidenceId = draft.evidenceId ?? makeShortId("ev", `${source}|${draft.file}|${draft.command}|${draft.at}|${safeSummary}`);
+      const fp = hashNormalizedText(`${source}|${draft.taskId ?? ""}|${evidenceId}|${safeSummary}`);
+      const hasVerifyEvidence = Boolean(draft.command || draft.evidenceId || draft.strikes >= 1);
+      upsertCandidate(
+        {
+          candidateId,
+          source,
+          member: isCorrection ? "memory" : "experience",
+          concept: isCorrection ? "preference" : "procedure",
+          trustState: isCorrection ? "candidate" : (hasVerifyEvidence ? "trial" : "draft"),
+          summary: safeSummary,
+          conclusion: safeSummary,
+          boundary: draft.file || repoScope,
+          verification: draft.command || "craft-verify FAIL->PASS",
+          detail: `${draft.file} [${draft.errorType}] (cmd: ${draft.command})`,
+          targetScope: "local",
+          scopeTag: repoScope,
+          tags: [draft.errorType],
+          scenarioKey: draft.errorType,
+          ...(draft.file && draft.file !== "unknown" ? { targetPath: draft.file } : {}),
+          evidenceRefs: [{
+            evidenceId,
+            ...(draft.taskId ? { taskId: draft.taskId } : {}),
+            kind: isCorrection ? "user_confirmed" : "fail_to_pass",
+            summary: draft.command || "verify recovery",
+            recordedAt: draft.at || nowIso,
+          }],
+          missingConditions: [],
+          suggestedCommand: `craft-ctx promote --candidate ${candidateId} --scope local --conclusion "<root-cause & fix>"`,
+        },
+        fp,
+      );
+    }
+
+    // 2. Handoff decisions: parse BOTH `## Decided` (handoff.mjs) AND `## Decisions` -> identical stable candidateId!
     const handoffPath = path.join(this.repoRoot, ".scratch", "super-code-handoff", "handoff.md");
     if (fs.existsSync(handoffPath)) {
       const raw = fs.readFileSync(handoffPath, "utf8");
-      const m = /^##\s+Decisions\s*\r?\n([\s\S]*)/mu.exec(raw);
-      if (m) {
-        const section = m[1]!.split(/\r?\n##\s+/u)[0]!;
+      const sectionRe = /^##\s+(?:Decided|Decisions)\s*\r?\n([\s\S]*?)(?=\r?\n##\s+|$)/gimu;
+      let match: RegExpExecArray | null;
+      while ((match = sectionRe.exec(raw)) !== null) {
+        const section = match[1]!;
         for (const line of section.split(/\r?\n/u)) {
           const item = line.replace(/^\s*[-*]\s+/u, "").trim();
           if (item.length < 8 || /^[(（].*[)）]$/u.test(item)) continue;
-          const key = `dec:${item}`.toLowerCase();
-          if (seen.has(key)) continue;
-          seen.add(key);
-          const safeSummary = item.replace(/"/gu, "'").slice(0, 100);
-          candidates.push({
-            source: "handoff_decision",
-            member: "knowledge",
-            concept: "decision",
-            summary: safeSummary,
-            detail: "from active handoff ## Decisions",
-            suggestedCommand: `craft-ctx upsert --member knowledge --kind decision --scope team --scope-tag ${repoScope} --tags decision --summary "${safeSummary}" --conclusion "${safeSummary}" --boundary "${repoScope}" --verify "handoff confirmed" --verified`,
-          });
+          const safeSummary = sanitizeNoteText(item).replace(/"/gu, "'").trim().slice(0, 100);
+          const normItem = safeSummary.toLowerCase().replace(/\s+/gu, " ");
+          const candidateId = makeShortId("cand", `handoff_decision|${normItem}`);
+          const fp = hashNormalizedText(`handoff_decision|${normItem}`);
+          upsertCandidate(
+            {
+              candidateId,
+              source: "handoff_decision",
+              member: "knowledge",
+              concept: "decision",
+              trustState: "draft",
+              summary: safeSummary,
+              conclusion: safeSummary,
+              boundary: repoScope,
+              verification: "handoff confirmed",
+              detail: "from active handoff ## Decided/Decisions (unconfirmed draft)",
+              targetScope: "local",
+              scopeTag: repoScope,
+              tags: ["decision"],
+              evidenceRefs: [{
+                evidenceId: makeShortId("ev", `handoff|${normItem}`),
+                kind: "user_confirmed",
+                summary: "handoff decision draft",
+                recordedAt: nowIso,
+              }],
+              missingConditions: ["confirm_decision"],
+              suggestedCommand: `craft-ctx promote --candidate ${candidateId} --scope local`,
+            },
+            fp,
+          );
         }
       }
     }
 
-    return { count: candidates.length, candidates };
+    // 3. Confirmed root causes from `.craft/tmp/diagnose-ledger.json`
+    const ledgerPath = path.join(this.repoRoot, ".craft", "tmp", "diagnose-ledger.json");
+    if (fs.existsSync(ledgerPath)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(ledgerPath, "utf8")) as unknown;
+        const list = Array.isArray(parsed)
+          ? parsed
+          : (parsed && typeof parsed === "object" && Array.isArray((parsed as { hypotheses?: unknown }).hypotheses)
+            ? (parsed as { hypotheses: unknown[] }).hypotheses
+            : []);
+        for (const rawItem of list) {
+          if (!rawItem || typeof rawItem !== "object") continue;
+          const h = rawItem as Record<string, unknown>;
+          if (h.status !== "confirmed" && h.confirmed !== true) continue;
+          const rawText = String(h.text ?? h.conclusion ?? h.summary ?? "").trim();
+          if (!rawText) continue;
+          const safeSummary = sanitizeNoteText(rawText).replace(/"/gu, "'").slice(0, 100);
+          const normText = safeSummary.toLowerCase().replace(/\s+/gu, " ");
+          const candidateId = makeShortId("cand", `diagnose_root_cause|${normText}`);
+          const taskId = typeof h.taskId === "string" ? h.taskId : undefined;
+          const evText = String(h.evidence ?? h.verification ?? "diagnose hypothesis confirmed");
+          const evidenceId = typeof h.id === "string" ? `diag_${h.id}` : makeShortId("ev", `diag|${normText}`);
+          const fp = hashNormalizedText(`diagnose_root_cause|${taskId ?? ""}|${evidenceId}|${normText}`);
+          const errorSig = typeof h.errorSig === "string" ? h.errorSig : "diagnose";
+          upsertCandidate(
+            {
+              candidateId,
+              source: "diagnose_root_cause",
+              member: "experience",
+              concept: "procedure",
+              trustState: "trial",
+              summary: safeSummary,
+              conclusion: safeSummary,
+              boundary: typeof h.file === "string" ? h.file : repoScope,
+              verification: sanitizeNoteText(evText),
+              detail: `confirmed diagnose root cause (${evidenceId})`,
+              targetScope: "local",
+              scopeTag: repoScope,
+              tags: [errorSig, "diagnose"],
+              scenarioKey: errorSig,
+              ...(typeof h.file === "string" ? { targetPath: h.file } : {}),
+              evidenceRefs: [{
+                evidenceId,
+                ...(taskId ? { taskId } : {}),
+                kind: "fail_to_pass",
+                summary: sanitizeNoteText(evText),
+                recordedAt: typeof h.updatedAt === "string" ? h.updatedAt : nowIso,
+              }],
+              missingConditions: [],
+              suggestedCommand: `craft-ctx promote --candidate ${candidateId} --scope local`,
+            },
+            fp,
+          );
+        }
+      } catch {
+        // ignore malformed diagnose ledger
+      }
+    }
+
+    // 4. Explicit user-correction drafts from `.craft/tmp/ctx-corrections.jsonl`
+    const correctionsPath = path.join(this.repoRoot, ".craft", "tmp", "ctx-corrections.jsonl");
+    if (fs.existsSync(correctionsPath)) {
+      for (const line of fs.readFileSync(correctionsPath, "utf8").split(/\r?\n/u)) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        try {
+          const item = JSON.parse(trimmed) as Record<string, unknown>;
+          const rawSummary = String(item.summary ?? item.conclusion ?? "").trim();
+          if (!rawSummary) continue;
+          const safeSummary = sanitizeNoteText(rawSummary).replace(/"/gu, "'").slice(0, 100);
+          const norm = safeSummary.toLowerCase().replace(/\s+/gu, " ");
+          const candidateId = makeShortId("cand", `user_correction|${norm}`);
+          const taskId = typeof item.taskId === "string" ? item.taskId : undefined;
+          const evidenceId = typeof item.evidenceId === "string" ? item.evidenceId : makeShortId("ev", `corr|${norm}`);
+          const fp = hashNormalizedText(`user_correction|${taskId ?? ""}|${evidenceId}|${norm}`);
+          const member: ContextMember = VALID_MEMBERS.has(item.member as ContextMember) ? (item.member as ContextMember) : "memory";
+          const concept: ConceptKind = isConceptKind(String(item.concept ?? "")) ? (item.concept as ConceptKind) : "preference";
+          upsertCandidate(
+            {
+              candidateId,
+              source: "user_correction",
+              member,
+              concept,
+              trustState: "candidate",
+              summary: safeSummary,
+              conclusion: sanitizeNoteText(String(item.conclusion ?? safeSummary)),
+              boundary: sanitizeNoteText(String(item.boundary ?? repoScope)),
+              verification: "用户明确纠正",
+              detail: "from user correction draft",
+              targetScope: "local",
+              scopeTag: typeof item.scopeTag === "string" ? item.scopeTag : repoScope,
+              tags: ["correction"],
+              evidenceRefs: [{
+                evidenceId,
+                ...(taskId ? { taskId } : {}),
+                kind: "user_confirmed",
+                summary: "user correction",
+                recordedAt: typeof item.at === "string" ? item.at : nowIso,
+              }],
+              missingConditions: [],
+              suggestedCommand: `craft-ctx promote --candidate ${candidateId} --scope local`,
+            },
+            fp,
+          );
+        } catch {
+          // ignore malformed correction line
+        }
+      }
+    }
+
+    const candidates = [...candidatesById.values()];
+    state.candidates = Object.fromEntries(candidates.map((c) => [c.candidateId, c]));
+    this.writeDistillState(state);
+    return { count: candidates.length, candidates, skippedTombstoned };
+  }
+
+  /**
+   * Promote a distilled candidate (by stable `candidateId`, NEVER numeric index)
+   * or an existing entry (by `entryId`, e.g. `trial` -> `active` or `local` -> `team`).
+   * Enforces independent-task evidence dedup, conflict pause, and explicit `--confirm-share`
+   * for `team` or `global` scope.
+   */
+  promote(input: ContextPromoteInput): ContextPromoteResult {
+    const nowIso = input.nowIso ?? new Date().toISOString();
+    if (input.candidateId !== undefined && /^\d+$/u.test(input.candidateId.trim())) {
+      return {
+        ok: false,
+        status: "rejected",
+        message: "promote requires a stable candidateId (cand_...) or --id <entryId>; numeric list index promotion is forbidden",
+      };
+    }
+
+    if (input.candidateId) {
+      this.distill(nowIso);
+      const state = this.readDistillState();
+      const cand = state.candidates[input.candidateId];
+      if (!cand) {
+        return { ok: false, status: "rejected", message: `candidate not found: ${input.candidateId}` };
+      }
+      const targetScope = input.scopeTier ?? cand.targetScope;
+      if ((targetScope === "team" || targetScope === "global") && input.confirmShare !== true) {
+        return {
+          ok: false,
+          status: "confirmation_required",
+          missingConditions: ["confirm_share"],
+          message: `promoting to ${targetScope} scope requires explicit --confirm-share authorization`,
+        };
+      }
+      if (cand.conflictIds.length > 0 && input.action !== "supersede") {
+        // Pause conflicting active entries and refuse blind overwrite
+        for (const cid of cand.conflictIds) {
+          const found = this.findEntryAcrossTiers(cid);
+          if (found && found.entry.trustState !== "paused") {
+            found.entries[found.index] = { ...found.entry, trustState: "paused", updatedAt: nowIso };
+            this.writeTierEntries(found.tier, found.entries);
+          }
+        }
+        return {
+          ok: false,
+          status: "conflict_paused",
+          conflictIds: cand.conflictIds,
+          message: `promotion paused due to conflict with existing entry (${cand.conflictIds.join(",")}); resolve via --action supersede --target <id>`,
+        };
+      }
+
+      const conclusion = input.conclusion?.trim() || cand.conclusion;
+      const boundary = input.boundary?.trim() || cand.boundary;
+      const verification = input.verification?.trim() || cand.verification;
+      const evRefs = [...cand.evidenceRefs];
+      if (input.evidenceId && !evRefs.some((e) => e.evidenceId === input.evidenceId)) {
+        evRefs.push({
+          evidenceId: input.evidenceId,
+          ...(input.taskId ? { taskId: input.taskId } : {}),
+          kind: "verify",
+          recordedAt: nowIso,
+        });
+      }
+      const distinctEvidence = distinctTaskEvidenceCount(evRefs);
+      const trustState: ContextTrustState = cand.member === "experience"
+        ? (distinctEvidence >= 2 ? "active" : "trial")
+        : "active";
+
+      const upsertRes = this.upsert({
+        member: cand.member,
+        concept: cand.concept,
+        scopeTier: targetScope,
+        scopeTag: cand.scopeTag,
+        tags: cand.tags,
+        summary: cand.summary,
+        sections: { conclusion, boundary, verification },
+        verified: true,
+        trustState,
+        sourceSummary: `distilled from ${cand.source} (${cand.candidateId})`,
+        evidenceId: evRefs[0]?.evidenceId,
+        taskId: input.taskId ?? evRefs[0]?.taskId,
+        expectedRevision: input.expectedRevision,
+        action: input.action ?? "create",
+        targetId: input.targetId,
+        targetPath: cand.targetPath,
+        scenarioKey: cand.scenarioKey,
+        forceNew: input.action === undefined,
+        nowIso,
+      });
+
+      if (!upsertRes.ok || !upsertRes.entry) {
+        return {
+          ok: false,
+          status: upsertRes.status === "revision_conflict" ? "revision_conflict" : "rejected",
+          message: upsertRes.message,
+        };
+      }
+
+      // Persist full deduplicated evidenceRefs onto the promoted entry
+      if (evRefs.length > 1) {
+        const found = this.findEntryAcrossTiers(upsertRes.entry.id);
+        if (found) {
+          found.entries[found.index] = { ...found.entry, evidenceRefs: evRefs };
+          this.writeTierEntries(found.tier, found.entries);
+        }
+      }
+
+      state.promotedIds[cand.candidateId] = upsertRes.entry.id;
+      delete state.candidates[cand.candidateId];
+      this.writeDistillState(state);
+
+      return {
+        ok: true,
+        status: "promoted",
+        entry: upsertRes.entry,
+        message: `PROMOTED | ${cand.candidateId} -> ${upsertRes.entry.id}@r${upsertRes.entry.revision ?? 1} [${targetScope}:${trustState}]`,
+      };
+    }
+
+    if (!input.entryId) {
+      return { ok: false, status: "rejected", message: "promote requires --candidate <candidateId> or --id <entryId>" };
+    }
+
+    const found = this.findEntryAcrossTiers(input.entryId);
+    if (!found) {
+      return { ok: false, status: "rejected", message: `note not found: ${input.entryId}` };
+    }
+    const current = normalizeEntry(found.entry);
+    const currentRev = current.revision ?? 1;
+    if (input.expectedRevision !== undefined && currentRev !== input.expectedRevision) {
+      return {
+        ok: false,
+        status: "revision_conflict",
+        entry: current,
+        message: `revision conflict on ${current.id}: expected r${input.expectedRevision}, actual r${currentRev}; please re-read before retrying`,
+      };
+    }
+
+    const targetScope = input.scopeTier ?? found.tier;
+    if (targetScope !== found.tier && (targetScope === "team" || targetScope === "global") && input.confirmShare !== true) {
+      return {
+        ok: false,
+        status: "confirmation_required",
+        missingConditions: ["confirm_share"],
+        message: `expanding ${current.id} to ${targetScope} scope requires explicit --confirm-share authorization`,
+      };
+    }
+
+    const evidenceCount = distinctTaskEvidenceCount(current.evidenceRefs);
+    if (current.member === "experience" && current.trustState === "trial" && evidenceCount < 2) {
+      return {
+        ok: false,
+        status: "insufficient_evidence",
+        missingConditions: ["independent_task_reuse_evidence"],
+        message: `cannot promote trial experience ${current.id} to active: requires >= 2 independent task evidences (current=${evidenceCount})`,
+      };
+    }
+
+    const body = this.readBody(current);
+    const nextRev = currentRev + 1;
+    const regressionCaseDraft: ContextRegressionCaseDraft | undefined = current.member === "experience"
+      ? {
+        entryId: current.id,
+        revision: nextRev,
+        triggerCondition: current.scenarioKey || current.tags.join(",") || current.scopeTag,
+        positiveCase: `Verify conclusion holds within boundary: ${current.summary}`,
+        negativeCase: current.counterExamples?.[0]?.text ?? "Verify scope outside boundary is not falsely matched",
+        rollbackMethod: `craft-ctx revoke --id ${current.id} or craft-ctx upsert --action update --target ${current.id} --expected-revision ${nextRev}`,
+      }
+      : undefined;
+
+    // Cross-tier promotion creates a derived entry in target tier with explicit provenance
+    if (targetScope !== found.tier) {
+      const conclusionMatch = /^做法结论[：:]\s*(.+)$/mu.exec(body);
+      const boundaryMatch = /^触发边界[：:]\s*(.+)$/mu.exec(body);
+      const verifyMatch = /^验证方式[：:]\s*(.+)$/mu.exec(body);
+      const created = this.upsert({
+        member: current.member,
+        concept: current.concept,
+        scopeTier: targetScope,
+        scopeTag: current.scopeTag,
+        tags: current.tags,
+        summary: current.summary,
+        sections: {
+          conclusion: input.conclusion ?? conclusionMatch?.[1] ?? current.summary,
+          boundary: input.boundary ?? boundaryMatch?.[1] ?? current.scopeTag,
+          verification: input.verification ?? verifyMatch?.[1] ?? "independent task verified",
+        },
+        verified: true,
+        trustState: "active",
+        sourceSummary: `promoted from ${current.scopeTier}:${current.id}@r${currentRev}`,
+        relations: [{ kind: "derives_from", targetId: current.id }],
+        scenarioKey: current.scenarioKey,
+        targetPath: current.targetPath,
+        forceNew: true,
+        nowIso,
+      });
+      if (!created.ok || !created.entry) {
+        return { ok: false, status: "rejected", message: created.message };
+      }
+      return {
+        ok: true,
+        status: "promoted",
+        entry: created.entry,
+        ...(regressionCaseDraft ? { regressionCaseDraft } : {}),
+        message: `PROMOTED | ${current.id} -> ${created.entry.id}@r1 [${targetScope}:active]`,
+      };
+    }
+
+    const promoted = normalizeEntry({
+      ...current,
+      revision: nextRev,
+      verified: true,
+      status: "active",
+      trustState: "active",
+      needsVerification: false,
+      updatedAt: nowIso,
+    });
+    found.entries[found.index] = promoted;
+    this.writeNoteFile(promoted, body);
+    this.writeTierEntries(found.tier, found.entries);
+    this.appendLocalEvent({
+      eventId: makeShortId("evt", `promote|${promoted.id}|${nextRev}|${nowIso}`),
+      type: "revision",
+      at: nowIso,
+      entryId: promoted.id,
+      revision: nextRev,
+      action: "promote",
+      summary: promoted.summary,
+      ...(input.taskId ? { taskId: input.taskId } : {}),
+      ...(input.evidenceId ? { evidenceId: input.evidenceId } : {}),
+    });
+    return {
+      ok: true,
+      status: "promoted",
+      entry: promoted,
+      ...(regressionCaseDraft ? { regressionCaseDraft } : {}),
+      message: `PROMOTED | ${promoted.id}@r${nextRev} [${found.tier}:active]`,
+    };
   }
 
   /** Run read-only Knowledge/Ontology consistency diagnostics across active entries (summary + conclusion body). */
   checkConsistency(): { ok: boolean; activeCount: number; staleCount: number; issues: readonly ConceptConsistencyIssue[] } {
-    const active = this.loadAllActive(false).entries;
-    const allInclStale = this.loadAllActive(true).entries;
+    const active = this.loadAllActive({ includeStale: false, includeDrafts: false }).entries;
+    const allInclStale = this.loadAllActive({ includeStale: true, includeDrafts: false }).entries;
     const staleCount = allInclStale.length - active.length;
     const records: Array<{ id: string; concept_kind: ConceptKind; statement: string; subject: string }> = [];
     for (const entry of active) {
@@ -934,7 +3074,6 @@ export class CraftContextStore {
       }
     }
     const rawIssues = checkConceptConsistency(records);
-    // Filter out self-only pairings while preserving genuine cross-record conflicts.
     const issues = rawIssues
       .map((issue) => ({ ...issue, recordIds: [...new Set(issue.recordIds)] }))
       .filter((issue) => issue.recordIds.length > 1);
@@ -951,7 +3090,13 @@ export function formatSearchResults(res: ContextSearchResponse): string {
   }
   for (const item of res.items) {
     const e = item.entry;
-    lines.push(formatPipeLine(`${e.id} [${e.scopeTier}:${e.scopeTag}]`, `${e.member}/${e.concept}`, `${e.summary} (score=${item.score}, verified=${e.verified})`));
+    const reasonTag = item.hitReason.length > 0 ? `, via=${item.hitReason.join("+")}` : "";
+    const stateTag = e.trustState && e.trustState !== "active" ? `, state=${e.trustState}` : "";
+    lines.push(formatPipeLine(
+      `${e.id}@r${e.revision ?? 1} [${e.scopeTier}:${e.scopeTag}]`,
+      `${e.member}/${e.concept}`,
+      `${e.summary} (score=${item.score}, verified=${e.verified}${stateTag}${reasonTag})`,
+    ));
     lines.push(item.body);
   }
   return lines.join("\n");

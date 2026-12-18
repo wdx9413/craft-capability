@@ -5,8 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 import test from "node:test";
-import { compressOutput, detectKind, main as slimMain, parseSlimArgs, runWrappedCommand, stripAnsi } from "./slim.mjs";
-import { decideSlimHook, detectCommandHint, processRawSlimHook, runSlimHookCli } from "./hook.mjs";
+import { checkSlimGitIgnore, compressOutput, detectKind, main as slimMain, parseSlimArgs, pruneSlimLogs, runWrappedCommand, stripAnsi } from "./slim.mjs";
+import { analyzeSlimCommand, decideSlimHook, detectCommandHint, isSensitiveCommand, processRawSlimHook, runSlimHookCli } from "./hook.mjs";
 
 test("craft-slim detects output kinds, passes small output untouched, and dehydrates diff/status/grep/list/json/log losslessly", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "craft-slim-"));
@@ -96,11 +96,28 @@ test("craft-slim detects output kinds, passes small output untouched, and dehydr
     assert.equal(jsonRes.kind, "json");
     assert.match(jsonRes.text, /__arrayLength|omitted|truncated/);
 
-    const shortJsonRes = compressOutput(JSON.stringify({ items: Array.from({ length: 10 }, (_, i) => i) }, null, 2), {
+    const shortJsonRes = compressOutput(JSON.stringify({ items: Array.from({ length: 40 }, (_, i) => i) }, null, 2), {
       root, maxLines: 10, maxChars: 2000, saveRaw: false, env: { CRAFT_TRACE: "off" },
     });
     assert.equal(shortJsonRes.kind, "json");
+    assert.equal(shortJsonRes.compressed, true);
     assert.match(shortJsonRes.text, /__arrayLength/);
+
+    // Invalid JSON with forced --hint json falls back safely to log compression
+    const badJsonHint = compressOutput(Array.from({ length: 25 }, (_, i) => `{"line": ${i}}`).join("\n"), {
+      root, hint: "json", maxLines: 10, saveRaw: false, env: { CRAFT_TRACE: "off" },
+    });
+    assert.equal(badJsonHint.kind, "json");
+    assert.equal(badJsonHint.compressed, true);
+
+    // Net-negative compression (compressed+footer >= raw) returns raw untouched and does NOT write raw log
+    const tinyJson = JSON.stringify({ items: Array.from({ length: 10 }, (_, i) => i) }, null, 2);
+    const tinyRes = compressOutput(tinyJson, { root, maxLines: 10, maxChars: 2000, saveRaw: true, env: { CRAFT_TRACE: "off" } });
+    assert.equal(tinyRes.compressed, false);
+    assert.equal(tinyRes.text, tinyJson);
+    assert.equal(tinyRes.savedChars, 0);
+    assert.equal(tinyRes.savedPct, 0);
+    assert.equal(tinyRes.rawPath, null);
 
     // 6) Log compression (consecutive dedup, error + neighbors kept, head + tail kept, char truncation)
     const logLines = [
@@ -258,4 +275,309 @@ test("craft-slim-hook safely wraps allowlisted read-only/check commands on Antig
   });
   assert.equal(directHookNoHost.status, 0);
   assert.equal(directHookNoHost.stdout.trim(), "{}");
+});
+
+test("craft-slim compressDiff outputs full summary first and distributes budget fairly across files", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "craft-slim-diff-"));
+  try {
+    const multiDiff = [
+      "diff --git a/src/giant.ts b/src/giant.ts",
+      "--- a/src/giant.ts",
+      "+++ b/src/giant.ts",
+      "@@ -1,2 +1,80 @@",
+      ...Array.from({ length: 80 }, (_, i) => `+export const giant_${i} = ${i};`),
+      "diff --git a/src/small.ts b/src/small.ts",
+      "--- a/src/small.ts",
+      "+++ b/src/small.ts",
+      "@@ -1,1 +1,2 @@",
+      "+export const small = 1;",
+      "diff --git a/src/third.ts b/src/third.ts",
+      "--- a/src/third.ts",
+      "+++ b/src/third.ts",
+      "@@ -1,1 +1,12 @@",
+      ...Array.from({ length: 10 }, (_, i) => `+export const third_${i} = ${i};`),
+    ].join("\n");
+
+    const res = compressOutput(multiDiff, { root, maxLines: 24, saveRaw: false, env: { CRAFT_TRACE: "off" } });
+    assert.equal(res.compressed, true);
+    assert.equal(res.kind, "diff");
+    // Summary appears BEFORE diff hunks and includes ALL 3 files
+    const sumIdx = res.text.indexOf("--- diff summary (3 files) ---");
+    const firstDiffIdx = res.text.indexOf("diff --git a/src/giant.ts");
+    assert.ok(sumIdx >= 0 && firstDiffIdx > sumIdx);
+    assert.match(res.text, /src\/giant\.ts \(\+80\/-0\)/);
+    assert.match(res.text, /src\/small\.ts \(\+1\/-0\)/);
+    assert.match(res.text, /src\/third\.ts \(\+10\/-0\)/);
+    // Later files are NOT starved by giant.ts
+    assert.match(res.text, /export const small = 1;/);
+    assert.match(res.text, /diff --git a\/src\/third\.ts/);
+    // Explicit omitted count shown for truncated giant file
+    assert.match(res.text, /lines omitted in src\/giant\.ts/);
+
+    // Tiny budget where summary consumes all maxLines -> still outputs full summary + total omitted count
+    const manyFilesDiff = Array.from({ length: 12 }, (_, idx) => [
+      `diff --git a/src/f${idx}.ts b/src/f${idx}.ts`,
+      `--- a/src/f${idx}.ts`,
+      `+++ b/src/f${idx}.ts`,
+      "@@ -1,1 +1,5 @@",
+      ...Array.from({ length: 5 }, (__, j) => `+const x_${idx}_${j} = ${j};`),
+    ].join("\n")).join("\n");
+    const tightRes = compressOutput(manyFilesDiff, { root, maxLines: 10, saveRaw: false, env: { CRAFT_TRACE: "off" } });
+    assert.equal(tightRes.compressed, true);
+    assert.match(tightRes.text, /diff summary \(12 files\)/);
+    assert.match(tightRes.text, /diff lines omitted across 12 files/);
+
+    // Budget smaller than file count (some files get 1 line, some get 0)
+    const partialRes = compressOutput(manyFilesDiff, { root, maxLines: 16, saveRaw: false, env: { CRAFT_TRACE: "off" } });
+    assert.equal(partialRes.compressed, true);
+    assert.match(partialRes.text, /lines omitted in src\/f0\.ts/);
+    assert.match(partialRes.text, /diff lines omitted across \d+ files/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("craft-slim compressLog prioritizes fatal errors over warnings and accounts net savings with footer", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "craft-slim-log-"));
+  try {
+    // 60 deprecation warnings followed by 1 fatal error + context: warnings must NOT crowd out fatal error
+    const noisyWarnings = [
+      "start build",
+      "loading config",
+      ...Array.from({ length: 60 }, (_, i) => `WARN: deprecated API usage #${i} in legacy_module_${i}.ts`),
+      "before fatal context line",
+      "FATAL ERROR: Cannot find module './broken-dep'",
+      "after fatal context line",
+      ...Array.from({ length: 15 }, (_, i) => `cleanup step ${i}`),
+      "exit status 1",
+    ].join("\n");
+
+    const res = compressOutput(noisyWarnings, { root, maxLines: 16, saveRaw: false, env: { CRAFT_TRACE: "off" } });
+    assert.equal(res.compressed, true);
+    assert.equal(res.kind, "log");
+    assert.match(res.text, /FATAL ERROR: Cannot find module/);
+    assert.match(res.text, /before fatal context line/);
+    assert.match(res.text, /after fatal context line/);
+    assert.match(res.text, /exit status 1/);
+    // Net savings accounting includes the footer
+    assert.equal(res.slimChars, res.text.length);
+    assert.equal(res.savedChars, res.rawChars - res.text.length);
+    assert.equal(res.savedPct, Math.round((res.savedChars / res.rawChars) * 100));
+    assert.match(res.text, new RegExp(`\\(-${res.savedPct}%, kind=log\\)`));
+
+    // When budget has room left after head + tail + fatal, warnings ARE included
+    const withRoom = compressOutput(noisyWarnings, { root, maxLines: 25, saveRaw: false, env: { CRAFT_TRACE: "off" } });
+    assert.match(withRoom.text, /WARN: deprecated API usage/);
+
+    // Exit code preservation on failing wrapped command
+    const failRun = runWrappedCommand(
+      [process.execPath, "-e", "for(let i=0;i<100;i++) console.log('WARN: dep '+i); console.error('ERROR: boom'); process.exit(42);"],
+      { root, maxLines: 15, saveRaw: false, env: { CRAFT_TRACE: "off" } },
+    );
+    assert.equal(failRun.exitCode, 42);
+    assert.match(failRun.result.text, /ERROR: boom/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("craft-slim enforces private raw-log permissions, size cap, scoped auto-prune, and read-only gitignore check", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "craft-slim-ret-"));
+  try {
+    const bigLog = Array.from({ length: 120 }, (_, i) => `step ${i}: ${"payload-data-".repeat(8)}`).join("\n");
+
+    // 1) Permissions + raw file size cap
+    const capped = compressOutput(bigLog, {
+      root,
+      maxLines: 12,
+      maxRawBytes: 512,
+      saveRaw: true,
+      env: { CRAFT_TRACE: "off" },
+    });
+    assert.equal(capped.compressed, true);
+    assert.equal(capped.rawTruncated, true);
+    assert.ok(capped.rawPath);
+    const savedFile = path.join(root, capped.rawPath);
+    const slimDir = path.join(root, ".craft", "tmp", "slim");
+    assert.ok(fs.statSync(savedFile).size <= 512);
+    if (process.platform !== "win32") {
+      assert.equal(fs.statSync(slimDir).mode & 0o777, 0o700);
+      assert.equal(fs.statSync(savedFile).mode & 0o777, 0o600);
+    }
+
+    // 2) Scoped auto-prune: keeps latest N and <= maxAgeMs, NEVER touches non-slim files or symlinks
+    const userFile = path.join(slimDir, "keep-user-notes.log");
+    fs.writeFileSync(userFile, "user data", "utf8");
+    const symTarget = path.join(slimDir, "1234567890-bbbbbbbb.log");
+    fs.symlinkSync(userFile, symTarget);
+    const now = Date.now();
+    // Create 1 expired slim file (10 days old) and 5 recent slim files
+    const expiredFile = path.join(slimDir, `${now - 10 * 86_400_000}-aaaaaaaa.log`);
+    fs.writeFileSync(expiredFile, "old", "utf8");
+    const oldDate = new Date(now - 10 * 86_400_000);
+    fs.utimesSync(expiredFile, oldDate, oldDate);
+
+    for (let i = 0; i < 5; i += 1) {
+      const f = path.join(slimDir, `${now - (5 - i) * 1000}-0000000${i}.log`);
+      fs.writeFileSync(f, `recent ${i}`, "utf8");
+      const t = new Date(now - (5 - i) * 1000);
+      fs.utimesSync(f, t, t);
+    }
+
+    const removed = pruneSlimLogs(slimDir, { maxRawFiles: 3, maxRawAgeMs: 7 * 86_400_000, nowMs: now });
+    assert.ok(removed >= 3); // 1 expired + overflow beyond 3
+    assert.equal(fs.existsSync(expiredFile), false);
+    assert.equal(fs.existsSync(userFile), true);
+    const remainingSlim = fs.readdirSync(slimDir).filter((n) => /^\d+-[a-f0-9]{8}\.log$/u.test(n));
+    assert.equal(remainingSlim.length, 3);
+    assert.equal(pruneSlimLogs(path.join(root, "does-not-exist")), 0);
+
+    // 3) Read-only Git ignore check inside a real git repo (NEVER mutates .gitignore or .git/info/exclude)
+    const gitRepo = fs.mkdtempSync(path.join(os.tmpdir(), "craft-slim-git-"));
+    try {
+      const init = spawnSync("git", ["init"], { cwd: gitRepo, encoding: "utf8" });
+      assert.equal(init.status, 0);
+      const excludePath = path.join(gitRepo, ".git", "info", "exclude");
+      const excludeBefore = fs.existsSync(excludePath) ? fs.readFileSync(excludePath, "utf8") : "";
+      const gitignorePath = path.join(gitRepo, ".gitignore");
+      assert.equal(fs.existsSync(gitignorePath), false);
+
+      const unignoredRes = compressOutput(bigLog, { root: gitRepo, maxLines: 12, saveRaw: true, env: { CRAFT_TRACE: "off" } });
+      assert.equal(unignoredRes.compressed, true);
+      assert.ok(unignoredRes.gitignore_hint);
+      assert.match(unignoredRes.text, /not gitignored/);
+      // Verify read-only: neither .gitignore nor .git/info/exclude was modified
+      assert.equal(fs.existsSync(gitignorePath), false);
+      assert.equal(fs.existsSync(excludePath) ? fs.readFileSync(excludePath, "utf8") : "", excludeBefore);
+
+      // Once user adds .craft/tmp/ to .gitignore, hint disappears
+      fs.writeFileSync(gitignorePath, ".craft/tmp/\n", "utf8");
+      const ignoredRes = compressOutput(bigLog, { root: gitRepo, maxLines: 12, saveRaw: true, env: { CRAFT_TRACE: "off" } });
+      assert.equal(ignoredRes.gitignore_hint, undefined);
+      assert.doesNotMatch(ignoredRes.text, /not gitignored/);
+
+      // Throwing gitCheckFn fails open
+      assert.equal(checkSlimGitIgnore(gitRepo, () => { throw new Error("boom"); }), null);
+    } finally {
+      fs.rmSync(gitRepo, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("craft-slim-hook supports safe cd&&cmd, expanded read-only whitelist, and --no-save for sensitive commands", () => {
+  // 1) Safe cd <dir> && <readonly-cmd> rewriting
+  const cdSimple = decideSlimHook(
+    { toolCall: { args: { CommandLine: "cd packages/app && git diff HEAD" } } },
+    { slimBin: "/bin/craft-slim.mjs" },
+  );
+  assert.equal(cdSimple.overwrite.CommandLine, 'cd packages/app && node "/bin/craft-slim.mjs" --hint diff -- git diff HEAD');
+
+  const cdQuoted = decideSlimHook(
+    { tool_input: { command: 'cd "my repo/sub" && rg foo src/' } },
+    { slimBin: "/bin/craft-slim.mjs" },
+  );
+  assert.equal(cdQuoted.hookSpecificOutput.updatedInput.command, 'cd "my repo/sub" && node "/bin/craft-slim.mjs" --hint grep -- rg foo src/');
+
+  const cdSingleQuoted = decideSlimHook(
+    { tool_input: { command: "cd 'sub dir' && git status -s" } },
+    { slimBin: "/bin/craft-slim.mjs" },
+  );
+  assert.equal(cdSingleQuoted.hookSpecificOutput.updatedInput.command, "cd 'sub dir' && node \"/bin/craft-slim.mjs\" --hint status -- git status -s");
+
+  // Unsafe cd rejections: path traversal, dash, shell meta, extra chains, pipes, redirects
+  for (const unsafe of [
+    "cd ../other && git diff",
+    "cd a/../../b && git diff",
+    "cd - && git diff",
+    "cd -P src && git diff",
+    'cd "a$b" && git diff',
+    "cd a\\b && git diff",
+    "cd src && git diff && echo done",
+    "cd src && git diff | head",
+    "cd src && git diff > out.txt",
+    "cd src && rm -rf /tmp/x",
+    "cd '' && git diff",
+  ]) {
+    assert.equal(analyzeSlimCommand(unsafe), null, `should reject: ${unsafe}`);
+  }
+
+  // 2) Expanded read-only whitelist: kubectl, docker, gh, jq
+  assert.equal(detectCommandHint("kubectl get pods -n default"), "log");
+  assert.equal(detectCommandHint("kubectl -n prod describe pod web-1"), "log");
+  assert.equal(detectCommandHint("kubectl --context=dev get pods -o json"), "auto");
+  assert.equal(detectCommandHint("kubectl logs web-1 --tail=50"), "log");
+  // Reject streaming/mutating kubectl
+  assert.equal(detectCommandHint("kubectl logs -f web-1"), null);
+  assert.equal(detectCommandHint("kubectl get pods -w"), null);
+  assert.equal(detectCommandHint("kubectl apply -f deploy.yaml"), null);
+  assert.equal(detectCommandHint("kubectl exec -it web-1 -- sh"), null);
+
+  assert.equal(detectCommandHint("docker ps -a"), "log");
+  assert.equal(detectCommandHint("docker logs web --tail 50"), "log");
+  assert.equal(detectCommandHint("docker inspect web"), "auto");
+  assert.equal(detectCommandHint("docker logs -f web"), null);
+  assert.equal(detectCommandHint("docker run alpine"), null);
+
+  assert.equal(detectCommandHint("gh pr list"), "log");
+  assert.equal(detectCommandHint("gh pr view 42 --json title,body"), "auto");
+  assert.equal(detectCommandHint("gh pr diff 42"), "diff");
+  assert.equal(detectCommandHint("gh issue list --limit 20"), "log");
+  assert.equal(detectCommandHint("gh run view 12345"), "log");
+  assert.equal(detectCommandHint("gh pr view 42 --web"), null);
+  assert.equal(detectCommandHint("gh run view 12345 --watch"), null);
+  assert.equal(detectCommandHint("gh pr merge 42"), null);
+
+  assert.equal(detectCommandHint("jq '.items[]' data.json"), "auto");
+  assert.equal(detectCommandHint('jq -r --indent 2 ".name" a.json b.json'), "auto");
+  assert.equal(detectCommandHint("jq -- '.x' file.json"), "auto");
+  // Reject jq without file args, stdin, ambiguous flags, shell vars, unbalanced quotes
+  assert.equal(detectCommandHint("jq '.items'"), null);
+  assert.equal(detectCommandHint("jq '.items' -"), null);
+  assert.equal(detectCommandHint("jq -f filter.jq data.json"), null);
+  assert.equal(detectCommandHint("jq --indent bad '.a' data.json"), null);
+  assert.equal(detectCommandHint('jq "$VAR" data.json'), null);
+  assert.equal(detectCommandHint("jq 'unclosed data.json"), null);
+  assert.equal(detectCommandHint("jq foo'bar data.json"), null);
+  assert.equal(detectCommandHint("jq "), null);
+
+  // 3) Sensitive commands MUST pass --no-save
+  assert.equal(isSensitiveCommand(""), false);
+  assert.equal(isSensitiveCommand("git diff HEAD"), false);
+  assert.equal(isSensitiveCommand("kubectl get secret db-pass -o yaml"), true);
+  assert.equal(isSensitiveCommand("kubectl describe secrets api-creds"), true);
+  assert.equal(isSensitiveCommand("kubectl get cm app-config"), true);
+  assert.equal(isSensitiveCommand("docker inspect my-container"), true);
+  assert.equal(isSensitiveCommand("docker inspect --format '{{.State.Status}}' my-container"), false);
+  assert.equal(isSensitiveCommand("rg password src/"), true);
+  assert.equal(isSensitiveCommand("git diff .env"), true);
+  assert.equal(isSensitiveCommand("jq '.' secrets.json"), true);
+
+  const secretHook = decideSlimHook(
+    { toolCall: { args: { CommandLine: "cd infra && kubectl get secret db-pass" } } },
+    { slimBin: "/bin/craft-slim.mjs" },
+  );
+  assert.equal(
+    secretHook.overwrite.CommandLine,
+    'cd infra && node "/bin/craft-slim.mjs" --hint log --no-save -- kubectl get secret db-pass',
+  );
+
+  const dockerInspectHook = decideSlimHook(
+    { toolCall: { args: { CommandLine: "docker inspect web" } } },
+    { slimBin: "/bin/craft-slim.mjs" },
+  );
+  assert.equal(
+    dockerInspectHook.overwrite.CommandLine,
+    'node "/bin/craft-slim.mjs" --hint auto --no-save -- docker inspect web',
+  );
+
+  const dockerSafeInspect = decideSlimHook(
+    { toolCall: { args: { CommandLine: "docker inspect --format '{{.State.Status}}' web" } } },
+    { slimBin: "/bin/craft-slim.mjs" },
+  );
+  assert.equal(
+    dockerSafeInspect.overwrite.CommandLine,
+    "node \"/bin/craft-slim.mjs\" --hint auto -- docker inspect --format '{{.State.Status}}' web",
+  );
 });

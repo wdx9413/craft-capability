@@ -15,8 +15,13 @@ import { recordTrace } from "craft-common-base/trace";
 
 const DEFAULT_MAX_LINES = 80;
 const DEFAULT_MAX_CHARS = 6000;
+const DEFAULT_MAX_RAW_BYTES = 8 * 1024 * 1024;
+const DEFAULT_MAX_RAW_FILES = 50;
+const DEFAULT_MAX_RAW_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const VALID_KINDS = new Set(["auto", "diff", "status", "grep", "list", "json", "log"]);
-const ERROR_LINE_RE = /error|fail|exception|panic|assert|fatal|traceback|warn|✖|✘|\bERR\b/iu;
+const FATAL_ERROR_RE = /error|fail|exception|panic|assert|fatal|traceback|✖|✘|\bERR\b/iu;
+const WARN_RE = /\bwarn(?:ing)?\b|deprecated|⚠/iu;
+const SLIM_LOG_FILE_RE = /^\d+-[a-f0-9]{8}\.log$/u;
 
 export function stripAnsi(text) {
   return String(text ?? "").replace(/\x1b\[[0-9;]*[A-Za-z]/gu, "");
@@ -46,36 +51,114 @@ export function detectKind(hint, text) {
   return "log";
 }
 
+function allocateEvenQuotas(counts, budget) {
+  const quotas = new Array(counts.length).fill(0);
+  if (budget <= 0 || counts.length === 0) return quotas;
+  const remaining = new Set(counts.map((_, idx) => idx));
+  let left = budget;
+  while (remaining.size > 0 && left > 0) {
+    const share = Math.floor(left / remaining.size);
+    if (share === 0) {
+      for (const idx of remaining) {
+        if (left <= 0) break;
+        if (quotas[idx] < counts[idx]) {
+          quotas[idx] += 1;
+          left -= 1;
+        }
+      }
+      break;
+    }
+    let progressed = false;
+    for (const idx of [...remaining]) {
+      const need = counts[idx] - quotas[idx];
+      if (need <= share) {
+        quotas[idx] = counts[idx];
+        left -= need;
+        remaining.delete(idx);
+        progressed = true;
+      }
+    }
+    if (!progressed) {
+      for (const idx of remaining) {
+        quotas[idx] += share;
+        left -= share;
+      }
+      for (const idx of remaining) {
+        if (left <= 0) break;
+        if (quotas[idx] < counts[idx]) {
+          quotas[idx] += 1;
+          left -= 1;
+        }
+      }
+      break;
+    }
+  }
+  return quotas;
+}
+
 function compressDiff(lines, maxLines) {
-  const fileStats = new Map();
-  let currentFile = "(unknown)";
-  const kept = [];
+  const sections = [];
+  const preamble = [];
+  let current = null;
   for (const line of lines) {
     if (line.startsWith("diff --git ")) {
       const m = line.match(/b\/(.+)$/u);
-      currentFile = m ? m[1] : line;
-      fileStats.set(currentFile, { add: 0, del: 0 });
-      if (kept.length < maxLines) kept.push(line);
+      current = { file: m ? m[1] : line, add: 0, del: 0, lines: [line] };
+      sections.push(current);
       continue;
     }
-    if (line.startsWith("+") && !line.startsWith("+++")) {
-      const st = fileStats.get(currentFile);
-      if (st) st.add += 1;
-    } else if (line.startsWith("-") && !line.startsWith("---")) {
-      const st = fileStats.get(currentFile);
-      if (st) st.del += 1;
-    }
-    if (kept.length < maxLines) {
-      kept.push(line);
+    if (current) {
+      if (line.startsWith("+") && !line.startsWith("+++")) current.add += 1;
+      else if (line.startsWith("-") && !line.startsWith("---")) current.del += 1;
+      current.lines.push(line);
+    } else {
+      preamble.push(line);
     }
   }
-  if (fileStats.size > 0) {
-    kept.push("--- diff summary ---");
-    for (const [file, st] of [...fileStats.entries()].slice(0, 30)) {
-      kept.push(`  ${file} (+${st.add}/-${st.del})`);
+
+  if (sections.length === 0) {
+    if (preamble.length <= maxLines) return preamble.join("\n");
+    const keep = Math.max(1, maxLines - 1);
+    return [...preamble.slice(0, keep), `... (${preamble.length - keep} lines omitted)`].join("\n");
+  }
+
+  const out = [`--- diff summary (${sections.length} files) ---`];
+  for (const sec of sections) {
+    out.push(`  ${sec.file} (+${sec.add}/-${sec.del})`);
+  }
+
+  const remainingBudget = Math.max(0, maxLines - out.length);
+  if (remainingBudget === 0) {
+    const totalDiffLines = sections.reduce((acc, s) => acc + s.lines.length, 0);
+    out.push(`... (${totalDiffLines} diff lines omitted across ${sections.length} files)`);
+    return out.join("\n");
+  }
+
+  const quotas = allocateEvenQuotas(sections.map((s) => s.lines.length), remainingBudget);
+  let skippedFiles = 0;
+  let skippedLines = 0;
+  for (let i = 0; i < sections.length; i += 1) {
+    const sec = sections[i];
+    const quota = quotas[i];
+    if (quota <= 0) {
+      skippedFiles += 1;
+      skippedLines += sec.lines.length;
+      continue;
+    }
+    if (sec.lines.length <= quota) {
+      out.push(...sec.lines);
+    } else if (quota >= 2) {
+      const keep = quota - 1;
+      out.push(...sec.lines.slice(0, keep));
+      out.push(`  ... (${sec.lines.length - keep} lines omitted in ${sec.file})`);
+    } else {
+      out.push(`  ... (${sec.lines.length} lines omitted in ${sec.file})`);
     }
   }
-  return kept.join("\n");
+  if (skippedFiles > 0) {
+    out.push(`... (${skippedLines} diff lines omitted across ${skippedFiles} files)`);
+  }
+  return out.join("\n");
 }
 
 function groupByTopDir(paths) {
@@ -154,7 +237,12 @@ function summarizeJsonValue(val, depth = 0) {
 }
 
 function compressJson(text, maxLines) {
-  const parsed = JSON.parse(text);
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return compressLog(text.split(/\r?\n/u), maxLines);
+  }
   const slimLines = JSON.stringify(summarizeJsonValue(parsed), null, 2).split("\n");
   if (slimLines.length <= maxLines) return slimLines.join("\n");
   return [...slimLines.slice(0, maxLines - 1), `... (${slimLines.length - maxLines + 1} lines omitted)`].join("\n");
@@ -172,19 +260,42 @@ function compressLog(lines, maxLines) {
     }
     deduped.push(repeat > 1 ? `${line} (x${repeat})` : line);
   }
+
   const keepIdx = new Set();
-  const headCount = Math.min(6, deduped.length);
-  const tailStart = Math.max(0, deduped.length - 15);
-  for (let i = 0; i < headCount; i += 1) keepIdx.add(i);
-  for (let i = tailStart; i < deduped.length; i += 1) keepIdx.add(i);
+  const addIdx = (idx) => {
+    if (idx >= 0 && idx < deduped.length && keepIdx.size < maxLines) {
+      keepIdx.add(idx);
+    }
+  };
+
+  // Tier 1: bounded head + tail so head/tail cannot crowd out fatal errors.
+  const headCount = Math.min(6, Math.max(2, Math.floor(maxLines * 0.2)), deduped.length);
+  const tailCount = Math.min(15, Math.max(3, Math.floor(maxLines * 0.35)), deduped.length);
+  const tailStart = Math.max(0, deduped.length - tailCount);
+  for (let i = 0; i < headCount; i += 1) addIdx(i);
+  for (let i = tailStart; i < deduped.length; i += 1) addIdx(i);
+
+  // Tier 2: fatal error lines FIRST, then their ±1 neighbor context.
+  const fatalIndices = [];
   for (let i = 0; i < deduped.length; i += 1) {
-    if (ERROR_LINE_RE.test(deduped[i])) {
-      if (i > 0) keepIdx.add(i - 1);
-      keepIdx.add(i);
-      if (i + 1 < deduped.length) keepIdx.add(i + 1);
+    if (FATAL_ERROR_RE.test(deduped[i])) fatalIndices.push(i);
+  }
+  for (const idx of fatalIndices) addIdx(idx);
+  for (const idx of fatalIndices) {
+    addIdx(idx - 1);
+    addIdx(idx + 1);
+  }
+
+  // Tier 3: warning / deprecation lines ONLY if remaining budget permits.
+  if (keepIdx.size < maxLines) {
+    for (let i = 0; i < deduped.length && keepIdx.size < maxLines; i += 1) {
+      if (!keepIdx.has(i) && WARN_RE.test(deduped[i])) {
+        addIdx(i);
+      }
     }
   }
-  const sorted = [...keepIdx].sort((a, b) => a - b).slice(0, maxLines);
+
+  const sorted = [...keepIdx].sort((a, b) => a - b);
   const out = [];
   let prev = -1;
   for (const idx of sorted) {
@@ -195,6 +306,89 @@ function compressLog(lines, maxLines) {
     prev = idx;
   }
   return out.join("\n");
+}
+
+export function checkSlimGitIgnore(root, execSyncFn = spawnSync) {
+  try {
+    const inside = execSyncFn("git", ["rev-parse", "--is-inside-work-tree"], {
+      cwd: root,
+      encoding: "utf8",
+      timeout: 1000,
+      windowsHide: true,
+    });
+    if (inside.status !== 0 || String(inside.stdout || "").trim() !== "true") {
+      return null;
+    }
+    const ignored = execSyncFn("git", ["check-ignore", "-q", ".craft/tmp/slim"], {
+      cwd: root,
+      encoding: "utf8",
+      timeout: 1000,
+      windowsHide: true,
+    });
+    if (ignored.status === 1) {
+      return "hint: .craft/tmp/slim is not gitignored (add .craft/tmp/ to .gitignore)";
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function pruneSlimLogs(dir, options = {}) {
+  const maxFiles = Math.max(1, Number(options.maxRawFiles || DEFAULT_MAX_RAW_FILES));
+  const maxAgeMs = Math.max(1, Number(options.maxRawAgeMs || DEFAULT_MAX_RAW_AGE_MS));
+  const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+  let removed = 0;
+  try {
+    const entries = fs.readdirSync(dir).filter((name) => SLIM_LOG_FILE_RE.test(name));
+    const kept = [];
+    for (const name of entries) {
+      const full = path.join(dir, name);
+      const st = fs.lstatSync(full);
+      if (!st.isFile() || st.isSymbolicLink()) continue;
+      if (nowMs - st.mtimeMs > maxAgeMs) {
+        fs.rmSync(full, { force: true });
+        removed += 1;
+      } else {
+        kept.push({ name, full, mtimeMs: st.mtimeMs });
+      }
+    }
+    kept.sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name));
+    for (const old of kept.slice(maxFiles)) {
+      fs.rmSync(old.full, { force: true });
+      removed += 1;
+    }
+  } catch {
+    return removed;
+  }
+  return removed;
+}
+
+function persistRawLog(root, fileName, clean, options = {}) {
+  const dir = path.join(root, ".craft", "tmp", "slim");
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (process.platform !== "win32") {
+    try { fs.chmodSync(dir, 0o700); } catch { /* ignore */ }
+  }
+  const maxRawBytes = Math.max(64, Number(options.maxRawBytes || DEFAULT_MAX_RAW_BYTES));
+  let buf = Buffer.from(clean, "utf8");
+  let rawTruncated = false;
+  if (buf.byteLength > maxRawBytes) {
+    rawTruncated = true;
+    const note = Buffer.from(`\n... [craft-slim raw log capped at ${maxRawBytes} bytes]\n`, "utf8");
+    const keep = Math.max(0, maxRawBytes - note.byteLength);
+    buf = Buffer.concat([buf.subarray(0, keep), note.subarray(0, maxRawBytes - keep)]);
+  }
+  const file = path.join(dir, fileName);
+  fs.writeFileSync(file, buf, { mode: 0o600 });
+  if (process.platform !== "win32") {
+    try { fs.chmodSync(file, 0o600); } catch { /* ignore */ }
+  }
+  pruneSlimLogs(dir, options);
+  return {
+    rawPath: path.relative(root, file).split(path.sep).join("/"),
+    rawTruncated,
+  };
 }
 
 export function compressOutput(rawText, options = {}) {
@@ -216,6 +410,7 @@ export function compressOutput(rawText, options = {}) {
       slimLines: lines.length,
       rawChars: clean.length,
       slimChars: clean.length,
+      savedChars: 0,
       savedPct: 0,
       rawPath: null,
     };
@@ -233,20 +428,56 @@ export function compressOutput(rawText, options = {}) {
     body = `${body.slice(0, maxChars - 40)}\n... [truncated to ${maxChars} chars]`;
   }
 
-  let rawPath = null;
-  if (saveRaw) {
-    const dir = path.join(root, ".craft", "tmp", "slim");
-    fs.mkdirSync(dir, { recursive: true });
-    const hash = createHash("sha256").update(clean).digest("hex").slice(0, 8);
-    const file = path.join(dir, `${Date.now()}-${hash}.log`);
-    fs.writeFileSync(file, clean, "utf8");
-    rawPath = path.relative(root, file).split(path.sep).join("/");
-  }
+  const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+  const hash = createHash("sha256").update(clean).digest("hex").slice(0, 8);
+  const fileName = `${nowMs}-${hash}.log`;
+  const candidateRawPath = saveRaw ? `.craft/tmp/slim/${fileName}` : null;
+  const gitignoreHint = saveRaw ? checkSlimGitIgnore(root, options.gitCheckFn) : null;
 
   const slimLines = body.split(/\r?\n/u).length;
-  const savedPct = Math.max(0, Math.round((1 - body.length / Math.max(1, clean.length)) * 100));
-  const footer = `[craft-slim] ${lines.length}L->${slimLines}L (-${savedPct}%, kind=${kind})${rawPath ? ` | raw: ${rawPath}` : ""}`;
-  const text = `${body}\n${footer}`;
+  const buildFooter = (pct) => {
+    const parts = [`[craft-slim] ${lines.length}L->${slimLines}L (-${pct}%, kind=${kind})`];
+    if (candidateRawPath) parts.push(`raw: ${candidateRawPath}`);
+    if (gitignoreHint) parts.push(gitignoreHint);
+    return parts.join(" | ");
+  };
+
+  let estTotal = body.length + 1 + buildFooter(0).length;
+  let savedPct = Math.max(0, Math.round((1 - estTotal / Math.max(1, clean.length)) * 100));
+  let footer = buildFooter(savedPct);
+  let text = `${body}\n${footer}`;
+  // Recompute once with actual footer length so net savings is exact.
+  const netSavedChars = Math.max(0, clean.length - text.length);
+  savedPct = Math.max(0, Math.round((netSavedChars / Math.max(1, clean.length)) * 100));
+  footer = buildFooter(savedPct);
+  text = `${body}\n${footer}`;
+
+  if (text.length >= clean.length) {
+    return {
+      text: clean,
+      compressed: false,
+      kind,
+      rawLines: lines.length,
+      slimLines: lines.length,
+      rawChars: clean.length,
+      slimChars: clean.length,
+      savedChars: 0,
+      savedPct: 0,
+      rawPath: null,
+      ...(gitignoreHint ? { gitignore_hint: gitignoreHint } : {}),
+    };
+  }
+
+  let rawPath = null;
+  let rawTruncated = false;
+  if (saveRaw) {
+    const saved = persistRawLog(root, fileName, clean, { ...options, nowMs });
+    rawPath = saved.rawPath;
+    rawTruncated = saved.rawTruncated;
+  }
+
+  const savedChars = Math.max(0, clean.length - text.length);
+  savedPct = Math.max(0, Math.round((savedChars / Math.max(1, clean.length)) * 100));
 
   recordTrace({
     plugin: "craft-slim",
@@ -254,8 +485,8 @@ export function compressOutput(rawText, options = {}) {
     outcome: "ok",
     durationMs: performance.now() - started,
     repoRoot: root,
-    metrics: { kind, raw_chars: clean.length, slim_chars: text.length, saved_pct: savedPct },
-  }, { env: options.env });
+    metrics: { kind, raw_chars: clean.length, slim_chars: text.length, saved_chars: savedChars, saved_pct: savedPct },
+  }, { env: options.env, traceDir: options.traceDir });
 
   return {
     text,
@@ -265,8 +496,11 @@ export function compressOutput(rawText, options = {}) {
     slimLines,
     rawChars: clean.length,
     slimChars: text.length,
+    savedChars,
     savedPct,
     rawPath,
+    ...(rawTruncated ? { rawTruncated: true } : {}),
+    ...(gitignoreHint ? { gitignore_hint: gitignoreHint } : {}),
   };
 }
 

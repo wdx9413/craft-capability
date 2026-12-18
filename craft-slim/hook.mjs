@@ -2,22 +2,133 @@
 /**
  * craft-slim-hook.mjs — Optional PreToolUse RTK-style command rewriter.
  *
- * Transparently wraps safe single read-only / noisy-output commands with
- * `craft-slim.mjs --hint <kind> -- <cmd>` on Antigravity (overwrite.CommandLine)
- * and Claude Code (hookSpecificOutput.updatedInput.command).
- * Never touches pipes, redirects, subshells, chained commands, or write commands.
+ * Transparently wraps safe single read-only / noisy-output commands (and safe
+ * `cd <safe-dir> && <single-readonly-cmd>` forms) with
+ * `craft-slim.mjs --hint <kind> [--no-save] -- <cmd>` on Antigravity
+ * (overwrite.CommandLine) and Claude Code / Codex (hookSpecificOutput.updatedInput).
+ * Never touches pipes, redirects, subshells, extra chained commands, or write commands.
  */
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const UNSAFE_SHELL_RE = /[|><;`\n\r]|\$\(|&&|\|\|/u;
+const SAFE_CD_DIR_RE = /^[A-Za-z0-9._/@ -]+$/u;
+const PATH_TRAVERSAL_RE = /(?:^|\/)\.\.(?:\/|$)/u;
+const SENSITIVE_CMD_RE = /\b(?:secret|secrets|token|tokens|password|passwd|pwd|credential|credentials|apikey|api[_-]?key|private[_-]?key|dotenv|env)\b|(?:^|[\s/'"=])\.env(?:\b|\.)/iu;
+const SAFE_DOCKER_INSPECT_FORMAT_RE = /(?:^|\s)(?:--format(?:=|\s+)|-f\s+)(?:'\{\{\.(?:Id|Name|Created|Image|Platform|RestartCount|State(?:\.[A-Za-z0-9]+)?)\}\}'|"\{\{\.(?:Id|Name|Created|Image|Platform|RestartCount|State(?:\.[A-Za-z0-9]+)?)\}\}"|\{\{\.(?:Id|Name|Created|Image|Platform|RestartCount|State(?:\.[A-Za-z0-9]+)?)\}\})(?:\s|$)/u;
+const JQ_BOOL_LONG_FLAGS = new Set([
+  "--raw-output",
+  "--compact-output",
+  "--sort-keys",
+  "--monochrome-output",
+  "--color-output",
+  "--ascii-output",
+  "--slurp",
+  "--exit-status",
+  "--raw-input",
+  "--tab",
+  "--join-output",
+]);
 
-export function detectCommandHint(command) {
-  const cmd = String(command || "").trim();
-  if (!cmd || cmd.length > 500 || UNSAFE_SHELL_RE.test(cmd) || /\bcraft-slim(?:\.mjs)?\b/u.test(cmd)) {
-    return null;
+function tokenizeShellArgs(input) {
+  const tokens = [];
+  let i = 0;
+  const len = input.length;
+  while (i < len) {
+    while (i < len && /\s/u.test(input[i])) i += 1;
+    if (i >= len) break;
+    const ch = input[i];
+    if (ch === "'" || ch === '"') {
+      const quote = ch;
+      i += 1;
+      let val = "";
+      let closed = false;
+      while (i < len) {
+        if (input[i] === quote) {
+          closed = true;
+          i += 1;
+          break;
+        }
+        if (quote === '"' && (input[i] === "$" || input[i] === "`" || input[i] === "\\")) {
+          return null;
+        }
+        val += input[i];
+        i += 1;
+      }
+      if (!closed) return null;
+      tokens.push({ value: val, quoted: true });
+    } else {
+      let val = "";
+      while (i < len && !/\s/u.test(input[i])) {
+        if (input[i] === "'" || input[i] === '"' || input[i] === "$" || input[i] === "`" || input[i] === "\\") {
+          return null;
+        }
+        val += input[i];
+        i += 1;
+      }
+      tokens.push({ value: val, quoted: false });
+    }
   }
+  return tokens;
+}
+
+function isSafeJqCommand(cmd) {
+  const tokens = tokenizeShellArgs(cmd.slice(2).trim());
+  if (!tokens) return false;
+  const positionals = [];
+  let parsingFlags = true;
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    if (parsingFlags && !tok.quoted && tok.value === "--") {
+      parsingFlags = false;
+      continue;
+    }
+    if (parsingFlags && !tok.quoted && tok.value.startsWith("-")) {
+      if (tok.value === "--indent") {
+        const next = tokens[i + 1];
+        if (!next || !/^\d+$/u.test(next.value)) return false;
+        i += 1;
+        continue;
+      }
+      if (JQ_BOOL_LONG_FLAGS.has(tok.value) || /^-[rcSMCaseRj]+$/u.test(tok.value)) {
+        continue;
+      }
+      return false;
+    }
+    parsingFlags = false;
+    positionals.push(tok.value);
+  }
+  if (positionals.length < 2) return false;
+  const files = positionals.slice(1);
+  return files.every((f) => f.length > 0 && f !== "-" && !f.startsWith("-"));
+}
+
+function splitLeadingCd(cmd) {
+  if (/^cd\s+/u.test(cmd) && cmd.includes("&&")) {
+    const m = /^cd\s+('([^']+)'|"([^"]+)"|(\S+))\s*&&\s*(.+)$/u.exec(cmd);
+    if (!m) return null;
+    const rawDirToken = m[1];
+    const unquotedDir = m[2] ?? m[3] ?? m[4] ?? "";
+    const innerCommand = m[5].trim();
+    if (
+      !unquotedDir
+      || unquotedDir.startsWith("-")
+      || unquotedDir.includes("\\")
+      || PATH_TRAVERSAL_RE.test(unquotedDir)
+      || !SAFE_CD_DIR_RE.test(unquotedDir)
+      || !innerCommand
+      || UNSAFE_SHELL_RE.test(innerCommand)
+    ) {
+      return null;
+    }
+    return { cdPrefix: `cd ${rawDirToken}`, innerCommand };
+  }
+  if (UNSAFE_SHELL_RE.test(cmd)) return null;
+  return { cdPrefix: null, innerCommand: cmd };
+}
+
+function detectSingleCommandHint(cmd) {
   if (/^git\s+(?:diff|show)\b/u.test(cmd)) return "diff";
   if (/^git\s+status\b/u.test(cmd)) return "status";
   if (/^git\s+log\b/u.test(cmd)) return "log";
@@ -25,7 +136,69 @@ export function detectCommandHint(command) {
   if (/^(?:find|ls|tree)\b/u.test(cmd)) return "list";
   if (/^(?:pytest|eslint|tsc)\b/u.test(cmd)) return "log";
   if (/^(?:npm|pnpm|yarn|go|cargo|mvn|gradle|npx|vitest|jest)\s+.*\b(?:test|lint|check|build|typecheck)\b/u.test(cmd)) return "log";
+
+  const kubectlMatch = /^kubectl\s+(?:(?:(?:-n|--namespace|--context)(?:\s+\S+|=\S+))\s+)*(get|describe|logs)\b/u.exec(cmd);
+  if (kubectlMatch) {
+    if (/(?:^|\s)(?:-f|--follow|-w|--watch|--watch-only|--edit|--raw|--force)(?:=|\s|$)/u.test(cmd)) {
+      return null;
+    }
+    return /(?:^|\s)(?:-o|--output)(?:=|\s+)json\b/u.test(cmd) ? "auto" : "log";
+  }
+
+  const dockerMatch = /^docker\s+(ps|logs|inspect)\b/u.exec(cmd);
+  if (dockerMatch) {
+    if (dockerMatch[1] === "logs" && /(?:^|\s)(?:-f|--follow)(?:=|\s|$)/u.test(cmd)) {
+      return null;
+    }
+    return dockerMatch[1] === "inspect" ? "auto" : "log";
+  }
+
+  const ghMatch = /^gh\s+(pr|issue|run)\s+(list|view|diff)\b/u.exec(cmd);
+  if (ghMatch) {
+    if (/(?:^|\s)(?:-w|--web|--watch)(?:=|\s|$)/u.test(cmd)) {
+      return null;
+    }
+    if (ghMatch[2] === "diff") return "diff";
+    return /(?:^|\s)--json\b/u.test(cmd) ? "auto" : "log";
+  }
+
+  if (/^jq\s+/u.test(cmd)) {
+    return isSafeJqCommand(cmd) ? "auto" : null;
+  }
+
   return null;
+}
+
+export function isSensitiveCommand(command) {
+  const cmd = String(command || "").trim();
+  if (!cmd) return false;
+  if (SENSITIVE_CMD_RE.test(cmd)) return true;
+  if (/^kubectl\b.*\b(?:get|describe)\s+(?:secrets?|cm|configmaps?)\b/iu.test(cmd)) return true;
+  if (/^docker\s+inspect\b/iu.test(cmd)) {
+    return !SAFE_DOCKER_INSPECT_FORMAT_RE.test(cmd);
+  }
+  return false;
+}
+
+export function analyzeSlimCommand(command) {
+  const cmd = String(command || "").trim();
+  if (!cmd || cmd.length > 500 || /\bcraft-slim(?:\.mjs)?\b/u.test(cmd)) {
+    return null;
+  }
+  const split = splitLeadingCd(cmd);
+  if (!split) return null;
+  const hint = detectSingleCommandHint(split.innerCommand);
+  if (!hint) return null;
+  return {
+    cdPrefix: split.cdPrefix,
+    innerCommand: split.innerCommand,
+    hint,
+    noSave: isSensitiveCommand(split.innerCommand),
+  };
+}
+
+export function detectCommandHint(command) {
+  return analyzeSlimCommand(command)?.hint ?? null;
 }
 
 function resolveSlimBin(options = {}) {
@@ -45,11 +218,13 @@ export function decideSlimHook(payload, options = {}) {
     ? payload?.toolCall?.args?.CommandLine
     : payload?.tool_input?.[cmdField];
 
-  const hint = detectCommandHint(command);
-  if (!hint) return {};
+  const analysis = analyzeSlimCommand(command);
+  if (!analysis) return {};
 
   const slimBin = resolveSlimBin(options);
-  const wrapped = `node "${slimBin}" --hint ${hint} -- ${String(command).trim()}`;
+  const noSaveFlag = analysis.noSave ? " --no-save" : "";
+  const slimCmd = `node "${slimBin}" --hint ${analysis.hint}${noSaveFlag} -- ${analysis.innerCommand}`;
+  const wrapped = analysis.cdPrefix ? `${analysis.cdPrefix} && ${slimCmd}` : slimCmd;
 
   if (isAntigravity) {
     return {

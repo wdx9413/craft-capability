@@ -22,7 +22,8 @@ import { loadCraftConfig } from "craft-common-base/craft-config";
 import { recordTrace } from "craft-common-base/trace";
 import { LocalJsonSettingsSource } from "craft-common-settings/settings-source";
 import { Sanitizer, enabledBuiltinRules } from "@craft/capability-datasec/rules";
-import { computeWorkspaceDiffFingerprint } from "./lib/diff-fingerprint.mjs";
+import { computeTargetFingerprint } from "./lib/diff-fingerprint.mjs";
+import { readTaskState, recordTaskEvidence } from "./lib/task-state.mjs";
 
 const VALID_BACKENDS = new Set(["auto", "api", "codex", "claude"]);
 const VALID_VERDICTS = new Set(["LGTM", "FINDINGS"]);
@@ -84,12 +85,9 @@ export function chunkDiffByFiles(diffText, maxDiffBytes = DEFAULT_MAX_DIFF_BYTES
   return chunks.length <= maxChunks ? chunks : null;
 }
 
-export function persistReviewOutcome(repoRoot, outcome) {
-  const dir = path.join(repoRoot, ".craft", "tmp");
-  fs.mkdirSync(dir, { recursive: true });
+export function persistReviewOutcome(repoRoot, outcome, taskId = null) {
   const receipt = { schema: "super-code.review.v1", at: new Date().toISOString(), ...outcome };
-  fs.writeFileSync(path.join(dir, "review-last.json"), `${JSON.stringify(receipt, null, 2)}\n`, "utf8");
-  return receipt;
+  return recordTaskEvidence(repoRoot, "review", receipt, { taskId });
 }
 
 const REVIEW_REDACTION_RULES = enabledBuiltinRules("phone,email,api_key,password,jwt,private_key");
@@ -118,6 +116,7 @@ export function parseReviewArgs(argv) {
     root: process.cwd(),
     base: null,
     staged: false,
+    taskId: null,
     req: "",
     impact: "",
     contextFile: null,
@@ -136,6 +135,7 @@ export function parseReviewArgs(argv) {
     if (arg === "--root") args.root = argv[++i] || "";
     else if (arg === "--base") args.base = argv[++i] || "";
     else if (arg === "--staged") args.staged = true;
+    else if (arg === "--task-id") args.taskId = argv[++i] || null;
     else if (arg === "--req") args.req = argv[++i] || "";
     else if (arg === "--impact") args.impact = argv[++i];
     else if (arg === "--context-file") args.contextFile = argv[++i];
@@ -341,22 +341,44 @@ async function defaultTransport(endpoint, packet) {
 export async function runReview(options, deps = {}) {
   const started = performance.now();
   const repoRoot = path.resolve(options.root);
+  const scope = options.staged ? "staged" : (options.base ? "commit" : "workspace");
+  const baseRef = options.base || "HEAD";
+  const taskId = options.taskId || readTaskState(repoRoot).taskId || null;
+
   if (options.recordVerdict) {
-    const diffHash = computeWorkspaceDiffFingerprint(repoRoot) || createHash("sha256").update(String(deps.diff || "")).digest("hex").slice(0, 16);
+    const fp = computeTargetFingerprint(repoRoot, { scope, baseRef });
+    const diffHash = (fp.ok && fp.digest)
+      ? fp.digest
+      : (deps.diff !== undefined ? createHash("sha256").update(String(deps.diff || "")).digest("hex").slice(0, 16) : null);
     const verdict = options.recordVerdict;
     const modelLabel = options.model || "subagent";
     const summary = options.summary || verdict;
-    persistReviewOutcome(repoRoot, { verdict, model: modelLabel, diffHash, summary });
+    const status = !diffHash ? "unverified" : (verdict === "LGTM" ? "pass" : "fail");
+    persistReviewOutcome(repoRoot, {
+      verdict,
+      model: modelLabel,
+      diffHash,
+      beforeDigest: fp.digest,
+      afterDigest: fp.digest,
+      scope,
+      baseSha: fp.baseSha,
+      branch: fp.branch,
+      targetStatus: fp.status,
+      mutatedDuringRun: false,
+      status,
+      summary,
+    }, taskId);
     recordTrace({
       plugin: "craft-super-code",
       cmd: "review",
-      outcome: verdict === "LGTM" ? "ok" : "fail",
+      outcome: status === "pass" ? "ok" : "fail",
       durationMs: performance.now() - started,
       repoRoot,
-      metrics: { model: modelLabel, verdict, recorded: true },
+      metrics: { model: modelLabel, verdict, status, recorded: true },
     });
-    return { exitCode: verdict === "LGTM" ? 0 : 1, verdict, model: modelLabel, diffHash, redactionCount: 0, text: summary };
+    return { exitCode: status === "pass" ? 0 : 1, verdict, status, model: modelLabel, diffHash, redactionCount: 0, text: summary };
   }
+  const beforeFp = computeTargetFingerprint(repoRoot, { scope, baseRef });
   const rawDiff = deps.diff !== undefined ? deps.diff : collectUnifiedDiff(repoRoot, options);
   const diff = filterDiffFiles(rawDiff, { files: options.files || [], codeOnly: options.codeOnly === true });
   const diffLines = diff ? diff.split("\n").length : 0;
@@ -459,12 +481,31 @@ export async function runReview(options, deps = {}) {
           .map((r, i) => (r === "LGTM" ? null : `[chunk ${i + 1}/${chunkPackets.length}]\n${r || "empty response"}`))
           .filter(Boolean)
           .join("\n\n");
-  const diffHash = computeWorkspaceDiffFingerprint(repoRoot) || createHash("sha256").update(diff).digest("hex").slice(0, 16);
-  persistReviewOutcome(repoRoot, { verdict, model: modelLabel, diffHash, chunks: chunkPackets.length, summary: mergedText.slice(0, 240) });
+  const afterFp = computeTargetFingerprint(repoRoot, { scope, baseRef });
+  const mutatedDuringRun = Boolean(beforeFp.ok && afterFp.ok && beforeFp.digest !== afterFp.digest);
+  const diffHash = (afterFp.ok && afterFp.digest)
+    ? afterFp.digest
+    : (deps.diff !== undefined ? createHash("sha256").update(diff).digest("hex").slice(0, 16) : null);
+  const status = mutatedDuringRun || !diffHash ? "unverified" : (allLgtm ? "pass" : "fail");
+  persistReviewOutcome(repoRoot, {
+    verdict,
+    model: modelLabel,
+    diffHash,
+    beforeDigest: beforeFp.digest,
+    afterDigest: afterFp.digest,
+    scope,
+    baseSha: afterFp.baseSha,
+    branch: afterFp.branch,
+    targetStatus: afterFp.status,
+    mutatedDuringRun,
+    status,
+    chunks: chunkPackets.length,
+    summary: mergedText.slice(0, 240),
+  }, taskId);
   recordTrace({
     plugin: "craft-super-code",
     cmd: "review",
-    outcome: allLgtm ? "ok" : "fail",
+    outcome: status === "pass" ? "ok" : "fail",
     durationMs: performance.now() - started,
     repoRoot,
     metrics: {
@@ -474,16 +515,20 @@ export async function runReview(options, deps = {}) {
       truncated: false,
       model: modelLabel,
       verdict,
+      status,
+      mutated_during_run: mutatedDuringRun,
     },
   });
   return {
-    exitCode: allLgtm ? 0 : 1,
+    exitCode: status === "pass" ? 0 : 1,
     verdict,
+    status,
+    mutatedDuringRun,
     model: modelLabel,
     chunks: chunkPackets.length,
     diffHash,
     redactionCount: totalRedactions,
-    text: mergedText,
+    text: mutatedDuringRun ? `UNVERIFIED | workspace mutated during review (before=${beforeFp.digest} after=${afterFp.digest})` : mergedText,
   };
 }
 

@@ -456,21 +456,40 @@ test("craft-ctx fixes same-repo false-positive dedup, supports --from-verify/--i
     fs.writeFileSync(path.join(tmpDir, "verify-last.json"), JSON.stringify({ exitCode: 0 }), "utf8");
     assert.equal(runCraftCtx(["feedback", "--from-verify", "--root", root, "--global-dir", globalDir]).exitCode, 1);
 
-    // Recall both n1 and n2, then selectively attribute hit ONLY to n1 via --from-verify --ids
-    store.search("Vitest SQLite", { limit: 3 });
+    // Recall both n1 and n2: bare verify-last.json without timestamp/binding warns & skips scoring (Breakpoint 2 fix)
+    store.search("Vitest SQLite", { limit: 3, taskId: "task-maint" });
     fs.writeFileSync(path.join(tmpDir, "verify-last.json"), JSON.stringify({ ok: true }), "utf8");
+    const fvBare = runCraftCtx(["feedback", "--from-verify", "--ids", n1.entry!.id, "--root", root, "--global-dir", globalDir]);
+    assert.equal(fvBare.exitCode, 0);
+    assert.match(fvBare.output, /WARN.*skipped/);
+
+    // Fresh task-bound verify-last.json selectively attributes hit ONLY to n1 via --from-verify --ids
+    fs.writeFileSync(
+      path.join(tmpDir, "verify-last.json"),
+      JSON.stringify({ ok: true, at: new Date().toISOString(), taskId: "task-maint", evidenceId: "ev-maint-1", ctxSessionIds: [n1.entry!.id, n2.entry!.id] }),
+      "utf8",
+    );
     const fvHit = runCraftCtx(["feedback", "--from-verify", "--ids", n1.entry!.id, "--root", root, "--global-dir", globalDir]);
     assert.equal(fvHit.exitCode, 0);
     assert.match(fvHit.output, new RegExp(`${n1.entry!.id}.*hits=1`));
     assert.equal(fvHit.output.includes(n2.entry!.id), false);
 
-    // Recall again and apply ok=false from verify-last.json (twice to hit demoted/stale branch)
-    store.search("SQLite", { limit: 1 });
-    fs.writeFileSync(path.join(tmpDir, "verify-last.json"), JSON.stringify({ ok: false }), "utf8");
+    // Recall again and apply ok=false from verify-last.json with distinct evidenceIds (twice to hit demoted/stale branch)
+    store.search("SQLite", { limit: 1, taskId: "task-maint-f1" });
+    fs.writeFileSync(
+      path.join(tmpDir, "verify-last.json"),
+      JSON.stringify({ ok: false, at: new Date().toISOString(), taskId: "task-maint-f1", evidenceId: "ev-fail-1", ctxSessionIds: [n2.entry!.id] }),
+      "utf8",
+    );
     const fvFail = runCraftCtx(["feedback", "--from-verify", "--root", root, "--global-dir", globalDir, "--json"]);
     assert.equal(fvFail.exitCode, 0);
     assert.match(fvFail.output, /fails=1/);
-    store.search("SQLite", { limit: 1 });
+    store.search("SQLite", { limit: 1, taskId: "task-maint-f2" });
+    fs.writeFileSync(
+      path.join(tmpDir, "verify-last.json"),
+      JSON.stringify({ ok: false, at: new Date().toISOString(), taskId: "task-maint-f2", evidenceId: "ev-fail-2", ctxSessionIds: [n2.entry!.id] }),
+      "utf8",
+    );
     const fvStale = runCraftCtx(["feedback", "--from-verify", "--root", root, "--global-dir", globalDir]);
     assert.equal(fvStale.exitCode, 0);
     assert.match(fvStale.output, /STALE/);

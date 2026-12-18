@@ -1,22 +1,37 @@
 #!/usr/bin/env node
 /**
- * Lightweight zero-LLM `UserPromptSubmit` hook for `craft-context`.
+ * Lightweight zero-LLM `UserPromptSubmit` / `PreInvocation` hook for `craft-context`.
  *
- * On hosts supporting hooks (Claude Code / Codex), automatically injects the
- * Top 2-3 most relevant active context notes (<= 1,200 chars) at prompt start.
+ * Automatically injects the Top 2-3 most relevant active context notes (<= 1,200 chars)
+ * at prompt start. After truncating to `MAX_INJECT_CHARS`, records ONLY the actually
+ * displayed `(entryId, revision)` list to the local event log (NEVER mutating team files).
  * Always fails open (`{}`) so a hook error never blocks a user prompt.
  */
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { recordTrace } from "craft-common-base/trace";
-import { CraftContextStore, formatSearchResults } from "./context-cli-store.ts";
+import { CraftContextStore, formatSearchResults, type ContextSearchResult } from "./context-cli-store.ts";
 
-const MAX_INJECT_CHARS = 1_200;
+export const MAX_INJECT_CHARS = 1_200;
+
+function extractDisplayedItems(
+  items: readonly ContextSearchResult[],
+  truncatedText: string,
+): Array<{ id: string; revision: number }> {
+  const displayed: Array<{ id: string; revision: number }> = [];
+  for (const item of items) {
+    if (truncatedText.includes(item.entry.id)) {
+      displayed.push({ id: item.entry.id, revision: item.entry.revision ?? 1 });
+    }
+  }
+  return displayed;
+}
 
 export function handleContextHookPayload(
   payload: Record<string, unknown>,
   globalDir?: string,
   hostHint?: string,
+  maxInjectChars = MAX_INJECT_CHARS,
 ): Record<string, unknown> {
   // Antigravity native PreInvocation hook (camelCase protojson; only fire on invocationNum === 0).
   const isAntigravity = hostHint === "antigravity" || payload.hookEventName === "PreInvocation";
@@ -32,18 +47,34 @@ export function handleContextHookPayload(
     if (!prompt) return {};
     const started = performance.now();
     const store = new CraftContextStore(cwd, { globalDir });
-    const res = store.search(prompt, { currentPath: cwd, limit: 3 });
-    const text = res.items.length > 0 ? formatSearchResults(res).slice(0, MAX_INJECT_CHARS) : "";
+    const res = store.search(prompt, { currentPath: cwd, limit: 3, recordRecall: false });
+    const fullText = res.items.length > 0 ? formatSearchResults(res) : "";
+    const text = fullText.slice(0, maxInjectChars);
+    const displayed = res.items.length > 0 ? extractDisplayedItems(res.items, text) : [];
+    if (displayed.length > 0) {
+      store.recordDisplayEvent({
+        query: prompt,
+        items: displayed,
+        host: "antigravity",
+        truncated: fullText.length > maxInjectChars,
+      });
+    }
     recordTrace({
       plugin: "craft-context",
       cmd: "hook-recall",
       host: "antigravity",
-      outcome: res.items.length > 0 ? "ok" : "skipped",
+      outcome: displayed.length > 0 ? "ok" : "skipped",
       durationMs: performance.now() - started,
       repoRoot: cwd,
-      metrics: { hit_count: res.items.length, top_score: res.items[0]?.score ?? 0, output_chars: text.length },
+      metrics: {
+        hit_count: res.items.length,
+        displayed_count: displayed.length,
+        displayed_ids: displayed.map((d) => `${d.id}@r${d.revision}`),
+        top_score: res.items[0]?.score ?? 0,
+        output_chars: text.length,
+      },
     });
-    if (res.items.length === 0) return {};
+    if (displayed.length === 0) return {};
     return {
       injectSteps: [
         {
@@ -64,17 +95,33 @@ export function handleContextHookPayload(
 
   const started = performance.now();
   const store = new CraftContextStore(cwd, { globalDir });
-  const res = store.search(prompt, { currentPath: cwd, limit: 3 });
-  const text = res.items.length > 0 ? formatSearchResults(res).slice(0, MAX_INJECT_CHARS) : "";
+  const res = store.search(prompt, { currentPath: cwd, limit: 3, recordRecall: false });
+  const fullText = res.items.length > 0 ? formatSearchResults(res) : "";
+  const text = fullText.slice(0, maxInjectChars);
+  const displayed = res.items.length > 0 ? extractDisplayedItems(res.items, text) : [];
+  if (displayed.length > 0) {
+    store.recordDisplayEvent({
+      query: prompt,
+      items: displayed,
+      host: hostHint ?? "claude-codex",
+      truncated: fullText.length > maxInjectChars,
+    });
+  }
   recordTrace({
     plugin: "craft-context",
     cmd: "hook-recall",
-    outcome: res.items.length > 0 ? "ok" : "skipped",
+    outcome: displayed.length > 0 ? "ok" : "skipped",
     durationMs: performance.now() - started,
     repoRoot: cwd,
-    metrics: { hit_count: res.items.length, top_score: res.items[0]?.score ?? 0, output_chars: text.length },
+    metrics: {
+      hit_count: res.items.length,
+      displayed_count: displayed.length,
+      displayed_ids: displayed.map((d) => `${d.id}@r${d.revision}`),
+      top_score: res.items[0]?.score ?? 0,
+      output_chars: text.length,
+    },
   });
-  if (res.items.length === 0) return {};
+  if (displayed.length === 0) return {};
 
   return {
     hookSpecificOutput: {

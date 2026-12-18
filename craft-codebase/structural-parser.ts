@@ -4,13 +4,15 @@
  *
  * Extracts declaration skeletons with exact `startLine-endLine`, full signature,
  * contiguous leading doc comments + annotations/decorators (`docStartLine`),
- * and call/type reference sites for millisecond SQLite WAL caching.
+ * import edges, and call/type reference sites for millisecond SQLite WAL caching.
  */
 import path from "node:path";
 
 export type SupportedLanguage = "java" | "typescript" | "javascript" | "python" | "go";
 
 export type SymbolCategory = "class" | "interface" | "record" | "struct" | "enum" | "type" | "method" | "function" | "constructor";
+
+export type ImportKind = "es" | "reexport" | "require" | "dynamic" | "python" | "go" | "java";
 
 export interface ParsedSymbol {
   readonly name: string;
@@ -27,10 +29,17 @@ export interface ParsedReference {
   readonly snippet: string;
 }
 
+export interface ParsedImport {
+  readonly target: string;
+  readonly kind: ImportKind;
+  readonly line: number;
+}
+
 export interface ParsedFile {
   readonly language: SupportedLanguage;
   readonly symbols: readonly ParsedSymbol[];
   readonly references: readonly ParsedReference[];
+  readonly imports: readonly ParsedImport[];
 }
 
 export interface StructuralParserBackend {
@@ -82,50 +91,335 @@ export function expandLeadingContext(lines: readonly string[], startLine: number
   return idx + 1;
 }
 
-function findBraceBlockEnd(lines: readonly string[], startIdx: number): number {
+function findBraceBlockEnd(lines: readonly string[], startIdx: number, language: SupportedLanguage): number {
   let depth = 0;
   let seenOpen = false;
+  let inBlockComment = false;
+  let inBacktick = false;
+  const templateExprBraces: number[] = [];
+
   for (let i = startIdx; i < lines.length; i += 1) {
     const line = lines[i]!;
-    let quote: string | null = null;
+    let quote: "\"" | "'" | null = null;
     for (let c = 0; c < line.length; c += 1) {
       const ch = line[c]!;
       const next = line[c + 1];
+
+      if (inBlockComment) {
+        if (ch === "*" && next === "/") {
+          inBlockComment = false;
+          c += 1;
+        }
+        continue;
+      }
       if (quote) {
-        if (ch === "\\" && c + 1 < line.length) { c += 1; continue; }
+        if (ch === "\\") {
+          c += 1;
+          continue;
+        }
         if (ch === quote) quote = null;
         continue;
       }
+      if (inBacktick) {
+        if (language !== "go" && ch === "\\") {
+          c += 1;
+          continue;
+        }
+        if (language !== "go" && ch === "$" && next === "{") {
+          inBacktick = false;
+          templateExprBraces.push(0);
+          c += 1;
+          continue;
+        }
+        if (ch === "`") inBacktick = false;
+        continue;
+      }
+
       if (ch === "/" && next === "/") break;
-      if (ch === "\"" || ch === "'" || ch === "`") { quote = ch; continue; }
-      if (ch === "{") { depth += 1; seenOpen = true; }
-      else if (ch === "}") {
-        depth -= 1;
-        if (seenOpen && depth <= 0) return i + 1;
+      if (ch === "/" && next === "*") {
+        inBlockComment = true;
+        c += 1;
+        continue;
+      }
+      if (ch === "\"" || ch === "'") {
+        quote = ch;
+        continue;
+      }
+      if (ch === "`") {
+        inBacktick = true;
+        continue;
+      }
+      if (ch === "{") {
+        if (templateExprBraces.length > 0) {
+          templateExprBraces[templateExprBraces.length - 1]! += 1;
+        } else {
+          depth += 1;
+          seenOpen = true;
+        }
+      } else if (ch === "}") {
+        if (templateExprBraces.length > 0) {
+          const top = templateExprBraces[templateExprBraces.length - 1]!;
+          if (top > 0) {
+            templateExprBraces[templateExprBraces.length - 1] = top - 1;
+          } else {
+            templateExprBraces.pop();
+            inBacktick = true;
+          }
+        } else {
+          depth -= 1;
+          if (seenOpen && depth <= 0) return i + 1;
+        }
       }
     }
-    if (!seenOpen && line.trim().endsWith(";")) return i + 1;
+    if (!seenOpen && !inBlockComment && !inBacktick && line.trim().endsWith(";")) return i + 1;
   }
   return startIdx + 1;
+}
+
+/** Update Python triple-quoted string state across a single line. */
+function scanPythonTripleQuoteState(line: string, current: "\"\"\"" | "'''" | null): "\"\"\"" | "'''" | null {
+  let state = current;
+  let singleQuote: "\"" | "'" | null = null;
+  for (let c = 0; c < line.length; c += 1) {
+    const ch = line[c]!;
+    if (state) {
+      if (ch === "\\") {
+        c += 1;
+        continue;
+      }
+      if (line.startsWith(state, c)) {
+        state = null;
+        c += 2;
+      }
+      continue;
+    }
+    if (singleQuote) {
+      if (ch === "\\") {
+        c += 1;
+        continue;
+      }
+      if (ch === singleQuote) singleQuote = null;
+      continue;
+    }
+    if (ch === "#") break;
+    if (line.startsWith("\"\"\"", c)) {
+      state = "\"\"\"";
+      c += 2;
+    } else if (line.startsWith("'''", c)) {
+      state = "'''";
+      c += 2;
+    } else if (ch === "\"" || ch === "'") {
+      singleQuote = ch;
+    }
+  }
+  return state;
 }
 
 function findPythonBlockEnd(lines: readonly string[], startIdx: number): number {
   const baseLine = lines[startIdx]!;
   const baseIndent = baseLine.length - baseLine.trimStart().length;
   let end = startIdx + 1;
+  let tripleQuote: "\"\"\"" | "'''" | null = null;
   for (let i = startIdx + 1; i < lines.length; i += 1) {
     const raw = lines[i]!;
+    if (tripleQuote) {
+      end = i + 1;
+      tripleQuote = scanPythonTripleQuoteState(raw, tripleQuote);
+      continue;
+    }
     const trimmed = raw.trim();
     if (!trimmed || trimmed.startsWith("#")) continue;
     const indent = raw.length - raw.trimStart().length;
     if (indent <= baseIndent) break;
     end = i + 1;
+    tripleQuote = scanPythonTripleQuoteState(raw, null);
   }
   return end;
 }
 
 function cleanSignature(line: string): string {
   return line.trim().replace(/\s*\{\s*$/u, "").replace(/\s*:\s*$/u, "").replace(/\s+/gu, " ");
+}
+
+/** Strip C-style line and block comments while preserving line counts and string literals. */
+function stripCCommentsPreservingLines(content: string): string {
+  const out: string[] = [];
+  let inBlock = false;
+  let quote: "\"" | "'" | "`" | null = null;
+  for (let i = 0; i < content.length; i += 1) {
+    const ch = content[i]!;
+    const next = content[i + 1];
+    if (inBlock) {
+      if (ch === "\n") {
+        out.push("\n");
+      } else if (ch === "*" && next === "/") {
+        inBlock = false;
+        out.push("  ");
+        i += 1;
+      } else {
+        out.push(" ");
+      }
+      continue;
+    }
+    if (quote) {
+      out.push(ch);
+      if (ch === "\\" && i + 1 < content.length) {
+        out.push(content[i + 1]!);
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      while (i < content.length && content[i] !== "\n") {
+        out.push(" ");
+        i += 1;
+      }
+      if (i < content.length) out.push("\n");
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      inBlock = true;
+      out.push("  ");
+      i += 1;
+      continue;
+    }
+    if (ch === "\"" || ch === "'" || ch === "`") {
+      quote = ch;
+    }
+    out.push(ch);
+  }
+  return out.join("");
+}
+
+function lineNumberAt(text: string, index: number): number {
+  let line = 1;
+  for (let i = 0; i < index; i += 1) {
+    if (text[i] === "\n") line += 1;
+  }
+  return line;
+}
+
+const TS_IMPORT_FROM_RE = /\bimport\s+(?:type\s+)?[^;'"`]+?\s+from\s+["']([^"'\n]+)["']/gu;
+const TS_SIDE_EFFECT_IMPORT_RE = /(?:^|[;\n])\s*import\s+["']([^"'\n]+)["']/gu;
+const TS_EXPORT_FROM_RE = /\bexport\s+(?:type\s+)?(?:\*(?:\s+as\s+[A-Za-z_$][\w$]*)?|\{[^{};'"]*\})\s+from\s+["']([^"'\n]+)["']/gu;
+const TS_REQUIRE_RE = /\brequire\s*\(\s*["']([^"'\n]+)["']\s*\)/gu;
+const TS_DYNAMIC_IMPORT_RE = /\bimport\s*\(\s*["']([^"'\n]+)["']\s*\)/gu;
+const GO_IMPORT_SINGLE_RE = /^\s*import\s+(?:(?:[A-Za-z_]\w*|_|\.)\s+)?"([^"]+)"/u;
+const GO_IMPORT_ENTRY_RE = /^\s*(?:(?:[A-Za-z_]\w*|_|\.)\s+)?"([^"]+)"/u;
+const JAVA_IMPORT_RE = /^\s*import\s+(?:static\s+)?([A-Za-z_][\w.*]*)\s*;/u;
+
+/** Extract normalized module imports for TS/JS, Python, Go, and Java. */
+export function extractImports(content: string, language: SupportedLanguage): ParsedImport[] {
+  const normalized = content.replace(/\r\n/gu, "\n");
+  const imports: ParsedImport[] = [];
+  const seen = new Set<string>();
+  const add = (target: string, kind: ImportKind, line: number): void => {
+    const cleaned = target.trim();
+    if (!cleaned) return;
+    const key = `${line}\0${kind}\0${cleaned}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    imports.push({ target: cleaned, kind, line });
+  };
+
+  if (language === "typescript" || language === "javascript") {
+    const stripped = stripCCommentsPreservingLines(normalized);
+    const collect = (re: RegExp, kind: ImportKind): void => {
+      re.lastIndex = 0;
+      for (const m of stripped.matchAll(re)) {
+        add(m[1]!, kind, lineNumberAt(stripped, m.index!));
+      }
+    };
+    collect(TS_IMPORT_FROM_RE, "es");
+    collect(TS_SIDE_EFFECT_IMPORT_RE, "es");
+    collect(TS_EXPORT_FROM_RE, "reexport");
+    collect(TS_REQUIRE_RE, "require");
+    collect(TS_DYNAMIC_IMPORT_RE, "dynamic");
+    return imports.sort((a, b) => a.line - b.line || a.target.localeCompare(b.target));
+  }
+
+  if (language === "python") {
+    const lines = normalized.split("\n");
+    let tripleQuote: "\"\"\"" | "'''" | null = null;
+    for (let i = 0; i < lines.length; i += 1) {
+      const raw = lines[i]!;
+      if (tripleQuote) {
+        tripleQuote = scanPythonTripleQuoteState(raw, tripleQuote);
+        continue;
+      }
+      tripleQuote = scanPythonTripleQuoteState(raw, null);
+      const code = raw.replace(/#.*$/u, "").trim();
+      if (!code) continue;
+
+      const impMatch = code.match(/^import\s+(.+)$/u);
+      if (impMatch) {
+        for (const part of impMatch[1]!.split(",")) {
+          const mod = part.trim().split(/\s+as\s+/u)[0]!.trim();
+          if (mod) add(mod, "python", i + 1);
+        }
+        continue;
+      }
+
+      const fromMatch = code.match(/^from\s+(\.+[A-Za-z_][\w.]*|\.+|[A-Za-z_][\w.]*)\s+import\s+(.+)$/u);
+      if (fromMatch) {
+        const mod = fromMatch[1]!;
+        let namesSpec = fromMatch[2]!;
+        const startLine = i + 1;
+        if (namesSpec.includes("(") && !namesSpec.includes(")")) {
+          while (i + 1 < lines.length) {
+            i += 1;
+            const nextCode = lines[i]!.replace(/#.*$/u, "").trim();
+            namesSpec += ` ${nextCode}`;
+            if (nextCode.includes(")")) break;
+          }
+        }
+        if (/^\.+$/u.test(mod)) {
+          const inner = namesSpec.replace(/[()]/gu, "");
+          for (const part of inner.split(",")) {
+            const sym = part.trim().split(/\s+as\s+/u)[0]!.trim();
+            if (sym && sym !== "*") add(`${mod}${sym}`, "python", startLine);
+          }
+        } else {
+          add(mod, "python", startLine);
+        }
+      }
+    }
+    return imports;
+  }
+
+  if (language === "go") {
+    const lines = stripCCommentsPreservingLines(normalized).split("\n");
+    let inImportGroup = false;
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i]!;
+      if (inImportGroup) {
+        if (/^\s*\)/u.test(line)) {
+          inImportGroup = false;
+          continue;
+        }
+        const entry = line.match(GO_IMPORT_ENTRY_RE);
+        if (entry) add(entry[1]!, "go", i + 1);
+        continue;
+      }
+      if (/^\s*import\s*\(/u.test(line)) {
+        inImportGroup = true;
+        continue;
+      }
+      const single = line.match(GO_IMPORT_SINGLE_RE);
+      if (single) add(single[1]!, "go", i + 1);
+    }
+    return imports;
+  }
+
+  // Java
+  const lines = stripCCommentsPreservingLines(normalized).split("\n");
+  for (let i = 0; i < lines.length; i += 1) {
+    const m = lines[i]!.match(JAVA_IMPORT_RE);
+    if (m) add(m[1]!, "java", i + 1);
+  }
+  return imports;
 }
 
 const JAVA_TYPE_RE = /^\s*(?:(?:public|protected|private|abstract|final|static|sealed|non-sealed)\s+)*(class|interface|record|enum)\s+([A-Za-z_][\w$]*)/u;
@@ -172,7 +466,9 @@ function extractReferences(lines: readonly string[], declNamesByLine: ReadonlyMa
 export function parseSourceStructure(filePath: string, content: string, language?: SupportedLanguage): ParsedFile {
   const lang = language ?? detectLanguage(filePath);
   if (!lang) throw new Error(`unsupported language for ${filePath}`);
-  const lines = content.replace(/\r\n/gu, "\n").split("\n");
+  const normalized = content.replace(/\r\n/gu, "\n");
+  const lines = normalized.split("\n");
+  const codeLines = lang === "python" ? lines : stripCCommentsPreservingLines(normalized).split("\n");
   const symbols: ParsedSymbol[] = [];
   const declNamesByLine = new Map<number, Set<string>>();
   const recordDecl = (lineNo: number, name: string): void => {
@@ -181,10 +477,19 @@ export function parseSourceStructure(filePath: string, content: string, language
     declNamesByLine.set(lineNo, set);
   };
 
+  let pyTripleQuote: "\"\"\"" | "'''" | null = null;
+
   for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i]!;
+    const line = codeLines[i]!;
+    if (lang === "python") {
+      if (pyTripleQuote) {
+        pyTripleQuote = scanPythonTripleQuoteState(line, pyTripleQuote);
+        continue;
+      }
+      pyTripleQuote = scanPythonTripleQuoteState(line, null);
+    }
     const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("//") || trimmed.startsWith("#") || trimmed.startsWith("*") || trimmed.startsWith("/*")) continue;
+    if (!trimmed || trimmed.startsWith("#")) continue;
     const lineNo = i + 1;
 
     if (lang === "java") {
@@ -192,7 +497,7 @@ export function parseSourceStructure(filePath: string, content: string, language
       if (typeMatch) {
         const kind = typeMatch[1] as SymbolCategory;
         const name = typeMatch[2]!;
-        symbols.push({ name, kind, startLine: lineNo, endLine: findBraceBlockEnd(lines, i), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
+        symbols.push({ name, kind, startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
         recordDecl(lineNo, name);
         continue;
       }
@@ -200,7 +505,7 @@ export function parseSourceStructure(filePath: string, content: string, language
       if (methodMatch && !JAVA_CONTROL.has(methodMatch[1]!)) {
         const name = methodMatch[1]!;
         const kind: SymbolCategory = /^[A-Z]/u.test(name) ? "constructor" : "method";
-        symbols.push({ name, kind, startLine: lineNo, endLine: findBraceBlockEnd(lines, i), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
+        symbols.push({ name, kind, startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
         recordDecl(lineNo, name);
       }
       continue;
@@ -211,21 +516,21 @@ export function parseSourceStructure(filePath: string, content: string, language
       if (declMatch) {
         const kind = declMatch[1] as SymbolCategory;
         const name = declMatch[2]!;
-        symbols.push({ name, kind, startLine: lineNo, endLine: findBraceBlockEnd(lines, i), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
+        symbols.push({ name, kind, startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
         recordDecl(lineNo, name);
         continue;
       }
       const arrowMatch = line.match(TS_ARROW_RE);
       if (arrowMatch) {
         const name = arrowMatch[1]!;
-        symbols.push({ name, kind: "function", startLine: lineNo, endLine: findBraceBlockEnd(lines, i), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
+        symbols.push({ name, kind: "function", startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
         recordDecl(lineNo, name);
         continue;
       }
       const methodMatch = line.match(TS_METHOD_RE);
       if (methodMatch && !TS_CONTROL.has(methodMatch[1]!)) {
         const name = methodMatch[1]!;
-        symbols.push({ name, kind: "method", startLine: lineNo, endLine: findBraceBlockEnd(lines, i), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
+        symbols.push({ name, kind: "method", startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
         recordDecl(lineNo, name);
       }
       continue;
@@ -254,7 +559,7 @@ export function parseSourceStructure(filePath: string, content: string, language
       if (typeMatch) {
         const name = typeMatch[1]!;
         const kind = typeMatch[2] as SymbolCategory;
-        symbols.push({ name, kind, startLine: lineNo, endLine: findBraceBlockEnd(lines, i), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
+        symbols.push({ name, kind, startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
         recordDecl(lineNo, name);
         continue;
       }
@@ -262,13 +567,18 @@ export function parseSourceStructure(filePath: string, content: string, language
       if (funcMatch) {
         const name = funcMatch[1]!;
         const isMethod = /^\s*func\s*\(/u.test(line);
-        symbols.push({ name, kind: isMethod ? "method" : "function", startLine: lineNo, endLine: findBraceBlockEnd(lines, i), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
+        symbols.push({ name, kind: isMethod ? "method" : "function", startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
         recordDecl(lineNo, name);
       }
     }
   }
 
-  return { language: lang, symbols, references: extractReferences(lines, declNamesByLine) };
+  return {
+    language: lang,
+    symbols,
+    references: extractReferences(lines, declNamesByLine),
+    imports: extractImports(normalized, lang),
+  };
 }
 
 export const defaultStructuralBackend: StructuralParserBackend = {

@@ -18,6 +18,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { recordTrace } from 'craft-common-base/trace';
+import {
+  computePlanHash,
+  generateTaskId,
+  getCurrentBranch,
+  readTaskState,
+  sanitizeTaskId,
+  writeTaskState,
+} from './lib/task-state.mjs';
 
 class UsageError extends Error {}
 
@@ -55,6 +63,101 @@ const STAGE_SIGNALS = [
   { stage: 'sc-review', re: /(review|审查|评审|audit)/i },
 ];
 
+const BROWSER_EXPLICIT_RE = /\b(?:ego-browser|playwright(?:-cli)?|chrome-devtools|puppeteer|selenium|headless|e2e|end-to-end|web\s*automation|browser\s*automation|screenshot|localstorage|devtools)\b|(?:浏览器|登录态|网页|截图|端到端测试|抓包|控制台报错|录屏)/iu;
+const BROWSER_DOM_RE = /\b(?:dom|cookie|cookies)\b/iu;
+const BROWSER_SURFACE_RE = /(?:页面|后台|控制台|网站|url|\bpage\b|\bweb\b|\bsite\b)/iu;
+const BROWSER_ACTION_RE = /(?:打开|访问|抓取|点击|填表|填写|操作|实测|复现|爬虫|自动登录|\bopen\b|\bvisit\b|\bnavigate\b|\bclick\b|\bfill\b|\bscrape\b|\bcrawl\b|\bbrowse\b|\bautomate\b)/iu;
+const COPY_OR_STYLE_EDIT_RE = /(?:文案|标题|错别字|翻译|措辞|字样|提示语|占位符|样式|颜色|间距|边距|字体|布局|\btypo\b|\bcopy\b|\blabel\b|\bwording\b|\bcss\b|\bstyle\b)/iu;
+const BROWSER_REGRESSION_RE = /\b(?:playwright|e2e|end-to-end|regression)\b|(?:回归测试|端到端|自动化回归)/iu;
+const DESKTOP_GUI_RE = /\b(?:cua-driver|desktop\s*(?:app|gui|automation)|mac\s*app|native\s*app|accessibility\s*tree|gui\s*automation)\b|(?:原生桌面|桌面应用|桌面客户端|桌面软件|操作桌面|操控桌面|桌面窗口|微信窗口|点击菜单栏|模拟键鼠|原生客户端)/iu;
+const GH_PLATFORM_RE = /\b(?:github|gh\s+(?:pr|issue|run|release)|pull\s*request|github\s*actions?)\b|(?:查\s*PR|拉取\s*PR|查看\s*Issue|GitHub\s*仓库)/iu;
+const CONTEXT7_RE = /\b(?:context7|library\s*docs?|framework\s*docs?|official\s*docs?)\b|(?:查官方文档|最新\s*API\s*文档|三方库文档)/iu;
+const SENTRY_RE = /\b(?:sentry)\b|(?:线上异常监控|Sentry\s*报错|错误监控平台)/iu;
+
+/**
+ * Deterministic ecosystem tool hints. Carefully avoids false positives on UI
+ * copy/style edits (e.g. "修改登录页面文案" must NOT trigger browser login actions).
+ */
+export function detectEcosystemHints({ keywords = [], files = [], planSummary = '' } = {}) {
+  const text = [...keywords, planSummary].filter(Boolean).join(' ').trim();
+  const hints = [];
+  if (!text) return hints;
+
+  const hasExplicitBrowser = BROWSER_EXPLICIT_RE.test(text) || BROWSER_DOM_RE.test(text);
+  const hasInteractivePage = BROWSER_SURFACE_RE.test(text)
+    && BROWSER_ACTION_RE.test(text)
+    && !COPY_OR_STYLE_EDIT_RE.test(text);
+
+  if (hasExplicitBrowser || hasInteractivePage) {
+    const isRegression = BROWSER_REGRESSION_RE.test(text);
+    const recommended = isRegression
+      ? ['playwright', 'ego-browser']
+      : ['ego-browser', 'playwright', 'chrome-devtools'];
+    hints.push({
+      category: 'browser',
+      recommended,
+      matchedBy: isRegression ? 'browser_regression' : 'browser_interaction',
+      guidance: isRegression
+        ? '自动化网页回归优先使用 playwright / playwright-cli；需复用用户登录态协作时使用 ego-browser。'
+        : '网页交互、登录态操作或页面诊断优先使用 ego-browser（复用登录态），自动化回归使用 playwright；若当前环境未安装请先提示用户。',
+      requiresUserAuthorization: false,
+      reference: 'references/ecosystem-routing.md',
+    });
+  }
+
+  if (DESKTOP_GUI_RE.test(text)) {
+    hints.push({
+      category: 'desktop',
+      recommended: ['cua-driver'],
+      matchedBy: 'desktop_gui',
+      guidance: '原生桌面 GUI 自动化请使用 cua-driver（高风险能力、默认不安装，执行前须获用户明确授权）。',
+      requiresUserAuthorization: true,
+      risk: 'high_risk_not_default',
+      reference: 'references/ecosystem-routing.md',
+    });
+  }
+
+  const externalTools = [];
+  if (GH_PLATFORM_RE.test(text)) externalTools.push('gh');
+  if (CONTEXT7_RE.test(text)) externalTools.push('context7');
+  if (SENTRY_RE.test(text)) externalTools.push('sentry');
+  if (externalTools.length > 0) {
+    hints.push({
+      category: 'external_platform',
+      recommended: externalTools,
+      matchedBy: 'external_platform',
+      guidance: `外部代码托管/文档/监控任务优先使用已配置的只读 CLI/MCP：${externalTools.join(', ')}；缺失时给出按需安装或授权引导。`,
+      requiresUserAuthorization: false,
+      reference: 'references/ecosystem-routing.md',
+    });
+  }
+
+  void files;
+  return hints;
+}
+
+export function detectContractHints({ files = [], publicApiChange = false } = {}) {
+  const hints = [];
+  const sqlFiles = files.filter((f) => /\.sql$/iu.test(String(f).trim()));
+  if (sqlFiles.length > 0) {
+    hints.push({
+      kind: 'ddl',
+      files: sqlFiles,
+      command: 'craft-contract --root .',
+      reason: `变更包含 SQL/DDL 文件（${sqlFiles.join(', ')}），建议运行 craft-contract 执行 DDL 与契约检查。`,
+    });
+  }
+  if (publicApiChange === true) {
+    hints.push({
+      kind: 'public-api',
+      files: [],
+      command: 'craft-contract --root .',
+      reason: '变更涉及公共 API，建议运行 craft-contract 检查导出签名兼容性与文档漂移。',
+    });
+  }
+  return hints;
+}
+
 function usage() {
   return `classify.mjs — 任务判档和阶段门禁
 
@@ -74,6 +177,10 @@ function usage() {
   --review-verdict VALUE  取自 craft-review --json 的 verdict，L3 只接受 LGTM
   --callers N      直接调用方数量
   --public-api-change / --state-or-concurrency  标明接口变更或核心状态并发风险
+  --task-id ID     绑定或指定任务 ID（默认复用同分支活动任务或自动生成）
+  --plan-summary TEXT  当前方案摘要，参与 planHash 计算
+  --acceptance LIST  逗号分隔的验收项列表，参与 planHash 计算
+  --require-coverage  标记本次任务必须执行增量覆盖率门禁
   --help           显示本帮助
 
 输出：stack、artifacts、ci、tests、protectedHits、riskHits、tierFloor、
@@ -92,7 +199,7 @@ const FLOW_OPTIONS = new Map([
 ]);
 
 function parseArgs(argv) {
-  const args = { root: process.cwd(), json: false, files: [], keywords: [], help: false };
+  const args = { root: process.cwd(), json: false, files: [], keywords: [], acceptance: [], planSummary: '', taskId: null, requireCoverage: false, help: false };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (FLOW_OPTIONS.has(arg)) {
@@ -124,6 +231,27 @@ function parseArgs(argv) {
         args.keywords = value.split(',').map((k) => k.trim()).filter(Boolean);
         break;
       }
+      case '--task-id': {
+        const value = argv[++i];
+        if (!value) throw new UsageError('--task-id requires a value');
+        args.taskId = sanitizeTaskId(value);
+        break;
+      }
+      case '--plan-summary': {
+        const value = argv[++i];
+        if (!value) throw new UsageError('--plan-summary requires a value');
+        args.planSummary = value;
+        break;
+      }
+      case '--acceptance': {
+        const value = argv[++i];
+        if (!value) throw new UsageError('--acceptance requires a value');
+        args.acceptance = value.split(',').map((a) => a.trim()).filter(Boolean);
+        break;
+      }
+      case '--require-coverage':
+        args.requireCoverage = true;
+        break;
       case '--callers': {
         const value = Number(argv[++i]);
         if (!Number.isSafeInteger(value) || value < 0) throw new UsageError('--callers requires a non-negative integer');
@@ -296,12 +424,43 @@ export function collectSignals(root, options = {}) {
   if (protectedHits.length > 0) reasonCodes.push('RISK_PATH');
   if (riskHits.length > 0) reasonCodes.push('RISK_TOPIC');
   if (escalationRequired) reasonCodes.push('IMPACT_ESCALATION');
+  const contractHints = detectContractHints({ files, publicApiChange });
+  const ecosystemHints = detectEcosystemHints({
+    keywords,
+    files,
+    planSummary: options.planSummary || '',
+  });
+  if (contractHints.length > 0) reasonCodes.push('CONTRACT_CHECK');
   if (CORE_ARTIFACTS.some((key) => !artifacts[key])) reasonCodes.push('ARTIFACT_GAP');
+
+  const resolvedRoot = path.resolve(root);
+  const branch = getCurrentBranch(resolvedRoot);
+  const updatedAt = new Date().toISOString();
+  const acceptanceItems = Array.isArray(options.acceptanceItems) ? options.acceptanceItems : [];
+  const planHash = computePlanHash({
+    planSummary: options.planSummary || '',
+    files,
+    keywords,
+    recommendedTier,
+    acceptanceItems,
+    publicApiChange,
+    stateOrConcurrency,
+  });
+  const active = options.taskId ? null : readTaskState(resolvedRoot, { currentBranch: branch });
+  const taskId = options.taskId
+    ? sanitizeTaskId(options.taskId)
+    : (active && active.exists && active.taskId && !active.stale
+      ? active.taskId
+      : generateTaskId(resolvedRoot, branch, planHash));
 
   return {
     schema: SCHEMA,
-    root: path.resolve(root),
+    root: resolvedRoot,
     ok: true,
+    taskId,
+    planHash,
+    branch,
+    updatedAt,
     stack,
     artifacts,
     ci,
@@ -313,6 +472,8 @@ export function collectSignals(root, options = {}) {
     callers,
     escalationRequired,
     reasonCodes,
+    ecosystemHints,
+    contractHints,
     nextStageSuggestion: suggestStage(keywords),
     mode: options.mode === 'auto' ? 'auto' : 'manual',
     human_confirmation_required: options.mode !== 'auto',
@@ -348,28 +509,49 @@ function formatText(report) {
     `mode: ${report.mode}  recommendedTier: ${report.recommendedTier}`,
     `human_confirmation_required: ${report.human_confirmation_required}`,
   ];
+  if (report.ecosystemHints?.length > 0) {
+    lines.push(`ecosystemHints: ${report.ecosystemHints.map((h) => `${h.category}->${h.recommended.join('/')}`).join('; ')}`);
+  }
+  if (report.contractHints?.length > 0) {
+    lines.push(`contractHints: ${report.contractHints.map((h) => `${h.kind}(${h.command})`).join('; ')}`);
+  }
   if (report.action) lines.push(`action: ${report.action}`);
   return lines.join('\n');
 }
 
 function persistTaskGate(root, report, options) {
   try {
-    const tmpDir = path.join(root, '.craft', 'tmp');
-    fs.mkdirSync(tmpDir, { recursive: true });
     const approved = options.gate === 'plan'
       ? (report.action === 'IMPLEMENT' || options.approvePlan === true)
       : report.action === 'READY';
-    const record = {
-      schema: 'super-code.task-gate.v1',
-      at: new Date().toISOString(),
-      gate: options.gate,
-      mode: report.mode,
-      action: report.action,
-      recommendedTier: report.recommendedTier,
-      approved,
-      files: options.files,
-    };
-    fs.writeFileSync(path.join(tmpDir, 'task-gate.json'), `${JSON.stringify(record, null, 2)}\n`, 'utf8');
+    const deliveryStatus = options.gate === 'acceptance'
+      ? (report.action === 'READY' ? 'passed' : (report.action === 'STOP_BREAKER' ? 'handed_off' : 'pending'))
+      : 'pending';
+    const state = writeTaskState(
+      root,
+      {
+        taskId: report.taskId,
+        planHash: report.planHash,
+        planSummary: options.planSummary || '',
+        gate: options.gate,
+        mode: report.mode,
+        action: report.action,
+        recommendedTier: report.recommendedTier,
+        approved,
+        scopeFiles: options.files,
+        acceptanceItems: options.acceptance || [],
+        branch: report.branch,
+        requireCoverage: options.requireCoverage === true,
+        deliveryStatus,
+      },
+      {
+        approvePlan: options.gate === 'plan' && approved,
+        nowIso: report.updatedAt,
+      },
+    );
+    report.planVersion = state.planVersion;
+    report.approved = state.approved;
+    report.approvedPlanHash = state.approvedPlanHash;
   } catch {
     // Non-blocking: read-only sandboxes still receive stdout decision.
   }
@@ -407,6 +589,9 @@ export function main(argv = process.argv.slice(2)) {
     callers: options.callers,
     publicApiChange: options.publicApiChange,
     stateOrConcurrency: options.stateOrConcurrency,
+    taskId: options.taskId,
+    planSummary: options.planSummary,
+    acceptanceItems: options.acceptance,
   });
   if (options.gate) {
     report.action = gateAction(report, options);
