@@ -130,6 +130,56 @@ function compressList(lines, maxLines) {
   return [...head, `... (${nonEmpty.length} paths; dirs: ${summary})`].join("\n");
 }
 
+function findArrayOutliers(arr) {
+  if (arr.length <= 4) return [];
+  const outliers = [];
+  const middle = arr.slice(2, -1);
+
+  // 1) Keep error/failure-shaped objects hidden in the middle of large JSON arrays
+  const errorIndices = new Set();
+  for (let i = 0; i < middle.length && outliers.length < 3; i += 1) {
+    const item = middle[i];
+    if (item && typeof item === "object") {
+      const flat = JSON.stringify(item);
+      if (/"(?:error|err|exception|failed|fatal)"|"(?:status|statusCode|code)"\s*:\s*(?:[45]\d\d|"fail|"err)/iu.test(flat)) {
+        outliers.push({ index: i + 2, reason: "error_item", value: summarizeJsonValue(item, 2) });
+        errorIndices.add(i);
+      }
+    }
+  }
+
+  // 2) Keep statistical numeric outliers (> 2 sigma) when array contains numbers
+  const numeric = middle.map((v, idx) => ({ v, idx })).filter((x) => typeof x.v === "number" && Number.isFinite(x.v));
+  if (numeric.length >= 6 && outliers.length < 3) {
+    const mean = numeric.reduce((s, x) => s + x.v, 0) / numeric.length;
+    const variance = numeric.reduce((s, x) => s + (x.v - mean) ** 2, 0) / numeric.length;
+    const sigma = Math.sqrt(variance);
+    if (sigma > 0) {
+      for (const x of numeric) {
+        if (Math.abs(x.v - mean) > 2 * sigma && outliers.length < 3) {
+          outliers.push({ index: x.idx + 2, reason: "statistical_outlier", value: x.v });
+        }
+      }
+    }
+  }
+
+  // 3) Keep schema-divergent object items (extra unexpected keys vs first element)
+  if (outliers.length < 3 && arr[0] && typeof arr[0] === "object" && !Array.isArray(arr[0])) {
+    const baseKeys = new Set(Object.keys(arr[0]));
+    for (let i = 0; i < middle.length && outliers.length < 3; i += 1) {
+      if (errorIndices.has(i)) continue;
+      const item = middle[i];
+      if (item && typeof item === "object" && !Array.isArray(item)) {
+        const extraKeys = Object.keys(item).filter((k) => !baseKeys.has(k));
+        if (extraKeys.length > 0) {
+          outliers.push({ index: i + 2, reason: `extra_keys:${extraKeys.slice(0, 3).join(",")}`, value: summarizeJsonValue(item, 2) });
+        }
+      }
+    }
+  }
+  return outliers;
+}
+
 function summarizeJsonValue(val, depth = 0) {
   if (val === null || typeof val !== "object") {
     const s = String(val);
@@ -138,9 +188,11 @@ function summarizeJsonValue(val, depth = 0) {
   if (depth >= 2) return Array.isArray(val) ? `[Array(${val.length})]` : `{Object(${Object.keys(val).length} keys)}`;
   if (Array.isArray(val)) {
     if (val.length <= 4) return val.map((item) => summarizeJsonValue(item, depth + 1));
+    const outliers = depth === 0 ? findArrayOutliers(val) : [];
     return {
       __arrayLength: val.length,
       first: val.slice(0, 2).map((item) => summarizeJsonValue(item, depth + 1)),
+      ...(outliers.length > 0 ? { outliers } : {}),
       last: summarizeJsonValue(val[val.length - 1], depth + 1),
     };
   }
@@ -177,11 +229,17 @@ function compressLog(lines, maxLines) {
   const tailStart = Math.max(0, deduped.length - 15);
   for (let i = 0; i < headCount; i += 1) keepIdx.add(i);
   for (let i = tailStart; i < deduped.length; i += 1) keepIdx.add(i);
+  const STACK_FRAME_RE = /^\s+(?:at\s+|File\s+"|Caused by:|goroutine\s+|\.{3}\s+\d+\s+more)/u;
   for (let i = 0; i < deduped.length; i += 1) {
     if (ERROR_LINE_RE.test(deduped[i])) {
       if (i > 0) keepIdx.add(i - 1);
       keepIdx.add(i);
       if (i + 1 < deduped.length) keepIdx.add(i + 1);
+      // Preserve contiguous stack trace frames following an error line (up to 10 frames)
+      for (let j = i + 1; j < Math.min(deduped.length, i + 12); j += 1) {
+        if (STACK_FRAME_RE.test(deduped[j])) keepIdx.add(j);
+        else break;
+      }
     }
   }
   const sorted = [...keepIdx].sort((a, b) => a - b).slice(0, maxLines);
@@ -200,8 +258,13 @@ function compressLog(lines, maxLines) {
 export function compressOutput(rawText, options = {}) {
   const started = performance.now();
   const clean = stripAnsi(rawText);
-  const maxLines = Math.max(10, Number(options.maxLines || DEFAULT_MAX_LINES));
-  const maxChars = Math.max(400, Number(options.maxChars || DEFAULT_MAX_CHARS));
+  // Adaptive compression under high context-window pressure (inspired by `headroom`)
+  const pressurePct = Number(options.contextUsagePct ?? process.env.CRAFT_SLIM_CONTEXT_PCT ?? 0);
+  const pressureScale = Number.isFinite(pressurePct) && pressurePct >= 70 ? 0.55 : 1;
+  const baseMaxLines = Math.max(10, Number(options.maxLines || DEFAULT_MAX_LINES));
+  const baseMaxChars = Math.max(400, Number(options.maxChars || DEFAULT_MAX_CHARS));
+  const maxLines = Math.max(10, Math.round(baseMaxLines * pressureScale));
+  const maxChars = Math.max(400, Math.round(baseMaxChars * pressureScale));
   const root = path.resolve(options.root || process.cwd());
   const saveRaw = options.saveRaw !== false;
   const lines = clean.split(/\r?\n/u);
@@ -216,6 +279,8 @@ export function compressOutput(rawText, options = {}) {
       slimLines: lines.length,
       rawChars: clean.length,
       slimChars: clean.length,
+      tokensBeforeEst: Math.ceil(clean.length / 3.5),
+      tokensAfterEst: Math.ceil(clean.length / 3.5),
       savedPct: 0,
       rawPath: null,
     };
@@ -245,7 +310,9 @@ export function compressOutput(rawText, options = {}) {
 
   const slimLines = body.split(/\r?\n/u).length;
   const savedPct = Math.max(0, Math.round((1 - body.length / Math.max(1, clean.length)) * 100));
-  const footer = `[craft-slim] ${lines.length}L->${slimLines}L (-${savedPct}%, kind=${kind})${rawPath ? ` | raw: ${rawPath}` : ""}`;
+  const tokensBeforeEst = Math.ceil(clean.length / 3.5);
+  const tokensAfterEst = Math.ceil(body.length / 3.5);
+  const footer = `[craft-slim] ${lines.length}L->${slimLines}L (~${tokensBeforeEst}->${tokensAfterEst} tok, -${savedPct}%, kind=${kind})${rawPath ? ` | raw: ${rawPath}` : ""}`;
   const text = `${body}\n${footer}`;
 
   recordTrace({
@@ -254,7 +321,7 @@ export function compressOutput(rawText, options = {}) {
     outcome: "ok",
     durationMs: performance.now() - started,
     repoRoot: root,
-    metrics: { kind, raw_chars: clean.length, slim_chars: text.length, saved_pct: savedPct },
+    metrics: { kind, raw_chars: clean.length, slim_chars: text.length, tokens_before_est: tokensBeforeEst, tokens_after_est: tokensAfterEst, saved_pct: savedPct },
   }, { env: options.env });
 
   return {
@@ -265,6 +332,8 @@ export function compressOutput(rawText, options = {}) {
     slimLines,
     rawChars: clean.length,
     slimChars: text.length,
+    tokensBeforeEst,
+    tokensAfterEst,
     savedPct,
     rawPath,
   };

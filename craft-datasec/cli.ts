@@ -12,7 +12,8 @@ import { extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { recordTrace } from "craft-common-base/trace";
 import { blankResult, FAILURE, handleHook, hidden, MODES, type Event, type HookInput, type Host, type Mode } from "./hook.ts";
-import { DEFAULT_RULES, Sanitizer, type Json, type Rule } from "./rules.ts";
+import { DEFAULT_RULES, Sanitizer, enabledBuiltinRules, enabledRuleNames, type Json, type Rule } from "./rules.ts";
+import { loadCustomDatasecRules, readPauseState, setPauseState } from "./custom-rules.ts";
 import { readApprovals, TokenVault } from "./vault.ts";
 
 export type CliHost = Host | "antigravity";
@@ -83,21 +84,58 @@ function handleAntigravityEvent(
   return {};
 }
 
+export function resolveActiveRules(repoRoot: string | undefined, env: NodeJS.ProcessEnv = process.env): readonly Rule[] {
+  const base = env.CRAFT_DATASEC_RULES ? enabledBuiltinRules(env.CRAFT_DATASEC_RULES) : DEFAULT_RULES;
+  const custom = loadCustomDatasecRules(repoRoot);
+  return custom.length > 0 ? [...base, ...custom] : base;
+}
+
 export function runDataSecCli(args: readonly string[], raw: string, env: NodeJS.ProcessEnv = process.env): HookCliResult {
   const started = performance.now();
-  const host = args[0] as CliHost | undefined;
-  const event = args[1] as CliEvent | undefined;
+  const cmd = args[0];
   const root = env.CRAFT_DATASEC_DIR ?? join(homedir(), ".craft-datasec");
   const mode = resolveMode(env);
+
+  if (cmd === "status" || cmd === "pause" || cmd === "resume") {
+    const repoIdx = args.indexOf("--root");
+    const repoRoot = repoIdx >= 0 ? args[repoIdx + 1] : process.cwd();
+    if (cmd === "pause") {
+      const minsIdx = args.indexOf("--minutes");
+      const mins = minsIdx >= 0 ? Number(args[minsIdx + 1]) : 30;
+      const state = setPauseState(root, true, { ttlMs: (Number.isFinite(mins) && mins > 0 ? mins : 30) * 60_000 });
+      return { exitCode: 0, stdout: `${JSON.stringify({ ok: true, ...state })}\n` };
+    }
+    if (cmd === "resume") {
+      const state = setPauseState(root, false);
+      return { exitCode: 0, stdout: `${JSON.stringify({ ok: true, ...state })}\n` };
+    }
+    const pause = readPauseState(root);
+    const activeRules = resolveActiveRules(repoRoot, env);
+    return {
+      exitCode: 0,
+      stdout: `${JSON.stringify({ ok: true, mode, pause, enabledRules: enabledRuleNames(activeRules) })}\n`,
+    };
+  }
+
+  const host = cmd as CliHost | undefined;
+  const event = args[1] as CliEvent | undefined;
+  const pauseState = readPauseState(root);
 
   if (host === "antigravity") {
     if (!event || !ANTIGRAVITY_EVENTS.includes(event)) {
       return { exitCode: 2, stderr: "craft-datasec: expected antigravity <PreToolUse|Stop>\n" };
     }
+    if (pauseState.paused && event === "PreToolUse") {
+      return { exitCode: 0, stdout: "{}\n" };
+    }
     try {
       const parsed = JSON.parse(raw.trim() || "{}") as Record<string, unknown>;
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Invalid payload");
-      const out = handleAntigravityEvent(event, parsed, root, DEFAULT_RULES, mode) as { decision?: string; reason?: string };
+      const repoRoot = typeof parsed.cwd === "string"
+        ? parsed.cwd
+        : (Array.isArray(parsed.workspacePaths) && typeof parsed.workspacePaths[0] === "string" ? parsed.workspacePaths[0] : undefined);
+      const rules = resolveActiveRules(repoRoot, env);
+      const out = handleAntigravityEvent(event, parsed, root, rules, mode) as { decision?: string; reason?: string };
       const decision = out.decision === "deny" ? "denied" : out.decision === "ask" ? "asked" : "ok";
       recordTrace({
         plugin: "craft-datasec",
@@ -126,8 +164,11 @@ export function runDataSecCli(args: readonly string[], raw: string, env: NodeJS.
   if ((host !== "claude" && host !== "codex") || !event || !CLAUDE_CODEX_EVENTS.includes(event as Event)) {
     return {
       exitCode: 2,
-      stderr: "craft-datasec: expected <claude|codex|antigravity> <PreToolUse|PostToolUse|UserPromptSubmit|SessionEnd|Stop>\n",
+      stderr: "craft-datasec: expected <claude|codex|antigravity> <PreToolUse|PostToolUse|UserPromptSubmit|SessionEnd|Stop> or <status|pause|resume>\n",
     };
+  }
+  if (pauseState.paused && event !== "SessionEnd") {
+    return { exitCode: 0, stdout: `${JSON.stringify({ continue: true })}\n` };
   }
 
   let input: HookInput = {};
@@ -135,7 +176,8 @@ export function runDataSecCli(args: readonly string[], raw: string, env: NodeJS.
     input = JSON.parse(raw) as HookInput;
     if (input === null || typeof input !== "object" || Array.isArray(input)) throw new Error("Invalid event");
     const effectiveMode: Mode = event === "SessionEnd" ? "silent" : mode;
-    const output = handleHook(host, event as Event, input, root, DEFAULT_RULES, effectiveMode) as Record<string, unknown>;
+    const repoRoot = typeof (input as Record<string, unknown>).cwd === "string" ? String((input as Record<string, unknown>).cwd) : undefined;
+    const output = handleHook(host, event as Event, input, root, resolveActiveRules(repoRoot, env), effectiveMode) as Record<string, unknown>;
     const hso = output.hookSpecificOutput as Record<string, unknown> | undefined;
     const perm = typeof hso?.permissionDecision === "string" ? hso.permissionDecision : (typeof output.decision === "string" ? output.decision : "");
     const outcome = perm === "deny" || perm === "block" ? "denied" : perm === "ask" ? "asked" : "ok";

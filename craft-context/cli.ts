@@ -20,6 +20,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { recordTrace } from "craft-common-base/trace";
 import { CraftContextStore, formatSearchResults, type ContextMember, type ContextScopeTier, type NoteSubjectType } from "./context-cli-store.ts";
+import { auditRepoInstructions, formatDocsAuditReport, validateScoutPayload } from "./context-governance.ts";
 import type { ConceptKind } from "craft-common-ontology";
 
 export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()): { exitCode: number; output: string } {
@@ -27,7 +28,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
   if (!cmd || cmd === "--help" || cmd === "-h") {
     return {
       exitCode: 0,
-      output: "Usage: craft-ctx <search|upsert|note|feedback|check|maintain|distill|migrate> [options]",
+      output: "Usage: craft-ctx <search|upsert|note|feedback|check|maintain|distill|audit-docs|validate-scout|migrate> [options]",
     };
   }
 
@@ -63,6 +64,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
   let allProjects = false;
   let errorKey: string | undefined;
   let alwaysTop = false;
+  let inputJson = "";
   const positional: string[] = [];
 
   for (let i = 1; i < argv.length; i += 1) {
@@ -97,6 +99,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
     else if (arg === "--all-projects") allProjects = true;
     else if (arg === "--error") errorKey = argv[++i] ?? "";
     else if (arg === "--always-top") alwaysTop = true;
+    else if (arg === "--input") inputJson = argv[++i] ?? "";
     else if (arg === "--outcome") outcome = (argv[++i] ?? "hit") as "hit" | "fail";
     else if (arg.startsWith("-")) return { exitCode: 2, output: `craft-ctx: unknown option ${arg}` };
     else positional.push(arg);
@@ -273,10 +276,38 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
     if (json) return { exitCode: 0, output: JSON.stringify(res, null, 2) };
     const lines = [`DISTILL | candidates=${res.count}`];
     for (const c of res.candidates) {
-      lines.push(`  [${c.source}] ${c.member}/${c.concept} | ${c.summary}`);
+      lines.push(`  [${c.source}|${c.confidence}/${c.actionTier}] ${c.member}/${c.concept} | ${c.summary}`);
       lines.push(`    -> ${c.suggestedCommand}`);
     }
     return { exitCode: 0, output: lines.join("\n") };
+  }
+
+  if (cmd === "audit-docs") {
+    const report = auditRepoInstructions(root);
+    recordTrace({
+      plugin: "craft-context",
+      cmd: "audit-docs",
+      outcome: "ok",
+      durationMs: performance.now() - started,
+      repoRoot: root,
+      metrics: { files: report.filesFound, avg_score: report.averageScore },
+    });
+    return { exitCode: 0, output: json ? JSON.stringify(report, null, 2) : formatDocsAuditReport(report) };
+  }
+
+  if (cmd === "validate-scout") {
+    if (!inputJson) return { exitCode: 2, output: "craft-ctx validate-scout requires --input '<json array>'" };
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(inputJson);
+    } catch {
+      return { exitCode: 2, output: "craft-ctx validate-scout: invalid JSON in --input" };
+    }
+    const res = validateScoutPayload(parsed, { repoRoot: root });
+    return {
+      exitCode: res.ok ? 0 : 1,
+      output: json ? JSON.stringify(res, null, 2) : (res.ok ? `SCOUT_OK | items=${res.items.length}` : `SCOUT_REJECTED | ${res.rejectedReason}`),
+    };
   }
 
   if (cmd === "migrate") {

@@ -21,6 +21,7 @@ import { loadCraftConfig } from "craft-common-base/craft-config";
 import { formatPipeLine } from "craft-common-base/compact-output";
 import { checkConceptConsistency, checkWriteRedlines, isConceptKind, isStaticCodeFact, isTransientFlake, type ConceptConsistencyIssue, type ConceptKind, type ThreeSectionNoteInput } from "craft-common-ontology";
 import { Sanitizer, enabledBuiltinRules } from "@craft/capability-datasec/rules";
+import { assessDistillCandidate, type DistillActionTier, type DistillConfidence } from "./context-governance.ts";
 
 export type ContextMember = "memory" | "knowledge" | "experience" | "notes";
 export type ContextScopeTier = "global" | "team" | "local";
@@ -79,6 +80,9 @@ export interface ContextDistillCandidate {
   readonly source: "verify_draft" | "handoff_decision";
   readonly member: ContextMember;
   readonly concept: ConceptKind;
+  readonly stage: "fact" | "knowledge";
+  readonly confidence: DistillConfidence;
+  readonly actionTier: DistillActionTier;
   readonly summary: string;
   readonly detail: string;
   readonly suggestedCommand: string;
@@ -881,10 +885,14 @@ export class CraftContextStore {
       if (seen.has(key)) continue;
       seen.add(key);
       const safeSummary = draft.headline.replace(/"/gu, "'").slice(0, 100);
+      const assess = assessDistillCandidate({ source: "verify_draft", detail: draft.file, hasCommandEvidence: Boolean(draft.command) });
       candidates.push({
         source: "verify_draft",
         member: "experience",
         concept: "procedure",
+        stage: assess.stage,
+        confidence: assess.confidence,
+        actionTier: assess.actionTier,
         summary: safeSummary,
         detail: `${draft.file} [${draft.errorType}] (cmd: ${draft.command})`,
         suggestedCommand: `craft-ctx upsert --member experience --kind procedure --scope local --scope-tag ${repoScope} --tags ${draft.errorType} --scenario ${draft.errorType} --summary "${safeSummary}" --conclusion "<root-cause & fix>" --boundary "${draft.file}" --verify "${draft.command || "craft-verify PASS"}" --verified`,
@@ -894,7 +902,7 @@ export class CraftContextStore {
     const handoffPath = path.join(this.repoRoot, ".scratch", "super-code-handoff", "handoff.md");
     if (fs.existsSync(handoffPath)) {
       const raw = fs.readFileSync(handoffPath, "utf8");
-      const m = /^##\s+Decisions\s*\r?\n([\s\S]*)/mu.exec(raw);
+      const m = /^##\s+(?:Decisions|Decided)\s*\r?\n([\s\S]*)/mu.exec(raw);
       if (m) {
         const section = m[1]!.split(/\r?\n##\s+/u)[0]!;
         for (const line of section.split(/\r?\n/u)) {
@@ -904,10 +912,14 @@ export class CraftContextStore {
           if (seen.has(key)) continue;
           seen.add(key);
           const safeSummary = item.replace(/"/gu, "'").slice(0, 100);
+          const assess = assessDistillCandidate({ source: "handoff_decision", detail: item });
           candidates.push({
             source: "handoff_decision",
             member: "knowledge",
             concept: "decision",
+            stage: assess.stage,
+            confidence: assess.confidence,
+            actionTier: assess.actionTier,
             summary: safeSummary,
             detail: "from active handoff ## Decisions",
             suggestedCommand: `craft-ctx upsert --member knowledge --kind decision --scope team --scope-tag ${repoScope} --tags decision --summary "${safeSummary}" --conclusion "${safeSummary}" --boundary "${repoScope}" --verify "handoff confirmed" --verified`,
@@ -946,7 +958,7 @@ export function formatSearchResults(res: ContextSearchResponse): string {
   const lines: string[] = [];
   if (res.note) lines.push(`NOTE | ${res.note}`);
   if (res.items.length === 0) {
-    lines.push("(no relevant context notes)");
+    lines.push("(no relevant context notes recalled for this query/scope; verify current code directly)");
     return lines.join("\n");
   }
   for (const item of res.items) {

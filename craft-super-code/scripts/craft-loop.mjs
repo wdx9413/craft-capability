@@ -27,6 +27,114 @@ export function loopStatePath(root) {
   return path.join(path.resolve(root), ".super-code", "loop", "state.json");
 }
 
+export function loopLedgerPath(root) {
+  return path.join(path.resolve(root), ".super-code", "loop", "ledger.md");
+}
+
+export function loopSummaryPath(root) {
+  return path.join(path.resolve(root), ".super-code", "loop", "summary.md");
+}
+
+const VALID_CLAIM_STATUS = new Set(["PROVED", "REFUTED", "OPEN", "RETRACT"]);
+
+/**
+ * Append-only claims ledger (inspired by Claude `math-proof:siege`):
+ * entries are monotonically numbered and never rewritten; prior entries are
+ * invalidated only via an explicit `RETRACT <N>` entry.
+ */
+export function appendLedgerClaim(root, { status, text, locator = "", retractId = null }) {
+  const normStatus = String(status || "").toUpperCase();
+  if (!VALID_CLAIM_STATUS.has(normStatus)) {
+    throw new UsageError(`--status must be one of PROVED, REFUTED, OPEN, RETRACT`);
+  }
+  const cleanText = String(text || "").replace(/\s+/gu, " ").trim();
+  if (!cleanText) throw new UsageError("--text is required for ledger claim");
+  if (normStatus === "RETRACT" && (!Number.isInteger(Number(retractId)) || Number(retractId) < 1)) {
+    throw new UsageError("--retract-id must be a positive integer when --status RETRACT");
+  }
+  const file = loopLedgerPath(root);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const existing = fs.existsSync(file) ? fs.readFileSync(file, "utf8").split(/\r?\n/u).filter((l) => /^\d+\.\s/u.test(l)) : [];
+  const id = existing.length + 1;
+  const prefix = normStatus === "RETRACT" ? `${id}. RETRACT ${Number(retractId)}:` : `${id}. ${normStatus}:`;
+  const loc = String(locator || "").trim();
+  const line = loc ? `${prefix} ${cleanText} — ${loc}` : `${prefix} ${cleanText}`;
+  fs.appendFileSync(file, `${line}\n`, "utf8");
+  return { id, status: normStatus, line, path: file };
+}
+
+/** Overwrite the rolling summary while leaving the append-only ledger intact. */
+export function writeLoopSummary(root, text) {
+  const clean = String(text || "").trim();
+  if (!clean) throw new UsageError("--text is required for summary");
+  const file = loopSummaryPath(root);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${clean}\n`, "utf8");
+  return { path: file, bytes: Buffer.byteLength(clean, "utf8") };
+}
+
+/**
+ * Mechanical answer sentinel verification (inspired by `math-proof:siege`):
+ * - `<stem>.answer.md` ending with `=== END OF ANSWER <stem> ===` -> `answered`
+ * - non-empty `<stem>.answer.md` missing the sentinel -> moved to `<stem>.partial.md` -> `partial`
+ * - missing/empty -> `no_answer`
+ * - If `answered + partial < floor`, flags `floorTripped: true` to stop systemic waste.
+ */
+export function checkAnswerSentinels(dir, stems, { floor = 0 } = {}) {
+  const absDir = path.resolve(dir);
+  const results = [];
+  let answered = 0;
+  let partial = 0;
+  let noAnswer = 0;
+
+  for (const rawStem of stems) {
+    const stem = String(rawStem || "").trim();
+    if (!stem) continue;
+    const answerFile = path.join(absDir, `${stem}.answer.md`);
+    const partialFile = path.join(absDir, `${stem}.partial.md`);
+    const sentinel = `=== END OF ANSWER ${stem} ===`;
+
+    if (fs.existsSync(answerFile)) {
+      const content = fs.readFileSync(answerFile, "utf8");
+      const trimmedEnd = content.trimEnd();
+      const lastLine = trimmedEnd.split(/\r?\n/u).at(-1)?.trim() || "";
+      if (lastLine === sentinel) {
+        answered += 1;
+        results.push({ stem, status: "answered", file: answerFile });
+        continue;
+      }
+      if (trimmedEnd.length > 0) {
+        if (fs.existsSync(partialFile)) {
+          const prev = fs.readFileSync(partialFile, "utf8");
+          if (content.length >= prev.length) {
+            fs.renameSync(partialFile, path.join(absDir, `${stem}.partial.prev.md`));
+            fs.renameSync(answerFile, partialFile);
+          } else {
+            fs.renameSync(answerFile, path.join(absDir, `${stem}.partial.prev.md`));
+          }
+        } else {
+          fs.renameSync(answerFile, partialFile);
+        }
+        partial += 1;
+        results.push({ stem, status: "partial", file: partialFile });
+        continue;
+      }
+      fs.rmSync(answerFile, { force: true });
+    }
+    if (fs.existsSync(partialFile) && fs.readFileSync(partialFile, "utf8").trim().length > 0) {
+      partial += 1;
+      results.push({ stem, status: "partial", file: partialFile });
+    } else {
+      noAnswer += 1;
+      results.push({ stem, status: "no_answer", file: null });
+    }
+  }
+
+  const floorNum = Math.max(0, Number(floor) || 0);
+  const floorTripped = floorNum > 0 && answered + partial < floorNum;
+  return { total: results.length, answered, partial, noAnswer, floor: floorNum, floorTripped, results };
+}
+
 export function readLoopState(root) {
   const file = loopStatePath(root);
   if (!fs.existsSync(file)) return null;
@@ -140,6 +248,13 @@ function parseArgs(argv) {
     promise: null,
     features: [],
     featureId: "",
+    status: "",
+    text: "",
+    locator: "",
+    retractId: null,
+    dir: "",
+    stems: [],
+    floor: 0,
     force: false,
     json: false,
   };
@@ -151,6 +266,13 @@ function parseArgs(argv) {
     else if (arg === "--promise") args.promise = rest[++i];
     else if (arg === "--features") args.features = rest[++i].split(",").map((s) => s.trim()).filter(Boolean);
     else if (arg === "--feature") args.featureId = rest[++i];
+    else if (arg === "--status") args.status = rest[++i];
+    else if (arg === "--text") args.text = rest[++i];
+    else if (arg === "--locator") args.locator = rest[++i];
+    else if (arg === "--retract-id") args.retractId = Number(rest[++i]);
+    else if (arg === "--dir") args.dir = rest[++i];
+    else if (arg === "--stems") args.stems = String(rest[++i] || "").split(",").map((s) => s.trim()).filter(Boolean);
+    else if (arg === "--floor") args.floor = Number(rest[++i]);
     else if (arg === "--force") args.force = true;
     else if (arg === "--json") args.json = true;
     else if (arg === "--help" || arg === "-h") return { command: "help" };
@@ -168,7 +290,7 @@ export function main(argv = process.argv.slice(2)) {
     return 2;
   }
   if (args.command === "help") {
-    process.stdout.write("Usage: craft-loop <start|status|tick|feature|done|stop> [--root DIR] [--prompt TEXT] [--max N] [--promise TEXT] [--features a,b] [--feature F1] [--force] [--json]\n");
+    process.stdout.write("Usage: craft-loop <start|status|tick|feature|claim|summary|check-answers|done|stop> [--root DIR] [--prompt TEXT] [--max N] [--promise TEXT] [--features a,b] [--feature F1] [--status PROVED|REFUTED|OPEN|RETRACT --text TEXT] [--dir DIR --stems a,b --floor N] [--force] [--json]\n");
     return 0;
   }
 
@@ -202,6 +324,24 @@ export function main(argv = process.argv.slice(2)) {
       const res = markFeatureDone(root, args.featureId);
       process.stdout.write(`${args.json ? JSON.stringify(res) : (res.ok ? `LOOP_FEATURE_DONE | ${args.featureId}` : `craft-loop: ${res.message}`)}\n`);
       return res.ok ? 0 : 1;
+    }
+    if (args.command === "claim") {
+      const res = appendLedgerClaim(root, { status: args.status, text: args.text, locator: args.locator, retractId: args.retractId });
+      process.stdout.write(`${args.json ? JSON.stringify(res) : `LOOP_CLAIM | ${res.line}`}\n`);
+      return 0;
+    }
+    if (args.command === "summary") {
+      const res = writeLoopSummary(root, args.text);
+      process.stdout.write(`${args.json ? JSON.stringify(res) : `LOOP_SUMMARY | ${res.bytes}B -> ${res.path}`}\n`);
+      return 0;
+    }
+    if (args.command === "check-answers") {
+      if (!args.dir || args.stems.length === 0) throw new UsageError("--dir and --stems are required");
+      const res = checkAnswerSentinels(args.dir, args.stems, { floor: args.floor });
+      process.stdout.write(
+        `${args.json ? JSON.stringify(res) : `LOOP_ANSWERS | total=${res.total} answered=${res.answered} partial=${res.partial} no_answer=${res.noAnswer}${res.floorTripped ? " | FLOOR_TRIPPED" : ""}`}\n`,
+      );
+      return res.floorTripped ? 3 : 0;
     }
     if (args.command === "done") {
       const res = completeLoop(root, { force: args.force });

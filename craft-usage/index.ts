@@ -76,3 +76,14 @@ export {
   type PluginTraceSummary,
   type TraceHealthReport,
 } from "./trace-report.ts";
+export {
+  collectGitReceipt,
+  sanitizeRepoLabel,
+  type CollectGitReceiptOptions,
+  type GitReceiptSummary,
+} from "./git-receipt.ts";
+export {
+  renderUsageHtmlReport,
+  writeUsageHtmlReport,
+  type HtmlFindingItem,
+} from "./html-report.ts";
