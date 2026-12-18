@@ -270,3 +270,43 @@ test("SQLi severity rubric, Verifier Panel tally, SARIF export, and CLI scan-cha
   const sarifObj = toSarif(diffHits);
   assert.equal(sarifObj.runs[0].results[0].locations[0].physicalLocation.region.startLine, 12);
 });
+
+test("RDS/DBProxy security patterns & write-guard .sql DDL hard auto-fix gate", () => {
+  // 1) Offline DB account `ol_*` in online config is hard-blocked
+  const olHits = scanContentForSecurity("config/prod.yaml", "datasource:\n  username: ol_readonly_user\n");
+  assert.ok(olHits.some((h) => h.ruleName === "db_offline_account_ol" && h.action === "block"));
+
+  // 2) SET autocommit=0 and REPLACE INTO caught across application code
+  const autoHits = scanContentForSecurity("dao/order.go", 'db.Exec("SET autocommit = 0")');
+  assert.ok(autoHits.some((h) => h.ruleName === "db_set_autocommit_zero" && h.action === "block"));
+  const replHits = scanContentForSecurity("dao/order.py", 'cur.execute("REPLACE INTO orders VALUES (%s)", (x,))');
+  assert.ok(replHits.some((h) => h.ruleName === "db_unsafe_replace_into" && h.action === "block"));
+
+  // 3) write-guard hard-blocks non-compliant .sql DDL writes with DDL AUTO-FIX
+  const badSql = decideWriteGuard({
+    hookEventName: "PreToolUse",
+    toolCall: {
+      name: "write_file",
+      args: { Path: "migrations/001.sql", Content: "CREATE INDEX idx_u ON g_order_01 (uid);\n" },
+    },
+  }, { host: "antigravity" });
+  assert.equal(badSql.decision, "deny");
+  assert.match(badSql.reason, /DDL AUTO-FIX/);
+  assert.match(badSql.reason, /index\.create-syntax/);
+
+  // 4) Compliant .sql passes cleanly
+  const goodSql = decideWriteGuard({
+    hookEventName: "PreToolUse",
+    toolCall: {
+      name: "write_file",
+      args: {
+        Path: "migrations/002.sql",
+        Content: "CREATE TABLE `g_order_1` (\n  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'pk',\n  PRIMARY KEY (`id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='orders';\n",
+      },
+    },
+  }, { host: "antigravity" });
+  assert.deepEqual(goodSql, {});
+
+  // 5) craft-review prompt includes Database / RDS / DBProxy lens
+  assert.match(HIGH_RISK_SYSTEM_PROMPT, /DBProxy|RDS|PII/i);
+});

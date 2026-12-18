@@ -177,7 +177,7 @@ export async function runCraftUsage(argv: readonly string[], env: Record<string,
     : await readHostLogs(roots, { from });
   const agy = host === "claude" || host === "codex"
     ? { parsed: { usage: [], contextCosts: [], instructions: [] }, unavailable: [] }
-    : await readAntigravityLogs(resolveAntigravityLogRoots(env));
+    : await readAntigravityLogs(resolveAntigravityLogRoots(env), { from });
 
   const ccReport = buildUsageReport({
     logs,

@@ -102,6 +102,7 @@ export interface ContextMaintainResult {
   readonly demotedIds: readonly string[];
   readonly consistencyIssues: readonly ConceptConsistencyIssue[];
   readonly pendingDrafts: readonly ContextDraftRecord[];
+  readonly autoReconciledFeedback?: number;
 }
 
 export interface ContextSearchResult {
@@ -143,6 +144,7 @@ export interface ContextUpsertResponse {
   readonly similar?: readonly ContextIndexEntry[];
   readonly violations?: readonly { code: string; message: string }[];
   readonly warnings?: readonly ConceptConsistencyIssue[];
+  readonly consumedDrafts?: number;
   readonly message: string;
 }
 
@@ -333,6 +335,10 @@ export class CraftContextStore {
       ...(options.scopeTags ?? []).map((t) => t.toLowerCase()),
     ]);
 
+    // Before starting a new search receipt, auto-reconcile any unconsumed prior recall
+    // that already has a newer `verify-last.json` outcome so the feedback loop never silently stalls.
+    this.reconcilePendingVerifySession(new Date(nowMs).toISOString());
+
     const { entries, globalAccessible } = this.loadAllActive(options.includeStale === true);
     if (entries.length === 0) {
       return {
@@ -522,12 +528,14 @@ export class CraftContextStore {
       tierEntries[idx] = updated;
       this.writeNoteFile(updated, redline.formattedBody);
       this.writeTierEntries(input.scopeTier, tierEntries);
+      const consumedDrafts = this.consumeMatchingDrafts(updated, redline.formattedBody);
       const warnings = this.collectConsistencyWarnings(updated);
       return {
         ok: true,
         status: "updated",
         entry: updated,
         ...(warnings.length > 0 ? { warnings } : {}),
+        ...(consumedDrafts > 0 ? { consumedDrafts } : {}),
         message: `UPDATED | ${updated.id} | ${updated.summary}`,
       };
     }
@@ -568,12 +576,14 @@ export class CraftContextStore {
     tierEntries.push(created);
     this.writeNoteFile(created, redline.formattedBody);
     this.writeTierEntries(input.scopeTier, tierEntries);
+    const consumedDrafts = this.consumeMatchingDrafts(created, redline.formattedBody);
     const warnings = this.collectConsistencyWarnings(created);
     return {
       ok: true,
       status: action === "supersede" ? "superseded" : "created",
       entry: created,
       ...(warnings.length > 0 ? { warnings } : {}),
+      ...(consumedDrafts > 0 ? { consumedDrafts } : {}),
       message: `${action === "supersede" ? "SUPERSEDED" : "CREATED"} | ${created.id} | ${created.summary}`,
     };
   }
@@ -617,22 +627,154 @@ export class CraftContextStore {
     return { ok, skipped: false, results, message: summary };
   }
 
+  /** Remove consumed recovery drafts from `.craft/tmp/ctx-drafts.jsonl` once captured into a verified note. */
+  private consumeMatchingDrafts(entry: ContextIndexEntry, body: string): number {
+    const draftsPath = path.join(this.repoRoot, ".craft", "tmp", "ctx-drafts.jsonl");
+    if (!fs.existsSync(draftsPath)) return 0;
+    const rawLines = fs.readFileSync(draftsPath, "utf8").split(/\r?\n/u).filter((l) => l.trim());
+    if (rawLines.length === 0) return 0;
+    const entrySummaryLower = entry.summary.toLowerCase();
+    const entryBodyLower = body.toLowerCase();
+    const entryTargetLower = (entry.targetPath ?? "").toLowerCase();
+    const entryScenarioLower = (entry.scenarioKey ?? "").toLowerCase();
+    const entryTagsLower = new Set(entry.tags.map((t) => t.toLowerCase()));
+
+    const kept: string[] = [];
+    let removed = 0;
+    for (const line of rawLines) {
+      let matched = false;
+      try {
+        const draft = JSON.parse(line) as Partial<ContextDraftRecord>;
+        const err = typeof draft.errorType === "string" ? draft.errorType.trim().toLowerCase() : "";
+        const file = typeof draft.file === "string" ? draft.file.trim().toLowerCase() : "";
+        const headline = typeof draft.headline === "string" ? draft.headline.trim().toLowerCase() : "";
+        const errMatch = Boolean(err && err !== "unknown_error" && (entryScenarioLower === err || entryTagsLower.has(err)));
+        const fileMatch = Boolean(file && file !== "unknown" && (
+          entryTargetLower === file
+          || entrySummaryLower.includes(file)
+          || entryBodyLower.includes(file)
+        ));
+        const headPrefix = headline.slice(0, 40);
+        const sumPrefix = entrySummaryLower.slice(0, 40);
+        const headlineMatch = headline.length >= 8 && (
+          (headPrefix.length >= 8 && entrySummaryLower.includes(headPrefix))
+          || (sumPrefix.length >= 8 && headline.includes(sumPrefix))
+        );
+        matched = errMatch || fileMatch || headlineMatch;
+      } catch {
+        matched = false;
+      }
+      if (matched) removed += 1;
+      else kept.push(line);
+    }
+    if (removed > 0) {
+      if (kept.length === 0) fs.rmSync(draftsPath, { force: true });
+      else fs.writeFileSync(draftsPath, `${kept.join("\n")}\n`, "utf8");
+    }
+    return removed;
+  }
+
+  /** Automatically reconcile an unconsumed `ctx-session.json` if a newer `verify-last.json` exists. */
+  private reconcilePendingVerifySession(nowIso: string): number {
+    const receiptPath = path.join(this.repoRoot, ".craft", "tmp", "ctx-session.json");
+    const verifyPath = path.join(this.repoRoot, ".craft", "tmp", "verify-last.json");
+    if (!fs.existsSync(receiptPath) || !fs.existsSync(verifyPath)) return 0;
+    try {
+      const receipt = JSON.parse(fs.readFileSync(receiptPath, "utf8")) as { at?: unknown; consumed?: unknown };
+      const verify = JSON.parse(fs.readFileSync(verifyPath, "utf8")) as { at?: unknown; ok?: unknown };
+      if (receipt.consumed === true || typeof verify.ok !== "boolean") return 0;
+      const sessionMs = typeof receipt.at === "string" ? Date.parse(receipt.at) : Number.NaN;
+      const verifyMs = typeof verify.at === "string" ? Date.parse(verify.at) : Number.NaN;
+      if (!Number.isFinite(sessionMs) || !Number.isFinite(verifyMs) || verifyMs < sessionMs) return 0;
+      const res = this.feedbackFromVerify(nowIso);
+      return res.results.length;
+    } catch {
+      return 0;
+    }
+  }
+
+  private entryMatchesVerifyFailure(
+    entry: ContextIndexEntry,
+    sig: { file?: unknown; errorType?: unknown; headline?: unknown },
+  ): boolean {
+    const err = typeof sig.errorType === "string" ? sig.errorType.trim().toLowerCase() : "";
+    const file = typeof sig.file === "string" ? sig.file.trim().toLowerCase() : "";
+    const base = file && file !== "unknown" ? path.basename(file) : "";
+    if (err && err !== "unknown_error") {
+      if (entry.scenarioKey?.toLowerCase() === err) return true;
+      if (entry.tags.some((t) => t.toLowerCase() === err)) return true;
+    }
+    if (file && file !== "unknown") {
+      const target = (entry.targetPath ?? "").toLowerCase();
+      const summary = entry.summary.toLowerCase();
+      const body = this.readBody(entry).toLowerCase();
+      if (target === file || summary.includes(file) || body.includes(file)) return true;
+      if (base.length >= 4 && (target.endsWith(base) || summary.includes(base) || body.includes(base))) return true;
+    }
+    return false;
+  }
+
   /** Apply session feedback automatically from `.craft/tmp/verify-last.json` emitted by `craft-verify`. */
   feedbackFromVerify(nowIso = new Date().toISOString(), onlyIds?: readonly string[]): SessionFeedbackResult {
     const verifyPath = path.join(this.repoRoot, ".craft", "tmp", "verify-last.json");
     if (!fs.existsSync(verifyPath)) {
       return { ok: true, skipped: true, results: [], message: "FEEDBACK | no verify-last.json outcome found" };
     }
-    let verifyData: { ok?: unknown };
+    let verifyData: { ok?: unknown; signature?: { file?: unknown; errorType?: unknown; headline?: unknown } };
     try {
-      verifyData = JSON.parse(fs.readFileSync(verifyPath, "utf8")) as { ok?: unknown };
+      verifyData = JSON.parse(fs.readFileSync(verifyPath, "utf8")) as {
+        ok?: unknown;
+        signature?: { file?: unknown; errorType?: unknown; headline?: unknown };
+      };
     } catch {
       return { ok: false, skipped: true, results: [], message: "FEEDBACK | malformed verify-last.json" };
     }
     if (typeof verifyData.ok !== "boolean") {
       return { ok: false, skipped: true, results: [], message: "FEEDBACK | verify-last.json missing boolean ok" };
     }
-    return this.feedbackFromSession(verifyData.ok ? "hit" : "fail", nowIso, onlyIds);
+    if (verifyData.ok) {
+      return this.feedbackFromSession("hit", nowIso, onlyIds);
+    }
+    // Precision failure attribution: when a failure signature is available and caller did not
+    // pass explicit `--ids`, only demote recalled notes related to the failing file/errorType.
+    if ((!onlyIds || onlyIds.length === 0) && verifyData.signature && (verifyData.signature.file || verifyData.signature.errorType)) {
+      const receiptPath = path.join(this.repoRoot, ".craft", "tmp", "ctx-session.json");
+      if (!fs.existsSync(receiptPath)) {
+        return { ok: true, skipped: true, results: [], message: "FEEDBACK | no active ctx-session.json receipt" };
+      }
+      let receipt: { at?: string; query?: string; injectedIds?: unknown; consumed?: boolean };
+      try {
+        receipt = JSON.parse(fs.readFileSync(receiptPath, "utf8")) as { at?: string; query?: string; injectedIds?: unknown; consumed?: boolean };
+      } catch {
+        return { ok: false, skipped: true, results: [], message: "FEEDBACK | malformed ctx-session.json receipt" };
+      }
+      if (receipt.consumed === true) {
+        return { ok: true, skipped: true, results: [], message: "FEEDBACK | current session receipt already recorded" };
+      }
+      const injectedIds = Array.isArray(receipt.injectedIds)
+        ? [...new Set(receipt.injectedIds.filter((v): v is string => typeof v === "string" && v.trim().length > 0))]
+        : [];
+      const allById = new Map(this.loadAllActive(true).entries.map((e) => [e.id, e]));
+      const attributedIds = injectedIds.filter((id) => {
+        const entry = allById.get(id);
+        return entry ? this.entryMatchesVerifyFailure(entry, verifyData.signature!) : false;
+      });
+      if (attributedIds.length === 0) {
+        fs.writeFileSync(
+          receiptPath,
+          `${JSON.stringify({ ...receipt, consumed: true, feedbackOutcome: "unattributed_fail", feedbackIds: [], feedbackAt: nowIso }, null, 2)}\n`,
+          "utf8",
+        );
+        return {
+          ok: true,
+          skipped: true,
+          results: [],
+          message: `FEEDBACK | skipped fail demotion (0/${injectedIds.length} recalled notes matched failure signature; pass --ids to force)`,
+        };
+      }
+      return this.feedbackFromSession("fail", nowIso, attributedIds);
+    }
+    return this.feedbackFromSession("fail", nowIso, onlyIds);
   }
 
   /** Record hit/fail feedback; 2 consecutive failures automatically downgrade entry to `stale`. */
@@ -803,6 +945,7 @@ export class CraftContextStore {
     const apply = options.apply === true;
     const nowMs = options.nowMs ?? Date.now();
     const nowIso = new Date(nowMs).toISOString();
+    const autoReconciledFeedback = this.reconcilePendingVerifySession(nowIso);
     const consistency = this.checkConsistency();
     const staleCandidates: ContextStaleCandidate[] = [];
     const demotedIds: string[] = [];
@@ -871,6 +1014,7 @@ export class CraftContextStore {
       demotedIds,
       consistencyIssues: consistency.issues,
       pendingDrafts,
+      ...(autoReconciledFeedback > 0 ? { autoReconciledFeedback } : {}),
     };
   }
 

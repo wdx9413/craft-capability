@@ -159,9 +159,20 @@ export function decideStopGate(input, options = {}) {
     return block(reason);
   }
 
-  // 3) Acceptance meter interception & rework (only when an approved dev task has source edits).
+  // 3) Acceptance meter interception & rework (approved dev task, OR soft-start with unfixed verify failure).
   const gate = readJsonSafe(path.join(root, ".craft", "tmp", "task-gate.json"));
-  if (gate && gate.approved === true && hasSourceEdits(root)) {
+  const dirty = hasSourceEdits(root);
+  if ((!gate || gate.approved !== true) && dirty) {
+    const verify = readJsonSafe(path.join(root, ".craft", "tmp", "verify-last.json"));
+    if (verify && verify.ok === false && verify.exitCode !== 3) {
+      if (bumpReworkCounter(root, "unfixed_verify_softstart", maxRework)) {
+        const reason = `Super Code stop-gate: 检测到源码有未提交改动且最近一次 craft-verify.mjs 失败（exit ${verify.exitCode}，即使未开启 task-gate 也不允许带着失败构建结束）。请修复并重跑 craft-verify.mjs 直至 PASS。`;
+        recordTrace({ plugin: "craft-super-code", cmd: "stop-gate", host, outcome: "denied", durationMs: performance.now() - started, repoRoot: root, metrics: { reason: "unfixed_verify_softstart" } }, { env });
+        return block(reason);
+      }
+    }
+  }
+  if (gate && gate.approved === true && dirty) {
     const verify = readJsonSafe(path.join(root, ".craft", "tmp", "verify-last.json"));
     if (verify && verify.exitCode === 3) {
       // 3-strike circuit breaker tripped: allow stop so agent hands off diagnosis to human.

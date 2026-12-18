@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { assessDistillCandidate, auditRepoInstructions, formatDocsAuditReport, validateScoutPayload } from "../context-governance.ts";
+import { CraftContextStore } from "../context-cli-store.ts";
 import { runCraftCtx } from "../cli.ts";
 
 test("three-layer distillation confidence rubric rates verify drafts high and handoff decisions medium", () => {
@@ -89,4 +90,102 @@ test("audit-docs scores AGENTS.md/CLAUDE.md across 6 dimensions and CLI exposes 
   );
   assert.equal(cliScout.exitCode, 0);
   assert.match(cliScout.output, /SCOUT_OK/);
+});
+
+test("self-evolution loop closes: upsert consumes drafts, precision fail spares innocent notes, and search auto-reconciles", (t) => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), "craft-ctx-loop-"));
+  const globalDir = fs.mkdtempSync(path.join(os.tmpdir(), "craft-ctx-loop-g-"));
+  t.after(() => {
+    fs.rmSync(repo, { recursive: true, force: true });
+    fs.rmSync(globalDir, { recursive: true, force: true });
+  });
+
+  const store = new CraftContextStore(repo, { globalDir });
+  const tmpDir = path.join(repo, ".craft", "tmp");
+  fs.mkdirSync(tmpDir, { recursive: true });
+
+  // 1) Seed 2 recovery drafts; upserting a note for the first consumes ONLY the matching draft
+  fs.writeFileSync(
+    path.join(tmpDir, "ctx-drafts.jsonl"),
+    [
+      JSON.stringify({ at: "2026-04-01T00:00:00Z", command: "npm test", file: "src/db.ts", errorType: "sql_deadlock", headline: "deadlock in batch upsert", strikes: 2 }),
+      JSON.stringify({ at: "2026-04-01T00:01:00Z", command: "npm test", file: "src/cache.ts", errorType: "redis_timeout", headline: "redis read timeout", strikes: 1 }),
+    ].join("\n") + "\n",
+    "utf8",
+  );
+  const up1 = store.upsert({
+    member: "experience",
+    concept: "procedure",
+    scopeTier: "local",
+    scopeTag: `repo/${path.basename(repo).toLowerCase()}`,
+    tags: ["sql_deadlock"],
+    scenarioKey: "sql_deadlock",
+    targetPath: "src/db.ts",
+    summary: "Sort batch keys before upsert to prevent sql_deadlock",
+    sections: { conclusion: "Sort batch keys by primary id", boundary: "src/db.ts batch writes", verification: "npm test PASS" },
+    verified: true,
+  });
+  assert.equal(up1.ok, true);
+  assert.equal(up1.consumedDrafts, 1);
+  assert.equal(store.readPendingDrafts().length, 1);
+  assert.equal(store.readPendingDrafts()[0]?.errorType, "redis_timeout");
+
+  // Add an unrelated note (innocent bystander)
+  const up2 = store.upsert({
+    member: "knowledge",
+    concept: "rule",
+    scopeTier: "local",
+    scopeTag: `repo/${path.basename(repo).toLowerCase()}`,
+    tags: ["ui"],
+    targetPath: "src/ui.ts",
+    summary: "Use CSS variables for theme colors",
+    sections: { conclusion: "Always read theme tokens", boundary: "src/ui.ts", verification: "visual check" },
+    verified: true,
+  });
+  assert.equal(up2.ok, true);
+
+  // 2) Precision failure attribution: recall both, write verify-last.json failing on src/db.ts (sql_deadlock)
+  const recalled = store.search("batch theme", { nowMs: Date.parse("2026-04-02T00:00:00Z") });
+  assert.equal(recalled.items.length, 2);
+  fs.writeFileSync(
+    path.join(tmpDir, "verify-last.json"),
+    JSON.stringify({
+      at: "2026-04-02T00:05:00Z",
+      ok: false,
+      exitCode: 1,
+      signature: { file: "src/db.ts", errorType: "sql_deadlock", headline: "sql_deadlock again" },
+    }),
+    "utf8",
+  );
+  const failRes = store.feedbackFromVerify("2026-04-02T00:06:00Z");
+  assert.equal(failRes.skipped, false);
+  assert.equal(failRes.results.length, 1);
+  assert.equal(failRes.results[0]?.id, up1.entry!.id);
+
+  // 3) Unrelated failure signature demotes 0 notes (spares innocent notes)
+  store.search("batch theme", { nowMs: Date.parse("2026-04-02T01:00:00Z") });
+  fs.writeFileSync(
+    path.join(tmpDir, "verify-last.json"),
+    JSON.stringify({
+      at: "2026-04-02T01:05:00Z",
+      ok: false,
+      exitCode: 1,
+      signature: { file: "src/other.ts", errorType: "syntax_error", headline: "unexpected token" },
+    }),
+    "utf8",
+  );
+  const unattr = store.feedbackFromVerify("2026-04-02T01:06:00Z");
+  assert.equal(unattr.skipped, true);
+  assert.match(unattr.message, /skipped fail demotion/);
+
+  // 4) Auto-reconciliation on next search() when user forgets to run `feedback --from-verify` after PASS
+  store.search("batch theme", { nowMs: Date.parse("2026-04-02T02:00:00Z") });
+  fs.writeFileSync(
+    path.join(tmpDir, "verify-last.json"),
+    JSON.stringify({ at: "2026-04-02T02:05:00Z", ok: true, exitCode: 0 }),
+    "utf8",
+  );
+  // Next search triggers auto-reconciliation before writing new receipt!
+  const afterAuto = store.search("batch theme", { nowMs: Date.parse("2026-04-02T02:10:00Z") });
+  assert.ok(afterAuto.items.every((item) => item.entry.hitCount >= 1), "prior PASS should auto-increment hitCount");
 });

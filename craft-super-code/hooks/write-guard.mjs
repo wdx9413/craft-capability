@@ -19,6 +19,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { recordTrace } from "craft-common-base/trace";
 import { scanContentForSecurity } from "../scripts/lib/security-patterns.mjs";
+import { scanSqlTextForDdl } from "../scripts/ddl-check.mjs";
 
 const WRITE_TOOLS = new Set(["write", "edit", "multiedit", "notebookedit", "write_file", "edit_file", "apply_patch"]);
 
@@ -122,7 +123,7 @@ export function decideWriteGuard(input, options = {}) {
     }
   }
 
-  // Redline 3: Hard-block SQL injection & high-risk security sinks so the agent auto-fixes immediately.
+  // Redline 3: Hard-block SQL injection, RDS/DBProxy redlines, and dangerous security sinks for automatic rewrite.
   if (!isMetaPath && String(env.SC_SEC_GUARD || "").trim().toLowerCase() !== "off") {
     const candidateContent = extractWriteContent(toolInput);
     if (candidateContent) {
@@ -147,6 +148,32 @@ export function decideWriteGuard(input, options = {}) {
           { env },
         );
         return deny(reason);
+      }
+
+      // Redline 4: Hard-block MySQL DDL redlines on `.sql` writes (ddl-check.mjs).
+      if (/\.sql$/iu.test(rel) && String(env.SC_DDL_GUARD || "").trim().toLowerCase() !== "off") {
+        const ddlRes = scanSqlTextForDdl(candidateContent, rel, root);
+        if (!ddlRes.ok) {
+          const errs = ddlRes.violations
+            .filter((v) => v.severity === "error")
+            .slice(0, 5)
+            .map((v) => `[${v.rule}] L${v.line}: ${v.message}`)
+            .join("; ");
+          const reason = `Super Code write-guard (DDL AUTO-FIX): 拦截不合规范的 MySQL DDL/SQL 写入（${ddlRes.errors} 处 error）：${errs}。请立即按 RDS/DBProxy 规范修正后重新写入（临时关闭可设 SC_DDL_GUARD=off）。`;
+          recordTrace(
+            {
+              plugin: "craft-super-code",
+              cmd: "write-guard",
+              host,
+              outcome: "denied",
+              durationMs: performance.now() - started,
+              repoRoot: root,
+              metrics: { rule: "ddl_check", path: rel, errors: ddlRes.errors },
+            },
+            { env },
+          );
+          return deny(reason);
+        }
       }
     }
   }

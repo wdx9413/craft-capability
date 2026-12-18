@@ -7,6 +7,8 @@ import test from "node:test";
 import { auditSessionContent, formatSessionAudit } from "../session-audit.ts";
 import { collectGitReceipt, sanitizeRepoLabel } from "../git-receipt.ts";
 import { renderUsageHtmlReport, writeUsageHtmlReport } from "../html-report.ts";
+import { readHostLogs } from "../transcripts.ts";
+import { readAntigravityLogs } from "../antigravity-transcripts.ts";
 import { runCraftUsage } from "../cli.ts";
 
 test("session audit detects cache breaks, top expensive prompts, and subagent token breakdown", () => {
@@ -97,4 +99,54 @@ test("craft-usage CLI generates self-contained HTML report with git receipt and 
   assert.doesNotMatch(safeHtml, /<\/script><img/);
   const written = writeUsageHtmlReport(path.join(dir, "sub", "out.html"), safeHtml);
   assert.ok(fs.existsSync(written));
+});
+
+test("readHostLogs and readAntigravityLogs fast-path prune stale transcript files by mtimeMs", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "craft-usage-prune-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const claudeRoot = path.join(dir, "claude");
+  const codexRoot = path.join(dir, "codex");
+  const agyRoot = path.join(dir, "agy");
+  fs.mkdirSync(claudeRoot, { recursive: true });
+  fs.mkdirSync(codexRoot, { recursive: true });
+  fs.mkdirSync(path.join(agyRoot, "conv-old", ".system_generated", "logs"), { recursive: true });
+  fs.mkdirSync(path.join(agyRoot, "conv-new", ".system_generated", "logs"), { recursive: true });
+
+  const oldTs = new Date("2025-01-01T00:00:00Z");
+  const nowIso = new Date().toISOString();
+
+  // Put invalid/new-timestamp content in old-mtime files to verify they are skipped by mtime BEFORE parsing
+  const oldClaude = path.join(claudeRoot, "old.jsonl");
+  fs.writeFileSync(
+    oldClaude,
+    JSON.stringify({ type: "assistant", timestamp: nowIso, message: { id: "m-old", model: "claude-sonnet-4", usage: { input_tokens: 999, output_tokens: 10 } } }) + "\n",
+    "utf8",
+  );
+  fs.utimesSync(oldClaude, oldTs, oldTs);
+
+  const newClaude = path.join(claudeRoot, "new.jsonl");
+  fs.writeFileSync(
+    newClaude,
+    JSON.stringify({ type: "assistant", timestamp: nowIso, message: { id: "m-new", model: "claude-sonnet-4", usage: { input_tokens: 123, output_tokens: 7 } } }) + "\n",
+    "utf8",
+  );
+
+  const logs = await readHostLogs(
+    { claude: [claudeRoot], codex: [codexRoot] },
+    { from: new Date(Date.now() - 7 * 86_400_000).toISOString() },
+  );
+  assert.equal(logs.claude.usage.length, 1);
+  assert.equal(logs.claude.usage[0]?.id, "m-new");
+
+  const oldAgy = path.join(agyRoot, "conv-old", ".system_generated", "logs", "transcript.jsonl");
+  fs.writeFileSync(oldAgy, JSON.stringify({ created_at: nowIso, model: "gemini-2.5-pro", input_tokens: 999 }) + "\n", "utf8");
+  fs.utimesSync(oldAgy, oldTs, oldTs);
+
+  const newAgy = path.join(agyRoot, "conv-new", ".system_generated", "logs", "transcript.jsonl");
+  fs.writeFileSync(newAgy, JSON.stringify({ created_at: nowIso, model: "gemini-2.5-pro", input_tokens: 55 }) + "\n", "utf8");
+
+  const agy = await readAntigravityLogs([agyRoot], { from: new Date(Date.now() - 7 * 86_400_000).toISOString() });
+  assert.equal(agy.parsed.usage.length, 1);
+  assert.equal(agy.parsed.usage[0]?.usage.input_tokens, 55);
 });

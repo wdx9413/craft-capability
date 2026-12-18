@@ -15,9 +15,45 @@ import { recordTrace } from "craft-common-base/trace";
 
 const DEFAULT_MAX_LINES = 80;
 const DEFAULT_MAX_CHARS = 6000;
+const DEFAULT_SLIM_MAX_FILES = 20;
+const DEFAULT_SLIM_MAX_TOTAL_BYTES = 20 * 1024 * 1024;
 const VALID_KINDS = new Set(["auto", "diff", "status", "grep", "list", "json", "log"]);
 const ERROR_LINE_RE = /error|fail|exception|panic|assert|fatal|traceback|warn|✖|✘|\bERR\b/iu;
 
+/** Prune `.craft/tmp/slim/*.log` so lossless raw logs never grow unbounded on disk. */
+export function pruneSlimLogs(dir, options = {}) {
+  const maxFiles = Math.max(1, Number(options.maxFiles ?? process.env.CRAFT_SLIM_MAX_FILES ?? DEFAULT_SLIM_MAX_FILES));
+  const maxBytes = Math.max(1024, Number(options.maxBytes ?? DEFAULT_SLIM_MAX_TOTAL_BYTES));
+  let entries;
+  try {
+    entries = fs.readdirSync(dir)
+      .filter((name) => name.endsWith(".log"))
+      .map((name) => {
+        const full = path.join(dir, name);
+        const st = fs.statSync(full);
+        return { name, full, mtimeMs: st.mtimeMs, size: st.size };
+      })
+      .sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name));
+  } catch {
+    return 0;
+  }
+  let removed = 0;
+  let keptBytes = 0;
+  for (let i = 0; i < entries.length; i += 1) {
+    const item = entries[i];
+    if (i >= maxFiles || (i > 0 && keptBytes + item.size > maxBytes)) {
+      try {
+        fs.rmSync(item.full, { force: true });
+        removed += 1;
+      } catch {
+        // ignore concurrent unlink
+      }
+    } else {
+      keptBytes += item.size;
+    }
+  }
+  return removed;
+}
 export function stripAnsi(text) {
   return String(text ?? "").replace(/\x1b\[[0-9;]*[A-Za-z]/gu, "");
 }
@@ -305,6 +341,7 @@ export function compressOutput(rawText, options = {}) {
     const hash = createHash("sha256").update(clean).digest("hex").slice(0, 8);
     const file = path.join(dir, `${Date.now()}-${hash}.log`);
     fs.writeFileSync(file, clean, "utf8");
+    pruneSlimLogs(dir, { maxFiles: options.maxRawFiles, maxBytes: options.maxRawBytes });
     rawPath = path.relative(root, file).split(path.sep).join("/");
   }
 

@@ -55,6 +55,7 @@ export class StructuralCodebaseIndex {
     this.#db = new DatabaseSync(this.dbPath);
     this.#db.exec(`
       PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
       PRAGMA busy_timeout = 3000;
       CREATE TABLE IF NOT EXISTS files (
         rel_path TEXT PRIMARY KEY,
@@ -86,6 +87,11 @@ export class StructuralCodebaseIndex {
   }
 
   close(): void {
+    try {
+      this.#db.exec("PRAGMA wal_checkpoint(PASSIVE);");
+    } catch {
+      // ignore if another reader holds a lock
+    }
     this.#db.close();
   }
 

@@ -59,7 +59,20 @@ export function loadBuiltSkillCatalog(pluginsRoot) {
       const fm = m ? m[1] : "";
       const descMatch = /^description:\s*(.+)$/mu.exec(fm);
       const description = descMatch ? descMatch[1].trim() : "";
-      catalog.push({ plugin: pluginName, skill: skillName, description, tokens: new Set(tokenize(`${skillName} ${description}`)) });
+      const body = m ? raw.slice(m[0].length).trim() : raw.trim();
+      const headings = body.split(/\r?\n/u).filter((l) => /^#{1,3}\s+/u.test(l)).join(" ");
+      const firstSentence = description.split(/[.。!！]/u)[0] || description;
+      catalog.push({
+        plugin: pluginName,
+        skill: skillName,
+        description,
+        bodyChars: body.length,
+        descChars: description.length,
+        tokens: new Set(tokenize(`${skillName} ${description}`)),
+        fullTokens: new Set(tokenize(`${skillName} ${description} ${body}`)),
+        domainTokens: new Set(tokenize(`${skillName} ${description} ${headings}`)),
+        minimalTokens: new Set(tokenize(`${skillName} ${firstSentence}`)),
+      });
     }
   }
   return catalog;
@@ -87,6 +100,49 @@ export function evaluateSkillTriggers(pluginsRoot, benchmark = SKILL_TRIGGER_BEN
   const passed = rows.filter((r) => r.passed).length;
   const passRate = rows.length > 0 ? Number(((passed / rows.length) * 100).toFixed(1)) : 0;
   return { total: rows.length, passed, failed: rows.length - passed, passRate, catalogSize: catalog.length, rows };
+}
+
+/**
+ * Instruction ablation benchmark (inspired by Lauren Tan's ablation audit):
+ * compares `full` (description + body) vs `domain_only` (description + headings)
+ * vs `minimal` (first sentence only) to detect verbose low-signal instruction bloat.
+ */
+export function runAblationComparison(pluginsRoot, benchmark = SKILL_TRIGGER_BENCHMARK) {
+  const catalog = loadBuiltSkillCatalog(pluginsRoot);
+  const byName = new Map(catalog.map((c) => [c.skill, c]));
+  const profiles = [
+    { name: "full", tokenKey: "fullTokens", charSum: catalog.reduce((s, c) => s + c.descChars + c.bodyChars, 0) },
+    { name: "domain_only", tokenKey: "domainTokens", charSum: catalog.reduce((s, c) => s + c.descChars, 0) },
+    { name: "minimal", tokenKey: "minimalTokens", charSum: catalog.reduce((s, c) => s + (c.description.split(/[.。!！]/u)[0]?.length ?? 0), 0) },
+  ];
+  const results = profiles.map((profile) => {
+    let passed = 0;
+    for (const item of benchmark) {
+      const entry = byName.get(item.skill);
+      const qTokens = tokenize(item.query);
+      if (!entry) {
+        if (!item.shouldTrigger) passed += 1;
+        continue;
+      }
+      const tokenSet = entry[profile.tokenKey];
+      const overlap = qTokens.filter((t) => tokenSet.has(t)).length;
+      const score = qTokens.length > 0 ? overlap / qTokens.length : 0;
+      const triggered = overlap >= 2 && score >= 0.18;
+      if (triggered === item.shouldTrigger) passed += 1;
+    }
+    const passRate = benchmark.length > 0 ? Number(((passed / benchmark.length) * 100).toFixed(1)) : 0;
+    return {
+      profile: profile.name,
+      passed,
+      total: benchmark.length,
+      passRate,
+      estTokens: Math.ceil(profile.charSum / 3.5),
+    };
+  });
+  const bloatWarnings = catalog
+    .filter((c) => c.bodyChars > 4500 || c.descChars > 550)
+    .map((c) => ({ skill: c.skill, descChars: c.descChars, bodyChars: c.bodyChars }));
+  return { catalogSize: catalog.length, profiles: results, bloatWarnings };
 }
 
 /** Read-only codebase probe recommending which Craft plugins match the repository stack. */
@@ -121,10 +177,11 @@ const invokedDirectly = Boolean(process.argv[1]) && path.resolve(process.argv[1]
 if (invokedDirectly) {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "dist", "plugins");
   const report = evaluateSkillTriggers(root);
+  const ablation = process.argv.includes("--ablation") ? runAblationComparison(root) : undefined;
   const htmlIdx = process.argv.indexOf("--html");
   if (htmlIdx >= 0 && process.argv[htmlIdx + 1]) {
     fs.writeFileSync(path.resolve(process.argv[htmlIdx + 1]), renderEvalReviewHtml(report), "utf8");
   }
-  console.log(JSON.stringify(report, null, 2));
+  console.log(JSON.stringify(ablation ? { ...report, ablation } : report, null, 2));
   process.exitCode = report.failed === 0 ? 0 : 1;
 }

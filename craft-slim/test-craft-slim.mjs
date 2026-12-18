@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 import test from "node:test";
-import { compressOutput, detectKind, main as slimMain, parseSlimArgs, runWrappedCommand, stripAnsi } from "./slim.mjs";
+import { compressOutput, detectKind, main as slimMain, parseSlimArgs, pruneSlimLogs, runWrappedCommand, stripAnsi } from "./slim.mjs";
 import { decideSlimHook, detectCommandHint, processRawSlimHook, runSlimHookCli } from "./hook.mjs";
 
 test("craft-slim detects output kinds, passes small output untouched, and dehydrates diff/status/grep/list/json/log losslessly", () => {
@@ -292,4 +292,24 @@ test("craft-slim preserves JSON array outliers, contiguous stack frames, and ada
   const pressured = compressOutput(bigLog, { maxLines: 80, maxChars: 6000, contextUsagePct: 80, saveRaw: false });
   assert.equal(normal.compressed, false);
   assert.equal(pressured.compressed, true);
+
+  // Rolling log pruning caps both file count and total bytes
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "craft-slim-prune-"));
+  try {
+    for (let i = 0; i < 6; i += 1) {
+      const p = path.join(tmpDir, `log-${i}.log`);
+      fs.writeFileSync(p, "x".repeat(600), "utf8");
+      const t = new Date(Date.now() - (10 - i) * 1000);
+      fs.utimesSync(p, t, t);
+    }
+    const removedByCount = pruneSlimLogs(tmpDir, { maxFiles: 3, maxBytes: 100_000 });
+    assert.equal(removedByCount, 3);
+    assert.deepEqual(fs.readdirSync(tmpDir).sort(), ["log-3.log", "log-4.log", "log-5.log"]);
+
+    const removedByBytes = pruneSlimLogs(tmpDir, { maxFiles: 10, maxBytes: 1024 });
+    assert.equal(removedByBytes, 2);
+    assert.deepEqual(fs.readdirSync(tmpDir), ["log-5.log"]);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

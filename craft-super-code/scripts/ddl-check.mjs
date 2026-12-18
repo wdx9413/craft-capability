@@ -390,12 +390,45 @@ function displayPath(root, absPath) {
 // 规则检查
 // ---------------------------------------------------------------------------
 
+const PII_COLUMN_RE = /(?:^|_)(?:phone|mobile|tel|telephone|id_card|idcard|id_no|identity_no|passport|driver_license|work_card|badge_no|social_security|residence_permit|credit_no|bank_card|card_no|email)(?:$|_)/i;
+const PII_SAFE_SUFFIX_RE = /(?:_enc|_encrypted|_cipher|_hash|_mask|_digest|_hmac)$/i;
+const PII_SAFE_COMMENT_RE = /加密|密文|脱敏|哈希|hash|cipher|encrypt|mask|公司邮箱|corp/i;
+const CREATE_INDEX_RE = /^\s*CREATE\s+(?:(?:UNIQUE|FULLTEXT|SPATIAL)\s+)?INDEX\b/i;
+const SET_AUTOCOMMIT_ZERO_RE = /^\s*SET\s+(?:(?:SESSION|GLOBAL|@@)\s*)?autocommit\s*=\s*(?:0|OFF|FALSE)\b/i;
+const REPLACE_INTO_RE = /^\s*REPLACE\s+(?:LOW_PRIORITY\s+|DELAYED\s+)?INTO\b/i;
+const DELETE_OR_UPDATE_RE = /^\s*(DELETE\s+FROM|UPDATE)\b/i;
+
 function checkForbiddenObject(statement, file, ctx) {
   const create = statement.text.match(FORBIDDEN_CREATE_RE);
   if (create) {
     addViolation(
       ctx, file, statement.startLine, 'object.forbidden', 'error',
       `禁用的数据库对象：CREATE ${create[1].toUpperCase()}（禁用触发器、存储过程、函数、视图、事件）`,
+    );
+  }
+  if (CREATE_INDEX_RE.test(statement.text)) {
+    addViolation(
+      ctx, file, statement.startLine, 'index.create-syntax', 'error',
+      'DDL 工单不支持 CREATE INDEX 语法，请改用 ALTER TABLE <表名> ADD [UNIQUE] INDEX <索引名> (...)',
+    );
+  }
+  if (SET_AUTOCOMMIT_ZERO_RE.test(statement.text)) {
+    addViolation(
+      ctx, file, statement.startLine, 'dbproxy.autocommit', 'error',
+      'DBProxy 规范禁止使用 SET autocommit=0 开启事务，请改用 START TRANSACTION / BEGIN 与 COMMIT / ROLLBACK',
+    );
+  }
+  if (REPLACE_INTO_RE.test(statement.text)) {
+    addViolation(
+      ctx, file, statement.startLine, 'dml.replace-into', 'warning',
+      'REPLACE INTO 锁粒度大且易引发死锁/主从延迟，请改用 INSERT / UPDATE 或 INSERT ... ON DUPLICATE KEY UPDATE',
+    );
+  }
+  const dmlMatch = statement.text.match(DELETE_OR_UPDATE_RE);
+  if (dmlMatch && !/\bWHERE\b/i.test(stripStringLiterals(statement.text))) {
+    addViolation(
+      ctx, file, statement.startLine, 'dml.missing-where', 'error',
+      `${dmlMatch[1].toUpperCase()} 必须携带明确的 WHERE 条件`,
     );
   }
   const drop = statement.text.match(DROP_OBJECT_RE);
@@ -525,7 +558,18 @@ function checkColumn(col, line, file, ctx, options = {}) {
   if (includeTimeWarning && baseType === 'timestamp') {
     addViolation(
       ctx, file, line, 'time.datetime', 'warning',
-      `列 ${name} 使用 TIMESTAMP，时间列优先用 DATETIME`,
+      `列 ${name} 使用 TIMESTAMP（上限 2038-01-19），时间列优先用 DATETIME`,
+    );
+  }
+
+  if (
+    PII_COLUMN_RE.test(name)
+    && !PII_SAFE_SUFFIX_RE.test(name)
+    && !PII_SAFE_COMMENT_RE.test(attrs)
+  ) {
+    addViolation(
+      ctx, file, line, 'column.pii-encryption', 'warning',
+      `列 ${name} 疑似敏感 PII 个人身份信息，按数据安全规范新建表须字段级加密存储（若已加密请在列名加 _enc/_cipher 或在 COMMENT 写明加密方式）`,
     );
   }
 }
@@ -687,6 +731,17 @@ function checkCreateTable(statement, file, ctx) {
     addViolation(
       ctx, file, statement.startLine, 'table.name', 'error',
       `临时表 ${tableName} 必须以 temp_ 开头`,
+    );
+  }
+  if (/_\d+_\d+$/.test(tableName)) {
+    addViolation(
+      ctx, file, statement.startLine, 'table.sharding', 'error',
+      `表名 ${tableName} 属于多级分表格式（表名_xx_xx），数据链路规范禁止多级分表`,
+    );
+  } else if (/_0\d+$/.test(tableName)) {
+    addViolation(
+      ctx, file, statement.startLine, 'table.sharding', 'error',
+      `分表 ${tableName} 序号禁止前导补零，请使用自然数命名（如 _1 而非 _01）`,
     );
   }
 
@@ -987,8 +1042,29 @@ function main(argv = process.argv.slice(2)) {
   }
 }
 
+/** Pure in-memory SQL DDL scanner for write-guard / programmatic callers. */
+export function scanSqlTextForDdl(text, filePath = 'inline.sql', root = process.cwd()) {
+  const resolvedRoot = path.resolve(root);
+  const absFile = path.isAbsolute(filePath) ? filePath : path.resolve(resolvedRoot, filePath);
+  const ctx = { root: resolvedRoot, violations: [], ddlRecords: [] };
+  const clean = stripComments(String(text || '').replace(/^\uFEFF/, ''));
+  for (const statement of splitStatements(clean)) {
+    checkStatement(statement, absFile, ctx);
+  }
+  checkOnePerTable(ctx);
+  const violations = ctx.violations
+    .slice()
+    .sort((a, b) => a.line - b.line || a.rule.localeCompare(b.rule));
+  const errors = violations.filter((v) => v.severity === 'error').length;
+  const warnings = violations.filter((v) => v.severity === 'warning').length;
+  return { ok: errors === 0, errors, warnings, violations };
+}
+
 const invokedDirectly =
-  Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+  Boolean(process.argv[1])
+  && fs.existsSync(process.argv[1])
+  && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)
+  && (path.basename(process.argv[1]) === 'ddl-check.mjs' || path.basename(process.argv[1]) === 'craft-ddl-check.mjs');
 if (invokedDirectly) {
   try {
     process.exitCode = main();

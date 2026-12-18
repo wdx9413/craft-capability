@@ -49,6 +49,9 @@ export const SECURITY_RULE_IDS = Object.freeze({
   XML_UNSAFE_PARSE: 18,
   WEAK_CRYPTO_CIPHER: 19,
   TLS_VERIFICATION_DISABLED: 20,
+  DB_OFFLINE_ACCOUNT_OL: 21,
+  DB_SET_AUTOCOMMIT_ZERO: 22,
+  DB_UNSAFE_REPLACE_INTO: 23,
 });
 
 const SQL_VERBS = "(?:SELECT|INSERT\\s+INTO|UPDATE|DELETE\\s+FROM|WHERE|ORDER\\s+BY|GROUP\\s+BY|HAVING)";
@@ -308,6 +311,43 @@ export const BUILTIN_SECURITY_PATTERNS = [
     regex: /\bverify\s*=\s*False\b|\brejectUnauthorized\s*:\s*false\b|\bInsecureSkipVerify\s*:\s*true\b|\bNODE_TLS_REJECT_UNAUTHORIZED\s*=\s*["']?0\b|\bssl\._create_unverified_context\b|\bcheck_hostname\s*=\s*False\b/u,
     fixHint: "禁止关闭 TLS 证书校验（易受 MITM 攻击）。测试/自签证书应通过信任 CA 证书库配置。",
   },
+  // =========================================================================
+  // 6. RDS / DBProxy Production Redlines
+  // =========================================================================
+  {
+    id: SECURITY_RULE_IDS.DB_OFFLINE_ACCOUNT_OL,
+    ruleName: "db_offline_account_ol",
+    category: "rds-dbproxy",
+    cwe: "CWE-284",
+    severity: "HIGH",
+    action: "block",
+    pathFilter: (p) => !/\.(?:md|mdx|txt|rst)$/iu.test(p),
+    regex: /(?:(?:mysql|jdbc:mysql|postgres|dsn|url|user|username|db_user)\b[^\n]{0,30}[:=\/]\s*["']?ol_[a-z0-9_]{2,})/iu,
+    fixHint: "RDS 规范禁止线上服务使用 `ol_` 开头的离线只读库账号。请改用线上集群正式账号配置。",
+  },
+  {
+    id: SECURITY_RULE_IDS.DB_SET_AUTOCOMMIT_ZERO,
+    ruleName: "db_set_autocommit_zero",
+    category: "rds-dbproxy",
+    cwe: "CWE-362",
+    severity: "HIGH",
+    action: "block",
+    pathFilter: (p) => !hasExt(p, DOC_EXTS),
+    excludeLineRe: /(?:禁止|forbid|disallow|avoid|prohibit|instead\s+of|fixHint\s*:|message\s*:|`SET\s+autocommit=0`)/iu,
+    regex: /\bSET\s+(?:(?:SESSION|GLOBAL|@@)\s*)?autocommit\s*=\s*(?:0|OFF|FALSE)\b/iu,
+    fixHint: "DBProxy 规范禁止使用 `SET autocommit=0` 开启事务，请改用 `START TRANSACTION` / `BEGIN` 配合 `COMMIT` / `ROLLBACK`。",
+  },
+  {
+    id: SECURITY_RULE_IDS.DB_UNSAFE_REPLACE_INTO,
+    ruleName: "db_unsafe_replace_into",
+    category: "rds-dbproxy",
+    cwe: "CWE-662",
+    severity: "HIGH",
+    action: "block",
+    pathFilter: (p) => !hasExt(p, DOC_EXTS),
+    regex: /\bREPLACE\s+(?:LOW_PRIORITY\s+|DELAYED\s+)?INTO\s+[`a-zA-Z_]/iu,
+    fixHint: "RDS 规范禁止使用 `REPLACE INTO`（锁粒度大且易引发死锁/从库复制变慢），请改用 `INSERT ... ON DUPLICATE KEY UPDATE` 或先查后 `INSERT`/`UPDATE`。",
+  },
 ];
 
 // Fail loudly on import if any rule ID is out of sync with BUILTIN_SECURITY_PATTERNS.
@@ -497,7 +537,8 @@ export function scanContentForSecurity(relPath, content, options = {}) {
     let match;
     while ((match = globalRe.exec(content)) !== null) {
       const line = lineNumberAt(content, match.index);
-      if (!isLineExempt(lines, line)) {
+      const rawLine = lines[line - 1] || "";
+      if (!isLineExempt(lines, line) && !(rule.excludeLineRe && rule.excludeLineRe.test(rawLine))) {
         findings.push({
           ruleId: rule.id,
           ruleName: rule.ruleName,
@@ -507,7 +548,7 @@ export function scanContentForSecurity(relPath, content, options = {}) {
           action: rule.action,
           file: normalizedPath,
           line,
-          snippet: (lines[line - 1] || "").trim().slice(0, 180),
+          snippet: rawLine.trim().slice(0, 180),
           fixHint: rule.fixHint,
         });
       }
