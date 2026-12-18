@@ -9,7 +9,7 @@ import { runCraftCb } from "../cli.ts";
 
 test("craft-cb hotspots identifies high-churn shallow modules and detects GLOSSARY/ADRs", (t) => {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), "craft-cb-hotspots-"));
-  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true, maxRetries: 5 }));
 
   execFileSync("git", ["init", "-q"], { cwd: repo });
   execFileSync("git", ["config", "user.name", "Tester"], { cwd: repo });

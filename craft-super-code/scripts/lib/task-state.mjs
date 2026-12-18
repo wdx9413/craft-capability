@@ -360,7 +360,7 @@ export function readTaskEvidence(root, kind, options = {}) {
   }
   const legacy = readJsonSafe(path.join(resolvedRoot, ".craft", "tmp", `${kind}-last.json`));
   if (!legacy) return null;
-  
+
   return legacy;
 }
 
