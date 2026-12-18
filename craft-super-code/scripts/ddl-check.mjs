@@ -33,6 +33,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { parseSimpleYaml } from 'craft-common-base/craft-config';
 
 class UsageError extends Error {}
 class IoError extends Error {}
@@ -70,6 +71,87 @@ const NULLABLE_TYPES = new Set([
 // 业务标识列的类型约定（来自 sql.md「项目约定」）。
 const BIGINT_ID_NAMES = new Set(['cfrnid', 'uid', 'duid']);
 const INT_ID_NAMES = new Set(['funds_channl_id', 'funds_source_id', 'product_id']);
+
+function isRegularNonSymlink(filePath) {
+  try {
+    const st = fs.lstatSync(filePath);
+    return st.isFile() && !st.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Load additive DDL overlay rules from `<repo>/.craft/ddl-rules.yaml` and
+ * `<repo>/.craft/ddl-rules.local.yaml` (symlinks rejected; cannot weaken core rules).
+ */
+export function loadDdlRulesOverlay(root) {
+  const extraReserved = new Set(RESERVED_WORDS);
+  const extraBigint = new Set(BIGINT_ID_NAMES);
+  const extraInt = new Set(INT_ID_NAMES);
+  const extraPiiTerms = [];
+  let tablePrefixRequired = null;
+  const forbiddenPatterns = [];
+
+  for (const name of ['ddl-rules.yaml', 'ddl-rules.local.yaml']) {
+    const filePath = path.join(path.resolve(root), '.craft', name);
+    if (!isRegularNonSymlink(filePath)) continue;
+    let parsed;
+    try {
+      parsed = parseSimpleYaml(fs.readFileSync(filePath, 'utf8'));
+    } catch {
+      continue;
+    }
+    if (!parsed || typeof parsed !== 'object') continue;
+    if (Array.isArray(parsed.extraReservedWords)) {
+      for (const w of parsed.extraReservedWords) if (typeof w === 'string' && w.trim()) extraReserved.add(w.trim().toLowerCase());
+    }
+    if (Array.isArray(parsed.extraBigintIdNames)) {
+      for (const w of parsed.extraBigintIdNames) if (typeof w === 'string' && w.trim()) extraBigint.add(w.trim().toLowerCase());
+    }
+    if (Array.isArray(parsed.extraIntIdNames)) {
+      for (const w of parsed.extraIntIdNames) if (typeof w === 'string' && w.trim()) extraInt.add(w.trim().toLowerCase());
+    }
+    if (Array.isArray(parsed.extraPiiColumns)) {
+      for (const w of parsed.extraPiiColumns) if (typeof w === 'string' && w.trim()) extraPiiTerms.push(w.trim());
+    }
+    if (typeof parsed.tablePrefixRequired === 'string' && parsed.tablePrefixRequired.trim()) {
+      tablePrefixRequired = parsed.tablePrefixRequired.trim();
+    }
+    if (parsed.forbiddenPatterns && typeof parsed.forbiddenPatterns === 'object' && !Array.isArray(parsed.forbiddenPatterns)) {
+      for (const [ruleKey, spec] of Object.entries(parsed.forbiddenPatterns)) {
+        if (!spec || typeof spec !== 'object' || typeof spec.pattern !== 'string') continue;
+        try {
+          forbiddenPatterns.push({
+            rule: `custom.${ruleKey}`,
+            severity: spec.severity === 'warning' ? 'warning' : 'error',
+            regex: new RegExp(spec.pattern, 'iu'),
+            message: typeof spec.message === 'string' && spec.message.trim() ? spec.message.trim() : `命中自定义 DDL 规则 ${ruleKey}`,
+          });
+        } catch {
+          // ignore invalid user regex
+        }
+      }
+    }
+  }
+
+  let extraPiiRe = null;
+  if (extraPiiTerms.length > 0) {
+    const escaped = extraPiiTerms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&'));
+    extraPiiRe = new RegExp(`(?:^|_)(?:${escaped.join('|')})(?:$|_)`, 'iu');
+  }
+  let tablePrefixRe = null;
+  if (tablePrefixRequired) {
+    try {
+      tablePrefixRe = tablePrefixRequired.startsWith('^')
+        ? new RegExp(tablePrefixRequired, 'u')
+        : new RegExp(`^${tablePrefixRequired.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}`, 'u');
+    } catch {
+      tablePrefixRe = null;
+    }
+  }
+  return { extraReserved, extraBigint, extraInt, extraPiiRe, tablePrefixRequired, tablePrefixRe, forbiddenPatterns };
+}
 
 const IDENT = '`(?:[^`]|``)+`|[A-Za-z0-9_$]+';
 const TABLE_NAME_RE = new RegExp(`^(${IDENT})(?:\\s*\\.\\s*(${IDENT}))?`);
@@ -442,6 +524,13 @@ function checkForbiddenObject(statement, file, ctx) {
         : `禁用的数据库对象：DROP ${kind}`,
     );
   }
+  if (ctx.custom?.forbiddenPatterns?.length) {
+    for (const rule of ctx.custom.forbiddenPatterns) {
+      if (rule.regex.test(statement.text)) {
+        addViolation(ctx, file, statement.startLine, rule.rule, rule.severity, rule.message);
+      }
+    }
+  }
 }
 
 /**
@@ -538,17 +627,21 @@ function checkColumn(col, line, file, ctx, options = {}) {
       `列名 ${name} 必须为小写下划线（^[a-z][a-z0-9_]*$）`,
     );
   }
-  if (RESERVED_WORDS.has(name.toLowerCase())) {
+  const reservedWords = ctx.custom?.extraReserved ?? RESERVED_WORDS;
+  const bigintIds = ctx.custom?.extraBigint ?? BIGINT_ID_NAMES;
+  const intIds = ctx.custom?.extraInt ?? INT_ID_NAMES;
+
+  if (reservedWords.has(name.toLowerCase())) {
     addViolation(ctx, file, line, 'column.name', 'error', `列名 ${name} 命中 MySQL 保留字`);
   }
 
-  if (BIGINT_ID_NAMES.has(name) && (baseType !== 'bigint' || !hasUnsigned)) {
+  if (bigintIds.has(name.toLowerCase()) && (baseType !== 'bigint' || !hasUnsigned)) {
     addViolation(
       ctx, file, line, 'convention.type', 'error',
       `列 ${name} 必须为 BIGINT UNSIGNED，实际为 ${typeText || '(缺少类型)'}`,
     );
   }
-  if (INT_ID_NAMES.has(name) && (!['int', 'integer'].includes(baseType) || !hasUnsigned)) {
+  if (intIds.has(name.toLowerCase()) && (!['int', 'integer'].includes(baseType) || !hasUnsigned)) {
     addViolation(
       ctx, file, line, 'convention.type', 'error',
       `列 ${name} 必须为 INT UNSIGNED，实际为 ${typeText || '(缺少类型)'}`,
@@ -562,8 +655,9 @@ function checkColumn(col, line, file, ctx, options = {}) {
     );
   }
 
+  const isPiiCol = PII_COLUMN_RE.test(name) || Boolean(ctx.custom?.extraPiiRe?.test(name));
   if (
-    PII_COLUMN_RE.test(name)
+    isPiiCol
     && !PII_SAFE_SUFFIX_RE.test(name)
     && !PII_SAFE_COMMENT_RE.test(attrs)
   ) {
@@ -731,6 +825,12 @@ function checkCreateTable(statement, file, ctx) {
     addViolation(
       ctx, file, statement.startLine, 'table.name', 'error',
       `临时表 ${tableName} 必须以 temp_ 开头`,
+    );
+  }
+  if (!temporary && ctx.custom?.tablePrefixRe && !ctx.custom.tablePrefixRe.test(tableName)) {
+    addViolation(
+      ctx, file, statement.startLine, 'table.prefix-custom', 'error',
+      `表名 ${tableName} 不符合项目自定义表前缀规范（${ctx.custom.tablePrefixRequired}）`,
     );
   }
   if (/_\d+_\d+$/.test(tableName)) {
@@ -976,7 +1076,7 @@ function runCheck(args) {
   }
 
   const files = collectSelectedFiles(args, root);
-  const ctx = { root, violations: [], ddlRecords: [] };
+  const ctx = { root, violations: [], ddlRecords: [], custom: loadDdlRulesOverlay(root) };
 
   for (const file of files) {
     let text;
@@ -1046,7 +1146,7 @@ function main(argv = process.argv.slice(2)) {
 export function scanSqlTextForDdl(text, filePath = 'inline.sql', root = process.cwd()) {
   const resolvedRoot = path.resolve(root);
   const absFile = path.isAbsolute(filePath) ? filePath : path.resolve(resolvedRoot, filePath);
-  const ctx = { root: resolvedRoot, violations: [], ddlRecords: [] };
+  const ctx = { root: resolvedRoot, violations: [], ddlRecords: [], custom: loadDdlRulesOverlay(resolvedRoot) };
   const clean = stripComments(String(text || '').replace(/^\uFEFF/, ''));
   for (const statement of splitStatements(clean)) {
     checkStatement(statement, absFile, ctx);

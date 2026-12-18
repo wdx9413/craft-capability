@@ -177,16 +177,21 @@ const SUPER_CODE_STANDARDS_REF = `# 开工必读：工程红线、编码与验�
   4. **独立审查与对抗性验证（Verifier）**：L2/L3 改动或高风险链路开发完成后，由不继承完整生成历史、仅看需求+验收标准+diff 的只读 Verifier Subagent 独立核查，降低自我确认偏差。
 - 仅当子任务必须与用户直接进行多轮独立交互时，才执行控制权 Handoff。
 
-## 5. 两层分支与 Worktree 交付规范（\`feat/csc-*\` + 目标分支合并闸门）
-- **第 1 层：隔离开发分支（\`feat/csc-<slug>\` / \`fix/csc-<slug>\`）**：
-  - 未指定分支时，优先在独立 Git worktree 中基于最新基线创建 \`feat/csc-<slug>\` 或 \`fix/csc-<slug>\`，直观标识由 \`craft-super-code\` 维护。
-  - 改动完成并通过 \`craft-verify\`（及 L2/L3 子代理增量 Review）后，**精确 \`git add\` 本次任务改动文件**（禁止 \`git add -A\` 带入 \`.env\`/临时文件/无关脏改动），提交并推送至远端隔离分支（禁止 \`--force\`）。
-- **第 2 层：按需合并任意目标分支（如用户说“合并 pre / test / main”）**：
-  1. 先 \`git fetch origin <target>\` 拉取远端最新目标分支；
-  2. 使用**临时 detached worktree**（\`git worktree add --detach <tmp> origin/<target>\`）执行 \`git merge --no-ff <csc-branch>\`，绝不切换或污染主工作树；
-  3. 若出现文本冲突，仅按双方语义意图精准合并，**严禁顺手增加额外功能或无关重构**；若遇业务语义互斥冲突（覆盖他人接口/权限/行为逻辑），禁止静默覆盖，必须明确列出冲突点与建议供用户拍板；
-  4. 合并后（尤其解过冲突后）在合并树上重跑 \`craft-verify\` 确认编译与测试通过；
-  5. **推送前强制停顿确认**：汇报合并结果、冲突解决摘要与验证结果，明确询问 **「是否推送到远端 \`<target>\`？」**；仅在用户明确回复「是」后执行 \`git push origin HEAD:refs/heads/<target>\`（禁止 \`--force\`）并清理临时 worktree。`;
+## 5. 两层分支拓扑、跨会话认领与 Worktree 生命周期（\`craft-worktree.mjs\`）
+- **仓库分支拓扑与需求映射**：优先读取 \`.craft/config.yaml\`（团队共享）+ \`.craft/config.local.yaml\`（个人覆盖）的 \`git:\` 配置（含 \`mainBranch\`、\`envBranches: [test, pre]\`、\`cleanupOnMainMerge: ask\`、\`workflows.{feature,bugfix,hotfix,docs}\`）；若仓库不便提交 \`.craft/\`，自动降级读取 \`craft-ctx\` 中带 \`git-topology\` / \`workflow\` 标签的仓库记忆（零配置）。
+- **第 1 层：复用优先 + 隔离开发分支（\`feat/csc-*\` / \`fix/csc-*\` / \`hotfix/csc-*\`）**：
+  - 开工前运行 \`craft-worktree.mjs resolve --type <feature|bugfix|hotfix|docs> --topic "<需求>"\`：若用户指定分支或当前已在非主干/非环境开发分支上，直接复用，**不再嵌套切新分支**；若跨新会话聊同一任务，命中已有活跃 worktree 时直接续接；否则按需求类型从对应基线创建隔离 worktree 并 \`register\` 主题。
+  - 改动完成并通过 \`craft-verify\`（及 L2/L3 子代理增量 Review）后，**精确 \`git add\` 本次任务改动文件**（禁止 \`git add -A\`），提交并推送至远端隔离分支（禁止 \`--force\`）。
+- **第 2 层：环境推进与合并后回收**：
+  1. 合并任意目标分支 \`<target>\`（\`test\` / \`pre\` / \`main\`）均先 \`git fetch origin <target>\`，在临时 \`--detach\` worktree 执行 \`git merge --no-ff\`，绝不污染主工作树；
+  2. 解决文本冲突严禁顺手加功能或无关重构；语义互斥冲突须列点请用户拍板；合并后在合并树重跑 \`craft-verify\`；
+  3. **推送前强制停顿确认**：询问「是否推送到远端 \`<target>\`？」，确认后再推并清理临时合并 worktree；
+  4. **开发分支清理闸门（默认 \`ask\`）**：合入 \`test\`/\`pre\` **绝不删除**开发分支；仅在合入并推送 \`mainBranch\` 且 \`git branch --merged\` 确认无未提交改动后，询问用户是否通过 \`craft-worktree.mjs cleanup --branch <name> --apply\` 清理开发 worktree 与本地分支（并在 \`craft-ctx maintain\` 自动过期已删分支记忆）。
+
+## 6. 可扩展增强规范插槽（Core + Overlay，不写死、不撑爆上下文）
+- **Core 不可削弱**：内置安全红线（SQLi/PII/禁强推主干/验证门禁）不可被任何增强规范关闭。
+- **L1 程序化扩展槽（0 Prompt Token）**：\`.craft/security-rules*.md\`、\`.craft/datasec-rules*.md\`、\`.craft/ddl-rules.yaml\`（+ \`.local.yaml\`，可追加保留字、表前缀、PII 列与自定义 SQL 正则）。
+- **L2 条件按需增强槽（\`globs\` + \`stage\` 触发，8KB 预算，拒软链）**：\`~/.craft_data/overlays/*.md\` -> \`.craft/overlays/*.md\` -> \`.craft/overlays/*.local.md\`，仅在任务/diff 命中对应路径与阶段时由 \`craft-worktree.mjs overlays\` 或 \`craft-review.mjs\` 按需加载。`;
 
 const SUPER_CODE_TIERS_REF = `# L1 / L2 / L3 Detailed Engineering Protocol (On-Demand)
 
@@ -263,6 +268,7 @@ node "<plugin_root>/bin/craft-cb.mjs" <command> ...
       { name: "craft-review", file: "craft-review.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "scripts", "craft-review.mjs") },
       { name: "craft-security", file: "craft-security.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "scripts", "craft-security.mjs") },
       { name: "craft-ddl-check", file: "craft-ddl-check.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "scripts", "ddl-check.mjs") },
+      { name: "craft-worktree", file: "craft-worktree.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "scripts", "craft-worktree.mjs") },
       { name: "craft-classify", file: "craft-classify.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "scripts", "classify.mjs") },
       { name: "craft-loop", file: "craft-loop.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "scripts", "craft-loop.mjs") },
       { name: "craft-handoff", file: "craft-handoff.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "scripts", "craft-handoff.mjs") },
@@ -402,7 +408,7 @@ node "<plugin_root>/bin/craft-handoff.mjs" rollover --root . --reason manual --h
 - Report acceptance evidence, residual risk, pending decisions and delivery status per repository. Keep mode and approvals task-local. The CLI evaluates decisions, the host Agent enforces pauses and carries out work. This plugin manages local development gates only and does not depend on external ticket/platform CLIs.
 
 ## Drive the task
-- Before edits, check each target repository's branch, status, diff and worktree list. Honor a user-specified branch or path. Otherwise create/reuse an isolated Git worktree on \`feat/csc-<slug>\` or \`fix/csc-<slug>\`. Respect permissions and preserve unrelated changes. Never force a checkout.
+- Before edits, run \`craft-worktree.mjs resolve --type <feature|bugfix|hotfix|docs> --topic "<task>"\` (reads \`.craft/config.yaml\` -> \`.craft/config.local.yaml\` -> \`craft-ctx\` zero-config fallback). Honor a user-specified branch, reuse an active feature branch or matching cross-session Git worktree, or create an isolated \`feat/csc-<slug>\` / \`fix/csc-<slug>\` / \`hotfix/csc-<slug>\` worktree. Check path-matched overlays via \`craft-worktree.mjs overlays --stage plan --files ...\`. Never force a checkout.
 - Run classification, implementation, project checks and tier-required review in each selected worktree. Verify actual commands. Auto-detection may run tests only. Report changed files, actual checks and remaining gaps.
 - **Two-tier Git delivery**: (1) After checks pass on an isolated \`feat/csc-*\` / \`fix/csc-*\` branch, stage ONLY task-related files (never \`git add -A\`), commit, and push that isolated branch to \`origin\` (no \`--force\`). (2) When the user asks to merge into any target branch \`<target>\` (e.g. \`pre\`, \`test\`, \`main\`), fetch latest \`origin/<target>\`, merge via a temporary \`--detach\` worktree without disturbing the main worktree, resolve conflicts strictly by semantic intent without adding extra features (escalate mutually-exclusive semantic conflicts), rerun \`craft-verify\` on the merged tree, and **ask the user before pushing to remote \`<target>\`**; push only after explicit "yes" confirmation, then clean up the temp worktree.
 - Close the self-evolution loop: when \`craft-verify.mjs\` reports \`ctx_session\`, run \`craft-ctx feedback --from-verify\`; when \`draft_captured\` appears after a failure-to-pass recovery, review via \`craft-ctx maintain\` and \`upsert\` verified durable lessons. For multi-iteration tasks, track bounded state via \`craft-loop.mjs\`.
@@ -419,6 +425,7 @@ node "<plugin_root>/bin/craft-coverage.mjs" --coverage coverage.lcov|jacoco.xml|
 node "<plugin_root>/bin/craft-review.mjs" --json --req "<3-5 lines>" [--impact "<callers>"] [--code-only] [--files a.java,b.py] [--backend auto|api|codex|claude]
 node "<plugin_root>/bin/craft-security.mjs" <scan-changes|scan-codebase|verify-finding|guidance> [--root .] [--sarif out.sarif] [--json]
 node "<plugin_root>/bin/craft-ddl-check.mjs" [--root .] [--files a.sql,b.sql] [--json]
+node "<plugin_root>/bin/craft-worktree.mjs" <status|topology|resolve|register|cleanup|overlays> [--root .] [--json]
 node "<plugin_root>/bin/craft-classify.mjs" --mode "$MODE" --gate acceptance --json --files a.ts,b.ts --callers 6 --verify-exit "$VERIFY_EXIT"
 node "<plugin_root>/bin/craft-loop.mjs" <start|status|tick|feature|claim|summary|check-answers|done|stop> --root .
 node "<plugin_root>/bin/craft-handoff.mjs" <generate|validate|resume|clear|rollover> --root . [--repos a,b,c] [--tags a,b] [--archive-source]
@@ -475,9 +482,9 @@ node "<plugin_root>/bin/craft-ctx.mjs" <search|upsert|note|feedback|check|mainta
 
 ## Commands
 - Task start: \`search "<keywords>" [--path <dir>] [--error <sig>] [--all-projects]\` — zero-LLM weighted recall (strictly isolates foreign \`project/*\` scopes by default; auto-surfaces \`--always-top\` memory, error-fingerprint experience, and directory notes; current local code always overrides stale memory; never equate "not recalled" with "never saved").
-- After verified troubleshooting: \`upsert --member <memory|knowledge|experience|notes> --kind <fact|rule|decision|term|preference|procedure> --scope <global|team|local> --scope-tag <tag> --tags <a,b> --summary <...> --conclusion <...> --boundary <...> --verify <...> [--path <file>] [--scenario KEY] [--always-top] --verified\` (when \`SIMILAR\` includes an \`active\` or \`stale\` note, re-run with \`--action update|supersede --target <id>\`).
+- After verified troubleshooting: \`upsert --member <memory|knowledge|experience|notes> --kind <fact|rule|decision|term|preference|procedure> --scope <global|team|local> --scope-tag <tag> --tags <a,b> --summary <...> --conclusion <...> --boundary <...> --verify <...> [--path <file>] [--branch <name>] [--worktree <dir>] [--scenario KEY] [--always-top] --verified\` (when \`SIMILAR\` includes an \`active\` or \`stale\` note, re-run with \`--action update|supersede --target <id>\`).
 - Device/dir/file notes: \`note --subject <device|directory|file> --path <p> --scope <global|team|local> --summary <...> --conclusion <...> --boundary <...> --verify <...> --verified\`.
-- Self-evolution & governance: \`feedback --from-verify [--ids <a,b>]\` / \`feedback --from-session --outcome <hit|fail>\`; \`distill\` (3-layer Raw->Fact->Knowledge confidence grading without auto-writing); \`audit-docs [--root DIR] [--json]\` (6-dimension AGENTS.md/CLAUDE.md quality score); \`validate-scout --input '<json>' [--root DIR]\` (anti-injection strict contract for external PR/commit scouts); \`maintain [--stale-days 180] [--apply]\`; \`check\`; \`migrate --from ~/.craft_data --scope global\`.`,
+- Self-evolution & governance: \`feedback --from-verify [--ids <a,b>]\` / \`feedback --from-session --outcome <hit|fail>\`; \`distill\` (3-layer Raw->Fact->Knowledge confidence grading without auto-writing); \`audit-docs [--root DIR] [--json]\` (6-dimension AGENTS.md/CLAUDE.md quality score); \`validate-scout --input '<json>' [--root DIR]\` (anti-injection strict contract for external PR/commit scouts); \`maintain [--stale-days 180] [--apply]\` (auto-detects deleted Git branches, removed worktrees, changed target files, and unused stale notes); \`check\`; \`migrate --from ~/.craft_data --scope global\`.`,
   },
   {
     name: "craft-datasec",

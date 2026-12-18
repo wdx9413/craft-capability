@@ -56,6 +56,8 @@ export interface ContextIndexEntry {
   readonly subjectType?: NoteSubjectType;
   readonly targetPath?: string;
   readonly sourceHead?: string;
+  readonly branchRef?: string;
+  readonly worktreePath?: string;
   readonly scenarioKey?: string;
   readonly relations?: readonly ContextRelation[];
 }
@@ -72,7 +74,7 @@ export interface ContextDraftRecord {
 export interface ContextStaleCandidate {
   readonly id: string;
   readonly scopeTier: ContextScopeTier;
-  readonly reason: "target_missing" | "code_changed" | "aged_unused" | "readme_bloat" | "duplicate_summary" | "unused_impressions";
+  readonly reason: "target_missing" | "code_changed" | "branch_deleted" | "worktree_missing" | "aged_unused" | "readme_bloat" | "duplicate_summary" | "unused_impressions";
   readonly detail: string;
 }
 
@@ -132,6 +134,8 @@ export interface ContextUpsertInput {
   readonly nowIso?: string;
   readonly subjectType?: NoteSubjectType;
   readonly targetPath?: string;
+  readonly branchRef?: string;
+  readonly worktreePath?: string;
   readonly scenarioKey?: string;
   readonly alwaysTop?: boolean;
   readonly relations?: readonly ContextRelation[];
@@ -212,6 +216,29 @@ function hasGitPathChanged(repoRoot: string, fromHead: string, targetPath: strin
     windowsHide: true,
   });
   return res.status === 0 && res.stdout.trim().length > 0;
+}
+
+function isGitRepository(repoRoot: string): boolean {
+  const res = spawnSync("git", ["rev-parse", "--is-inside-work-tree"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+    timeout: 3_000,
+    windowsHide: true,
+  });
+  return res.status === 0 && res.stdout.trim() === "true";
+}
+
+function doesGitBranchExist(repoRoot: string, branchRef: string): boolean {
+  for (const ref of [`refs/heads/${branchRef}`, `refs/remotes/origin/${branchRef}`]) {
+    const res = spawnSync("git", ["show-ref", "--verify", "--quiet", ref], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      timeout: 3_000,
+      windowsHide: true,
+    });
+    if (res.status === 0) return true;
+  }
+  return false;
 }
 
 function extractConclusionLine(body: string): string {
@@ -522,6 +549,8 @@ export class CraftContextStore {
         ...(input.subjectType !== undefined ? { subjectType: input.subjectType } : {}),
         ...(input.targetPath !== undefined ? { targetPath: normTargetPath } : {}),
         ...(sourceHead ? { sourceHead } : {}),
+        ...(input.branchRef !== undefined ? { branchRef: input.branchRef.trim() || undefined } : {}),
+        ...(input.worktreePath !== undefined ? { worktreePath: input.worktreePath.trim() || undefined } : {}),
         ...(input.scenarioKey !== undefined ? { scenarioKey: input.scenarioKey } : {}),
         ...(input.relations !== undefined ? { relations: input.relations } : {}),
       };
@@ -563,6 +592,8 @@ export class CraftContextStore {
       ...(input.subjectType ? { subjectType: input.subjectType } : {}),
       ...(normTargetPath ? { targetPath: normTargetPath } : {}),
       ...(sourceHead ? { sourceHead } : {}),
+      ...(input.branchRef?.trim() ? { branchRef: input.branchRef.trim() } : {}),
+      ...(input.worktreePath?.trim() ? { worktreePath: input.worktreePath.trim() } : {}),
       ...(input.scenarioKey ? { scenarioKey: input.scenarioKey } : {}),
       ...(input.alwaysTop ? { alwaysTop: true } : {}),
     };
@@ -947,6 +978,8 @@ export class CraftContextStore {
     const nowIso = new Date(nowMs).toISOString();
     const autoReconciledFeedback = this.reconcilePendingVerifySession(nowIso);
     const consistency = this.checkConsistency();
+    const gitRepo = isGitRepository(this.repoRoot);
+    const currentRepoScope = `repo/${path.basename(this.repoRoot).toLowerCase()}`;
     const staleCandidates: ContextStaleCandidate[] = [];
     const demotedIds: string[] = [];
 
@@ -978,6 +1011,19 @@ export class CraftContextStore {
             } else if (entry.sourceHead && hasGitPathChanged(this.repoRoot, entry.sourceHead, entry.targetPath)) {
               candidate = { id: entry.id, scopeTier: tier, reason: "code_changed", detail: `${entry.targetPath} changed since ${entry.sourceHead}` };
             }
+          }
+        }
+
+        const belongsToCurrentRepo = tier !== "global" || entry.scopeTag.toLowerCase() === currentRepoScope;
+        if (!candidate && belongsToCurrentRepo && gitRepo && entry.branchRef) {
+          if (!doesGitBranchExist(this.repoRoot, entry.branchRef)) {
+            candidate = { id: entry.id, scopeTier: tier, reason: "branch_deleted", detail: `git branch deleted: ${entry.branchRef}` };
+          }
+        }
+        if (!candidate && belongsToCurrentRepo && entry.worktreePath) {
+          const absWt = path.isAbsolute(entry.worktreePath) ? entry.worktreePath : path.resolve(this.repoRoot, entry.worktreePath);
+          if (!fs.existsSync(absWt)) {
+            candidate = { id: entry.id, scopeTier: tier, reason: "worktree_missing", detail: `worktree removed: ${entry.worktreePath}` };
           }
         }
 

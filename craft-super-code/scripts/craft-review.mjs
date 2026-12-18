@@ -24,6 +24,7 @@ import { LocalJsonSettingsSource } from "craft-common-settings/settings-source";
 import { Sanitizer, enabledBuiltinRules } from "@craft/capability-datasec/rules";
 import { computeWorkspaceDiffFingerprint } from "./lib/diff-fingerprint.mjs";
 import { loadSecurityGuidance } from "./lib/security-patterns.mjs";
+import { loadDomainOverlays } from "./lib/overlays.mjs";
 
 const VALID_BACKENDS = new Set(["auto", "api", "codex", "claude"]);
 const VALID_VERDICTS = new Set(["LGTM", "FINDINGS"]);
@@ -199,7 +200,7 @@ export function collectUnifiedDiff(repoRoot, options = {}) {
 }
 
 /** Build the strictly bounded, datasec-redacted isolated review prompt packet. */
-export function buildReviewPacket({ diff, requirement, impact = "", securityGuidance = "", maxDiffBytes = DEFAULT_MAX_DIFF_BYTES }) {
+export function buildReviewPacket({ diff, requirement, impact = "", securityGuidance = "", domainOverlays = "", maxDiffBytes = DEFAULT_MAX_DIFF_BYTES }) {
   const rawDiff = String(diff || "");
   const truncated = Buffer.byteLength(rawDiff, "utf8") > maxDiffBytes;
   const boundedDiff = truncated ? `${Buffer.from(rawDiff).subarray(0, maxDiffBytes).toString("utf8").replace(/\uFFFD$/u, "")}\n... [diff truncated at ${maxDiffBytes} bytes]` : rawDiff;
@@ -207,6 +208,7 @@ export function buildReviewPacket({ diff, requirement, impact = "", securityGuid
   const reqSummary = String(requirement || "").trim().split(/\r?\n/u).slice(0, 5).join("\n");
   const impactSummary = String(impact || "").trim().slice(0, 4_000);
   const guidanceSummary = String(securityGuidance || "").trim().slice(0, 8_192);
+  const overlaySummary = String(domainOverlays || "").trim().slice(0, 8_192);
 
   const sections = [
     "### Requirement (3-5 lines)",
@@ -217,6 +219,9 @@ export function buildReviewPacket({ diff, requirement, impact = "", securityGuid
   ];
   if (guidanceSummary) {
     sections.push("", "### Organization Security Policy (Mandatory Checks)", guidanceSummary);
+  }
+  if (overlaySummary) {
+    sections.push("", "### Project Domain Overlays (Path-Matched)", overlaySummary);
   }
   if (impactSummary) {
     sections.push("", "### Caller Impact & Context", impactSummary);
@@ -385,11 +390,14 @@ export async function runReview(options, deps = {}) {
   }
   const maxDiffBytes = craftCfg.maxDiffBytes ?? DEFAULT_MAX_DIFF_BYTES;
   const secGuidance = loadSecurityGuidance(repoRoot).text;
+  const diffFiles = splitDiffByFile(diff).map((s) => s.file);
+  const domainOverlays = loadDomainOverlays(repoRoot, { stage: "review", files: diffFiles }).text;
   const packet = buildReviewPacket({
     diff,
     requirement: options.req,
     impact: impactParts.join("\n"),
     securityGuidance: secGuidance,
+    domainOverlays,
     maxDiffBytes,
   });
 
@@ -450,7 +458,7 @@ export async function runReview(options, deps = {}) {
 
   const chunkPackets = diffChunks.length === 1
     ? [packet]
-    : diffChunks.map((chunkDiff) => buildReviewPacket({ diff: chunkDiff, requirement: options.req, impact: impactParts.join("\n"), securityGuidance: secGuidance, maxDiffBytes }));
+    : diffChunks.map((chunkDiff) => buildReviewPacket({ diff: chunkDiff, requirement: options.req, impact: impactParts.join("\n"), securityGuidance: secGuidance, domainOverlays, maxDiffBytes }));
   const totalRedactions = chunkPackets.reduce((sum, p) => sum + p.redactionCount, 0);
   const modelLabel = endpoint ? endpoint.model : `${cliBackend}-cli${options.model ? `:${options.model}` : ""}`;
   const replies = [];

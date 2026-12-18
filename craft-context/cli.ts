@@ -59,6 +59,8 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
   let apply = false;
   let fromDir = "";
   let targetPath: string | undefined;
+  let branchRef: string | undefined;
+  let worktreePath: string | undefined;
   let subjectType: NoteSubjectType | undefined;
   let scenarioKey: string | undefined;
   let allProjects = false;
@@ -73,6 +75,8 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
     else if (arg === "--global-dir") globalDir = argv[++i] ?? "";
     else if (arg === "--from") fromDir = argv[++i] ?? "";
     else if (arg === "--path") targetPath = argv[++i] ?? "";
+    else if (arg === "--branch") branchRef = argv[++i] ?? "";
+    else if (arg === "--worktree") worktreePath = argv[++i] ?? "";
     else if (arg === "--subject") subjectType = (argv[++i] ?? "directory") as NoteSubjectType;
     else if (arg === "--scenario") scenarioKey = argv[++i] ?? "";
     else if (arg === "--json") json = true;
@@ -148,6 +152,8 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
       forceNew,
       subjectType: resolvedSubject,
       targetPath,
+      branchRef,
+      worktreePath,
       scenarioKey,
       alwaysTop,
     });

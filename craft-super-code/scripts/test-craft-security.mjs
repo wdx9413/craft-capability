@@ -217,7 +217,7 @@ test("SQLi severity rubric, Verifier Panel tally, SARIF export, and CLI scan-cha
 
   // Git repo scan-changes + report artifacts + craft-verify gate
   const repo = makeTempDir("craft-sec-repo-");
-  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   initGitRepo(repo);
   fs.mkdirSync(path.join(repo, "src"), { recursive: true });
   fs.writeFileSync(path.join(repo, "src", "clean.js"), "export const ok = 1;\n", "utf8");

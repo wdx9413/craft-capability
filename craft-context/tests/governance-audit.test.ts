@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -188,4 +189,61 @@ test("self-evolution loop closes: upsert consumes drafts, precision fail spares 
   // Next search triggers auto-reconciliation before writing new receipt!
   const afterAuto = store.search("batch theme", { nowMs: Date.parse("2026-04-02T02:10:00Z") });
   assert.ok(afterAuto.items.every((item) => item.entry.hitCount >= 1), "prior PASS should auto-increment hitCount");
+});
+
+test("craft-ctx maintain auto-detects and expires deleted git branch and removed worktree memories", (t) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "craft-ctx-branch-"));
+  const repo = path.join(base, "svc");
+  const globalDir = path.join(base, "global");
+  const wtDir = path.join(base, "wt-old");
+  fs.mkdirSync(repo, { recursive: true });
+  fs.mkdirSync(globalDir, { recursive: true });
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+
+  execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo });
+  execFileSync("git", ["config", "user.name", "tester-local"], { cwd: repo });
+  execFileSync("git", ["config", "user.email", "tester-local"], { cwd: repo });
+  fs.writeFileSync(path.join(repo, "index.ts"), "export const a = 1;\n", "utf8");
+  execFileSync("git", ["add", "."], { cwd: repo });
+  execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: repo });
+  execFileSync("git", ["worktree", "add", "-q", "-b", "feat/csc-temp-task", wtDir, "main"], { cwd: repo });
+
+  const store = new CraftContextStore(repo, { globalDir });
+  const upBr = store.upsert({
+    member: "notes",
+    concept: "fact",
+    scopeTier: "global",
+    scopeTag: `repo/${path.basename(repo).toLowerCase()}`,
+    tags: ["branch"],
+    branchRef: "feat/csc-temp-task",
+    summary: "Active feature branch for temp task",
+    sections: { conclusion: "Use feat/csc-temp-task", boundary: "temp task", verification: "git worktree list" },
+    verified: true,
+  });
+  const upWt = store.upsert({
+    member: "notes",
+    concept: "fact",
+    scopeTier: "local",
+    scopeTag: `repo/${path.basename(repo).toLowerCase()}`,
+    tags: ["worktree"],
+    worktreePath: wtDir,
+    summary: "Isolated worktree path for temp task",
+    sections: { conclusion: "Worktree under wt-old", boundary: "temp task", verification: "fs exists" },
+    verified: true,
+  });
+  assert.equal(upBr.ok, true);
+  assert.equal(upWt.ok, true);
+
+  // While branch & worktree exist, maintain finds 0 stale candidates
+  assert.equal(store.maintain().staleCandidates.length, 0);
+
+  // Remove worktree and delete branch -> maintain flags BOTH and `--apply` demotes them to stale
+  execFileSync("git", ["worktree", "remove", wtDir], { cwd: repo });
+  execFileSync("git", ["branch", "-d", "feat/csc-temp-task"], { cwd: repo });
+
+  const maint = store.maintain({ apply: true });
+  const reasons = new Set(maint.staleCandidates.map((c) => c.reason));
+  assert.ok(reasons.has("branch_deleted"), `expected branch_deleted, got ${JSON.stringify(maint.staleCandidates)}`);
+  assert.ok(reasons.has("worktree_missing"), `expected worktree_missing, got ${JSON.stringify(maint.staleCandidates)}`);
+  assert.equal(maint.demotedIds.length, 2);
 });

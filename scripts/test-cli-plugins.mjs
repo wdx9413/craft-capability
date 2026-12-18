@@ -42,7 +42,7 @@ test("shipped Super Code hook generates a usable handoff outside the source tree
   assert.match(skill, /WAIT_ACCEPTANCE/);
   const linked = path.join(root, "linked-plugin");
   fs.symlinkSync(dir, linked, "junction");
-  for (const command of ["craft-review", "craft-verify", "craft-security", "craft-ddl-check", "craft-loop", "craft-coverage", "craft-handoff"]) {
+  for (const command of ["craft-review", "craft-verify", "craft-security", "craft-ddl-check", "craft-worktree", "craft-loop", "craft-coverage", "craft-handoff"]) {
     const help = execFileSync(process.execPath, [path.join(linked, "bin", command + ".mjs"), "--help"], { encoding: "utf8" });
     assert.match(help, /Usage:|ddl-check/);
   }
