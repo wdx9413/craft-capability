@@ -9,6 +9,7 @@
  *
  * Emits zero output (`{}`) when nothing needs recovery; always fails open.
  */
+import {hookTask} from "../scripts/lib/continuity.mjs";
 import { readTaskState, getHeadSha } from "../scripts/lib/task-state.mjs";
 import fs from "node:fs";
 import path from "node:path";
@@ -94,7 +95,10 @@ export function handleSessionStart(payload, hostHint, nowMs = Date.now()) {
   const started = performance.now();
   const root = resolveWorkspaceRoot(payload);
   const isAntigravity = hostHint === "antigravity" || payload?.hookEventName === "SessionStart" || Array.isArray(payload?.workspacePaths);
-  const summary = buildRecoverySummary(root, nowMs);
+  let warning = "";
+  try { hookTask(root,payload,"open"); }
+  catch (error) { warning = "Continuity: "+error.message+"\n"; }
+  const summary = warning + buildRecoverySummary(root, nowMs);
 
   recordTrace({
     plugin: "craft-super-code",

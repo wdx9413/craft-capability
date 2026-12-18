@@ -1,4 +1,4 @@
-# Craft Capability 0.31.0
+# Craft Capability 0.32.0
 
 面向 Claude Code、Codex 和 Antigravity 的六个独立 CLI 插件。宿主通过命令和 Hook 按需调用。无需后台 MCP 服务。
 
@@ -33,3 +33,7 @@ node --test craft-context/tests/*.test.ts craft-codebase/tests/*.test.ts craft-u
 ```
 
 六包由 scripts/build-cli-plugins.mjs 写入 dist/plugins。市场仓库负责同步、校验、打包与发布。构建和同步本身不会安装到宿主或推送远端。
+
+### Worktree 任务接续
+
+跨会话先用 craft-worktree recent 查看任务，再按任务 ID 恢复。新分支默认使用本地日期和任务名，例如 `feat/csc-20261219-context-evolution`。重名时依次追加 `-2`、`-3`。`--ticket` 仅用于关联任务。要在分支名中包含需求编号，可在 `.craft/config.local.yaml` 的 `git` 下设置 `includeTicketInBranch: true`。共享台账、租约、私有快照、恢复边界和清理规则见 [任务接续说明](craft-super-code/references/cli-tools.md#task-continuity)。

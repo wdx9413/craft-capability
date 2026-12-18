@@ -11,6 +11,8 @@
  *   craft-worktree cleanup  [--branch NAME] [--apply] [--force] [--root DIR] [--json]
  *   craft-worktree overlays [--stage all|plan|implement|verify|review] [--files a.sql,b.ts] [--root DIR] [--json]
  */
+import {taskCommand,register,registry,startTask} from "./lib/continuity.mjs";
+import {git} from "./lib/worktree-snapshot.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,13 +20,18 @@ import {
   cleanupMergedWorktree,
   listActiveWorktrees,
   loadGitTopologyConfig,
-  registerWorktreeTopic,
   resolveBranchDecision,
 } from "./lib/git-topology.mjs";
 import { loadDomainOverlays } from "./lib/overlays.mjs";
 
 const USAGE = [
   "Usage: craft-worktree <status|topology|resolve|register|cleanup|overlays> [options]",
+  "  start --topic TEXT [--ticket ID] [--owner SESSION] [--type TYPE]",
+  "  list [--all] | recent | doctor [--days 14] | history [--task ID]",
+  "  claim | resume | release [--task ID] --owner SESSION",
+  "  checkpoint [--progress TEXT] [--next TEXT] [--decision TEXT] [--context IDs]",
+  "  archive --task ID (missing merged worktrees only)",
+  "  recover --task ID [--snapshot HASH] [--apply --path NEW_DIR]",
   "  status   [--root DIR] [--json]",
   "  topology [--root DIR] [--json]",
   "  resolve  [--root DIR] [--type feature|bugfix|hotfix|refactor|docs] [--topic TEXT] [--branch NAME] [--json]",
@@ -34,6 +41,13 @@ const USAGE = [
 ].join("\n");
 
 export function runWorktreeCli(argv = process.argv.slice(2)) {
+  try { return run(argv); }
+  catch (error) { return {exitCode:1,output:error.message}; }
+}
+
+function run(argv) {
+  const opts={owner:process.env.SC_SESSION_ID};
+  const result=data=>({exitCode:0,output:JSON.stringify(data,null,2)});
   if (argv.length === 0 || argv.includes("--help") || argv.includes("-h")) {
     return { exitCode: 0, output: USAGE };
   }
@@ -51,7 +65,14 @@ export function runWorktreeCli(argv = process.argv.slice(2)) {
 
   for (let i = 1; i < argv.length; i += 1) {
     const arg = argv[i];
-    if (arg === "--root") root = argv[++i] || process.cwd();
+    if (["--owner","--task","--progress","--next","--context","--decision","--ticket","--snapshot","--days","--host"].includes(arg)) {
+      const value=argv[++i];
+      if (!value || value.startsWith("--")) throw Error("Missing value "+arg);
+      opts[arg.slice(2)]=value;
+    }
+    else if (arg==="--all") opts.all=true;
+    else if (arg==="--dry-run") opts.dry=true;
+    else if (arg === "--root") root = argv[++i] || process.cwd();
     else if (arg === "--type") demandType = argv[++i] || "feature";
     else if (arg === "--topic") topic = argv[++i] || "";
     else if (arg === "--branch") branch = argv[++i] || "";
@@ -64,6 +85,26 @@ export function runWorktreeCli(argv = process.argv.slice(2)) {
     else return { exitCode: 2, output: `craft-worktree: unknown option ${arg}` };
   }
 
+  if (opts.dry && apply) throw Error("Cannot combine --dry-run and --apply");
+  if (opts.dry && !["cleanup","recover"].includes(cmd)) throw Error("Unsupported --dry-run");
+  if (opts.days && !/^[1-9]\d{0,3}$/u.test(opts.days)) throw Error("Invalid days");
+  root=path.resolve(root);
+  Object.assign(opts,{branch,topic,path:wtPath,worktreePath:wtPath,apply,demandType});
+  if (["list","history","doctor","recent","checkpoint","resume","release","claim","recover","archive"].includes(cmd)) {
+    return result(taskCommand(root,cmd,opts,listActiveWorktrees(root)));
+  }
+  if (cmd==="start") {
+    if (!topic) throw Error("Specify --topic");
+    const plan=resolveBranchDecision(root,opts);
+    if (plan.action==="choose") return result(plan);
+    if (plan.action==="create_worktree") {
+      return result(startTask(root,plan,opts));
+    } else if (plan.action==="use_specified" && git(plan.worktreePath,"branch","--show-current")!==plan.branch) {
+      throw Error("Specified branch has no active worktree");
+    }
+    const existing=registry(root).find(t=>!t.archivedAt && t.branch===plan.branch);
+    return result(register(root,{...opts,topic:existing?.topic||topic,branch:plan.branch,worktreePath:plan.worktreePath}));
+  }
   if (cmd === "topology") {
     const cfg = loadGitTopologyConfig(root);
     return {
@@ -92,7 +133,7 @@ export function runWorktreeCli(argv = process.argv.slice(2)) {
   }
 
   if (cmd === "resolve") {
-    const decision = resolveBranchDecision(root, { demandType, topic, branch });
+    const decision = resolveBranchDecision(root, opts);
     return {
       exitCode: 0,
       output: json
@@ -103,7 +144,10 @@ export function runWorktreeCli(argv = process.argv.slice(2)) {
 
   if (cmd === "register") {
     if (!branch) return { exitCode: 2, output: "craft-worktree register requires --branch <NAME>" };
-    const entry = registerWorktreeTopic(root, { branch, worktreePath: wtPath, topic, demandType });
+    if (!wtPath) {
+      opts.worktreePath=listActiveWorktrees(root).worktrees.find(w=>w.branch===branch)?.path;
+    }
+    const entry = register(root,opts);
     return {
       exitCode: 0,
       output: json ? JSON.stringify(entry, null, 2) : `REGISTERED | ${entry.branch} | ${entry.topic}`,

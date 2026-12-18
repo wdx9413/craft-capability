@@ -128,6 +128,7 @@ export interface ContextStaleCandidate {
 }
 
 export interface ContextDistillCandidate {
+  readonly fromArchive?: boolean;
   readonly candidateId: string;
   readonly source: "verify_draft" | "handoff_decision" | "diagnose_root_cause" | "user_correction";
   readonly member: ContextMember;
@@ -484,7 +485,7 @@ function atomicWriteFileSync(filePath: string, content: string): void {
 }
 
 /** Compute worktree-stable repository identity and canonical repo name. */
-export function computeRepoIdentity(repoRoot: string): { repoId: string; repoName: string; defaultRepoScope: string } {
+export function computeRepoIdentity(repoRoot: string): { repoId: string; repoName: string; defaultRepoScope: string; gitCommonDir?: string } {
   const resolved = path.resolve(repoRoot);
   const res = spawnSync("git", ["rev-parse", "--git-common-dir"], {
     cwd: resolved,
@@ -505,7 +506,7 @@ export function computeRepoIdentity(repoRoot: string): { repoId: string; repoNam
     // keep resolved path if symlink resolution fails
   }
   const repoId = makeShortId("repo", identityPath);
-  return { repoId, repoName, defaultRepoScope: `repo/${repoName.toLowerCase()}` };
+  return { repoId, repoName, gitCommonDir: res.status===0 ? identityPath : undefined, defaultRepoScope: `repo/${repoName.toLowerCase()}` };
 }
 
 /** Lightweight zero-LLM English suffix stemmer preserving original tokens. */
@@ -732,6 +733,7 @@ function parseNoteFrontmatter(raw: string): { meta: Record<string, string>; body
 
 export class CraftContextStore {
   readonly repoRoot: string;
+  private readonly sharedTasks?: string;
   readonly repoId: string;
   readonly defaultRepoScope: string;
   readonly globalDir: string;
@@ -749,6 +751,7 @@ export class CraftContextStore {
     }
     const identity = computeRepoIdentity(this.repoRoot);
     this.repoId = identity.repoId;
+    if (identity.gitCommonDir) this.sharedTasks = path.join(identity.gitCommonDir,"craft","worktrees.json");
     this.defaultRepoScope = identity.defaultRepoScope;
     const cfg = loadCraftConfig(this.repoRoot).context;
     const rawGlobal = options.globalDir ?? process.env.CRAFT_CTX_GLOBAL_DIR ?? cfg.globalDir ?? path.join(os.homedir(), ".craft-context");
@@ -2760,10 +2763,28 @@ export class CraftContextStore {
    * Assigns deterministic stable `candidateId`, deduplicates across repeated runs via event cursor,
    * respects forget tombstones, and keeps unconfirmed decisions as `draft`.
    */
+  private archivedDecisions(selectedTask?:string): Array<{taskId:string;raw:string}> {
+    const file=this.sharedTasks;
+    if (!file || !fs.existsSync(file)) return [];
+    try {
+      const stat=fs.lstatSync(file);
+      if (!stat.isFile() || stat.size>8*1024*1024 || fs.realpathSync(file)!==file) return [];
+      const data=JSON.parse(fs.readFileSync(file,"utf8"));
+      if (data?.version!==1 || !Array.isArray(data.tasks)) return [];
+      return data.tasks.flatMap((task:Record<string,unknown>)=>{
+        if (typeof task.taskId!=="string" || !/^task-[a-f0-9-]+$/u.test(task.taskId) ||
+            !task.archivedAt || !task.mergedInto || !Array.isArray(task.decisions) ||
+            (selectedTask && selectedTask!==task.taskId && selectedTask!==task.gateId)) return [];
+        const lines=task.decisions.filter(d=>typeof d==="string" && !/[\r\n]/u.test(d) && d!=="[redacted]");
+        return [{taskId:task.taskId,raw:"## Decisions\n"+lines.map(d=>"- "+d).join("\n")}];
+      });
+    } catch { return []; }
+  }
+
   capturePending(taskId?: string): void {
     const dir = path.join(this.repoRoot, ".craft", "tmp");
     const ledger = taskId ? path.join(path.dirname(this.sessionReceiptPath(taskId)), "diagnose-ledger.json") : path.join(dir,"diagnose-ledger.json");
-    const inputs = [ledger, path.join(dir,"ctx-drafts.jsonl"),path.join(dir,"ctx-corrections.jsonl"),
+    const inputs = [...(this.sharedTasks ? [this.sharedTasks] : []),ledger, path.join(dir,"ctx-drafts.jsonl"),path.join(dir,"ctx-corrections.jsonl"),
       path.join(this.repoRoot,".scratch","super-code-handoff","handoff.md")];
     const stamp = fs.statSync(this.distillStatePath(),{throwIfNoEntry:false})?.mtimeMs ?? 0;
     const files = inputs.map(f=>fs.lstatSync(f,{throwIfNoEntry:false})).filter(f=>f !== undefined);
@@ -2868,8 +2889,10 @@ export class CraftContextStore {
 
     // 2. Handoff decisions: parse BOTH `## Decided` (handoff.mjs) AND `## Decisions` -> identical stable candidateId!
     const handoffPath = path.join(this.repoRoot, ".scratch", "super-code-handoff", "handoff.md");
-    if (fs.existsSync(handoffPath)) {
-      const raw = fs.readFileSync(handoffPath, "utf8");
+    const handoffs: Array<{taskId?:string;raw:string}>=this.archivedDecisions(selectedTask);
+    const archiveIds = new Set(handoffs.map(h => h.taskId));
+    if (fs.existsSync(handoffPath)) handoffs.push({raw:fs.readFileSync(handoffPath,"utf8")});
+    for (const {raw,taskId:archiveTask} of handoffs) {
       const sectionRe = /^##\s+(?:Decided|Decisions)\s*\r?\n([\s\S]*?)(?=\r?\n##\s+|$)/gimu;
       let match: RegExpExecArray | null;
       while ((match = sectionRe.exec(raw)) !== null) {
@@ -2880,7 +2903,7 @@ export class CraftContextStore {
           const safeSummary = sanitizeNoteText(item).replace(/"/gu, "'").trim().slice(0, 100);
           const normItem = safeSummary.toLowerCase().replace(/\s+/gu, " ");
           const candidateId = makeShortId("cand", `handoff_decision|${normItem}`);
-          const fp = hashNormalizedText(`handoff_decision|${normItem}`);
+          const fp = hashNormalizedText(`handoff_decision|${archiveTask??""}|${normItem}`);
           upsertCandidate(
             {
               candidateId,
@@ -2891,14 +2914,16 @@ export class CraftContextStore {
               summary: safeSummary,
               conclusion: safeSummary,
               boundary: repoScope,
-              verification: "handoff confirmed",
-              detail: "from active handoff ## Decided/Decisions (unconfirmed draft)",
+              verification: "pending decision confirmation",
+              ...(archiveTask ? {fromArchive:true} : {}),
+              detail: archiveTask ? "archived task decision (unconfirmed draft)" : "from active handoff ## Decided/Decisions (unconfirmed draft)",
               targetScope: "local",
               scopeTag: repoScope,
               tags: ["decision"],
               evidenceRefs: [{
-                evidenceId: makeShortId("ev", `handoff|${normItem}`),
-                kind: "user_confirmed",
+                evidenceId: makeShortId("ev", `handoff|${archiveTask??""}|${normItem}`),
+                ...(archiveTask ? {taskId:archiveTask} : {}),
+                kind: archiveTask ? "legacy" : "user_confirmed",
                 summary: "handoff decision draft",
                 recordedAt: nowIso,
               }],
@@ -3025,7 +3050,9 @@ export class CraftContextStore {
     const candidates = [...candidatesById.values()];
     state.candidates = Object.fromEntries(candidates.map((c) => [c.candidateId, c]));
     this.writeDistillState(state);
-    return { count: candidates.length, candidates, skippedTombstoned };
+    const visible=selectedTask ? candidates.filter(c=>!c.fromArchive ||
+      c.evidenceRefs.some(e=>e.taskId && archiveIds.has(e.taskId))) : candidates;
+    return { count: visible.length, candidates:visible, skippedTombstoned };
   }
 
   /**

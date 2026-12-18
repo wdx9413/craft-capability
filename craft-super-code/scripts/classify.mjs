@@ -15,6 +15,7 @@
  * 2 用法/IO 错误。--json 时 stdout 仅输出单行 JSON，日志与错误走 stderr。
  */
 import fs from 'node:fs';
+import {currentTaskId} from './lib/continuity.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { recordTrace } from 'craft-common-base/trace';
@@ -452,7 +453,7 @@ export function collectSignals(root, options = {}) {
     ? sanitizeTaskId(options.taskId)
     : (active && active.exists && active.taskId && !active.stale
       ? active.taskId
-      : generateTaskId(resolvedRoot, branch, planHash));
+      : currentTaskId(resolvedRoot,branch) ?? generateTaskId(resolvedRoot, branch, planHash));
 
   return {
     schema: SCHEMA,

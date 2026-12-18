@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 
 const CAP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const OUT_ROOT = path.join(CAP_ROOT, "dist", "plugins");
-const VERSION = "0.31.0";
+const VERSION = "0.32.0";
 const ANTIGRAVITY_ALLOWED_MANIFEST_KEYS = new Set([
   "name",
   "displayName",
@@ -421,7 +421,9 @@ Use bin/craft-git.mjs, craft-contract.mjs and craft-diagnose.mjs as detailed in 
 - Report acceptance evidence, residual risk, pending decisions and delivery status per repository. Keep mode and approvals task-local. The CLI evaluates decisions, the host Agent enforces pauses and carries out work. This plugin manages local development gates only and does not depend on external ticket/platform CLIs.
 
 ## Drive the task
-- Before edits, run \`craft-worktree.mjs resolve --type <feature|bugfix|hotfix|docs> --topic "<task>"\` (reads \`.craft/config.yaml\` -> \`.craft/config.local.yaml\` -> \`craft-ctx\` zero-config fallback). Honor a user-specified branch, reuse an active feature branch or matching cross-session Git worktree, or create an isolated \`feat/csc-<slug>\` / \`fix/csc-<slug>\` / \`hotfix/csc-<slug>\` worktree. Check path-matched overlays via \`craft-worktree.mjs overlays --stage plan --files ...\`. Never force a checkout.
+- Check craft-worktree recent across Git worktrees. For a match run resume --task ID --owner SESSION with the host session ID. Resolve ambiguity before writing. For new work use start --topic TEXT --owner SESSION. Keep ticket IDs separate from the topic. Use --ticket for tracking and let the CLI generate the branch name. Use the returned worktreePath and pass the same task ID to classification. Keep SC_SESSION_ID consistent across hooks and commands.
+- Before switching use checkpoint --progress TEXT --next TEXT --decision TEXT. Release the lease when handing off. Check history and skipped files before recovery. Restore only to a new directory. See references/cli-tools.md for local storage and limits.
+- Before edits, run \`craft-worktree.mjs resolve --type <feature|bugfix|hotfix|docs> --topic "<task>"\` (reads \`.craft/config.yaml\` -> \`.craft/config.local.yaml\` -> \`craft-ctx\` zero-config fallback). Honor a user-specified branch, reuse an active feature branch or matching cross-session Git worktree, or create an isolated \`feat/csc-<YYYYMMDD>-<topic>\` / \`fix/csc-<YYYYMMDD>-<topic>\` / \`hotfix/csc-<YYYYMMDD>-<topic>\` worktree. Check path-matched overlays via \`craft-worktree.mjs overlays --stage plan --files ...\`. Never force a checkout.
 - Run classification, implementation, project checks and tier-required review in each selected worktree. Verify actual commands. Auto-detection may run tests only. Report changed files, actual checks and remaining gaps.
 - **Two-tier Git delivery** Use craft-git worktree and stage only for approved files. Never force-push. Respect explicit local-only scope. Preview target merges first, verify merged content, and ask the user before pushing to remote target branches.
 - Close the self-evolution loop: when \`craft-verify.mjs\` reports \`ctx_session\`, run \`craft-ctx feedback --from-verify\`; when \`draft_captured\` appears after a failure-to-pass recovery, review via \`craft-ctx maintain\` and \`upsert\` verified durable lessons. For multi-iteration tasks, track bounded state via \`craft-loop.mjs\`.

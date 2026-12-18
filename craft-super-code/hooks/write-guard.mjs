@@ -14,6 +14,7 @@
  *
  * Escape hatch: `SC_WRITE_GUARD=off`. Always fails open on unexpected errors.
  */
+import {checkOwner,ownerFor} from "../scripts/lib/continuity.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -94,6 +95,13 @@ export function decideWriteGuard(input, options = {}) {
 
   const started = performance.now();
   const root = path.resolve(input?.cwd || options.root || (Array.isArray(input?.workspacePaths) ? input.workspacePaths[0] : "") || process.cwd());
+  if (env.SC_CONTINUITY !== "off") {
+    try {
+      let target = path.dirname(path.resolve(root,rawTarget));
+      while (!fs.existsSync(path.join(target,".git")) && path.dirname(target)!==target) target=path.dirname(target);
+      checkOwner(fs.existsSync(path.join(target,".git")) ? target : root,ownerFor(input,env),true);
+    } catch (error) { return deny("Super Code: "+error.message); }
+  }
   const rel = toRelPosix(rawTarget, root);
   const host = isAntigravity ? "antigravity" : options.host;
 

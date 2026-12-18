@@ -7,6 +7,7 @@
  * 已有 active 且新鲜的交接时不重复生成。任何错误 fail-open，不阻断压缩。
  */
 
+import {hookTask} from "../scripts/lib/continuity.mjs";
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -56,6 +57,8 @@ function hasFreshHandoff(root) {
 async function main() {
   const input = await readInput(process.argv);
   const root = resolve(input.cwd || process.cwd());
+  try { hookTask(root,input,"compact"); }
+  catch (error) { log("Checkpoint failed: "+error.message); }
   if (hasFreshHandoff(root)) {
     log(`${root}: 已有新鲜交接，跳过`);
     emit({ continue: true });

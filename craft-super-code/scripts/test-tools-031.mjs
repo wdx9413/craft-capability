@@ -33,7 +33,8 @@ function fixture(t) {
 test("git preview, bounded staging, history and same-name worktree protection",t=>{
   const {write,git,cli}=fixture(t);
   const run=(args,code)=>cli("craft-git",args,code);
-  assert.ok(!run(["worktree","trial"]).reused);
+  const trial=run(["worktree","trial"]);
+  assert.ok(!trial.reused);
   assert.ok(run(["worktree","trial"]).reused);
   assert.match(run(["history","src.ts:1-1"]).text,/base/);
   write("src.ts","export const demo = 2;\n");
@@ -50,7 +51,7 @@ test("git preview, bounded staging, history and same-name worktree protection",t
   assert.match(run(["stage","--files","src.ts","--expected-digest",digest]).staged,/src.ts/);
   run(["stage","--files","src.ts"],2);
   git("commit","-qm","changed");
-  const preview=run(["merge-preview","main","--local","--branch","feat/csc-trial"]);
+  const preview=run(["merge-preview","main","--local","--branch",trial.branch]);
   assert.equal(preview.behavior,"unverified");
   assert.equal(preview.tree,git("rev-parse","HEAD^{tree}"));
   assert.equal(git("status","--porcelain"),"");

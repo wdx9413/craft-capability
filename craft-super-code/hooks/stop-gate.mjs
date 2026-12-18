@@ -17,6 +17,7 @@
  *   - Escape hatch: `SC_STOP_GATE=off`. Always fails open on unexpected errors.
  */
 
+import {hookTask} from "../scripts/lib/continuity.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -104,6 +105,10 @@ export function decideStopGate(input, options = {}) {
   const started = performance.now();
   const root = path.resolve(input?.cwd || options.root || (Array.isArray(input?.workspacePaths) ? input.workspacePaths[0] : "") || process.cwd());
   const host = isAntigravity ? "antigravity" : options.host;
+  if (input?.cwd || input?.workspacePaths?.length || options.root) {
+    try { hookTask(root,input,"stop",env); }
+    catch (error) { process.stderr.write("[craft] checkpoint failed: "+error.message+"\n"); }
+  }
   const maxRework = Math.max(1, Number(env.SC_MAX_REWORK_ROUNDS || DEFAULT_MAX_REWORK_ROUNDS));
 
   const state = readTaskState(root, { taskId: env.SC_TASK_ID, nowMs });

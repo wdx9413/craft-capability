@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import {register,registry} from "./lib/continuity.mjs";
+import {resolveBranchDecision} from "./lib/git-topology.mjs";
 import path from "node:path";
 import fs from "node:fs";
 import { createHash } from "node:crypto";
@@ -14,15 +16,20 @@ runTool("git", ["base","branch","type","files","limit","out","scope","expected-d
   if (cmd === "worktree") {
     const type = opts.type ?? "feat";
     requireInput(["feat","fix"].includes(type) && target && /^[a-z0-9][a-z0-9-]*$/i.test(target), "invalid type or slug");
-    const branch = type + "/csc-" + target;
-    const dir = path.join(path.dirname(root), ".worktrees", path.basename(root) + "-" + target);
+    const matches=registry(root).filter(t=>!t.archivedAt && t.topic===target && t.branch.startsWith(type+"/csc-"));
+    requireInput(matches.length<=1,"ambiguous topic; use craft-worktree resume");
+    const plan=matches[0]??resolveBranchDecision(root,{demandType:type==="feat"?"feature":"bugfix",topic:target});
+    requireInput(plan.branch && plan.worktreePath && plan.action!=="choose","ambiguous worktree");
+    const branch = plan.branch;
+    const dir = plan.worktreePath;
     const existing = git("worktree","list","--porcelain","-z").split("\0\0").find(r => r.split("\0").includes("branch refs/heads/" + branch));
     const base = resolveRef(opts.base ?? "HEAD");
     if (existing) {
       requireInput(existing.split("\0")[0] === "worktree " + dir && !existing.includes("\0locked"), "branch occupied");
       requireInput(!git("-C",dir,"status","--porcelain") && git("merge-base",base,branch) === base, "worktree dirty or base mismatch");
     } else git("worktree","add","-b",branch,dir,base);
-    return { branch, dir, base, reused: Boolean(existing) };
+    const task=register(root,{branch,worktreePath:dir,topic:target,owner:process.env.SC_SESSION_ID});
+    return { branch, dir, base, taskId:task.taskId, reused: Boolean(existing) };
   }
   if (cmd === "stage") {
     requireInput(opts.files && !git("diff","--cached","--name-only"), "explicit files and empty index diff required");

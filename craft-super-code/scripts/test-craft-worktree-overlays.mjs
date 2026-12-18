@@ -120,7 +120,7 @@ test("worktree resolver reuses current feature branch, recognizes cross-session 
   // 1) From main, resolve recommends creating an isolated worktree mapped from demandType
   const hotfixPlan = resolveBranchDecision(repo, { demandType: "hotfix", topic: "payment timeout" });
   assert.equal(hotfixPlan.action, "create_worktree");
-  assert.equal(hotfixPlan.branch, "hotfix/csc-payment-timeout");
+  assert.match(hotfixPlan.branch, /^hotfix\/csc-\d{8}-payment-timeout$/u);
   assert.equal(hotfixPlan.baseBranch, "main");
 
   // 2) Create isolated worktree & register topic -> fresh session recognizes & reuses it!

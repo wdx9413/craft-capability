@@ -10,9 +10,10 @@
  *   4) Personal local override `<repo>/.craft/config.local.yaml` (`git:` section)
  *
  * Git itself (`git worktree list`, `git branch --merged`) is always the source of
- * truth for live worktrees; `.craft/tmp/worktrees.json` only stores optional topic
+ * truth for live worktrees; `.craft/tmp/worktrees.json` stores legacy topic
  * metadata to assist cross-session recognition.
  */
+import {archiveBeforeRemoval, register, registry, taskList} from "./continuity.mjs";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -190,6 +191,7 @@ export function loadGitTopologyConfig(repoRoot, options = {}) {
   let worktreeRoot = "../.worktrees";
   let cleanupOnMainMerge = "ask";
   let reuseCurrentFeatureBranch = true;
+  let includeTicketInBranch = false;
   let workflowOverrides = {};
 
   const applyLayer = (label, layer) => {
@@ -201,6 +203,9 @@ export function loadGitTopologyConfig(repoRoot, options = {}) {
     if (typeof layer.worktreeRoot === "string" && layer.worktreeRoot.trim()) worktreeRoot = layer.worktreeRoot.trim();
     if (typeof layer.cleanupOnMainMerge === "string" && VALID_CLEANUP_MODES.has(layer.cleanupOnMainMerge.trim().toLowerCase())) {
       cleanupOnMainMerge = layer.cleanupOnMainMerge.trim().toLowerCase();
+    }
+    if (typeof layer.includeTicketInBranch === 'boolean') {
+      includeTicketInBranch = layer.includeTicketInBranch;
     }
     if (typeof layer.reuseCurrentFeatureBranch === "boolean") {
       reuseCurrentFeatureBranch = layer.reuseCurrentFeatureBranch;
@@ -221,6 +226,7 @@ export function loadGitTopologyConfig(repoRoot, options = {}) {
     worktreeRoot,
     cleanupOnMainMerge,
     reuseCurrentFeatureBranch,
+    includeTicketInBranch,
     workflows,
     sources,
   };
@@ -238,19 +244,7 @@ function readWorktreeMetadata(repoRoot) {
 }
 
 export function registerWorktreeTopic(repoRoot, { branch, worktreePath, topic, demandType = "feature" }) {
-  const absRoot = path.resolve(repoRoot);
-  const metaPath = path.join(absRoot, ".craft", "tmp", "worktrees.json");
-  const current = readWorktreeMetadata(absRoot);
-  current[branch] = {
-    branch,
-    worktreePath: worktreePath ? path.resolve(absRoot, worktreePath) : null,
-    topic: String(topic || "").trim().slice(0, 160),
-    demandType: String(demandType || "feature").trim(),
-    updatedAt: new Date().toISOString(),
-  };
-  fs.mkdirSync(path.dirname(metaPath), { recursive: true });
-  fs.writeFileSync(metaPath, `${JSON.stringify(current, null, 2)}\n`, "utf8");
-  return current[branch];
+  return register(repoRoot,{branch,worktreePath,topic,demandType});
 }
 
 function getMergedBranches(repoRoot, mainBranch) {
@@ -273,7 +267,7 @@ function getMergedBranches(repoRoot, mainBranch) {
 export function listActiveWorktrees(repoRoot, options = {}) {
   const absRoot = path.resolve(repoRoot);
   const config = options.config ?? loadGitTopologyConfig(absRoot, options);
-  const wtRes = runGit(absRoot, ["worktree", "list", "--porcelain"]);
+  const wtRes = runGit(absRoot, ["worktree", "list", "--porcelain","-z"]);
   if (!wtRes.ok || !wtRes.stdout) {
     return { isGitRepo: false, config, currentBranch: null, worktrees: [] };
   }
@@ -281,11 +275,12 @@ export function listActiveWorktrees(repoRoot, options = {}) {
   const curRes = runGit(absRoot, ["rev-parse", "--abbrev-ref", "HEAD"]);
   const currentBranch = curRes.ok && curRes.stdout !== "HEAD" ? curRes.stdout : null;
   const mergedSet = getMergedBranches(absRoot, config.mainBranch);
-  const meta = readWorktreeMetadata(absRoot);
+  const meta = Object.assign(Object.create(null),readWorktreeMetadata(absRoot));
+  for (const task of registry(absRoot)) if (!task.archivedAt) meta[task.branch]=task;
   const envSet = new Set(config.envBranches);
   const absRootReal = fs.existsSync(absRoot) ? fs.realpathSync(absRoot) : absRoot;
 
-  const blocks = wtRes.stdout.split(/\n\n+/u).filter((b) => b.trim());
+  const blocks = wtRes.stdout.split(/\0\0+/u).filter((b) => b.trim());
   const worktrees = [];
   for (const block of blocks) {
     let wtPath = "";
@@ -293,8 +288,8 @@ export function listActiveWorktrees(repoRoot, options = {}) {
     let branch = null;
     let detached = false;
     let bare = false;
-    for (const line of block.split(/\r?\n/u)) {
-      if (line.startsWith("worktree ")) wtPath = line.slice("worktree ".length).trim();
+    for (const line of block.split("\0")) {
+      if (line.startsWith("worktree ")) wtPath = line.slice("worktree ".length);
       else if (line.startsWith("HEAD ")) head = line.slice("HEAD ".length).trim().slice(0, 12);
       else if (line.startsWith("branch refs/heads/")) branch = line.slice("branch refs/heads/".length).trim();
       else if (line === "detached") detached = true;
@@ -302,7 +297,7 @@ export function listActiveWorktrees(repoRoot, options = {}) {
     }
     if (!wtPath || bare) continue;
     const wtReal = fs.existsSync(wtPath) ? fs.realpathSync(wtPath) : wtPath;
-    const isMainWorktree = wtReal === absRootReal;
+    const isMainWorktree = block === blocks[0];
     const isMainBranch = branch === config.mainBranch;
     const isEnvBranch = Boolean(branch && envSet.has(branch));
     const isCscBranch = Boolean(branch && CSC_BRANCH_RE.test(branch));
@@ -318,7 +313,7 @@ export function listActiveWorktrees(repoRoot, options = {}) {
     // Never mark envBranches (test/pre) or mainBranch or dirty worktrees as cleanup-eligible.
     const cleanupEligible = Boolean(
       branch
-      && !isMainWorktree
+      && stRes.ok && wtReal !== absRootReal && !isMainWorktree
       && !isMainBranch
       && !isEnvBranch
       && mergedToMain
@@ -338,30 +333,13 @@ export function listActiveWorktrees(repoRoot, options = {}) {
       dirtyCount,
       lastSubject,
       topic: metaEntry?.topic || "",
+      taskId: metaEntry?.taskId,
+      updatedAt: metaEntry?.updatedAt,
+      available: stRes.ok,
       demandType: metaEntry?.demandType || "",
       mergedToMain,
       cleanupEligible,
     });
-  }
-
-  // Prune stale metadata keys whose branches no longer exist in Git.
-  const metaKeys = Object.keys(meta);
-  if (metaKeys.length > 0) {
-    let pruned = false;
-    for (const key of metaKeys) {
-      if (!runGit(absRoot, ["show-ref", "--verify", "--quiet", `refs/heads/${key}`]).ok) {
-        delete meta[key];
-        pruned = true;
-      }
-    }
-    if (pruned) {
-      const metaPath = path.join(absRoot, ".craft", "tmp", "worktrees.json");
-      try {
-        fs.writeFileSync(metaPath, `${JSON.stringify(meta, null, 2)}\n`, "utf8");
-      } catch {
-        // ignore read-only tmp
-      }
-    }
   }
 
   return { isGitRepo: true, config, currentBranch, worktrees };
@@ -378,12 +356,12 @@ function tokenizeTopic(text) {
 }
 
 export function slugifyTopic(topic) {
-  const ascii = String(topic || "")
+  const slug = String(topic || '')
     .toLowerCase()
-    .replace(/[^a-z0-9]+/gu, "-")
+    .replace(/[^a-z0-9\p{Script=Han}]+/gu, '-')
     .replace(/^-+|-+$/gu, "")
     .slice(0, 40);
-  return ascii || "task";
+  return slug || 'task';
 }
 
 /**
@@ -402,6 +380,11 @@ export function resolveBranchDecision(repoRoot, options = {}) {
   const topic = String(options.topic || "").trim();
   const specifiedBranch = String(options.branch || "").trim();
 
+  if (!specifiedBranch && options.ticket) {
+    const tasks=registry(absRoot).filter(t=>!t.archivedAt && t.ticket===options.ticket);
+    if (tasks.length===1) return resolveBranchDecision(repoRoot,{...options,branch:tasks[0].branch});
+    if (tasks.length>1) return {action:"choose",candidates:tasks.map(t=>t.branch),reason:"Multiple tasks for ticket"};
+  }
   if (specifiedBranch) {
     const existing = worktrees.find((w) => w.branch === specifiedBranch);
     return {
@@ -433,24 +416,28 @@ export function resolveBranchDecision(repoRoot, options = {}) {
     const topicSlug = slugifyTopic(topic);
     const topicTokens = tokenizeTopic(topic);
     let best = null;
+    const matches=[];
     let bestScore = 0;
     for (const wt of worktrees) {
-      if (!wt.branch || wt.isMainBranch || wt.isEnvBranch || wt.mergedToMain) continue;
-      if (wt.branch.toLowerCase().includes(topicSlug) && topicSlug !== "task") {
+      if (!wt.branch || wt.isMainBranch || wt.isEnvBranch || (wt.mergedToMain && !wt.dirtyCount && !wt.taskId)) continue;
+      if (wt.topic === topic || (wt.branch.toLowerCase().includes(topicSlug) && topicSlug !== "task")) {
+        matches.push(wt.branch);
         best = wt;
         bestScore = 1;
-        break;
+        continue;
       }
       const wtTokens = new Set(tokenizeTopic(`${wt.branch} ${wt.topic} ${wt.lastSubject}`));
       if (topicTokens.length > 0 && wtTokens.size > 0) {
         const overlap = topicTokens.filter((t) => wtTokens.has(t)).length;
         const score = overlap / Math.max(1, Math.min(topicTokens.length, wtTokens.size));
+        if (overlap >= 1 && score >= 0.5) matches.push(wt.branch);
         if (overlap >= 1 && score >= 0.5 && score > bestScore) {
           best = wt;
           bestScore = score;
         }
       }
     }
+    if (matches.length>1) return {action:"choose",candidates:matches,reason:"Multiple candidates; specify --branch"};
     if (best) {
       return {
         action: "reuse_existing_worktree",
@@ -464,9 +451,22 @@ export function resolveBranchDecision(repoRoot, options = {}) {
     }
   }
 
-  const slug = slugifyTopic(topic || demandType);
-  const newBranch = `${workflow.prefix}${slug}`;
-  const newPath = path.resolve(absRoot, config.worktreeRoot, slug);
+  const now = new Date();
+  const date = [now.getFullYear(), now.getMonth() + 1, now.getDate()]
+    .map(value => String(value).padStart(2, '0')).join('');
+  const ticket = config.includeTicketInBranch && options.ticket ? slugifyTopic(options.ticket) : '';
+  const stem = [date, ticket, slugifyTopic(topic || demandType)].filter(Boolean).join('-');
+  const refs = runGit(absRoot, ['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes']);
+  const taken = new Set(refs.stdout.split('\n').map(ref => ref.replace(/^refs\/(?:heads|remotes\/[^/]+)\//u, '')));
+  for (const task of registry(absRoot)) taken.add(task.branch);
+  let slug = stem;
+  let suffix = 2;
+  const parent = path.resolve(absRoot, config.worktreeRoot);
+  while (taken.has(workflow.prefix + slug) || fs.lstatSync(path.join(parent, slug), { throwIfNoEntry: false })) {
+    slug = stem + '-' + suffix++;
+  }
+  const newBranch = workflow.prefix + slug;
+  const newPath = path.join(parent, slug);
   return {
     action: "create_worktree",
     branch: newBranch,
@@ -483,14 +483,14 @@ export function resolveBranchDecision(repoRoot, options = {}) {
 /**
  * Safely inspect or clean up a development worktree & local branch after merge to mainBranch.
  * Refuses to delete mainBranch, envBranches (test/pre), dirty worktrees, or unmerged branches
- * unless `force: true`. Default mode respects `cleanupOnMainMerge` ("ask" unless `--apply`).
+ * even with `force: true`. Default mode respects `cleanupOnMainMerge` ("ask" unless `--apply`).
  */
 export function cleanupMergedWorktree(repoRoot, targetBranch, options = {}) {
   const absRoot = path.resolve(repoRoot);
   const state = listActiveWorktrees(absRoot, options);
   const { config, worktrees } = state;
   const apply = options.apply === true;
-  const force = options.force === true;
+
 
   if (!targetBranch) {
     const eligible = worktrees.filter((w) => w.cleanupEligible);
@@ -509,14 +509,14 @@ export function cleanupMergedWorktree(repoRoot, targetBranch, options = {}) {
     return { ok: false, action: "refused", message: `CLEANUP_REFUSED | protected main/env branch: ${targetBranch}` };
   }
   const wt = worktrees.find((w) => w.branch === targetBranch);
-  if (wt && wt.isMainWorktree) {
+  if (wt && (wt.isMainWorktree || !wt.available || wt.branch === state.currentBranch)) {
     return { ok: false, action: "refused", message: `CLEANUP_REFUSED | cannot remove main repository worktree (${targetBranch})` };
   }
-  if (wt && wt.dirtyCount > 0 && !force) {
+  if (wt && wt.dirtyCount > 0) {
     return { ok: false, action: "refused", message: `CLEANUP_REFUSED | worktree has ${wt.dirtyCount} uncommitted change(s)` };
   }
   const merged = getMergedBranches(absRoot, config.mainBranch).has(targetBranch);
-  if (!merged && !force) {
+  if (!merged) {
     return {
       ok: false,
       action: "refused",
@@ -533,13 +533,22 @@ export function cleanupMergedWorktree(repoRoot, targetBranch, options = {}) {
     };
   }
 
+  const upstream=runGit(absRoot,["rev-parse","--verify",config.mainBranch+"@{upstream}"]);
+  if (!upstream.ok && runGit(absRoot,["config","--get","branch."+config.mainBranch+".remote"]).ok) {
+    return {ok:false,action:"refused",message:"CLEANUP_REFUSED | upstream unavailable"};
+  }
+  if (upstream.ok && !runGit(absRoot,["merge-base","--is-ancestor","refs/heads/"+targetBranch,upstream.stdout]).ok) {
+    return {ok:false,action:"refused",message:"CLEANUP_REFUSED | not in tracked upstream"};
+  }
+  try {
+    return archiveBeforeRemoval(absRoot,targetBranch,wt,config.mainBranch,()=>{
   if (wt) {
-    const rmWt = runGit(absRoot, ["worktree", "remove", ...(force ? ["--force"] : []), wt.path]);
+    const rmWt = runGit(absRoot, ["worktree", "remove", wt.path]);
     if (!rmWt.ok) {
       return { ok: false, action: "failed", message: `CLEANUP_FAILED | git worktree remove: ${rmWt.stderr}` };
     }
   }
-  const rmBr = runGit(absRoot, ["branch", force ? "-D" : "-d", targetBranch]);
+  const rmBr = runGit(absRoot, ["branch", "-d", "--", targetBranch]);
   if (!rmBr.ok) {
     return { ok: false, action: "failed", message: `CLEANUP_FAILED | git branch delete: ${rmBr.stderr}` };
   }
@@ -550,6 +559,10 @@ export function cleanupMergedWorktree(repoRoot, targetBranch, options = {}) {
     worktreePath: wt?.path ?? null,
     message: `CLEANED | removed branch ${targetBranch}${wt ? ` and worktree ${wt.path}` : ""}`,
   };
+    });
+  } catch (error) {
+    return {ok:false,action:"refused",message:"CLEANUP_REFUSED | "+error.message};
+  }
 }
 
 /** Compact 1-3 line summary for `session-start.mjs` so fresh sessions recognize active worktrees. */
@@ -557,6 +570,12 @@ export function summarizeActiveWorktrees(repoRoot, options = {}) {
   const state = listActiveWorktrees(repoRoot, options);
   if (!state.isGitRepo) return "";
   const lines = [];
+  const history = taskList(repoRoot,state.worktrees);
+  const recent = history.filter(t=>!t.archivedAt).slice(0,3);
+  for (const t of recent) lines.push([t.taskId,t.branch,t.missing?"missing":t.dormant?"dormant":"active",
+    t.occupied?"leased":"",t.progress,t.next,t.snapshot?.skipped?"partial checkpoint":""].filter(Boolean).join(" | ").slice(0,230));
+  const archived=history.filter(t=>t.archivedAt).slice(0,2);
+  for (const t of archived) lines.push(["Archived",t.taskId,t.branch,t.archivedAt].join(" | "));
   const activeDev = state.worktrees.filter((w) => !w.isMainWorktree && !w.isMainBranch && !w.isEnvBranch && !w.mergedToMain);
   if (activeDev.length > 0) {
     const items = activeDev.slice(0, 3).map((w) => {
