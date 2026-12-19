@@ -318,7 +318,8 @@ export function runSecurityCli(argv = process.argv.slice(2), io = {}) {
 const invokedDirectly =
   Boolean(process.argv[1])
   && fs.existsSync(process.argv[1])
-  && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
+  && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)
+  && path.basename(fileURLToPath(import.meta.url)) === 'craft-security.mjs';
 if (invokedDirectly) {
   process.exitCode = runSecurityCli(process.argv.slice(2));
 }

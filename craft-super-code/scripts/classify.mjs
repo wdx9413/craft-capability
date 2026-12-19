@@ -15,6 +15,7 @@
  * 2 用法/IO 错误。--json 时 stdout 仅输出单行 JSON，日志与错误走 stderr。
  */
 import fs from 'node:fs';
+import { productStatus } from './lib/delivery.mjs';
 import {currentTaskId} from './lib/continuity.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -534,6 +535,14 @@ function persistTaskGate(root, report, options) {
       if (['READY', 'WAIT_ACCEPTANCE'].includes(report.action) && (!samePlan || !evidence.ok)) {
         report.action = 'BLOCKED';
         report.ok = false;
+      }
+      if (samePlan && evidence.ok && task.acceptanceItems.length && ['READY', 'WAIT_ACCEPTANCE'].includes(report.action)) {
+        report.product = productStatus(root, report.taskId, evidence.fingerprint);
+        if (!report.product.ready) {
+          report.action = 'BLOCKED';
+          report.ok = false;
+          report.blockingReason = 'product_acceptance_pending';
+        }
       }
       if (samePlan) {
         const status = report.action === 'READY' ? 'passed' : report.action === 'STOP_BREAKER'

@@ -49,23 +49,29 @@ loop 阶段的有界迭代语义与 Craft 图载体的关系，见中立用例�
 | triage | 一堆 issue/告警要排序 | 分类、去重、估影响 | 不对单个问题做设计 |
 | prototype | 需求清楚但技术路径未知 | 一次性代码验证 | 不把 prototype 当实现提交 |
 
-## handoff 格式
+## 任务边界与恢复
 
-执行工具：`node scripts/handoff.mjs generate --root . --reason <context-threshold|compact|manual|handover>`（尖括号表示从四个取值中选一个，不要照抄竖线），产出 `.scratch/super-code-handoff/handoff.md` 与索引 `.super-code/handoff-index.json`。新会话由 `hooks/bootstrap.mjs` 在 SessionStart 自动注入续作指针（先读交接清单，不要从零重做）。**handoff.md 正文用 `super-code.handoff.v1` frontmatter；索引另用 `{schema,path,status,generated_at,reason}`，其中 path 是相对 root 的交接文件路径**。下方格式仅作人工阅读对照，**不得再手写为交接入口**。
+| 事件 | 处理方式 |
+| --- | --- |
+| 新需求或明确结束本任务 | 建议开空白会话。旧任务交接、审批与发布授权不带入新需求。 |
+| 原任务进入新模块 | 依赖前序契约时保留接口、约束和待验证项。切换工作树后由 Agent 在目标树写入已确认的要点。 |
+| 连续两次出现相同的验证错误 | 核对最新失败记录和错误摘要，先验证新的根因假设。原有质量门仍生效。 |
+| 同一提交下改动文件从至少四个降到原来的四分之一或更少 | 提示核对是否回滚。文件数变化不能证明执行过回滚。 |
+| 用户指出遗忘约束、误用旧代码或刚走过弯路 | 先打开磁盘文件核对，更新约束和踩坑，再建议接续。 |
+| 用户接受交付 | 区分本地验证、独立验收、合入、配置或迁移、部署和真实运行。逐项标注证据或未验证原因。 |
 
-```text
-.scratch/super-code-handoff/handoff.md  （由 handoff.mjs 生成，不要手写）
-  schema: super-code.handoff.v1 (+ reason/status/generated_at/tier/branch/head)
-  ## Goal          这次要达成什么
-  ## Done          已完成（带 commit / ticket 编号）
-  ## Next          下一步的具体动作
-  ## Decided       已定但未写进 ADR 的决策
-  ## Open          未决问题
-  ## Watch out     已知的坑
-  ## Context snapshot（自动采集：git/loop state/policy/spec 路径）
-```
+### 自动保存什么
 
-上下文用量达到 `SC_CONTEXT_THRESHOLD`（默认 0.8）时，`hooks/context-guard.mjs` 会 block 并要求先生成交接清单；完成后用 `node scripts/handoff.mjs clear --root .` 归档。详见 `references/skill-tools.md`。
+首次确定计划、用户更正、模块交接、回滚和收尾时，Agent 用 `craft-handoff.mjs brief --from-session ID --data '<已确认事实>'` 更新业务语义。Hook 从任务台账、计划、工作区状态和验证回执补充事实。用户输入仅匹配以「目标」「禁止」「必须」等开头的短句。对长文本、敏感信息和复杂语义，由 Agent 核对后补充安全摘要。不会复制原始对话和工具日志。四段交接如下。
+
+1. **目标与进度** 记录当前目标、完成事实和验证范围。
+2. **核心文件** 列出关键路径，恢复时从磁盘重读。
+3. **硬约束与踩坑** 保留权限边界、不可更改项和已证伪的做法。
+4. **下一步** 给出可执行动作和验收条件。缺少信息时标明待核对。
+
+### 怎么继续
+
+同一任务随时调用 `craft-rollover`。返回的启动命令绑定本次快照，只在用户执行时移交受管租约。恢复时核对工作目录、分支、HEAD、未提交差异、任务归属、最新用户指令和有效审批。交接只供参考，过期的通过记录不能替代当前差异的验证。不同需求从空白会话开始，重新确认范围。用户可忽略提醒继续工作。
 
 ## 跳过规则
 

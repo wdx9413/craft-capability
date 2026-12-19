@@ -2,7 +2,7 @@
 /**
  * test-pre-compact.mjs — hooks/pre-compact.mjs 的 fixture 测试。
  *
- * 验证：压缩前自动生成交接清单并注入续作提示；已有新鲜交接时不重复生成；
+ * 验证：压缩前静默保存任务检查点；已有新鲜交接时不重复生成；
  * 畸形输入 fail-open。全部在临时目录运行，不污染源目录。
  *
  * 用法：node --test scripts/test-pre-compact.mjs
@@ -28,17 +28,14 @@ function run(payload) {
   return JSON.parse(out.trim() || "{}");
 }
 
-test("压缩前自动生成交接清单并注入续作提示", () => {
+test('压缩前静默保存任务检查点', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "sc-"));
   try {
     const out = run({ hook_event_name: "PreCompact", cwd: root });
     assert.equal(out.continue, true);
     assert.equal(out.hookSpecificOutput, undefined);
-    assert.match(out.systemMessage || "", /交接清单/);
-    const index = JSON.parse(fs.readFileSync(path.join(root, ".super-code", "handoff-index.json"), "utf8"));
-    assert.equal(index.status, "active");
-    assert.equal(index.reason, "compact");
-    assert.ok(fs.existsSync(path.join(root, index.path)));
+    assert.equal(out.systemMessage, undefined);
+    assert.equal(fs.existsSync(path.join(root, '.super-code', 'handoff-index.json')), false);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -49,6 +46,8 @@ test("已有新鲜交接时不重复生成（保留原内容）", () => {
   try {
     run({ hook_event_name: "PreCompact", cwd: root });
     const indexPath = path.join(root, ".super-code", "handoff-index.json");
+    fs.mkdirSync(path.dirname(indexPath), { recursive: true });
+    fs.writeFileSync(indexPath, JSON.stringify({ status: 'active' }));
     const before = fs.readFileSync(indexPath, "utf8");
     const out = run({ hook_event_name: "PreCompact", cwd: root });
     assert.equal(out.continue, true);
@@ -72,7 +71,7 @@ test("畸形输入 fail-open", () => {
     assert.equal(parsed.continue, true);
     assert.equal(parsed.hookSpecificOutput, undefined);
     // 不得污染源目录：所有写入都发生在临时 root 下。
-    assert.ok(fs.existsSync(path.join(root, ".super-code", "handoff-index.json")) || parsed.continue === true);
+    assert.equal(fs.existsSync(path.join(root, '.super-code', 'handoff-index.json')), false);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

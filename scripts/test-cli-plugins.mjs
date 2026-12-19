@@ -29,10 +29,17 @@ test("shipped Super Code hook generates a usable handoff outside the source tree
   const preCompactJson = JSON.parse(output);
   assert.equal(preCompactJson.continue, true);
   assert.equal(preCompactJson.hookSpecificOutput, undefined);
-  assert.match(preCompactJson.systemMessage ?? "", /handoff\.md/);
-  const index = JSON.parse(fs.readFileSync(path.join(root, ".super-code/handoff-index.json"), "utf8"));
-  assert.equal(index.reason, "compact");
-  assert.match(fs.readFileSync(path.join(root, index.path), "utf8"), /Context snapshot/);
+  assert.equal(preCompactJson.systemMessage, undefined);
+  assert.equal(fs.existsSync(path.join(root, '.super-code/handoff-index.json')), false);
+  const prepared = JSON.parse(execFileSync(process.execPath, [path.join(dir, 'bin/craft-handoff.mjs'), 'rollover', '--host', 'codex', '--json', '--data', JSON.stringify({ goal: 'demo', verified: ['build passed'] })], { cwd: root, encoding: 'utf8' }));
+  assert.match(fs.readFileSync(path.join(root, prepared.handoffPath), 'utf8'), /build passed/);
+  for (const manifest of ['hooks/hooks.json', 'hooks/codex-hooks.json']) {
+    const hooks = JSON.parse(fs.readFileSync(path.join(dir, manifest), 'utf8')).hooks;
+    assert.ok(hooks.UserPromptSubmit);
+    assert.ok(hooks.PostCompact);
+    assert.equal(hooks.PreModelRequest, undefined);
+  }
+  execFileSync(process.execPath, [path.join(dir, 'bin/craft-handoff.mjs'), 'generate', '--root', root]);
   const skill = fs.readFileSync(path.join(dir, "skills/craft-super-code/SKILL.md"), "utf8");
   assert.match(skill, /user-specified branch/);
   assert.match(skill, /Git worktree/);
@@ -42,7 +49,7 @@ test("shipped Super Code hook generates a usable handoff outside the source tree
   assert.match(skill, /WAIT_ACCEPTANCE/);
   const linked = path.join(root, "linked-plugin");
   fs.symlinkSync(dir, linked, "junction");
-  for (const command of ["craft-review", "craft-verify", "craft-security", "craft-ddl-check", "craft-worktree", "craft-loop", "craft-coverage", "craft-handoff"]) {
+  for (const command of ['craft-review', 'craft-verify', 'craft-security', 'craft-ddl-check', 'craft-worktree', 'craft-loop', 'craft-coverage', 'craft-handoff', 'craft-delivery']) {
     const help = execFileSync(process.execPath, [path.join(linked, "bin", command + ".mjs"), "--help"], { encoding: "utf8" });
     assert.match(help, /Usage:|ddl-check/);
   }
@@ -50,6 +57,7 @@ test("shipped Super Code hook generates a usable handoff outside the source tree
   assert.ok(fs.existsSync(path.join(dir, "skills/craft-code-review/SKILL.md")));
   assert.ok(fs.existsSync(path.join(dir, "skills/craft-security/SKILL.md")));
   assert.ok(fs.existsSync(path.join(dir, "skills/craft-rollover/SKILL.md")));
+  assert.ok(fs.existsSync(path.join(dir, 'skills/craft-product-qa/SKILL.md')));
   // Verify bundled write-guard hard-blocks SQL injection on Antigravity PreToolUse
   const sqliGuardOut = execFileSync(process.execPath, [path.join(dir, "bin/write-guard.mjs"), "--host", "antigravity"], {
     cwd: root,
@@ -62,6 +70,7 @@ test("shipped Super Code hook generates a usable handoff outside the source tree
   });
   assert.equal(JSON.parse(sqliGuardOut).decision, "deny");
   assert.match(JSON.parse(sqliGuardOut).reason, /SECURITY AUTO-FIX/);
+  assert.ok(fs.existsSync(path.join(dir, 'skills/craft-product-qa/SKILL.md')));
   // Verify bundled write-guard hard-blocks non-compliant .sql DDL on Antigravity PreToolUse
   const ddlGuardOut = execFileSync(process.execPath, [path.join(dir, "bin/write-guard.mjs"), "--host", "antigravity"], {
     cwd: root,
@@ -100,6 +109,37 @@ test("shipped Super Code hook generates a usable handoff outside the source tree
     cwd: root, input: JSON.stringify({ hookEventName: "SessionStart", workspacePaths: [root] }), encoding: "utf8",
   });
   assert.match(JSON.parse(sessionOut).injectSteps?.[0]?.systemMessage?.systemMessage ?? "", /Handoff active/);
+  const selected = execFileSync(process.execPath, [path.join(dir, 'bin/session-start.mjs')], {
+    cwd: root, env: { ...process.env, SC_HANDOFF_FILE: prepared.handoffPath }, input: JSON.stringify({ cwd: root }), encoding: 'utf8',
+  });
+  assert.ok(selected.includes(prepared.handoffPath));
+  assert.ok(!selected.includes('/handoff.md'));
+  const hook = (name, payload, args = []) => JSON.parse(execFileSync(process.execPath, [path.join(dir, 'bin', name + '.mjs'), ...args], {
+    cwd: root, env: { ...process.env, XDG_STATE_HOME: root }, input: JSON.stringify({ cwd: root, ...payload }), encoding: 'utf8',
+  }));
+  for (const host of ['codex', 'claude']) {
+    const session_id = host + '-fixture';
+    for (let i = 0; i < 3; i++) assert.deepEqual(hook('context-monitor', { session_id, hook_event_name: 'PostCompact' }), {});
+    const advice = hook('stop-gate', { session_id, context_usage_pct: 85 }, ['--host', host]);
+    assert.equal(advice.continue, true);
+    assert.ok(advice.systemMessage.includes(host === 'codex' ? '$craft-rollover' : '/craft-super-code:craft-rollover'));
+    assert.deepEqual(hook('stop-gate', { session_id }, ['--host', host]), { continue: true });
+  }
+  for (const host of ['codex', 'claude', 'antigravity']) {
+    const id = host + '-handoff';
+    const prompt = '目标：继续' + host + '。禁止更改签名。';
+    const event = host === 'antigravity' ?
+      { conversationId: id, hookEventName: 'PreInvocation', invocationNum: 0, lastUserInput: prompt } :
+      { session_id: id, hook_event_name: 'UserPromptSubmit', prompt };
+    assert.deepEqual(hook('context-monitor', event), {});
+    const saved = hook('craft-handoff', {}, ['brief', '--host', host, '--from-session', id, '--json']);
+    assert.match(saved.content, /禁止更改签名/);
+    assert.ok(saved.content.includes('继续' + host));
+    assert.equal(fs.statSync(saved.briefPath).mode & 0o777, 0o600);
+    const manual = hook('craft-handoff', {}, ['rollover', '--host', host, '--from-session', id, '--json']);
+    assert.equal(manual.mode, 'manual_resume');
+    assert.equal(fs.readFileSync(path.join(root, manual.handoffPath), 'utf8'), saved.content);
+  }
   const cmOut = execFileSync(process.execPath, [path.join(dir, "bin/context-monitor.mjs")], {
     cwd: root, input: JSON.stringify({ cwd: root, conversationId: "pkg-1", context_usage_pct: 50 }), encoding: "utf8",
   });

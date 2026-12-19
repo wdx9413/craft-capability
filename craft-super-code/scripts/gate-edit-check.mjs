@@ -163,14 +163,18 @@ function parseUnifiedDiff(text) {
   const lines = String(text).split(/\r?\n/);
   const files = [];
   let current = null;
+  let original;
   let hunk = null;
   let oldNo = 0;
   let newNo = 0;
   for (const line of lines) {
     // 真实 diff 中 hunk 内空行必带前缀；裸空行（拼接多个 diff 的分隔）不是上下文
     if (line === "") continue;
+    if (line.startsWith('--- a/')) original = line.slice(6);
     const fileMatch = line.match(/^\+\+\+\s+(?:b\/)?(.+)$/);
     if (fileMatch) {
+      if (original && fileMatch[1] === '/dev/null') fileMatch[1] = original;
+      original = null;
       current = { file: fileMatch[1].replace(/^"|"$/g, ""), hunks: [] };
       files.push(current);
       hunk = null;
@@ -210,7 +214,7 @@ function analyzeDiff(parsedFiles) {
   for (const parsed of parsedFiles) {
     const file = parsed.file;
     // 规则一：删除测试文件（全部 hunk 新侧起始行为 0，即整文件删除）
-    const isTestFile = /(^|[/\\])(test|tests|spec|__tests__)([/\\.]|$)|\.(test|spec)\.[a-z]+$/i.test(file);
+    const isTestFile = /(?:^|\/)test[-_]|(^|[/\\])(test|tests|spec|__tests__)([/\\.]|$)|\.(test|spec)\.[a-z]+$/i.test(file);
     const parsedLines = parsed.hunks.flatMap((hunk) => hunk.lines);
     const deleted = parsedLines.filter((entry) => entry.type === "del");
     const added = parsedLines.filter((entry) => entry.type === "add");
@@ -231,6 +235,9 @@ function analyzeDiff(parsedFiles) {
     // 规则二：+ 行内容规则
     for (const entry of added) {
       for (const [regex, rule, severity] of ADDED_RULES) {
+        // Bundled scanners contain their own literal rule table. Match only exact rows.
+        const definition = `[${regex}, "${rule}", "${severity}"]`;
+        if (entry.text.trim().replace(/,$/u, '') === definition) continue;
         if (regex.test(entry.text)) {
           findings.push({
             file,

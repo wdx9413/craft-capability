@@ -59,6 +59,19 @@ Go / Rust 目前只做额外探测，不属于承诺范围。
 
 风险覆盖：schema、迁移、鉴权、契约、infra、PII 相关改动**最低按 L1 走**，不按文件数定档。
 
+## 自动交接和手动接续
+
+每次正常收尾、支持的压缩前事件都会刷新私有交接记录。记录按工作区、分支、任务和会话隔离，保存在用户状态目录的 `craft/briefs` 下。不会把自动记录写成全工作区共用的活动交接。可以用 `SC_CONTINUITY=off` 停用自动记录。详细交接规则见 [工作流](references/workflow.md)。
+
+使用 `brief --from-session <会话标识>` 查看当前磁盘与已保存要点组合出的交接。传入 `--data` 才保存人工或 Agent 补充的内容。交接信息里的约束默认累积，只有用户明确更正时才用 `replaceConstraints` 和完整的约束列表替换。不会自动继承其他工作树里的记录。
+
+
+随时输入「使用 craft-rollover 准备交接」。Codex 可用 `$craft-rollover`，Claude Code 可用 `/craft-super-code:craft-rollover`。Antigravity 可通过插件建议或上述自然语言调用。
+
+在新终端运行返回的命令，进入原工作目录并读取本次独立快照。有租约时命令会先以来源会话身份保存检查点并释放租约。原会话不再写入，待新会话取得租约再继续。未执行命令时可以继续原会话。仅在明确传入 `--launch` 且不涉及受管工作树时才尝试 Antigravity RPC，归档还须显式传入 `--archive-source`。
+
+压缩由宿主管理。Codex 和 Claude Code 在收到三次 PostCompact，或宿主明确报告压缩后仍占用至少 75% 时，在正常 Stop 提示一次。没有压缩事件时按 40 轮估算。Antigravity 在第 40 轮起通过 PreInvocation 提醒模型仅在有待办的最终回复末尾提供入口。实际位置由宿主决定。设置 `SC_CONTEXT_MONITOR=off` 可停用建议，原百分比拦截配置不再生效。计数按工作区、任务和会话分开保存在用户状态目录，缺失会话标识时不提示。
+
 ## 目录
 
 ```text
@@ -67,8 +80,8 @@ commands/         15 个 slash command 包装
 agents/           standards/spec/risk/health 四个独立审查 agent
 hooks/            hooks.json + guard.mjs（PreToolUse 写入守卫/secret tripwire）
                   + bash-guard.mjs（PreToolUse Bash/PowerShell 破坏性命令 guard）
-                  + context-guard.mjs（上下文用量主动监控，达阈值要求先交接）
-                  + pre-compact.mjs（PreCompact：压缩前自动生成交接清单）
+                  + context-monitor.mjs（会话结束提示，可忽略）
+                  + pre-compact.mjs（PreCompact：压缩前静默保存任务检查点）
                   + bootstrap.mjs（SessionStart 注入开工必读 + 交接续作指针）
                   + ddl-post.mjs（PostToolUse：写完 .sql 立即跑 DDL 规范扫描并提示）
                   + bash-audit.mjs（PostToolUse Bash：敏感命令写入账本）
@@ -145,13 +158,12 @@ node scripts/test-behavioral-evals.mjs # 行为评测运行器 fixture 测试
 node scripts/test-quality-tools.mjs   # 可执行质量门 fixture 测试
 
 # 约束化工具 fixture（开工必读/红线/交接/上下文/重修/判档/ticket/GC）
-node --test scripts/test-{brief,redlines,handoff,context-guard,rework,quality-gate,classify,tickets-check,rules-gc}.mjs
+node --test scripts/test-{brief,redlines,handoff,craft-gates,rework,quality-gate,classify,tickets-check,rules-gc}.mjs
 
 # 手动端到端（临时目录，不污染源仓库）
 node scripts/brief.mjs generate --root /tmp/sc-demo --json
-node scripts/handoff.mjs generate --root /tmp/sc-demo --reason context-threshold --data '{"goal":"示例"}' --json
-node scripts/handoff.mjs validate --root /tmp/sc-demo --json
-node scripts/handoff.mjs resume --root /tmp/sc-demo --json
+node scripts/craft-handoff.mjs rollover --root /tmp/sc-demo --host codex --data '{"goal":"示例"}' --json
+node scripts/handoff.mjs validate --input "$HANDOFF_PATH" --json # 取上一条命令的 handoffPath，使用绝对路径
 
 claude plugin validate .              # 宿主校验
 
@@ -216,7 +228,7 @@ node scripts/init-docs.mjs --root .
 | 推送前（pre-push） | full 测试、覆盖率、mutation | 离开本机前最后一道 | 交互式判断 |
 | CI（PR） | 全部权威检查 | **唯一不可绕过**：本地 hook 永远能被 `--no-verify` 跳过 | 依赖本地环境的东西 |
 | agent 回合结束（Stop） | 质量门、loop 收敛 | 防止"agent 自称完成" | 长任务 |
-| 上下文压缩前（PreCompact） | 生成交接清单 | 上下文满前落盘 | 代码校验 |
+| 上下文压缩前（PreCompact） | 保存任务检查点和四段交接 | 压缩前落盘 | 代码校验 |
 
 原则：**pre-commit 必须快（秒级）**，否则会被绕过；重检查放 pre-push 和 CI；本地 hook 是提示和早拦截，CI 才是权威。`install-quality-ci.mjs` 生成的 hook 正是这个分工（pre-commit = DDL + fast，pre-push = full）。
 
@@ -227,8 +239,8 @@ node scripts/init-docs.mjs --root .
 | `hooks/guard.mjs` | ✅ | 只用 Node 内置；读可选 `.super-code/policy.json` |
 | `hooks/bash-guard.mjs` | ✅ | 同上，纯命令分析 |
 | `hooks/bootstrap.mjs` | ✅ | 只读工作区里的交接索引，没有就不输出 |
-| `hooks/context-guard.mjs` | ⚠️ 需 `scripts/handoff.mjs` | 依赖新鲜交接判定 |
-| `hooks/pre-compact.mjs` | ⚠️ 需 `scripts/handoff.mjs` | 调用 handoff 生成 |
+| `hooks/context-monitor.mjs` | 可选 | 记录压缩次数、回合和明确的任务边界 |
+| `hooks/pre-compact.mjs` | 可选 | 复用工作树检查点 |
 | `hooks/ddl-post.mjs` | ⚠️ 需 `scripts/ddl-check.mjs` | 缺扫描器时静默放行 |
 | `hooks/quality-gate.mjs` | ⚠️ 需 `scripts/quality-gates.mjs` | 调用项目质量门 |
 | `hooks/stop.mjs` | ⚠️ 需 `loop.mjs` + `quality-gate.mjs` | 单一协调器 |
@@ -265,7 +277,7 @@ node scripts/init-docs.mjs --root .
 
 已补齐：生成器支持 SQL DDL / Prisma / JSON Schema / GraphQL / proto（后两者为契约视图）；`sc-implement-graph` 作为 `sc-orchestrate` 的别名命令；可执行质量门、CI/git hook 安装器与跨项目学习聚合。
 
-本轮补齐（约束化，2026-12-15）：开工必读（`brief.mjs` + SessionStart 注入）、红线机器校验（`redlines-check.mjs`）、skill 步骤→工具单一登记（`references/skill-tools.md`）、判档信号工具（`classify.mjs`）、ticket 结构/DAG 硬门（`tickets-check.mjs`）、验收量具 Stop 拦截（`hooks/quality-gate.mjs`，默认 all，可 `SC_QUALITY_GATE_ENABLED=false` 关闭；`hooks/stop.mjs` 协调 loop 与质量门只输出一个 block）、拦截后重修状态机（`rework.mjs`）、上下文用量主动监控（`hooks/context-guard.mjs`，从 hook payload 或 transcript 最后一条 usage 折算，阈值 `SC_CONTEXT_THRESHOLD` 默认 0.8，`SC_CONTEXT_WINDOW` 默认 200000）、交接清单生成/校验/续作/归档（`handoff.mjs` + bootstrap 注入续作指针）、陈旧规则受控归档（`rules-gc.mjs`，须人确认 manifest）。新增工具均带 fixture 测试（90/90 通过）；端到端验证覆盖「达阈值→block→生成交接→新会话读取续作」与「质量门失败→rework start/verify/resolve→归档」。
+历史记录（2026-12-15，旧上下文门禁已移除）：开工必读（`brief.mjs` + SessionStart 注入）、红线机器校验（`redlines-check.mjs`）、skill 步骤→工具单一登记（`references/skill-tools.md`）、判档信号工具（`classify.mjs`）、ticket 结构/DAG 硬门（`tickets-check.mjs`）、验收量具 Stop 拦截（`hooks/quality-gate.mjs`，默认 all，可 `SC_QUALITY_GATE_ENABLED=false` 关闭；`hooks/stop.mjs` 协调 loop 与质量门只输出一个 block）、拦截后重修状态机（`rework.mjs`）、上下文用量主动监控（`hooks/context-guard.mjs`，从 hook payload 或 transcript 最后一条 usage 折算，阈值 `SC_CONTEXT_THRESHOLD` 默认 0.8，`SC_CONTEXT_WINDOW` 默认 200000）、交接清单生成/校验/续作/归档（`handoff.mjs` + bootstrap 注入续作指针）、陈旧规则受控归档（`rules-gc.mjs`，须人确认 manifest）。新增工具均带 fixture 测试（90/90 通过）；端到端验证覆盖「达阈值→block→生成交接→新会话读取续作」与「质量门失败→rework start/verify/resolve→归档」。
 对照 pstack 一手源后的补强（同日）：`references/principles.md` 收录可验证单元序列、载荷分流、不重做继承状态、结构优先、可证伪等原则；`handoff.mjs resume` 增加 done_inherited / resume_point / 继承声明需再验证的续作契约；`tickets-check.mjs` 增加可选 `unit_bracket`（绿态→单变更→检查→绿态）校验；行为评测增加 `--blind` 模式（去掉 eval 框架、skill 列表与 SKILLS_USED 自报，触发判定只用真实 tool_use）。仍是宿主中立，不照搬 Cursor 专属能力；暂停安全、项目本地 verify skill 生成、跨厂商 review panel 记录在 principles.md「尚未工具化」，待环境/授权齐备再做。
 
 这些是**工具与钩子层**的补齐；真实项目规模与多项目 retro 验证仍见上节「还没做」。

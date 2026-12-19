@@ -209,7 +209,7 @@ test("craft-loop supports append-only claims ledger, rolling summary, sentinel c
     assert.equal(parsed.archiveSource, true);
     const calls = [];
     const roll = await runRollover(
-      { root, reason: "manual", host: "antigravity", fromSession: "conv-old", tags: ["l3"], archiveSource: true },
+      { root, reason: 'manual', host: 'antigravity', fromSession: 'conv-old', tags: ['l3'], launch: true, archiveSource: true },
       {
         env: { ...process.env, ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:9999", ANTIGRAVITY_CSRF_TOKEN: "tok" },
         fetch: async (url, init) => {

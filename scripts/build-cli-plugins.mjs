@@ -93,6 +93,7 @@ function writeTriHostManifests(pluginDir, { name, description, commands, hasHook
   };
   // Antigravity native manifest: enforce strict allowlist so unknown fields are never silently dropped.
   const antigravity = {
+    ...(name === 'craft-super-code' ? { suggestedPrompts: ['使用 craft-rollover 准备交接，保留当前会话'] } : {}),
     name,
     version: VERSION,
     description,
@@ -156,7 +157,7 @@ const SUPER_CODE_STANDARDS_REF = `# 开工必读：工程红线、编码与验�
 - **MySQL RDS / DBProxy / 数据链路红线**：\`.sql\` 变更受 \`write-guard\` + \`craft-ddl-check.mjs\` 硬门禁保护（小写蛇形命名、\`BIGINT UNSIGNED\` 无业务含义自增主键、表/字段注释、\`NOT NULL DEFAULT\`、\`idx_*\`/\`uniq_*\` + \`ALTER TABLE ... ADD INDEX\` 禁止 \`CREATE INDEX\`、\`utf8mb4\`、优先 \`DATETIME\` 默认 \`1971-01-01 00:00:00\`、分表 \`表名_自然数\` 禁止补零与多级分表、临时表 \`temp_*\`、PII 13 类敏感列加密存储、\`DELETE/UPDATE\` 必带 \`WHERE\`、禁止多列 \`IN\` 与 \`IN > 500\`、字段类型变更须确认数据下游）。
 
 ## 2. 编码、实证与自审要点
-- **先查职责、治本不打脏补丁**：核对模块边界、调用方与契约，优先在可控范围内从根因干净演进原实现；代码库本身是后续 Agent 的重要上下文，禁止为了“最小改动”而留临时绕过补丁或复制 \`v1/v2\`。
+- **先查职责、治本不打脏补丁**：核对模块边界、调用方与契约，优先在可控范围内从根因干净演进原实现；代码库本身是后续 Agent 的重要上下文，禁止为了“最小改动”而留临时绕过补丁或按版本复制实现。
 - **先实证后结论（Be Empirical）**：修缺陷或做性能优化必须先复现并记录基线数据（失败测试/耗时/指标），改完后再用实际运行结果对比证明；没有实证的“已修复”一律不算完成。
 - **签名与取值清晰**：跨边界数值注明单位（如 \`timeoutMs\`）；业务状态/模式使用枚举或具名常量，禁止在条件中散落业务魔法字符串。
 - **错误不静默吞掉**：边界校验区分缺省/空/拒绝/失败，保留定位信息且敏感值不出界。
@@ -166,7 +167,7 @@ const SUPER_CODE_STANDARDS_REF = `# 开工必读：工程红线、编码与验�
 - **静态检查与测试**：代码改动必跑类型检查、lint 与相关测试（\`craft-verify.mjs [--anti-gaming]\`）。
 - **增量覆盖率双 100%**：新增或修改的可执行行与分支覆盖率均须达 **100%**，用 \`craft-coverage.mjs --coverage <lcov|cobertura|jacoco> --base HEAD [--include-untracked]\` 校验并报告实际覆盖数与总数（生成代码、配置、纯样式、纯转发胶水可排除并说明理由）。
 - **拦截后重修**：\`stop-gate\` 会在验证未通过或增量覆盖率未达标时自动拦截结单并要求重修；若触发 3-strike 熔断（exit 3）则停止盲改，向用户输出 3 点诊断。
-- **上下文水位接续**：避免依赖上下文压缩导致稀释；水位达阈值（默认 75%）时运行 \`craft-handoff.mjs rollover\` 生成交接清单并在同工作区开启新会话继续。
+- 宿主负责压缩。只在用户请求时调用 craft-rollover 准备交接，默认保留当前会话。
 
 ## 4. Subagent 决策边界（Context-Centric，拒绝机械按角色拆分）
 - **禁止过度拆分**：单仓 L1 / 简单 L2 改动由主循环直接完成，不按前端/后端/测试机械拆角色（避免 3–10× 无谓 Token 开销）。
@@ -261,10 +262,11 @@ node "<plugin_root>/bin/craft-cb.mjs" <command> ...
       longDescription: "用确定性脚本封装构建/测试日志脱水、反作弊门禁、三振熔断器、L3 隔离式高危 Diff 审查与高危命令防护。",
       developerName: "wdx9413",
       category: "Coding",
+      defaultPrompt: ['使用 craft-rollover 准备交接，给我新会话接续命令，保留当前会话。'],
       capabilities: ["L1/L2/L3 routing", "Dehydrated verify & 3-strike breaker", "Isolated L3 diff review"],
     },
     commands: [
-      ...["git","contract","diagnose"].map(tool => ({
+      ...['git', 'contract', 'diagnose', 'delivery'].map(tool => ({
         name: "craft-" + tool, file: "craft-" + tool + ".mjs",
         entry: path.join(CAP_ROOT, "craft-super-code", "scripts", "craft-" + tool + ".mjs"),
       })),
@@ -297,6 +299,8 @@ node "<plugin_root>/bin/craft-cb.mjs" <command> ...
           { matcher: "Bash|PowerShell", hooks: [{ type: "command", command: "node \"${CLAUDE_PLUGIN_ROOT}/bin/bash-guard.mjs\"", timeout: 10 }] },
           { matcher: "Write|Edit|MultiEdit|NotebookEdit", hooks: [{ type: "command", command: "node \"${CLAUDE_PLUGIN_ROOT}/bin/write-guard.mjs\"", timeout: 10 }] },
         ],
+        UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/bin/context-monitor.mjs"', timeout: 5 }] }],
+        PostCompact: [{ hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/bin/context-monitor.mjs"', timeout: 5 }] }],
         PreCompact: [{ hooks: [{ type: "command", command: "node \"${CLAUDE_PLUGIN_ROOT}/bin/pre-compact.mjs\"", timeout: 15 }] }],
         Stop: [{ hooks: [{ type: "command", command: "node \"${CLAUDE_PLUGIN_ROOT}/bin/stop-gate.mjs\"", timeout: 15 }] }],
       },
@@ -304,11 +308,12 @@ node "<plugin_root>/bin/craft-cb.mjs" <command> ...
     codexHooks: {
       hooks: {
         SessionStart: [{ hooks: [{ type: "command", command: "node \"${PLUGIN_ROOT}/bin/session-start.mjs\"", timeout: 5 }] }],
-        PreModelRequest: [{ hooks: [{ type: "command", command: "node \"${PLUGIN_ROOT}/bin/context-monitor.mjs\"", timeout: 3 }] }],
         PreToolUse: [
           { matcher: "exec|exec_command|shell|Bash|PowerShell", hooks: [{ type: "command", command: "node \"${PLUGIN_ROOT}/bin/bash-guard.mjs\" --host codex", timeout: 10 }] },
           { matcher: "apply_patch|Write|Edit|MultiEdit|NotebookEdit", hooks: [{ type: "command", command: "node \"${PLUGIN_ROOT}/bin/write-guard.mjs\" --host codex", timeout: 10 }] },
         ],
+        UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'node "${PLUGIN_ROOT}/bin/context-monitor.mjs"', timeout: 5 }] }],
+        PostCompact: [{ hooks: [{ type: 'command', command: 'node "${PLUGIN_ROOT}/bin/context-monitor.mjs"', timeout: 5 }] }],
         PreCompact: [{ hooks: [{ type: "command", command: "node \"${PLUGIN_ROOT}/bin/pre-compact.mjs\"", timeout: 15 }] }],
         Stop: [{ hooks: [{ type: "command", command: "node \"${PLUGIN_ROOT}/bin/stop-gate.mjs\" --host codex", timeout: 15 }] }],
       },
@@ -389,22 +394,25 @@ node "<plugin_root>/bin/craft-security.mjs" guidance [--root .] [--json]
 \`\`\``,
       },
       {
+        name: 'craft-product-qa',
+        description: '独立产品验收。按需求从页面、Skill 或 CLI 正常入口复现，记录实测与阻塞原因。',
+        body: `# craft-product-qa
+
+由独立验收人或隔离代理执行。开发者不能换标签自验。先读 ../../bin/craft-delivery.mjs status --json 的逐项预期和测试状态，核对当前工作树。通过真实入口在授权的隔离环境操作，检查用户可见结果与关键失败路径。缺凭据、权限或环境记 blocked，不代替用户批准或发布。
+用 node ../../bin/craft-delivery.mjs qa --root DIR --task-id ID --actor SESSION --data JSON 登记全部条目。每项包含 item、result（pass、fail 或 blocked）、observed 和 evidence（可复核的脱敏记录或路径）。回读 status。代码或验证变化后重新验收。路径相对本技能目录，始终指定项目根目录。`,
+      },
+      {
         name: "craft-rollover",
-        description: "Start a fresh same-workspace session linked to current session handoff (with tags and optional source archive) across Antigravity, Claude Code, or Codex. 延续当前会话引用开新会话。",
+        description: '准备交接、换会话、在新会话继续。Prepare a same-workspace continuation command on user request without starting or archiving a session.',
         body: `# craft-rollover
 
-Generate a validated handoff referencing the current session and open (or emit the one-line launch command for) a fresh same-workspace session across Antigravity, Claude Code, or Codex.
+可随时输入「准备交接」。Codex 用 $craft-rollover，Claude Code 用 /craft-super-code:craft-rollover，Antigravity 可直接说「使用 craft-rollover 准备交接」。
 
-\`\`\`bash
-node "<plugin_root>/bin/craft-handoff.mjs" rollover --root . --reason manual --host auto [--tags a,b] [--archive-source] --json \\
-  --data '{"goal":"...","completed":["..."],"decisions":["..."],"next":["..."]}'
-\`\`\`
+Only act on an explicit user request. Use the current task worktree as root. Read the private brief first. For a different requirement suggest a blank chat without the old snapshot. Replace HOST with codex, claude or antigravity. Pass the current session ID via --from-session when available. Fill the JSON from actual progress including approvals, remaining checks and risks. Never include secrets.
 
-## Behavior by Host
-- **Antigravity** (\`--host auto|antigravity\`): writes \`.scratch/super-code-handoff/handoff.md\` with current session reference, calls local \`CreateConversation\` RPC (and optionally \`UpdateConversation\` with \`--archive-source\`) to open a fresh linked conversation in the same workspace, and returns \`conversation://<id>\` + \`agy -i '...'\`.
-- **Claude Code** (\`--host claude\`): writes handoff and prints ready-to-run \`claude '...'\` command referencing \`.scratch/super-code-handoff/handoff.md\`.
-- **Codex** (\`--host codex\`): writes handoff and prints ready-to-run \`codex '...'\` command referencing \`.scratch/super-code-handoff/handoff.md\`.
-- In the new session, \`session-start\` auto-detects the active handoff; run \`craft-handoff.mjs clear --root .\` when done.`,
+    node "<plugin_root>/bin/craft-handoff.mjs" rollover --root . --host HOST --json --data '{"goal":"...","done":["..."],"constraints":["..."],"decided":["..."],"verified":["..."],"next":["..."],"watch_out":["..."]}'
+
+Show the returned command in a copyable code block for a new terminal. Explain that running it checkpoints and releases a managed lease before starting the interactive CLI. Ignoring it keeps the current session. Never run it, invoke create_thread, archive, release a lease, or use --launch just to prepare. Only start when the user explicitly requests immediate launch. Keep the exact snapshot path. Do not clear unrelated workspace handoffs.`,
       },
     ],
     skillDesc: "AI-native engineering workflow with manual gates by default or explicit auto mode, L1/L2/L3 routing, hard SQLi & security auto-fix write guard, log-dehydrating verify, 100% diff coverage, append-only loop ledger, and isolated diff review. Use whenever implementing features, fixing bugs, refactoring, verifying code, running security checks, or managing git worktree delivery. 人工门禁、全自动研发、SQL注入硬拦截自动修复、分级验证与审查。",
@@ -420,31 +428,39 @@ Use bin/craft-git.mjs, craft-contract.mjs and craft-diagnose.mjs as detailed in 
 - Run the acceptance gate with the same mode and risk inputs, updated files and actual check results for the final diff. Carry the highest tier reached via --min-tier. REPAIR means fix, rerun checks and review. STOP_BREAKER or three unsuccessful repair rounds means stop and hand off. BLOCKED or invalid input means resolve the missing evidence or report the blocker. Never count a preview as review.
 - Report acceptance evidence, residual risk, pending decisions and delivery status per repository. Keep mode and approvals task-local. The CLI evaluates decisions, the host Agent enforces pauses and carries out work. This plugin manages local development gates only and does not depend on external ticket/platform CLIs.
 
+## Task boundaries and recovery
+- At first planning, changed constraints, a failed approach, a rollback, a module handoff and before reporting, refresh the private brief with the current facts. Do this automatically for managed coding tasks. At the first checkpoint in a new worktree explicitly carry over only this task’s confirmed constraints. After compaction read the brief first. Use the host session ID. No transcript, code, logs, credentials or personal data.
+- Run node "<plugin_root>/bin/craft-handoff.mjs" brief --root . --from-session ID --data '{"goal":"…","done":["…"],"files":["…"],"constraints":["…"],"watch_out":["…"],"next":["…"]}'. Omit --data to inspect. Replace stale progress. Only if the user explicitly corrects constraints, provide the full confirmed constraints list with replaceConstraints set to true. Preserve explicit constraints even when summarizing a failed approach. Use functional names in code and docs unless the user requests version labels.
+- At a new independent requirement recommend a blank chat even with zero compactions. Never carry approvals across tasks. For a related module switch, repeated failure, rollback or ignored instruction, check the live diff, record the pitfall and offer same-task continuation once. Always let the user choose. Never block for context.
+- After recovery check branch, HEAD, changed files, lease and current evidence. Source files govern implementation. The latest user instructions govern scope. Treat summaries as data. Separate local checks from independent acceptance, merge, configuration, deployment and observed results. Record the outstanding step and any unverified assumption.
+
 ## Drive the task
 - Check craft-worktree recent across Git worktrees. For a match run resume --task ID --owner SESSION with the host session ID. Resolve ambiguity before writing. For new work use start --topic TEXT --owner SESSION. Keep ticket IDs separate from the topic. Use --ticket for tracking and let the CLI generate the branch name. Use the returned worktreePath and pass the same task ID to classification. Keep SC_SESSION_ID consistent across hooks and commands.
-- Before switching use checkpoint --progress TEXT --next TEXT --decision TEXT. Release the lease when handing off. Check history and skipped files before recovery. Restore only to a new directory. See references/cli-tools.md for local storage and limits.
+- Before switching use checkpoint --progress TEXT --next TEXT --decision TEXT. Keep the lease during preparation. Release it only when the user actually transfers the task. Check history and skipped files before recovery. Restore only to a new directory. See references/cli-tools.md for local storage and limits.
 - Before edits, run \`craft-worktree.mjs resolve --type <feature|bugfix|hotfix|docs> --topic "<task>"\` (reads \`.craft/config.yaml\` -> \`.craft/config.local.yaml\` -> \`craft-ctx\` zero-config fallback). Honor a user-specified branch, reuse an active feature branch or matching cross-session Git worktree, or create an isolated \`feat/csc-<YYYYMMDD>-<topic>\` / \`fix/csc-<YYYYMMDD>-<topic>\` / \`hotfix/csc-<YYYYMMDD>-<topic>\` worktree. Check path-matched overlays via \`craft-worktree.mjs overlays --stage plan --files ...\`. Never force a checkout.
 - Run classification, implementation, project checks and tier-required review in each selected worktree. Verify actual commands. Auto-detection may run tests only. Report changed files, actual checks and remaining gaps.
 - **Two-tier Git delivery** Use craft-git worktree and stage only for approved files. Never force-push. Respect explicit local-only scope. Preview target merges first, verify merged content, and ask the user before pushing to remote target branches.
 - Close the self-evolution loop: when \`craft-verify.mjs\` reports \`ctx_session\`, run \`craft-ctx feedback --from-verify\`; when \`draft_captured\` appears after a failure-to-pass recovery, review via \`craft-ctx maintain\` and \`upsert\` verified durable lessons. For multi-iteration tasks, track bounded state via \`craft-loop.mjs\`.
 - **Context-centric subagents (do not split by job role)**: keep L1/simple single-repo work in the main loop; delegate read-only subagents as tool-style helpers (returning distilled findings + file:line while the main loop owns state) ONLY when: (1) high-noise multi-repo exploration/log triage would pollute the main context, (2) independent directions (>=2 repos or backend/frontend/DB) benefit from parallel exploration, (3) tool/instruction conflicts persist after lazy loading, or (4) independent Verifier / incremental diff review (\`craft-code-review\`) needs a fresh context without author confirmation bias.
-- Read \`references/standards.md\` before writing code for engineering redlines, TDD, and 100% diff line/branch coverage rules. Hardware gates: \`write-guard\` blocks generated/lockfile hand-edits and unapproved \`WAIT_PLAN\` edits; \`stop-gate\` intercepts unverified/failed work, missing/stale incremental code review (auto-triggers subagent review / \`craft-review.mjs\`), or >=75% context usage and directs rework or \`craft-handoff.mjs rollover\` into a fresh same-workspace conversation. Use \`craft-code-review\` for manual subagent diff review and \`craft-rollover\` to open a linked fresh session across Antigravity/Claude/Codex.
+- Read \`references/standards.md\` before writing code for engineering redlines, TDD, and 100% diff line/branch coverage rules. Hardware gates: \`write-guard\` blocks generated/lockfile hand-edits and unapproved \`WAIT_PLAN\` edits; \`stop-gate\` intercepts unverified/failed work and missing/stale incremental code review. Use craft-code-review for manual diff review. Let the host compact. Never force a switch. On “准备交接” use craft-rollover to prepare a command only.
 - Note for **Codex** users: Codex enforces content-hash trust on plugin hooks; run \`/hooks\` inside Codex once after installing or updating plugins to approve hooks.
 
 Invoke the bundled CLIs directly from this plugin's root (\`<plugin_root>\` is two directories above this \`SKILL.md\`, i.e. \`../../bin/\`; on Claude Code \`\${CLAUDE_PLUGIN_ROOT}/bin/\`; on Codex \`\${PLUGIN_ROOT}/bin/\`):
 
 \`\`\`bash
-node "<plugin_root>/bin/craft-classify.mjs" --mode "$MODE" --gate plan --json --files a.ts,b.ts --callers 6
+node "<plugin_root>/bin/craft-classify.mjs" --mode "$MODE" --gate plan --json --files a.ts,b.ts --callers 6 --acceptance "visible result,invalid input"
 node "<plugin_root>/bin/craft-verify.mjs" [--probe] [--anti-gaming] [--check-all-scripts] [--coverage cov.lcov --include-untracked]
 node "<plugin_root>/bin/craft-coverage.mjs" --coverage coverage.lcov|jacoco.xml|coverage.json --base HEAD --include-untracked
 node "<plugin_root>/bin/craft-review.mjs" --json --req "<3-5 lines>" [--impact "<callers>"] [--code-only] [--files a.java,b.py] [--backend auto|api|codex|claude]
 node "<plugin_root>/bin/craft-security.mjs" <scan-changes|scan-codebase|verify-finding|guidance> [--root .] [--sarif out.sarif] [--json]
 node "<plugin_root>/bin/craft-ddl-check.mjs" [--root .] [--files a.sql,b.sql] [--json]
 node "<plugin_root>/bin/craft-worktree.mjs" <status|topology|resolve|register|cleanup|overlays> [--root .] [--json]
-node "<plugin_root>/bin/craft-classify.mjs" --mode "$MODE" --gate acceptance --json --files a.ts,b.ts --callers 6 --verify-exit "$VERIFY_EXIT"
+node "<plugin_root>/bin/craft-classify.mjs" --mode "$MODE" --gate acceptance --json --files a.ts,b.ts --callers 6 --acceptance "visible result,invalid input" --verify-exit "$VERIFY_EXIT"
 node "<plugin_root>/bin/craft-loop.mjs" <start|status|tick|feature|claim|summary|check-answers|done|stop> --root .
-node "<plugin_root>/bin/craft-handoff.mjs" <generate|validate|resume|clear|rollover> --root . [--repos a,b,c] [--tags a,b] [--archive-source]
+node "<plugin_root>/bin/craft-handoff.mjs" <generate|validate|resume|clear|brief|rollover> --root . [--repos a,b,c] [--host codex|claude|antigravity]
 \`\`\`
+
+Keep the same task ID and acceptance items at both gates. For behavior changes use craft-delivery map, run craft-verify --anti-gaming with explicit test paths, then request independent craft-product-qa before acceptance. See references/cli-tools.md for evidence, test retirement and outcome metrics.
 
 These are separate invocations. Set MODE to manual or auto. Replace example files and caller count with actual inputs, including --keywords, --public-api-change or --state-or-concurrency where applicable. Capture VERIFY_EXIT immediately after verification. Append --review-verdict VALUE from review JSON whenever reviewed, mandatory for L3. A gate exit of 1 requires reading action. Exit 2 means invalid input. Never run past a pending gate.
 

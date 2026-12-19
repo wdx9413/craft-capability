@@ -23,9 +23,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 
+import { validBrief } from './lib/task-brief.mjs';
+
 const SCHEMA = "super-code.handoff.v1";
 const DEFAULT_REASON = "manual";
-const VALID_REASONS = ["context-threshold", "compact", "manual", "handover"];
+export const VALID_REASONS = ['context-threshold', 'compact', 'manual', 'handover'];
 const DEFAULT_OUTPUT = path.join(".scratch", "super-code-handoff", "handoff.md");
 const HANDOFF_DIR = path.join(".scratch", "super-code-handoff");
 const ARCHIVE_DIR = path.join(HANDOFF_DIR, "archive");
@@ -287,6 +289,7 @@ function parseFrontmatter(content) {
 export function validateContent(content) {
   const errors = [];
   const text = String(content || "");
+  if (validBrief(text)) return { ok: true, errors: [] };
   const frontmatter = parseFrontmatter(text);
   if (!frontmatter) {
     errors.push("缺少 frontmatter（必须以 --- 包裹）");

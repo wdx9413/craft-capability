@@ -1,0 +1,143 @@
+// Product evidence is local to a task, approved plan and exact workspace diff.
+// Session labels are audit records, not authentication or release permission.
+import fs from 'node:fs';
+import path from 'node:path';
+import { atomic, digest, sensitive } from './worktree-snapshot.mjs';
+import { getTaskDir, readTaskEvidence, readTaskState } from './task-state.mjs';
+import { computeTargetFingerprint, isInternalMetaPath } from './diff-fingerprint.mjs';
+import { requireInput, safePath } from './tool-cli.mjs';
+
+const hash = data => digest(JSON.stringify(data));
+const normalized = rows => [...rows].sort((a, b) => a.localeCompare(b));
+const same = (a, b) => hash(normalized(a)) === hash(normalized(b));
+const removable = new Set(['removed_assertion', 'removed_test_definition', 'deleted_test_file']);
+const testPath = /(?:^|\/)(?:tests?\/|__tests__\/|test[-_.])|(?:[.-](?:spec|test)\.|Test\.java$|_test\.)/iu;
+
+export function concise(s) {
+  requireInput(typeof s === 'string' && s.trim() && s.length <= 500 && !sensitive(s), 'Expected short, non-sensitive evidence');
+  return s.trim();
+}
+
+export function identify(findings) {
+  return findings.map(f => ({ file: f.file,
+    line: f.line,
+    rule: f.rule,
+    id: hash(f),
+    eligible: removable.has(f.rule) && testPath.test(f.file) && !f.evidence.startsWith('断言被注释') }));
+}
+
+function load(root, taskId, fp) {
+  const state = readTaskState(root, { taskId });
+  requireInput(state.taskId && state.effectiveApproved && fp.ok && fp.digest, 'Need an approved, current task and readable diff');
+  const { task } = state;
+  const items = task.acceptanceItems;
+  requireInput(items.length && items.length === new Set(items).size, 'Plan needs distinct --acceptance items');
+  const file = path.join(getTaskDir(root, state.taskId), 'delivery.json');
+  const binding = hash([task.taskId, task.planHash, task.planVersion, fp.branch, fp.headSha, fp.scope, fp.digest]);
+  const existing = fs.existsSync(file) ? JSON.parse(fs.readFileSync(safePath(root, file), 'utf8')) : {};
+  const data = existing.binding === binding ? existing : { binding };
+  const read = kind => {
+    const receipt = readTaskEvidence(root, kind, state);
+    return receipt?.diffHash === fp.digest && !receipt.mutatedDuringRun ? receipt : null;
+  };
+  return { items, file, data, verify: read('verify'), review: read('review') };
+}
+
+function testMentioned(commands, test) {
+  return commands?.some(cmd => cmd.split(/[\s'"]+/u).some(token => token.replace(/^\.\//u, '') === test));
+}
+
+function verified(data, verify) {
+  return data.rows && verify?.ok && verify.status === 'pass' && verify.antiGaming === true &&
+    data.rows.every(row => row.tests.every(test => testMentioned(verify.testCommands, test)));
+}
+
+export function productStatus(root, taskId, fp) {
+  const { data, items, verify } = load(root, taskId, fp);
+  const tested = Boolean(verified(data, verify));
+  const fresh = tested && data.verification === hash(verify);
+  const retirement = verify?.retirement;
+  const verification = tested ? { at: verify.at, diff: fp.digest, reviewedRemovals: retirement?.ids.length || 0 } : null;
+  const rows = items.map(item => {
+    const link = data.rows?.find(r => r.item === item);
+    const qa = fresh && data.qa?.find(r => r.item === item);
+    return { item, ...link, tested: Boolean(link && tested), qa: qa || null };
+  });
+  return { verification, ready: rows.every(r => r.qa?.result === 'pass'), author: data.author, reviewer: data.reviewer, rows };
+}
+
+function checkMap(root, fp, rows) {
+  for (const row of rows) {
+    concise(row.entry);
+    concise(row.expected);
+    for (const key of ['files', 'tests']) {
+      requireInput(Array.isArray(row[key]) && row[key].length, 'Missing ' + key);
+      for (const name of row[key]) {
+        const full = safePath(root, concise(name));
+        requireInput(path.relative(root, full) === name && !isInternalMetaPath(name), 'Expected repository path');
+        if (key === 'files') requireInput(fp.files.includes(name), 'Implementation outside diff');
+        else requireInput(testPath.test(name) && fs.statSync(full).isFile(), 'Expected a test file');
+      }
+    }
+  }
+  return rows.map(({ item, files, tests, entry, expected }) => ({ item, files, tests, entry, expected }));
+}
+
+export function recordDelivery(root, taskId, action, actor, rows, findings = []) {
+  const fp = computeTargetFingerprint(root);
+  const { file, data, items, verify, review } = load(root, taskId, fp);
+  const who = concise(actor).toLowerCase();
+  requireInput(/^[\w.-]+$/u.test(who), 'Expected a session label');
+  requireInput(Array.isArray(rows) && rows.length, 'Expected a nonempty evidence array');
+  if (action !== 'retire') requireInput(same(items, rows.map(r => r.item)), 'Map every acceptance item exactly once');
+  if (action === 'map') {
+    requireInput(!data.author || data.author === who, 'Wrong implementation owner');
+    data.rows = checkMap(root, fp, rows);
+    data.author = who;
+    delete data.qa;
+    delete data.reviewer;
+    delete data.verification;
+    delete data.retirement;
+  } else {
+    requireInput(data.rows && who !== data.author, 'Independent actor and current map required');
+    if (action === 'qa') {
+      requireInput(verified(data, verify), 'Run anti-gaming verification naming each mapped test first');
+      data.qa = rows.map(r => {
+        requireInput(['pass', 'fail', 'blocked'].includes(r.result), 'Invalid QA result');
+        return { item: r.item, result: r.result, observed: concise(r.observed), evidence: concise(r.evidence) };
+      });
+      data.verification = hash(verify);
+      data.reviewer = who;
+    } else {
+      requireInput(action === 'retire' && review?.status === 'pass' && review.verdict === 'LGTM', 'Fresh independent diff review required');
+      const ids = findings.map(f => f.id);
+      requireInput(ids.length && findings.every(f => f.eligible) && same(ids, rows.flatMap(r => r.ids)) &&
+        verify?.blockedFindings === hash(ids), 'Findings changed, incomplete or ineligible');
+      const decisions = rows.map(r => {
+        const link = data.rows.find(row => row.item === r.item);
+        requireInput(Array.isArray(r.ids) && r.ids.length && link?.tests.includes(r.replacement) && fp.files.includes(r.replacement) &&
+          testMentioned(verify.testCommands, r.replacement), 'Missing executed replacement in this diff');
+        return { ids: r.ids, item: r.item, reason: concise(r.reason), replacement: r.replacement };
+      });
+      data.retirement = { actor: who, decisions, commands: hash(verify.commands), reviewed: hash(review), ids };
+    }
+  }
+  data.at = new Date().toISOString();
+  atomic(file, JSON.stringify(data));
+  return { recorded: action, count: rows.length, diff: fp.digest };
+}
+
+export function reviewedRetirement(root, taskId, fp, findings, commands) {
+  if (!taskId || fp.scope !== 'workspace') return null;
+  try {
+    const { data, review } = load(root, taskId, fp);
+    const proof = data.retirement;
+    const ids = identify(findings);
+    if (proof && ids.length && ids.every(f => f.eligible) && proof.actor !== data.author &&
+        proof.commands === hash(commands) && review?.verdict === 'LGTM' && proof.reviewed === hash(review) &&
+        same(proof.ids, ids.map(f => f.id))) return proof;
+  } catch (error) {
+    process.stderr.write('Cannot apply test retirement: ' + error.message + '\n');
+  }
+  return null;
+}

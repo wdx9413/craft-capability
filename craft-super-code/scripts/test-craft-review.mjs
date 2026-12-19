@@ -130,8 +130,10 @@ test("review resolves local settings without silently substituting a requested m
   assert.throws(() => resolveReviewModel(root, null, env), /loopback/);
 });
 
-test("blank model output cannot look like approval", async () => {
-  const result = await runReview({ root: process.cwd() }, { diff: "+test", endpoint: {}, transport: async () => " " });
+test('blank model output cannot look like approval', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'craft-review-empty-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const result = await runReview({ root }, { diff: '+test', endpoint: {}, transport: async () => ' ' });
   assert.equal(result.exitCode, 1);
   assert.match(result.text, /empty response/);
 });

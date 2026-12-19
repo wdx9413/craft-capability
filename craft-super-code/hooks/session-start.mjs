@@ -9,7 +9,8 @@
  *
  * Emits zero output (`{}`) when nothing needs recovery; always fails open.
  */
-import {hookTask} from "../scripts/lib/continuity.mjs";
+import { briefFile } from '../scripts/lib/task-brief.mjs';
+import { hookTask, ownerFor } from '../scripts/lib/continuity.mjs';
 import { readTaskState, getHeadSha } from "../scripts/lib/task-state.mjs";
 import fs from "node:fs";
 import path from "node:path";
@@ -42,10 +43,15 @@ export function buildRecoverySummary(root, nowMs = Date.now()) {
   const state = readTaskState(root,{taskId:process.env.SC_TASK_ID,nowMs});
   if (state.taskId && state.task) {
     const changed = state.task.baseSha && state.task.baseSha !== getHeadSha(root);
-    lines.push(`Task ${state.taskId}, plan v${state.task.planVersion}, delivery ${state.task.deliveryStatus}. ${state.effectiveApproved ? "Plan approved." : "Recheck plan approval."}${changed ? " HEAD changed, recheck evidence." : ""}`);
+    lines.push(`Task ${state.taskId}, delivery ${state.task.deliveryStatus}. ${state.effectiveApproved ? 'Plan approved.' : 'Recheck plan approval.'}${changed ? ' HEAD changed, recheck evidence.' : ''}`);
   }
 
-  const handoffIdx = readJsonSafe(path.join(root, ".super-code", "handoff-index.json"));
+  const selected = process.env.SC_HANDOFF_FILE;
+  const handoffIdx = selected ? null : readJsonSafe(path.join(root, '.super-code', 'handoff-index.json'));
+  if (selected && /^\.scratch\/super-code-handoff\/[a-f0-9]{24}\/[a-f0-9-]{36}\.md$/u.test(selected)
+      && fs.existsSync(path.join(root, selected))) {
+    lines.push(`Handoff active: read ${selected} before restarting work.`);
+  }
   if (handoffIdx && handoffIdx.status === "active" && typeof handoffIdx.path === "string") {
     const absHandoff = path.resolve(root, handoffIdx.path);
     const ts = Date.parse(String(handoffIdx.generated_at));
@@ -98,7 +104,16 @@ export function handleSessionStart(payload, hostHint, nowMs = Date.now()) {
   let warning = "";
   try { hookTask(root,payload,"open"); }
   catch (error) { warning = "Continuity: "+error.message+"\n"; }
-  const summary = warning + buildRecoverySummary(root, nowMs);
+  let summary = warning + buildRecoverySummary(root, nowMs);
+  const session = ownerFor(payload);
+  if (session && ['compact', 'resume'].includes(payload.source) && process.env.SC_CONTINUITY !== 'off') {
+    const state = readTaskState(root, { taskId: process.env.SC_TASK_ID });
+    const file = briefFile(root, state, session, process.env);
+    if (fs.existsSync(file)) {
+      summary = warning + '读取当前任务的本地交接记录 ' + file +
+        ' 中的 content。以当前磁盘、git diff 和用户授权为准，重新核对验证结果。';
+    }
+  }
 
   recordTrace({
     plugin: "craft-super-code",

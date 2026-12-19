@@ -11,7 +11,7 @@
 | 开工必读 | BRIEF.md 存在、四节齐全、红线非空 | `node scripts/brief.mjs check --root . --json` | 默认 advisory；项目开启 `SC_REQUIRE_BRIEF=true` 或 `policy.gates.requireBrief=true` 后，guard 在写受保护路径前执行并按退出码 block（exit 1 → 先 `brief.mjs generate --root .`） | 人确认红线内容 |
 | 红线不弱化 | 红线 id 不删、例外有 owner/到期、无 secret | `node scripts/redlines-check.mjs --root . --json` | exit 1 → 修复 CONSTRAINTS.md 或申请例外 | 人批准例外 |
 | 判档信号 | 仓库产物/CI/测试/风险路径机械可判 | `node scripts/classify.mjs --root . --json --files <list> --keywords <list>` | advisory | **人确认档位**，工具不拍板 |
-| 上下文阈值 | 用量 ≥ SC_CONTEXT_THRESHOLD | `hooks/context-guard.mjs`（自动） | block → 生成交接 | 人可设 `SC_CONTEXT_THRESHOLD` |
+| 长会话提示 | 3 次压缩或无事件时 40 轮 | `hooks/context-monitor.mjs` | 可忽略 | `SC_CONTEXT_MONITOR=off` 关闭 |
 
 ## sc-classify / super-code（入口）
 
@@ -80,10 +80,11 @@
 
 | 场景 | 工具 | 产出 |
 | --- | --- | --- |
-| 用量达阈值 / compact 前 | `node scripts/handoff.mjs generate --root . --reason context-threshold` | `.scratch/super-code-handoff/handoff.md` + `.super-code/handoff-index.json` |
-| 校验交接 | `node scripts/handoff.mjs validate --root .` | Goal/Done/Next/Decided/Open/Watch out + Context snapshot 共七节齐全、schema 正确 |
-| 新会话续作 | `hooks/bootstrap.mjs`（SessionStart 自动） | 注入「先读交接清单再继续」指针 |
-| 完成后归档 | `node scripts/handoff.mjs clear --root .` | 归档到 archive/ 并清索引 |
+| 压缩前 | `hooks/pre-compact.mjs` | 静默保存受管任务检查点 |
+| 更新当前任务 | `node scripts/craft-handoff.mjs brief --from-session ID --data JSON` | 私有四段交接，省略数据时只读 |
+| 用户请求 | `node scripts/craft-handoff.mjs rollover --host codex --root .` | 独立快照和同工作区启动命令 |
+| 校验交接 | `node scripts/handoff.mjs validate --input <快照路径>` | 核对四段交接或既有交接格式 |
+| 选定接续 | 在新终端执行返回的命令 | 加载选定快照，保留旧会话 |
 
 ## 不应工具化的步骤（显式标注，避免"工具化一切"）
 

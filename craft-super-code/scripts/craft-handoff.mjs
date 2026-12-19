@@ -1,21 +1,17 @@
 #!/usr/bin/env node
-/**
- * craft-handoff — Cross-session handoff & same-workspace conversation rollover CLI.
- *
- * Delegates `generate | validate | resume | clear` to `handoff.mjs`, and adds
- * `rollover` to atomically generate+validate `.scratch/super-code-handoff/handoff.md`
- * with source-session linkage and:
- *   - Antigravity: directly spawn a fresh same-workspace conversation via local
- *     `ConversationService/CreateConversation` (or print `agy -i ...` command).
- *   - Claude Code: emit ready-to-run `claude "..."` fresh-session command.
- *   - Codex: emit ready-to-run `codex "..."` fresh-session command.
- */
+// Manual rollover prepares an isolated snapshot. Only explicit --launch may call Antigravity.
+import { randomUUID } from 'node:crypto';
+import { atomic, directory, digest } from './lib/worktree-snapshot.mjs';
+import { currentTaskId, registry, checkOwner } from './lib/continuity.mjs';
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { recordTrace } from "craft-common-base/trace";
-import { main as legacyHandoffMain, readActiveHandoff } from "./handoff.mjs";
+import { main as legacyHandoffMain, collectSnapshot, VALID_REASONS } from './handoff.mjs';
+
+import { readTaskState } from './lib/task-state.mjs';
+import { updateBrief } from './lib/task-brief.mjs';
 
 const PASSTHROUGH_COMMANDS = new Set(["generate", "validate", "resume", "clear"]);
 const VALID_HOSTS = new Set(["auto", "antigravity", "claude", "codex"]);
@@ -64,7 +60,7 @@ export function collectMultiRepoSummary(root, repoNames) {
 export function parseRolloverArgs(argv) {
   const args = {
     root: process.cwd(),
-    reason: "context-threshold",
+    reason: 'manual',
     host: "auto",
     fromSession: "",
     repos: [],
@@ -87,6 +83,7 @@ export function parseRolloverArgs(argv) {
     else if (arg === "--title") args.title = argv[++i];
     else if (arg === "--model") args.model = argv[++i];
     else if (arg === "--tags") args.tags = String(argv[++i] || "").split(",").map((s) => s.trim()).filter(Boolean);
+    else if (arg === '--launch') args.launch = true;
     else if (arg === "--archive-source") args.archiveSource = true;
     else if (arg === "--data") args.data = argv[++i];
     else if (arg === "--dry-run") args.dryRun = true;
@@ -94,6 +91,7 @@ export function parseRolloverArgs(argv) {
     else if (arg === "--help" || arg === "-h") args.help = true;
     else throw new Error(`unknown option: ${arg}`);
   }
+  if (!VALID_REASONS.includes(args.reason)) throw Error('Invalid --reason');
   if (!VALID_HOSTS.has(args.host)) throw new Error(`invalid --host: ${args.host}`);
   return args;
 }
@@ -105,7 +103,7 @@ export function buildRolloverPrompt(relPath, sourceSession = "") {
   if (sourceSession) {
     lines.push(`来源会话引用：${sourceSession}`);
   }
-  lines.push("核对无误后沿交接清单的 Next 第一项继续推进；完成后运行 craft-handoff.mjs clear 归档交接清单。");
+  lines.push('交接只作参考，先读磁盘最新文件和 git diff，核对任务、HEAD、租约与授权。旧验证结果不代表当前差异已通过。无冲突再按下一步（Next）推进。');
   return lines.join("\n");
 }
 
@@ -136,25 +134,55 @@ export async function runRollover(options, deps = {}) {
   const multiRepo = Array.isArray(options.repos) && options.repos.length > 0
     ? collectMultiRepoSummary(root, options.repos)
     : [];
-  let dataArg = options.data;
-  if (multiRepo.length > 0) {
-    const baseData = options.data ? JSON.parse(options.data) : {};
-    const tableLines = multiRepo.map((r) => `${r.repo}: branch=${r.branch || "?"} head=${r.head || "?"} dirty=${r.dirty} verify=${r.verify} cov=${r.coverage} review=${r.review}`);
-    baseData.verified = [...(Array.isArray(baseData.verified) ? baseData.verified : []), ...tableLines];
-    dataArg = JSON.stringify(baseData);
+  if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
+    return { exitCode: 2, ok: false, message: 'Invalid workspace' };
   }
-  const genArgs = ["generate", "--root", root, "--reason", options.reason, "--json"];
-  if (dataArg) genArgs.push("--data", dataArg);
-  const genCode = legacyHandoffMain(genArgs);
-  if (genCode !== 0) {
-    return { exitCode: genCode, ok: false, mode: "error", message: "failed to generate handoff" };
+  let targetHost = hostPref;
+  if (targetHost === 'auto') {
+    targetHost = 'claude';
+    if (env.ANTIGRAVITY_CONVERSATION_ID || env.ANTIGRAVITY_LS_ADDRESS) targetHost = 'antigravity';
+    if (env.CODEX_THREAD_ID) targetHost = 'codex';
   }
-
-  const active = readActiveHandoff(root);
-  const relPath = path.relative(root, active.filePath).replace(/\\/gu, "/");
-  const sourceSession = options.fromSession || env.ANTIGRAVITY_CONVERSATION_ID || env.CLAUDE_SESSION_ID || env.CODEX_THREAD_ID || "";
+  const sourceSession = options.fromSession || env.SC_SESSION_ID ||
+    ({ codex: env.CODEX_THREAD_ID, claude: env.CLAUDE_SESSION_ID, antigravity: env.ANTIGRAVITY_CONVERSATION_ID })[targetHost] || '';
+  const data = JSON.parse(options.data || '{}');
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw Error('Expected --data JSON object');
+  const list = value => (value == null ? [] : [value].flat());
+  if (data.done || data.completed || data.verified || multiRepo.length) {
+    data.done = [...list(data.done ?? data.completed), ...list(data.verified),
+      ...multiRepo.map(r => `${r.repo}: branch=${r.branch || '?'} head=${r.head || '?'} dirty=${r.dirty} verify=${r.verify} cov=${r.coverage} review=${r.review}`)];
+  }
+  data.decided ??= data.decisions;
+  if (data.generated_at && Number.isNaN(Date.parse(data.generated_at))) throw Error('Invalid generated_at');
+  const snapshot = collectSnapshot(root);
+  const state = readTaskState(root, { taskId: env.SC_TASK_ID });
+  if (options.brief && !sourceSession) throw Error('Brief requires --from-session ID');
+  const taskId = currentTaskId(root, snapshot.branch);
+  const managed = taskId && registry(root).find(t => t.taskId === taskId);
+  if (managed?.lease) {
+    if (!sourceSession) throw Error('Managed lease requires --from-session ID');
+    checkOwner(root, sourceSession);
+  }
+  const { content, file: briefPath } = updateBrief({ root,
+    session: sourceSession,
+    env,
+    state,
+    snapshot,
+    managed,
+    data,
+    save: options.brief && Boolean(options.data) && !options.dryRun });
+  if (options.brief) return { exitCode: 0, ok: true, content, briefPath };
+  const scope = digest(JSON.stringify([taskId, state.taskId, sourceSession])).slice(0, 24);
+  const relPath = `.scratch/super-code-handoff/${scope}/${randomUUID()}.md`;
   const promptText = buildRolloverPrompt(relPath, sourceSession);
   const resumeCommands = buildResumeCommands(promptText, options.model);
+  let prefix = 'cd ' + shellQuoteSingle(root) + ' && ';
+  if (managed?.lease) {
+    const script = path.join(path.dirname(fileURLToPath(import.meta.url)), 'craft-worktree.mjs');
+    prefix += `node ${shellQuoteSingle(script)} release --task ${shellQuoteSingle(taskId)} --owner ${shellQuoteSingle(sourceSession)} && `;
+  }
+  prefix += 'SC_HANDOFF_FILE=' + shellQuoteSingle(relPath) + ' ';
+  for (const key of Object.keys(resumeCommands)) resumeCommands[key] = prefix + resumeCommands[key];
   const title = options.title || `Handoff rollover (${path.basename(root)})`;
   const lsAddress = env.ANTIGRAVITY_LS_ADDRESS || "";
   const csrfToken = env.ANTIGRAVITY_CSRF_TOKEN || "";
@@ -166,7 +194,11 @@ export async function runRollover(options, deps = {}) {
     return { exitCode: 0, ok: true, mode: "dry_run", handoffPath: relPath, sourceSession, title, prompt: promptText, antigravityReady, resumeCommands, ...(multiRepo.length > 0 ? { multiRepo } : {}) };
   }
 
-  if ((hostPref === "auto" || hostPref === "antigravity") && antigravityReady) {
+  const dir = directory(directory(directory(root, '.scratch'), 'super-code-handoff'), scope);
+  const file = path.join(dir, path.basename(relPath));
+  atomic(file, content);
+  if (fs.readFileSync(file, 'utf8') !== content) throw Error('Handoff readback failed');
+  if (options.launch && targetHost === 'antigravity' && antigravityReady && !taskId) {
     const mergedTags = [...new Set(["handoff-rollover", ...(Array.isArray(options.tags) ? options.tags : [])])];
     const body = {
       title,
@@ -186,9 +218,10 @@ export async function runRollover(options, deps = {}) {
         body: JSON.stringify(body),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      const conversationId = data?.conversation?.id || data?.conversation?.conversationId || "";
-      const conversationLink = conversationId ? `conversation://${conversationId}` : "";
+      const response = await res.json();
+      const conversationId = response?.conversation?.id || response?.conversation?.conversationId || '';
+      if (!conversationId) throw Error('Missing conversation ID');
+      const conversationLink = `conversation://${conversationId}`;
       let sourceArchived = false;
       if (options.archiveSource && sourceSession) {
         try {
@@ -211,11 +244,10 @@ export async function runRollover(options, deps = {}) {
     } catch (err) {
       const fallbackReason = err instanceof Error ? err.message : String(err);
       recordTrace({ plugin: "craft-super-code", cmd: "handoff-rollover", host: "antigravity", outcome: "skipped", durationMs: performance.now() - started, repoRoot: root, metrics: { mode: "manual_resume", fallback: fallbackReason } }, { env });
-      return { exitCode: 0, ok: true, mode: "manual_resume", handoffPath: relPath, sourceSession, fallbackReason, prompt: promptText, resumeCommands };
+      return { exitCode: 0, ok: true, mode: 'manual_resume', targetHost, command: resumeCommands[targetHost], handoffPath: relPath, sourceSession, fallbackReason, prompt: promptText, resumeCommands };
     }
   }
 
-  const targetHost = hostPref === "auto" ? (env.CODEX_THREAD_ID ? "codex" : "claude") : hostPref;
   recordTrace({ plugin: "craft-super-code", cmd: "handoff-rollover", host: targetHost, outcome: "ok", durationMs: performance.now() - started, repoRoot: root, metrics: { mode: "manual_resume", target_host: targetHost } }, { env });
   return {
     exitCode: 0,
@@ -233,30 +265,40 @@ export async function runRollover(options, deps = {}) {
 export async function main(argv = process.argv.slice(2), deps = {}) {
   const [cmd, ...rest] = argv;
   if (!cmd || cmd === "--help" || cmd === "-h") {
-    process.stdout.write("Usage: craft-handoff <generate|validate|resume|clear|rollover> [--root DIR] [--reason REASON] [--host auto|antigravity|claude|codex] [--from-session ID] [--title TEXT] [--model MODEL] [--data JSON] [--dry-run] [--json]\n");
+    process.stdout.write('Usage: craft-handoff <generate|validate|resume|clear|brief|rollover> [--root DIR] [--reason REASON] [--host auto|antigravity|claude|codex] [--from-session ID] [--title TEXT] [--model MODEL] [--data JSON] [--launch] [--dry-run] [--json]\n');
     return 0;
   }
   if (PASSTHROUGH_COMMANDS.has(cmd)) {
     return legacyHandoffMain(argv);
   }
-  if (cmd !== "rollover") {
+  if (cmd !== 'rollover' && cmd !== 'brief') {
     process.stderr.write(`craft-handoff: unknown command: ${cmd}\n`);
     return 2;
   }
   let options;
   try {
     options = parseRolloverArgs(rest);
+    options.brief = cmd === 'brief';
   } catch (err) {
     process.stderr.write(`craft-handoff: ${err.message}\n`);
     return 2;
   }
   if (options.help) {
-    process.stdout.write("Usage: craft-handoff rollover [--root DIR] [--reason context-threshold] [--host auto|antigravity|claude|codex] [--from-session ID] [--title TEXT] [--model MODEL] [--data JSON] [--dry-run] [--json]\n");
+    process.stdout.write('Usage: craft-handoff rollover [--root DIR] [--reason manual] [--host auto|antigravity|claude|codex] [--from-session ID] [--title TEXT] [--model MODEL] [--data JSON] [--launch] [--dry-run] [--json]\n');
     return 0;
   }
-  const result = await runRollover(options, deps);
+  let result;
+  try {
+    result = await runRollover(options, deps);
+  } catch (error) {
+    result = { exitCode: 2, ok: false, message: error.message };
+  }
   if (options.json) {
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+  } else if (!result.ok) {
+    process.stderr.write(result.message + '\n');
+  } else if (options.brief) {
+    process.stdout.write(result.content);
   } else if (result.mode === "antigravity_created") {
     process.stdout.write(`ROLLOVER_STARTED | conversation=${result.conversationId} | handoff=${result.handoffPath}\n`);
   } else {

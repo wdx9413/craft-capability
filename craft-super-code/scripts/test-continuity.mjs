@@ -215,3 +215,30 @@ test('short branch names only include tickets by explicit configuration and suff
   fs.writeFileSync(path.join(config, 'config.local.yaml'), 'git:\n  includeTicketInBranch: false\n');
   assert.equal(cli(root, ...args).branch, first.branch + '-3');
 });
+
+test('prepared command releases the source lease only on user execution', async t => {
+  const { root, tmp, git } = fixture(t);
+  git(root, 'checkout', '-qb', 'feat/manual');
+  const { hookTask, registry } = await import('./lib/continuity.mjs');
+  const { runRollover } = await import('./craft-handoff.mjs');
+  hookTask(root, { session_id: 'source' }, 'open', {});
+  await assert.rejects(runRollover({ root }, { env: {} }), /from-session/);
+  await assert.rejects(runRollover({ root, fromSession: 'other' }, { env: {} }), /occupied/);
+  const { command, handoffPath } = await runRollover({
+    root,
+    host: 'codex',
+    fromSession: 'source',
+    data: JSON.stringify({ completed: ['step'], decisions: ['choice'] }),
+  }, { env: {} });
+  assert.ok(registry(root)[0].lease);
+  const body = fs.readFileSync(path.join(root, handoffPath), 'utf8');
+  assert.match(body, /step/);
+  assert.match(body, /choice/);
+  fs.writeFileSync(path.join(tmp, 'codex'), '#!/bin/sh\npwd\necho "$1"\n', { mode: 0o700 });
+  const result = execFileSync('/bin/sh', ['-c', command], {
+    env: { ...process.env, PATH: tmp + ':' + process.env.PATH }, encoding: 'utf8',
+  });
+  assert.ok(result.includes(handoffPath));
+  assert.ok(result.includes(root));
+  assert.equal(registry(root)[0].lease, undefined);
+});

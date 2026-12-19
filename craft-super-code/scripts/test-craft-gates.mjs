@@ -19,7 +19,7 @@ import {
   runCoverageGate,
 } from "./craft-coverage.mjs";
 import { decideWriteGuard, processRawWriteGuard, runWriteGuardCli } from "../hooks/write-guard.mjs";
-import { decideStopGate, estimateContextUsage, processRawStopGate, runStopGateCli } from "../hooks/stop-gate.mjs";
+import { decideStopGate, processRawStopGate, runStopGateCli } from '../hooks/stop-gate.mjs';
 import { handleContextMonitor, processRawContextMonitor, runContextMonitorCli } from "../hooks/context-monitor.mjs";
 import { buildResumeCommands, buildRolloverPrompt, collectMultiRepoSummary, main as handoffCliMain, parseRolloverArgs, runRollover } from "./craft-handoff.mjs";
 import { computeWorkspaceDiffFingerprint } from "./lib/diff-fingerprint.mjs";
@@ -246,58 +246,21 @@ test("write-guard blocks generated/lock files and unapproved WAIT_PLAN edits acr
   }
 });
 
-test("stop-gate enforces context rollover, loop tick, verify/coverage rework, and anti-infinite-loop caps", async () => {
+test('stop-gate allows high context and enforces loop/quality, loop tick, verify/coverage rework, and anti-infinite-loop caps', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "craft-sg-"));
   try {
-    // Usage estimation helpers
-    assert.equal(estimateContextUsage({ context_usage_pct: 80 }).ratio, 0.8);
-    assert.equal(estimateContextUsage({ context_usage_pct: 0.5 }).ratio, 0.5);
-    assert.equal(estimateContextUsage({ context_usage_pct: 999 }), null);
-    assert.equal(estimateContextUsage({ context_usage_pct: -1 }), null);
-
-    // Transcript with Claude usage tokens, Antigravity top-level tokens, and byte-size fallback
-    const trClaude = path.join(root, "tr-claude.jsonl");
-    fs.writeFileSync(trClaude, "{bad\n\n" + JSON.stringify({ message: { usage: { input_tokens: 160000, output_tokens: 10000 } } }) + "\n", "utf8");
-    assert.equal(estimateContextUsage({ transcript_path: trClaude }, { SC_CONTEXT_WINDOW: "200000" }).source, "transcript.usage");
-    const trAgy = path.join(root, "tr-agy-tokens.jsonl");
-    fs.writeFileSync(trAgy, JSON.stringify({ type: "PLANNER_RESPONSE", input_tokens: 10000, cache_read_tokens: 90000, output_tokens: 1000 }) + "\n", "utf8");
-    const agyUsage = estimateContextUsage({ transcriptPath: trAgy }, { SC_CONTEXT_WINDOW: "200000" });
-    assert.equal(agyUsage.source, "transcript.usage");
-    assert.ok(agyUsage.ratio > 0.5 && agyUsage.ratio < 0.52);
-    const trCodex = path.join(root, "tr-codex.jsonl");
-    fs.writeFileSync(trCodex, JSON.stringify({
-      type: "event_msg",
-      payload: { type: "token_count", info: { last_token_usage: { total_tokens: 232000 }, model_context_window: 258400 } },
-    }) + "\n", "utf8");
-    const codexUsage = estimateContextUsage({ transcriptPath: trCodex }, {});
-    assert.equal(codexUsage.source, "transcript.usage");
-    assert.ok(codexUsage.ratio > 0.89 && codexUsage.ratio < 0.91);
-    fs.writeFileSync(trCodex, JSON.stringify({
-      type: "event_msg",
-      payload: { type: "token_count", info: { last_token_usage: { total_tokens: 100000 } } },
-    }) + "\n", "utf8");
-    assert.equal(estimateContextUsage({ transcriptPath: trCodex }, { SC_CONTEXT_WINDOW: "200000" }).ratio, 0.5);
-    const trBytes = path.join(root, "tr-agy.jsonl");
-    fs.writeFileSync(trBytes, "x".repeat(1000), "utf8");
-    assert.equal(estimateContextUsage({ transcriptPath: trBytes }, { SC_TRANSCRIPT_MAX_BYTES: "1000" }).source, "transcript.bytes");
-    assert.equal(estimateContextUsage({ transcriptPath: trBytes }, { SC_TRANSCRIPT_MAX_BYTES: "0" }), null);
-
     // Off / non-NO_TOOL_CALL allow
     assert.deepEqual(decideStopGate({}, { host: "antigravity", env: { SC_STOP_GATE: "off" } }), {});
     assert.deepEqual(decideStopGate({ hookEventName: "Stop", terminationReason: "USER_CANCELED" }, { host: "antigravity" }), {});
 
-    // 1) Context threshold blocks twice, then caps to prevent infinite loop
-    const c1 = decideStopGate({ hookEventName: "Stop", terminationReason: "NO_TOOL_CALL", workspacePaths: [root], context_usage_pct: 85 }, { host: "antigravity" });
-    assert.equal(c1.decision, "continue");
-    assert.match(c1.reason, /craft-handoff\.mjs rollover/);
-    const c2 = decideStopGate({ hookEventName: "Stop", terminationReason: "NO_TOOL_CALL", workspacePaths: [root], context_usage_pct: 85 }, { host: "antigravity" });
-    assert.equal(c2.decision, "continue");
-    const c3 = decideStopGate({ hookEventName: "Stop", terminationReason: "NO_TOOL_CALL", workspacePaths: [root], context_usage_pct: 85 }, { host: "antigravity" });
-    assert.deepEqual(c3, {});
+    for (const context_usage_pct of [70, 75, 85, 95, 100]) {
+      assert.deepEqual(decideStopGate({ cwd: root, context_usage_pct }, { host: 'antigravity' }), {});
+      assert.deepEqual(decideStopGate({ cwd: root, context_usage_pct }), { continue: true });
+    }
 
     // 2) Active loop continues on Stop
     startLoop(root, { prompt: "Iterate tests", max: 2 });
-    const l1 = decideStopGate({ cwd: root });
+    const l1 = decideStopGate({ cwd: root, context_usage_pct: 95 });
     assert.equal(l1.decision, "block");
     assert.match(l1.reason, /有界循环迭代 1\/2/);
     // Next tick exhausts loop -> passes through
@@ -372,9 +335,12 @@ test("stop-gate enforces context rollover, loop tick, verify/coverage rework, an
     assert.equal(l1Always.decision, "continue");
     fs.writeFileSync(path.join(tmpDir, "task-gate.json"), JSON.stringify({ gate: "plan", approved: true, recommendedTier: "L2" }), "utf8");
 
+    fs.writeFileSync(path.join(tmpDir, 'task-gate.json'), JSON.stringify({ gate: 'plan', approved: true, recommendedTier: 'L2', mode: 'manual' }), 'utf8');
     // Matching LGTM review receipt -> clean allow!
     fs.writeFileSync(path.join(tmpDir, "review-last.json"), JSON.stringify({ verdict: "LGTM", diffHash: fp }), "utf8");
     assert.deepEqual(decideStopGate({ hookEventName: "Stop", terminationReason: "NO_TOOL_CALL", cwd: root }, { host: "antigravity" }), {});
+
+    assert.equal(JSON.parse(fs.readFileSync(path.join(tmpDir, 'task-gate.json'), 'utf8')).deliveryStatus, 'pending');
 
     // Soft-start bypass protection: without task-gate.json, dirty edits + failed verify-last.json STILL block stop
     fs.rmSync(path.join(tmpDir, "task-gate.json"), { force: true });
@@ -389,7 +355,6 @@ test("stop-gate enforces context rollover, loop tick, verify/coverage rework, an
     fs.writeFileSync(path.join(tmpDir, "verify-last.json"), JSON.stringify({ ok: true, exitCode: 0 }), "utf8");
 
     // Clean git repo fingerprint returns null; untracked-only repo produces non-null hash with empty tracked diff
-    for (const f of [trClaude, trAgy, trCodex, trBytes]) fs.rmSync(f, { force: true });
     execFileSync("git", ["checkout", "--", "app.ts"], { cwd: root });
     assert.equal(computeWorkspaceDiffFingerprint(root), null);
     fs.writeFileSync(path.join(root, "untracked.ts"), "export const u = 1;\n", "utf8");
@@ -420,10 +385,10 @@ test("stop-gate enforces context rollover, loop tick, verify/coverage rework, an
   }
 });
 
-test("craft-handoff rollover generates handoff and spawns same-workspace Antigravity conversation or falls back cleanly", async () => {
+test('craft-handoff rollover generates handoff and only explicitly spawns same-workspace Antigravity conversation or falls back cleanly', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "craft-rollover-"));
   try {
-    assert.match(buildRolloverPrompt(".scratch/super-code-handoff/handoff.md"), /craft-handoff\.mjs clear/);
+    assert.match(buildRolloverPrompt('.scratch/super-code-handoff/handoff.md'), /Next/);
     assert.match(buildRolloverPrompt(".scratch/super-code-handoff/handoff.md", "sess-99"), /来源会话引用：sess-99/);
     const cmdsPlain = buildResumeCommands("line1\nline2");
     assert.match(cmdsPlain.antigravity, /^agy -i '/);
@@ -453,10 +418,20 @@ test("craft-handoff rollover generates handoff and spawns same-workspace Antigra
     const badRoot = await runRollover({ root: path.join(root, "missing"), reason: "context-threshold", title: "", model: "", data: null, dryRun: false }, { env: {} });
     assert.equal(badRoot.exitCode, 2);
 
+    assert.equal(fs.existsSync(path.join(root, '.scratch')), false);
+    const agEnv = { ANTIGRAVITY_LS_ADDRESS: 'localhost', ANTIGRAVITY_CSRF_TOKEN: 'test', ANTIGRAVITY_CONVERSATION_ID: 'ag1' };
+    let calls = 0;
+    const prepare = () => runRollover({ root, reason: 'manual' }, { env: agEnv, fetch: () => { calls++; } });
+    const first = await prepare();
+    assert.equal(first.targetHost, 'antigravity');
+    assert.notEqual(first.handoffPath, (await prepare()).handoffPath);
+    assert.ok(fs.existsSync(path.join(root, first.handoffPath)));
+    assert.equal(fs.existsSync(path.join(root, '.super-code', 'handoff-index.json')), false);
+    assert.equal(calls, 0);
     // Antigravity CreateConversation success
     let capturedBody = null;
     const agOk = await runRollover(
-      { root, reason: "context-threshold", title: "", model: "flash", data: null, dryRun: false },
+      { root, launch: true, reason: 'context-threshold', title: '', model: 'flash', data: null, dryRun: false },
       {
         env: { ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:9999", ANTIGRAVITY_CSRF_TOKEN: "tok", ANTIGRAVITY_PROJECT_ID: "proj-1" },
         fetch: async (_url, opts) => {
@@ -472,7 +447,7 @@ test("craft-handoff rollover generates handoff and spawns same-workspace Antigra
 
     // Antigravity HTTP error & network error fall back to manual_resume
     const agHttpErr = await runRollover(
-      { root, reason: "context-threshold", title: "X", model: "", data: null, dryRun: false },
+      { root, launch: true, reason: 'context-threshold', title: 'X', model: '', data: null, dryRun: false },
       {
         env: { ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:9999", ANTIGRAVITY_CSRF_TOKEN: "tok" },
         fetch: async () => ({ ok: false, status: 403 }),
@@ -482,7 +457,7 @@ test("craft-handoff rollover generates handoff and spawns same-workspace Antigra
     assert.match(agHttpErr.fallbackReason, /HTTP 403/);
 
     const agNetErr = await runRollover(
-      { root, reason: "context-threshold", title: "X", model: "", data: null, dryRun: false },
+      { root, launch: true, reason: 'context-threshold', title: 'X', model: '', data: null, dryRun: false },
       {
         env: { ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:9999", ANTIGRAVITY_CSRF_TOKEN: "tok" },
         fetch: async () => { throw "refused"; },
@@ -495,12 +470,12 @@ test("craft-handoff rollover generates handoff and spawns same-workspace Antigra
     const manual = await runRollover({ root, reason: "context-threshold", title: "", model: "", data: null, dryRun: false }, { env: {} });
     assert.equal(manual.mode, "manual_resume");
     assert.equal(manual.targetHost, "claude");
-    assert.match(manual.command, /^claude '/);
+    assert.match(manual.command, / claude '/);
 
     const codexAuto = await runRollover({ root, reason: "context-threshold", title: "", model: "", data: null, dryRun: false }, { env: { CODEX_THREAD_ID: "cx-1" } });
     assert.equal(codexAuto.targetHost, "codex");
     assert.equal(codexAuto.sourceSession, "cx-1");
-    assert.match(codexAuto.command, /^codex '/);
+    assert.match(codexAuto.command, / codex '/);
 
     const claudeExplicit = await runRollover({ root, reason: "manual", host: "claude", title: "", model: "", data: null, dryRun: false }, { env: { ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:9999", ANTIGRAVITY_CSRF_TOKEN: "tok" } });
     assert.equal(claudeExplicit.mode, "manual_resume");
@@ -548,21 +523,24 @@ test("craft-handoff rollover generates handoff and spawns same-workspace Antigra
 
     // CLI main dispatch (help, passthrough, unknown, rollover text/json/created)
     assert.equal(await handoffCliMain([]), 0);
-    assert.equal(await handoffCliMain(["validate", "--root", root]), 0);
+    assert.equal(await handoffCliMain(['validate', '--root', root, '--input', path.join(root, first.handoffPath)]), 0);
+    assert.equal(await handoffCliMain(['rollover', '--root', root, '--data', JSON.stringify({ generated_at: 'invalid' })]), 2);
     assert.equal(await handoffCliMain(["unknown"]), 2);
+    assert.equal(await handoffCliMain(['rollover', '--root', root, '--data', '{']), 2);
+    assert.equal(await handoffCliMain(['rollover', '--root', root, '--reason', 'bogus']), 2);
     assert.equal(await handoffCliMain(["rollover", "--bogus"]), 2);
     assert.equal(await handoffCliMain(["rollover", "--help"]), 0);
     assert.equal(await handoffCliMain(["rollover", "--root", root, "--dry-run", "--json"], { env: {} }), 0);
     assert.equal(await handoffCliMain(["rollover", "--root", root, "--dry-run"], { env: {} }), 0);
     assert.equal(
-      await handoffCliMain(["rollover", "--root", root], {
+      await handoffCliMain(['rollover', '--root', root, '--launch'], {
         env: { ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:9999", ANTIGRAVITY_CSRF_TOKEN: "tok" },
         fetch: async () => ({ ok: true, json: async () => ({ conversation: { conversationId: "c-2" } }) }),
       }),
       0,
     );
     assert.equal(
-      await handoffCliMain(["rollover", "--root", root], {
+      await handoffCliMain(['rollover', '--root', root, '--launch'], {
         env: { ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:9999", ANTIGRAVITY_CSRF_TOKEN: "tok" },
         fetch: async () => ({ ok: true, json: async () => ({ conversation: {} }) }),
       }),
@@ -574,68 +552,92 @@ test("craft-handoff rollover generates handoff and spawns same-workspace Antigra
   }
 });
 
-test("context-monitor stays silent below 70%, warns once at 70-79%, and instructs rollover at >=80%", async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "craft-cm-"));
-  try {
-    assert.deepEqual(handleContextMonitor({}, { env: { SC_CONTEXT_MONITOR: "off" } }), {});
-    assert.deepEqual(handleContextMonitor({}), {});
-    assert.deepEqual(handleContextMonitor({ cwd: root, context_usage_pct: 50 }), {});
-
-    // Soft warning fires once per conversationId (first with no waterline file, then corrupt waterline recovers cleanly)
-    const freshWarn = handleContextMonitor({ workspacePaths: [root], conversationId: "c0", context_usage_pct: 71 });
-    assert.match(freshWarn.injectSteps?.[0]?.systemMessage?.systemMessage ?? "", /71%/);
-    fs.writeFileSync(path.join(root, ".craft", "tmp", "ctx-waterline.json"), "{bad", "utf8");
-    const warn1 = handleContextMonitor({ workspacePaths: [root], conversationId: "c1", context_usage_pct: 72 });
-    assert.match(warn1.injectSteps?.[0]?.systemMessage?.systemMessage ?? "", /72%/);
-    const warn2 = handleContextMonitor({ workspacePaths: [root], conversationId: "c1", context_usage_pct: 75 });
-    assert.deepEqual(warn2, {});
-
-    // Hard warning at >=80% directs rollover (Antigravity & Codex PreModelRequest)
-    const hard = handleContextMonitor({ cwd: root, conversationId: "c1", context_usage_pct: 84 });
-    assert.match(hard.injectSteps?.[0]?.systemMessage?.systemMessage ?? "", /craft-handoff\.mjs rollover/);
-    const codexPreModel = handleContextMonitor({ hook_event_name: "PreModelRequest", cwd: root, conversationId: "cx1", context_usage_pct: 84 });
-    assert.equal(codexPreModel.hookSpecificOutput?.hookEventName, "PreModelRequest");
-    assert.match(codexPreModel.hookSpecificOutput?.additionalContext ?? "", /craft-handoff\.mjs rollover/);
-
-    // Fresh active handoff silences monitor
-    const nowIso = new Date().toISOString();
-    fs.mkdirSync(path.join(root, ".super-code"), { recursive: true });
-    fs.mkdirSync(path.join(root, ".scratch", "super-code-handoff"), { recursive: true });
-    fs.writeFileSync(
-      path.join(root, ".scratch", "super-code-handoff", "handoff.md"),
-      `---\nschema: super-code.handoff.v1\nreason: context-threshold\nstatus: active\ngenerated_at: ${nowIso}\ntier: L2\nbranch: main\nhead: abc\n---\n`,
-      "utf8",
-    );
-    fs.writeFileSync(
-      path.join(root, ".super-code", "handoff-index.json"),
-      JSON.stringify({ status: "active", path: ".scratch/super-code-handoff/handoff.md", generated_at: nowIso }),
-      "utf8",
-    );
-    assert.deepEqual(handleContextMonitor({ cwd: root, context_usage_pct: 90 }), {});
-
-    // Default cwd fallback, raw parser, CLI wrapper & direct subprocess entrypoint
-    assert.deepEqual(processRawContextMonitor(""), {});
-    assert.deepEqual(processRawContextMonitor("{bad"), {});
-    const fallbackHard = handleContextMonitor({ context_usage_pct: 85 }, { env: { SC_CONTEXT_WARN_THRESHOLD: "0.7", SC_CONTEXT_HARD_THRESHOLD: "0.8" } });
-    assert.equal(typeof fallbackHard, "object");
-    let ttyOut = "";
-    await runContextMonitorCli({ stdin: { isTTY: true }, stdout: { write: (s) => { ttyOut += s; } } });
-    assert.equal(ttyOut, "{}\n");
-    let pipeOut = "";
-    await runContextMonitorCli({ stdin: Readable.from([JSON.stringify({ cwd: root, context_usage_pct: 20 })]), stdout: { write: (s) => { pipeOut += s; } } });
-    assert.equal(pipeOut, "{}\n");
-    const directCli = spawnSync(process.execPath, [path.resolve("craft-super-code/hooks/context-monitor.mjs")], {
-      input: JSON.stringify({ cwd: root, context_usage_pct: 20 }),
-      encoding: "utf8",
-    });
-    assert.equal(directCli.status, 0);
-    assert.equal(directCli.stdout.trim(), "{}");
-    const subOut = execFileSync(process.execPath, [path.join(here, "../hooks/context-monitor.mjs")], {
-      input: JSON.stringify({ cwd: root, context_usage_pct: 20 }),
-      encoding: "utf8",
-    });
-    assert.equal(subOut.trim(), "{}");
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+test('PostCompact counts are isolated and advisory only at normal Stop', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rollover-advice-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const env = { XDG_STATE_HOME: root };
+  const input = { cwd: root, session_id: 'example', context_usage_pct: 95 };
+  const options = { env, host: 'codex' };
+  const compact = { cwd: root, session_id: input.session_id, hook_event_name: 'PostCompact' };
+  const stop = () => decideStopGate(input, options);
+  for (let i = 0; i < 2; i++) {
+    assert.deepEqual(handleContextMonitor(compact, options), {});
+    assert.deepEqual(stop(), { continue: true });
   }
+  handleContextMonitor(compact, options);
+  assert.deepEqual(decideStopGate({ ...input, session_id: 'other' }, options), { continue: true });
+  assert.deepEqual(handleContextMonitor(input, { ...options, state: { taskId: 'other' }, stop: true }), {});
+  assert.deepEqual(handleContextMonitor(input, { ...options, state: { task: { mode: 'auto', deliveryStatus: 'passed' } }, stop: true }), {});
+  const advice = stop();
+  const pending = { ...options, state: { task: { mode: 'manual', deliveryStatus: 'passed' } }, stop: true };
+  assert.match(handleAdviceForPending(), /仍较高/);
+  function handleAdviceForPending() {
+    const event = { ...compact, session_id: 'pending', context_usage_pct: 80 };
+    handleContextMonitor(event, options);
+    return handleContextMonitor({ ...input, session_id: 'pending' }, pending).systemMessage;
+  }
+  assert.equal(advice.continue, true);
+  assert.match(advice.systemMessage, /3 次.*\$craft-rollover/);
+  assert.deepEqual(stop(), { continue: true });
+  assert.deepEqual(handleContextMonitor({ ...compact, session_id: 'high', context_usage_pct: 80 }, options), {});
+  assert.match(decideStopGate({ ...input, session_id: 'high' }, { env }).systemMessage, /仍较高.*craft-super-code:craft-rollover/);
+  assert.deepEqual(handleContextMonitor({ ...input, agent_id: 'sub' }, options), {});
+  assert.deepEqual(handleContextMonitor(compact, { env: { SC_CONTEXT_MONITOR: 'off' } }), {});
+  assert.deepEqual(handleContextMonitor(input, options), {});
+  assert.deepEqual(processRawContextMonitor('invalid'), {});
+  assert.deepEqual(processRawContextMonitor(''), {});
+  assert.deepEqual(handleContextMonitor(compact, { env: { XDG_STATE_HOME: import.meta.filename } }), {});
+  for (const stdin of [{ isTTY: true }, Readable.from(['{}'])]) {
+    let out = '';
+    await runContextMonitorCli({ stdin, stdout: { write: s => { out += s; } } });
+    assert.equal(out, '{}\n');
+  }
+});
+
+test('without compaction events only unique completed turns count', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rollover-turns-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const env = { XDG_STATE_HOME: root };
+  for (const host of ['antigravity', 'codex']) {
+    const options = { env, host, state: {}, stop: true };
+    const pre = { hookEventName: 'PreInvocation', workspacePaths: [root], conversationId: host, invocationNum: 0 };
+    for (let i = 0; i < 39; i++) {
+      const turn = { cwd: root, conversationId: host, turn_id: String(i) };
+      assert.deepEqual(handleContextMonitor(turn, options), {});
+      assert.deepEqual(handleContextMonitor(turn, options), {});
+    }
+    if (host === 'antigravity') {
+      assert.deepEqual(handleContextMonitor({ ...pre, invocationNum: 1 }, { env }), {});
+      assert.match(handleContextMonitor(pre, { env }).injectSteps[0].systemMessage.systemMessage, /准备交接/);
+      assert.deepEqual(handleContextMonitor(pre, { env }), {});
+      assert.deepEqual(decideStopGate({ cwd: root, conversationId: host }, { env, host }), {});
+    } else {
+      assert.match(handleContextMonitor({ cwd: root, session_id: host }, options).systemMessage, /40 轮/);
+    }
+  }
+});
+
+test('a selected handoff takes precedence over a workspace index', async t => {
+  const { buildRecoverySummary } = await import('../hooks/session-start.mjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rollover-index-'));
+  const old = process.env;
+  process.env = { ...old };
+  t.after(() => {
+    process.env = old;
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const prepared = await runRollover({ root, host: 'claude' }, { env: {} });
+  process.env.SC_HANDOFF_FILE = prepared.handoffPath;
+  assert.ok(buildRecoverySummary(root).includes(prepared.handoffPath));
+  fs.unlinkSync(path.join(root, prepared.handoffPath));
+  assert.ok(!buildRecoverySummary(root).includes(prepared.handoffPath));
+  process.env.SC_HANDOFF_FILE = '../invalid';
+  assert.ok(!buildRecoverySummary(root).includes('../invalid'));
+  const env = { XDG_STATE_HOME: root };
+  assert.deepEqual(handleContextMonitor({ hookEventName: 'PreInvocation', invocationNum: 0, conversationId: 'fresh' }, { env }), {});
+  const out = execFileSync(process.execPath, [path.join(here, '../hooks/context-monitor.mjs')], { cwd: root, input: '{}', encoding: 'utf8' });
+  assert.deepEqual(JSON.parse(out), {});
+  const read = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', (file, ...args) => (String(file).endsWith('.md') ? 'corrupted' : read(file, ...args)));
+  await assert.rejects(runRollover({ root, host: 'claude' }, { env: {} }), /readback/);
 });

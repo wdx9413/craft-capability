@@ -1,105 +1,86 @@
 #!/usr/bin/env node
-/**
- * context-monitor.mjs — Ultra-light PreInvocation context waterline monitor.
- *
- * Checks transcript size before model invocation (<1ms, zero LLM):
- *   - < 70% (default SC_CONTEXT_WARN_THRESHOLD): silent `{}`
- *   - 70%..79%: one-time soft warning to plan handoff rollover
- *   - >= 80% (default SC_CONTEXT_HARD_THRESHOLD) without fresh handoff:
- *     strong instruction to run `craft-handoff.mjs rollover` immediately
- *     so a fresh same-workspace conversation starts before compaction dilution.
- */
+// Count completed compactions and normal turns. Never read transcript bytes or
+// feed a context warning back into a Stop decision.
 import fs from "node:fs";
 import path from "node:path";
+import os from 'node:os';
+import { digest, atomic } from '../scripts/lib/worktree-snapshot.mjs';
 import { fileURLToPath } from "node:url";
-import { recordTrace } from "craft-common-base/trace";
-import { hasFreshHandoff } from "../scripts/handoff.mjs";
-import { estimateContextUsage } from "./stop-gate.mjs";
+import { readTaskState } from '../scripts/lib/task-state.mjs';
+import { ownerFor } from '../scripts/lib/continuity.mjs';
 
-const DEFAULT_WARN = 0.7;
-const DEFAULT_HARD = 0.8;
+import { parseRequest, updateBrief } from '../scripts/lib/task-brief.mjs';
+import { collectSnapshot } from '../scripts/handoff.mjs';
 
-function resolveRoot(payload) {
-  if (typeof payload?.cwd === "string" && payload.cwd.trim()) return path.resolve(payload.cwd);
-  if (Array.isArray(payload?.workspacePaths) && typeof payload.workspacePaths[0] === "string" && payload.workspacePaths[0].trim()) {
-    return path.resolve(payload.workspacePaths[0]);
-  }
-  return process.cwd();
-}
+const inject = message => ({ injectSteps: [{ systemMessage: { systemMessage: '仅在本轮最终回复末尾提示，不要启动会话。' + message } }] });
+const COMPACTIONS = 3;
+const FALLBACK_TURNS = 40;
 
-function readWaterline(root) {
-  const file = path.join(root, ".craft", "tmp", "ctx-waterline.json");
-  if (!fs.existsSync(file)) return null;
-  try {
-    return JSON.parse(fs.readFileSync(file, "utf8"));
-  } catch {
-    return null;
-  }
-}
-
-function writeWaterline(root, state) {
-  const file = path.join(root, ".craft", "tmp", "ctx-waterline.json");
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, `${JSON.stringify(state, null, 2)}\n`, "utf8");
-}
-
-export function handleContextMonitor(payload, options = {}) {
+export function handleContextMonitor(input, options = {}) {
   const env = options.env || process.env;
-  const nowMs = options.nowMs ?? Date.now();
-  if (String(env.SC_CONTEXT_MONITOR || "").trim().toLowerCase() === "off") return {};
-
-  const usage = estimateContextUsage(payload, env);
-  if (!usage) return {};
-
-  const warnAt = Number(env.SC_CONTEXT_WARN_THRESHOLD || DEFAULT_WARN);
-  const hardAt = Number(env.SC_CONTEXT_HARD_THRESHOLD || DEFAULT_HARD);
-  if (usage.ratio < warnAt) return {};
-
-  const root = resolveRoot(payload);
-  if (hasFreshHandoff(root, nowMs)) return {};
-
-  const convId = String(payload?.conversationId || "local");
-  const level = usage.ratio >= hardAt ? "hard" : "warn";
-  const prev = readWaterline(root);
-  if (level === "warn" && prev && prev.conversationId === convId && prev.level === "warn") {
+  const session = ownerFor(input, env);
+  if (!session || env.SC_CONTEXT_MONITOR === 'off' || input.agent_id) return {};
+  const compact = input.hook_event_name === 'PostCompact';
+  const preview = input.hookEventName === 'PreInvocation' && input.invocationNum === 0;
+  const submit = input.hook_event_name === 'UserPromptSubmit';
+  if (!compact && !preview && !submit && !options.stop) return {};
+  try {
+    const root = path.resolve(options.root || input.cwd || input.workspacePaths?.[0] || process.cwd());
+    const state = options.state || readTaskState(root, { taskId: env.SC_TASK_ID });
+    const task = state.task;
+    const request = submit || preview ? parseRequest(input.prompt || input.lastUserInput) : {};
+    const finished = task?.deliveryStatus === 'completed' || task?.action === 'READY' ||
+      (task?.mode === 'auto' && task.deliveryStatus === 'passed');
+    const key = digest(JSON.stringify([root, state.currentBranch, state.taskId, session]));
+    const dir = path.join(env.XDG_STATE_HOME || path.join(os.homedir(), '.local/state'), 'craft', 'rollover');
+    const file = path.join(dir, key + '.json');
+    const counts = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : { compact: 0, turns: 0 };
+    if (submit || preview) {
+      if (!request.fresh && env.SC_CONTINUITY !== 'off' && (request.goal || request.constraints?.length)) {
+        updateBrief({ root, state, session, env, data: request, snapshot: collectSnapshot(root), save: true });
+      }
+      if (request.fresh || request.signal) {
+        const category = request.fresh ? 'switchShown' : 'driftShown';
+        if (counts[category]) return {};
+        counts[category] = true;
+        fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+        atomic(file, JSON.stringify(counts));
+        const message = request.fresh ? '独立需求建议开空白会话，不继承上一任务的交接和授权。若仍是原任务可继续。' :
+          '建议核对最新差异和用户约束，收尾后可输入「准备交接」在新会话继续。';
+        return preview ? inject(message) : { systemMessage: message };
+      }
+      if (submit) return {};
+    }
+    if (finished) return {};
+    if (counts.shown) return {};
+    if (compact) {
+      counts.compact++;
+      // Only trust an explicit post-compaction measurement.
+      if (input.context_usage_pct >= 75 && input.context_usage_pct <= 100) counts.high = true;
+    } else if (options.stop) {
+      if (input.turn_id && input.turn_id === counts.lastTurn) return {};
+      counts.lastTurn = input.turn_id;
+      counts.turns++;
+    }
+    if (options.signal) counts.signal = options.signal;
+    const due = counts.signal || counts.high || counts.compact >= COMPACTIONS ||
+      (counts.compact === 0 && counts.turns + Number(preview) >= FALLBACK_TURNS);
+    // Antigravity Stop cannot display a message without restarting the loop.
+    if (preview && !due) return {};
+    counts.shown = due && !compact && options.host !== 'antigravity';
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    atomic(file, JSON.stringify(counts));
+    if (!counts.shown) return {};
+    let reason = counts.compact ? `已压缩 ${counts.compact} 次` : `已完成 ${counts.turns} 轮对话`;
+    if (counts.high) reason = '压缩后上下文占用仍较高';
+    if (counts.signal) reason = counts.signal;
+    if (preview) return inject(reason + '。仍有待办时可输入「准备交接」，也可继续当前会话。');
+    const action = options.host === 'codex' ? '$craft-rollover' : '/craft-super-code:craft-rollover';
+    return { systemMessage: `${reason}。如需新会话继续，输入 ${action} 准备交接。忽略即可继续当前会话。` };
+  } catch (error) {
+    process.stderr.write('[craft] context advice unavailable: ' + error.message + '\n');
     return {};
   }
-
-  const pct = Math.round(usage.ratio * 100);
-  writeWaterline(root, { conversationId: convId, level, pct, at: new Date(nowMs).toISOString() });
-  const started = performance.now();
-  const message = level === "hard"
-    ? `[craft-super-code] 上下文水位已达 ${pct}%（来源 ${usage.source}），接近压缩极限。请立即收束当前步骤并运行 craft-handoff.mjs rollover --root . --reason context-threshold，生成交接清单并在同工作区开启新会话继续。`
-    : `[craft-super-code] 上下文水位已达 ${pct}%（预警线 ${Math.round(warnAt * 100)}%），建议完成当前原子任务后使用 craft-handoff.mjs rollover 切换新会话，避免上下文压缩稀释。`;
-
-  const isCodexPreModel = payload?.hook_event_name === "PreModelRequest";
-  recordTrace({
-    plugin: "craft-super-code",
-    cmd: "context-monitor",
-    host: isCodexPreModel ? "codex" : "antigravity",
-    outcome: "ok",
-    durationMs: performance.now() - started,
-    repoRoot: root,
-    metrics: { level, usage_pct: pct, source: usage.source },
-  }, { env });
-
-  if (isCodexPreModel) {
-    return {
-      hookSpecificOutput: {
-        hookEventName: "PreModelRequest",
-        additionalContext: message,
-      },
-    };
-  }
-  return {
-    injectSteps: [
-      {
-        systemMessage: {
-          systemMessage: message,
-        },
-      },
-    ],
-  };
 }
 
 export function processRawContextMonitor(raw, options = {}) {
@@ -121,7 +102,7 @@ export async function runContextMonitorCli({ stdin = process.stdin, stdout = pro
   stdout.write(`${JSON.stringify(processRawContextMonitor(raw))}\n`);
 }
 
-const invokedDirectly = fs.existsSync(process.argv[1]) && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
+const invokedDirectly = fs.existsSync(process.argv[1]) && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url) && path.basename(process.argv[1]) === 'context-monitor.mjs';
 if (invokedDirectly) {
   await runContextMonitorCli();
 }

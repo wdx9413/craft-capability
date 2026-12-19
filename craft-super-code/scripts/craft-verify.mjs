@@ -29,6 +29,9 @@ import {
   recordBreakerFailure,
   resetBreaker,
 } from "./lib/circuit-breaker.mjs";
+import { digest } from './lib/worktree-snapshot.mjs';
+import { identify, reviewedRetirement } from './lib/delivery.mjs';
+import { recordAttempt } from './lib/outcomes.mjs';
 import { scanRepoAntiGaming } from "./gate-edit-check.mjs";
 import { runCoverageGate } from "./craft-coverage.mjs";
 import { computeTargetFingerprint } from "./lib/diff-fingerprint.mjs";
@@ -230,6 +233,7 @@ function defaultExec(command, cwd, timeoutMs) {
   const started = Date.now();
   const res = spawnSync(command, {
     shell: true,
+    env: { ...process.env, NODE_TEST_CONTEXT: undefined },
     cwd,
     timeout: timeoutMs,
     encoding: "utf8",
@@ -278,7 +282,9 @@ export function readActiveContextSession(repoRoot, taskId) {
 const MAX_CTX_DRAFTS = 20;
 
 function persistVerifyOutcome(repoRoot, outcome, taskId = null) {
-  return recordTaskEvidence(repoRoot, "verify", outcome, { taskId });
+  const receipt = recordTaskEvidence(repoRoot, 'verify', outcome, { taskId });
+  recordAttempt(repoRoot, taskId, receipt);
+  return receipt;
 }
 
 function buildEvidenceMeta(beforeFp, afterFp, status) {
@@ -398,10 +404,16 @@ export function runVerify(options, deps = {}) {
   const activeCtxIds = readActiveContextSession(repoRoot, taskId);
   let totalDurationMs = 0;
   let combinedRaw = "";
+  const testCommands = [];
   for (const cmd of commands) {
     const res = execFn(cmd, repoRoot, timeoutMs);
     totalDurationMs += res.durationMs;
     const raw = [res.stdout, res.stderr, res.error].filter(Boolean).join("\n");
+    // Only link explicit test files from successful runner invocations reporting actual passes.
+    if (res.exitCode === 0 && /^(?:node --test |(?:python3? -m )?pytest |go test |(?:npx )?(?:vitest|jest) )/u.test(cmd) &&
+        !/[;&|<>\x60$\r\n]|--(?:test-name-pattern|test-skip-pattern|test-only|test-shard|collect-only|listTests|testNamePattern)|\s-[kt]\b/u.test(cmd) && /(?:\b[1-9]\d* passed\b|(?:ℹ|#) pass [1-9]\d*\b|^ok\s+\S+\s+[\d.]+s)/mu.test(raw)) {
+      testCommands.push(cmd);
+    }
     combinedRaw += `${raw}\n`;
     if (res.exitCode !== 0) {
       const saved = persistRawVerifyLog(repoRoot, raw, new Date(), taskId);
@@ -426,6 +438,7 @@ export function runVerify(options, deps = {}) {
         recoveredFromFailure: false,
         signature: dehydrated.signature,
         ctxSessionIds: activeCtxIds,
+        ctxUseId: options.ctxUseId,
         ...buildEvidenceMeta(beforeFp, afterFp, "fail"),
       }, taskId);
       if (breaker.tripped) updateDeliveryStatus(repoRoot, "handed_off", { taskId });
@@ -454,12 +467,23 @@ export function runVerify(options, deps = {}) {
     }
   }
 
+  let retirement;
   if (runAntiGaming) {
     const anti = deps.antiGamingScan ? deps.antiGamingScan(repoRoot) : scanRepoAntiGaming(repoRoot);
     if (anti.error) {
+      persistVerifyOutcome(repoRoot, {
+        at: new Date().toISOString(),
+        ok: false,
+        exitCode: 2,
+        commands,
+        ctxSessionIds: activeCtxIds,
+        ctxUseId: options.ctxUseId,
+        ...buildEvidenceMeta(beforeFp, computeTargetFingerprint(repoRoot, { scope, baseRef }), 'fail'),
+      }, taskId);
       return { exitCode: 2, ok: false, breakerOpen: false, text: `craft-verify: anti-gaming check unavailable: ${anti.error}` };
     }
-    if (!anti.ok) {
+    if (!anti.ok) retirement = reviewedRetirement(repoRoot, taskId, beforeFp, anti.findings, commands);
+    if (!anti.ok && !retirement) {
       const detail = anti.findings.slice(0, 10).map((f) => `  ${f.severity.toUpperCase()} ${f.file}:${f.line} [${f.rule}] ${f.evidence}`).join("\n");
       const afterFp = computeTargetFingerprint(repoRoot, { scope, baseRef });
       persistVerifyOutcome(repoRoot, {
@@ -469,6 +493,9 @@ export function runVerify(options, deps = {}) {
         commands,
         recoveredFromFailure: false,
         ctxSessionIds: activeCtxIds,
+        ctxUseId: options.ctxUseId,
+        testCommands,
+        blockedFindings: digest(JSON.stringify(identify(anti.findings).map(f => f.id))),
         ...buildEvidenceMeta(beforeFp, afterFp, "fail"),
       }, taskId);
       recordTrace({
@@ -496,7 +523,9 @@ export function runVerify(options, deps = {}) {
         commands,
         recoveredFromFailure: false,
         ctxSessionIds: activeCtxIds,
-      });
+        ctxUseId: options.ctxUseId,
+        ...buildEvidenceMeta(beforeFp, computeTargetFingerprint(repoRoot, { scope, baseRef }), 'fail'),
+      }, taskId);
       recordTrace({
         plugin: "craft-super-code",
         cmd: "verify",
@@ -537,6 +566,7 @@ export function runVerify(options, deps = {}) {
         commands,
         recoveredFromFailure: false,
         ctxSessionIds: activeCtxIds,
+        ctxUseId: options.ctxUseId,
         ...buildEvidenceMeta(beforeFp, afterFp, "fail"),
       }, taskId);
       return { exitCode: covRes.exitCode, ok: false, breakerOpen: false, text: covRes.text, coverage: covRes.report };
@@ -554,6 +584,7 @@ export function runVerify(options, deps = {}) {
       commands,
       recoveredFromFailure: false,
       ctxSessionIds: activeCtxIds,
+      ctxUseId: options.ctxUseId,
       ...evidenceMeta,
     }, taskId);
     recordTrace({
@@ -584,6 +615,9 @@ export function runVerify(options, deps = {}) {
     recoveredFromFailure: Boolean(capturedDraft),
     ctxSessionIds: activeCtxIds,
     ...evidenceMeta,
+    testCommands,
+    antiGaming: runAntiGaming,
+    retirement,
     ctxUseId: options.ctxUseId,
   }, taskId);
   const summary = summarizePassCount(combinedRaw, commands.length);
