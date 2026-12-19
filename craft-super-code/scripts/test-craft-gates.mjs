@@ -641,3 +641,23 @@ test('a selected handoff takes precedence over a workspace index', async t => {
   t.mock.method(fs, 'readFileSync', (file, ...args) => (String(file).endsWith('.md') ? 'corrupted' : read(file, ...args)));
   await assert.rejects(runRollover({ root, host: 'claude' }, { env: {} }), /readback/);
 });
+
+test('scope applies to every patch path including moves and read-only plans', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-targets-'));
+  t.after(() => fs.rmSync(root, { recursive: true }));
+  fs.mkdirSync(path.join(root, '.craft/tmp'), { recursive: true });
+  const gate = constraints => fs.writeFileSync(path.join(root, '.craft/tmp/task-gate.json'),
+    JSON.stringify({ approved: true, constraints, scopeFiles: ['a.ts'], updatedAt: new Date().toISOString() }));
+  const apply = input => decideWriteGuard({ cwd: root,
+    hook_event_name: 'PreToolUse',
+    tool_name: 'apply_patch',
+    tool_input: { input } }, { env: {} });
+  const patch = '*** Update File: a.ts\n+example\n';
+  assert.equal(apply(patch + '*** Add File: dist/output.js').hookSpecificOutput.permissionDecision, 'deny');
+  gate(['read-only']);
+  assert.equal(apply(patch).hookSpecificOutput.permissionDecision, 'deny');
+  gate(['scope-only']);
+  assert.equal(apply(patch).continue, true);
+  assert.equal(apply(patch + '*** Move to: b.ts').hookSpecificOutput.permissionDecision, 'deny');
+  assert.equal(apply(patch + '*** Update File: b.ts').hookSpecificOutput.permissionDecision, 'deny');
+});

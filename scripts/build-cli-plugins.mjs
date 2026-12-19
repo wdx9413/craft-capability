@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 
 const CAP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const OUT_ROOT = path.join(CAP_ROOT, "dist", "plugins");
-const VERSION = "0.34.0";
+const VERSION = '0.35.0';
 const ANTIGRAVITY_ALLOWED_MANIFEST_KEYS = new Set([
   "name",
   "displayName",
@@ -213,6 +213,8 @@ const SUPER_CODE_TIERS_REF = `# L1 / L2 / L3 Detailed Engineering Protocol (On-D
 4. Mandatory isolated diff review: \`node "<plugin_root>/bin/craft-review.mjs" --req "<3-5 sentence requirement>"\`. Fix any of the 8 high-risk defect categories (including Security & Database/RDS/DBProxy) until LGTM.
 
 ## 3-Strike Circuit Breaker
+For partial task usage after verification, run node "<plugin_root>/bin/craft-delivery.mjs" measure --task-id ID --host HOST --usage FILE on a local transcript containing explicit task IDs.
+
 If \`craft-verify.mjs\` exits with code 3 (same error hash 3 times), STOP editing and output:
 1. Summary of the 3 attempted fixes
 2. Root-cause hypothesis
@@ -266,7 +268,7 @@ node "<plugin_root>/bin/craft-cb.mjs" <command> ...
       capabilities: ["L1/L2/L3 routing", "Dehydrated verify & 3-strike breaker", "Isolated L3 diff review"],
     },
     commands: [
-      ...['git', 'contract', 'diagnose', 'delivery'].map(tool => ({
+      ...['git', 'contract', 'diagnose', 'delivery', 'tools'].map(tool => ({
         name: "craft-" + tool, file: "craft-" + tool + ".mjs",
         entry: path.join(CAP_ROOT, "craft-super-code", "scripts", "craft-" + tool + ".mjs"),
       })),
@@ -512,7 +514,8 @@ These are separate invocations. Set MODE to manual or auto. Replace example file
 Invoke the bundled CLI directly from this plugin's root (\`<plugin_root>\` is two directories above this \`SKILL.md\`, i.e. \`../../bin/craft-ctx.mjs\`; on Claude Code \`\${CLAUDE_PLUGIN_ROOT}/bin/craft-ctx.mjs\`; on Codex \`\${PLUGIN_ROOT}/bin/craft-ctx.mjs\`):
 
 \`\`\`bash
-node "<plugin_root>/bin/craft-ctx.mjs" <search|show|upsert|note|use|feedback|check|maintain|distill|promote|history|revoke|forget|audit-docs|validate-scout|migrate> ...
+node "<plugin_root>/bin/craft-ctx.mjs" <search|show|upsert|note|use|feedback|check|maintain|distill|promote|history|revoke|forget|audit-docs|validate-scout|migrate|backup|restore|rebind|workflow> ...
+node "<plugin_root>/bin/craft-ctx.mjs" explain ID [QUERY] [--task ID] [--path FILE]
 \`\`\`
 
 ## Commands
@@ -529,7 +532,7 @@ node "<plugin_root>/bin/craft-ctx.mjs" <search|show|upsert|note|use|feedback|che
     codexInterface: {
       displayName: "Craft DataSec",
       shortDescription: "零依赖本地敏感信息同步脱敏与拦截 Hook（三端统一）。",
-      longDescription: "本地 Hook 默认仅启用手机号与邮箱规则，其他内置规则默认关闭。",
+      longDescription: '本地 Hook 默认检查手机号、邮箱和高置信凭据。',
       developerName: "wdx9413",
       category: "Security",
       capabilities: ["Pre/PostToolUse redaction", "Zero-dependency local rules", "Tri-host native hooks"],
@@ -537,20 +540,25 @@ node "<plugin_root>/bin/craft-ctx.mjs" <search|show|upsert|note|use|feedback|che
     commands: [{ name: "craft-datasec-hook", file: "hook.mjs", entry: path.join(CAP_ROOT, "craft-datasec", "cli.ts") }],
     claudeHooks: {
       hooks: {
+        UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/bin/hook.mjs" claude UserPromptSubmit', timeout: 30, onFailure: 'block' }] }],
         PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: "node \"${CLAUDE_PLUGIN_ROOT}/bin/hook.mjs\" claude PreToolUse", timeout: 30, onFailure: "block" }] }],
         PostToolUse: [{ matcher: "*", hooks: [{ type: "command", command: "node \"${CLAUDE_PLUGIN_ROOT}/bin/hook.mjs\" claude PostToolUse", timeout: 30, onFailure: "block" }] }],
+        PostToolUseFailure: [{ matcher: '*', hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/bin/hook.mjs" claude PostToolUseFailure', timeout: 30, onFailure: 'block' }] }],
         SessionEnd: [{ hooks: [{ type: "command", command: "node \"${CLAUDE_PLUGIN_ROOT}/bin/hook.mjs\" claude SessionEnd", timeout: 15 }] }],
       },
     },
     codexHooks: {
       hooks: {
+        UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'node "${PLUGIN_ROOT}/bin/hook.mjs" codex UserPromptSubmit', timeout: 30 }] }],
         PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: "node \"${PLUGIN_ROOT}/bin/hook.mjs\" codex PreToolUse", timeout: 30 }] }],
         PostToolUse: [{ matcher: "*", hooks: [{ type: "command", command: "node \"${PLUGIN_ROOT}/bin/hook.mjs\" codex PostToolUse", timeout: 30 }] }],
-        SessionEnd: [{ hooks: [{ type: "command", command: "node \"${PLUGIN_ROOT}/bin/hook.mjs\" codex SessionEnd", timeout: 15 }] }],
+        SessionEnd: [{ hooks: [{ type: 'command', command: 'node "${PLUGIN_ROOT}/bin/hook.mjs" codex SessionEnd', timeout: 3 }] }],
       },
     },
     antigravityHooks: {
       "craft-datasec-guard": {
+        PreInvocation: [{ type: 'command', command: 'node ./bin/hook.mjs antigravity PreInvocation', timeout: 15 }],
+        PostToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: 'node ./bin/hook.mjs antigravity PostToolUse', timeout: 15 }] }],
         PreToolUse: [
           {
             matcher: "*",
@@ -565,15 +573,18 @@ node "<plugin_root>/bin/craft-ctx.mjs" <search|show|upsert|note|use|feedback|che
     skillDesc: "Local zero-dependency sensitive text & PII redaction hook (craft-datasec) with CN/international PII rules, declarative .craft/datasec-rules*.md extensions, and TTL auto-resuming pause control. Use when configuring PII protection, checking redaction status, adding custom redaction rules, or pausing/resuming local redaction.",
     skillBody: `# craft-datasec
 
-Only phone and email rules enabled by default. Local synchronous redaction hook protecting outbound model prompts, tool calls, and durable context writes (zero external telemetry).
+Default rules cover phone numbers, email and credentials. Run hook.mjs doctor for local checks. Actual enforcement depends on host support. A failed shell command can reach the model even when a stop was requested. Set CRAFT_DATASEC_BLOCK_SHELL=1 before starting the host to deny known shell tools while hooks are active. For reviewed local commands outside the host, use node bin/hook.mjs protect -- PROGRAM ARG... to withhold unsafe output. Never grant blanket execution permission to this wrapper.
 
 ## Management Commands
 \`\`\`bash
+node "<plugin_root>/bin/hook.mjs" check --staged
+node "<plugin_root>/bin/hook.mjs" check --file PATH
+node "<plugin_root>/bin/hook.mjs" protect --file PATH
 node "<plugin_root>/bin/hook.mjs" status [--root .]
 node "<plugin_root>/bin/hook.mjs" pause [--minutes 30]   # auto-resumes after TTL
 node "<plugin_root>/bin/hook.mjs" resume
 \`\`\`
-- Built-in opt-in rules (\`CRAFT_DATASEC_RULES\`): \`phone,email,identity,ipv4,bank,api_key,password,jwt,private_key,chinese_name,service_400,landline,license_plate,us_ssn,iban,cn_address\`.
+- Built-in rules (\`CRAFT_DATASEC_RULES\`): \`phone,email,identity,ipv4,bank,api_key,password,provider_key,jwt,private_key,chinese_name,service_400,landline,license_plate,us_ssn,iban,cn_address\`.
 - Project custom declarative rules: place YAML-frontmatter Markdown rules in \`.craft/datasec-rules.local.md\` or \`.craft/datasec-rules/*.md\`.`,
   },
   {
@@ -648,6 +659,7 @@ Invoke directly from this plugin's root (\`../../bin/craft-usage.mjs\`):
 
 \`\`\`bash
 node "<plugin_root>/bin/craft-usage.mjs" [summary] [--days 7] [--host all|claude|codex|antigravity] [--with-git] [--root .] [--html usage-report.html] [--json]
+node "<plugin_root>/bin/craft-usage.mjs" task TASK_ID [--host all|claude|codex|antigravity] [--json]
 node "<plugin_root>/bin/craft-usage.mjs" trace [--days 7] [--plugin all|craft-codebase|craft-super-code|craft-context|craft-datasec|craft-slim|craft-usage] [--json]
 node "<plugin_root>/bin/craft-usage.mjs" audit <session.jsonl|--latest> [--html session-audit.html] [--json]
 \`\`\`
@@ -666,6 +678,7 @@ export function buildAllCliPlugins(outRoot = OUT_ROOT) {
   for (const plugin of PLUGINS) {
     const dir = path.join(outRoot, plugin.name);
     fs.mkdirSync(dir, { recursive: true });
+    bundleCli(path.resolve(CAP_ROOT, '../craft-common/craft-common-base/doctor.mjs'), path.join(dir, 'bin/craft-doctor.mjs'));
     for (const cmd of plugin.commands) {
       bundleCli(cmd.entry, path.join(dir, "bin", cmd.file));
     }
@@ -686,7 +699,7 @@ export function buildAllCliPlugins(outRoot = OUT_ROOT) {
       hasCodexHooks,
       codexInterface: plugin.codexInterface,
     });
-    writeSkill(dir, plugin.name, plugin.skillDesc, plugin.skillBody, plugin.references);
+    writeSkill(dir, plugin.name, plugin.skillDesc, plugin.skillBody + '\n\n检查插件健康时运行 node ../../bin/craft-doctor.mjs all。配置检查不能证明宿主实际执行。设置 SC_TASK_ID 后从工作区运行同一命令查看任务联动摘要。外部统计仅用于参考，不能批准操作或替代验证。', plugin.references);
     for (const extraSkill of plugin.extraSkills ?? []) {
       writeSkill(dir, extraSkill.name, extraSkill.description, extraSkill.body, extraSkill.references ?? {});
     }

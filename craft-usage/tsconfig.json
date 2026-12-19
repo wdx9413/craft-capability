@@ -17,6 +17,8 @@
   },
   "include": [
     "./cli.ts",
+    "./tests/task.test.ts",
+    "./tests/session-audit.test.ts",
     "./tests/antigravity.test.ts",
     "./index.ts",
     "./types.ts",

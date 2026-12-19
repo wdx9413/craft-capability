@@ -9,6 +9,7 @@
  *      `cache_read_tokens`, `cache_write_tokens`, `reasoning_tokens`, `created_at`),
  *   2) Nested `usage` / `usageMetadata` and `timestamp` / `at` fixtures.
  */
+import { taskMetadata } from './transcripts.ts';
 import { readdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -131,6 +132,7 @@ export function parseAntigravityLines(lines: readonly string[], conversationId =
           at,
           model,
           usage,
+          ...taskMetadata(obj),
           ...(bucket ? { plugin: bucket, plugins: [bucket] } : {}),
         });
       }

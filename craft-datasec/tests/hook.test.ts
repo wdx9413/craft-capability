@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -25,11 +25,11 @@ function run(host: Host, event: Event, input: HookInput, root: string, rules: re
   return handleHook(host, event, { hook_event_name: event, session_id: "fixture-session", ...input }, root, rules, mode) as Record<string, any>;
 }
 
-test("UserPromptSubmit never inspects, sanitizes or creates the vault", () => {
+test('UserPromptSubmit blocks sensitive input without creating the vault', () => {
   const f = fixture();
   try {
-    assert.deepEqual(run("claude", "UserPromptSubmit", { prompt: PHONE }, f.root), {});
-    assert.deepEqual(run("codex", "UserPromptSubmit", { hook_event_name: "wrong" }, f.root, []), {});
+    assert.equal(run('claude', 'UserPromptSubmit', { prompt: PHONE }, f.root).decision, 'block');
+    assert.equal(run('codex', 'UserPromptSubmit', { hook_event_name: 'wrong' }, f.root, []).decision, 'block');
     assert.equal(existsSync(f.root), false);
   } finally {
     f.close();
@@ -171,21 +171,34 @@ test("PostToolUse sanitizes values, flushes once and restores only through local
     const serialized = JSON.stringify(safe);
     assert(!serialized.includes(PHONE));
     const tokens = [...new Set(serialized.match(TOKEN) ?? [])];
-    assert.equal(tokens.length, 1);
+    assert(!serialized.includes('hunter2'));
+    assert.equal(tokens.length, 2);
     const token = tokens[0];
     const database = sessionDirectory(join(f.root, "codex"), "fixture-session");
     assert(!existsSync(join(database, "mappings.sqlite")));
     assert(readdirSync(database).some(name => name.endsWith(".jsonl")));
 
-    const edit = run("codex", "PreToolUse", {
-      tool_name: "Edit",
-      tool_input: { old_string: `old ${token}`, new_string: [token, { [token]: token }] },
+    const cwd = join(f.root, 'codex');
+    const file_path = 'fixture.txt';
+    for (const invalid of ['../outside', 'https://example.invalid', token, '']) {
+      assert.equal(run('codex', 'PreToolUse', { cwd, tool_name: 'Write', tool_input: { content: token, file_path: invalid } }, f.root)
+        .hookSpecificOutput.permissionDecision, 'deny');
+    }
+    writeFileSync(join(cwd, file_path), 'fixture');
+    for (const fields of [{ notebook_path: file_path, file_path }, { notebook_path: file_path + '/nested' }]) {
+      const rejected = run('codex', 'PreToolUse', { cwd, tool_name: 'NotebookEdit', tool_input: { ...fields, content: token } }, f.root);
+      assert.equal(rejected.hookSpecificOutput.permissionDecision, 'deny');
+    }
+    const edit = run('codex', 'PreToolUse', {
+      cwd,
+      tool_name: 'Edit',
+      tool_input: { file_path, old_string: `old ${token}`, new_string: [token, { [token]: token }] },
     }, f.root);
     // No explicit allow: the host still runs its own permission flow.
     assert.equal(edit.hookSpecificOutput.permissionDecision, undefined);
-    assert.deepEqual(edit.hookSpecificOutput.updatedInput, { old_string: `old ${PHONE}`, new_string: [PHONE, { [PHONE]: PHONE }] });
-    for (const tool of ["Write", "MultiEdit", "NotebookEdit", "apply_patch"]) {
-      assert.equal(run("codex", "PreToolUse", { tool_name: tool, tool_input: { content: token } }, f.root)
+    assert.deepEqual(edit.hookSpecificOutput.updatedInput, { file_path, old_string: `old ${PHONE}`, new_string: [PHONE, { [PHONE]: PHONE }] });
+    for (const tool of ['Write', 'MultiEdit', 'NotebookEdit']) {
+      assert.equal(run('codex', 'PreToolUse', { cwd, tool_name: tool, tool_input: { file_path, content: token } }, f.root)
         .hookSpecificOutput.updatedInput.content, PHONE, tool);
     }
     assert.equal(run("codex", "PreToolUse", { tool_name: "Bash", tool_input: { command: token } }, f.root)
@@ -195,10 +208,11 @@ test("PostToolUse sanitizes values, flushes once and restores only through local
     assert.equal(run("codex", "PreToolUse", { tool_name: "Write", tool_input: { content: `${"["}${TOKEN_PREFIX}unknown]` } }, f.root)
       .hookSpecificOutput.permissionDecision, "deny");
     const scalars = run("codex", "PreToolUse", {
-      tool_name: "Write",
-      tool_input: { content: token, count: 2, enabled: true, nested: null },
+      cwd,
+      tool_name: 'Write',
+      tool_input: { file_path, content: token, count: 2, enabled: true, nested: null },
     }, f.root);
-    assert.deepEqual(scalars.hookSpecificOutput.updatedInput, { content: PHONE, count: 2, enabled: true, nested: null });
+    assert.deepEqual(scalars.hookSpecificOutput.updatedInput, { file_path, content: PHONE, count: 2, enabled: true, nested: null });
 
     const second = run("codex", "PostToolUse", { tool_name: "Bash", tool_response: { stdout: `again ${PHONE}` } }, f.root);
     assert.equal(second.decision, "block");
@@ -248,7 +262,7 @@ test("notify mode reports the hit and still redacts", () => {
   } finally { f.close(); }
 });
 
-test("ask mode redacts, records a reviewable digest and honors a later approval", () => {
+test('ask mode requires a reviewed digest plus a current per-task local edit scope', () => {
   const f = fixture();
   try {
     const posted = run("claude", "PostToolUse", { tool_response: { stdout: PHONE } }, f.root, DEFAULT_RULES, "ask");
@@ -268,13 +282,28 @@ test("ask mode redacts, records a reviewable digest and honors a later approval"
     assert.match(entry.hits[0].digest, /^[a-f0-9]{32}$/u);
     assert(!JSON.stringify(entry).includes(PHONE));
 
-    // The review CLI writes the approval for the host the hit came from; later calls with the
-    // same value in that host pass untouched.
+    // Session review alone must not grant access to a model or command.
     TokenVault.allowDigest(f.root, "claude", entry.session_hash, entry.hits[0].rule, entry.hits[0].digest);
     const again = run("claude", "PostToolUse", { tool_response: { stdout: `call ${PHONE}` } }, f.root, DEFAULT_RULES, "ask");
-    assert.deepEqual(again, {}, "an approved value is no longer a hit");
+    assert.ok(!JSON.stringify(again).includes(PHONE));
     const detector = run("claude", "PreToolUse", { tool_name: "Bash", tool_input: { command: `echo ${PHONE}` } }, f.root, DEFAULT_RULES, "ask");
-    assert.deepEqual(detector, {}, "an approved value also clears PreToolUse");
+    assert.equal(detector.hookSpecificOutput.permissionDecision, 'ask');
+    const scope = { task: 'a', target: join(realpathSync(f.root), 'test.txt'), rule: 'phone', until: Date.now() + 60000 };
+    const edit = (change: object, overrides: object = {}) => handleHook('claude', 'PreToolUse', {
+      cwd: f.root,
+      tool_name: 'Edit',
+      hook_event_name: 'PreToolUse',
+      session_id: 'fixture-session',
+      tool_input: { file_path: 'test.txt', new_string: PHONE },
+      ...overrides,
+    }, f.root, DEFAULT_RULES, 'ask', { SC_TASK_ID: 'a', CRAFT_DATASEC_EDIT_SCOPE: JSON.stringify({ ...scope, ...change }) });
+    assert.deepEqual(edit({}), {});
+    assert.notDeepEqual(edit({}, { tool_name: undefined }), {});
+    assert.notDeepEqual(edit({}, { session_id: undefined }), {});
+    assert.deepEqual(edit({}, { tool_input: { notebook_path: 'test.txt', new_string: PHONE } }), {});
+    for (const change of [{ rule: 'email' }, { until: 1 }, { task: 'b' }, { target: 'other' }]) {
+      assert.notDeepEqual(edit(change), {});
+    }
     // A different value is still intercepted.
     const other = ["139", "8765", "4321"].join("");
     assert.match(run("claude", "PostToolUse", { tool_response: { stdout: other } }, f.root, DEFAULT_RULES, "ask").systemMessage, /craft datasec review/u);
@@ -403,7 +432,7 @@ test("rejected rules and an unwritable vault map to closed failure responses", (
     const blocked = run("claude", "PostToolUse", { tool_response: { stdout: PHONE } }, blockedRoot);
     assert.equal(blocked.continue, false);
     assert(!JSON.stringify(blocked).includes(PHONE));
-    const restoreFailed = run("claude", "PreToolUse", { tool_name: "Edit", tool_input: { content: `${"["}${TOKEN_PREFIX}phone_broken]` } }, blockedRoot);
+    const restoreFailed = run('claude', 'PreToolUse', { cwd: temp, tool_name: 'Edit', tool_input: { file_path: 'note.txt', content: `${'['}${TOKEN_PREFIX}phone_broken]` } }, blockedRoot);
     assert.equal(restoreFailed.hookSpecificOutput.permissionDecision, "deny");
     assert.equal(restoreFailed.hookSpecificOutput.permissionDecisionReason, FAILURE);
   } finally {

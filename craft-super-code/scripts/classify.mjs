@@ -181,6 +181,8 @@ function usage() {
   --callers N      直接调用方数量
   --public-api-change / --state-or-concurrency  标明接口变更或核心状态并发风险
   --task-id ID     绑定或指定任务 ID（默认复用同分支活动任务或自动生成）
+  --reject TEXT      明确否决项，可重复指定，随任务约束保留
+  --constraint TEXT  可重复指定用户约束，参与 planHash 计算
   --plan-summary TEXT  当前方案摘要，参与 planHash 计算
   --acceptance LIST  逗号分隔的验收项列表，参与 planHash 计算
   --require-coverage  标记本次任务必须执行增量覆盖率门禁
@@ -238,6 +240,13 @@ function parseArgs(argv) {
         const value = argv[++i];
         if (!value) throw new UsageError('--task-id requires a value');
         args.taskId = sanitizeTaskId(value);
+        break;
+      }
+      case '--reject':
+      case '--constraint': {
+        const value = argv[++i]?.trim();
+        if (!value) throw new UsageError('--constraint requires a value');
+        (args.constraints ??= []).push(arg === '--reject' ? 'REJECT ' + value : value);
         break;
       }
       case '--plan-summary': {
@@ -441,6 +450,7 @@ export function collectSignals(root, options = {}) {
   const updatedAt = new Date().toISOString();
   const acceptanceItems = Array.isArray(options.acceptanceItems) ? options.acceptanceItems : [];
   const planHash = computePlanHash({
+    constraints: options.constraints,
     planSummary: options.planSummary || '',
     files,
     keywords,
@@ -566,6 +576,7 @@ function persistTaskGate(root, report, options) {
         recommendedTier: report.recommendedTier,
         approved,
         scopeFiles: options.files,
+        constraints: options.constraints,
         acceptanceItems: options.acceptance || [],
         branch: report.branch,
         requireCoverage: options.requireCoverage === true,
@@ -610,6 +621,13 @@ export function main(argv = process.argv.slice(2)) {
   }
 
   const started = performance.now();
+  const selected = options.taskId || process.env.SC_TASK_ID;
+  const prior = readTaskState(root, { taskId: selected });
+  if (options.gate && prior.task && (selected || !prior.stale)) {
+    options.constraints = [...new Set([...(prior.task.constraints || []), ...(options.constraints || [])])];
+    if (!options.planSummary) options.planSummary = prior.task.planSummary;
+    if (!options.acceptance.length) options.acceptance = prior.task.acceptanceItems;
+  }
   const report = collectSignals(root, {
     mode: options.mode,
     minTier: options['min-tier'],
@@ -620,11 +638,21 @@ export function main(argv = process.argv.slice(2)) {
     stateOrConcurrency: options.stateOrConcurrency,
     taskId: options.taskId || process.env.SC_TASK_ID,
     planSummary: options.planSummary,
+    constraints: options.constraints,
     acceptanceItems: options.acceptance,
   });
   if (options.gate) {
     report.action = gateAction(report, options);
     report.ok = ['IMPLEMENT', 'READY'].includes(report.action);
+    const previous = prior.task;
+    if (previous && previous.taskId === report.taskId) {
+      report.objectiveChanged = previous.planSummary !== options.planSummary;
+      report.droppedAcceptance = previous.acceptanceItems.filter(item => !options.acceptance.includes(item));
+      if (options.gate === 'plan' && !options.approvePlan && (report.objectiveChanged || report.droppedAcceptance.length)) {
+        report.action = 'WAIT_PLAN';
+        report.ok = false;
+      }
+    }
     persistTaskGate(root, report, options);
   }
   recordTrace({

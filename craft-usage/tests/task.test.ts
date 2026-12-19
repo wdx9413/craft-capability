@@ -1,0 +1,181 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { reconcileTask } from '../task.ts';
+test('request IDs are scoped to hosts and conflicts never double charge', () => {
+  const row = { host: 'claude' as const, id: 'r', model: 'x', at: '', usage: { input_tokens: 9 } };
+  const link = { host: row.host, id: row.id, task: 't', stage: 'dev', agent: 'sub' };
+  const result = reconcileTask('t', [row, row, { ...row, host: 'codex' }],
+    [link, link, { ...link, id: 'missing' }, { ...link, id: 'other', task: 'other' }]);
+  assert.equal(result.tokens.input_tokens, 9);
+  assert.equal(result.agents.sub.input_tokens, 9);
+  assert.equal(result.stages.dev.output_tokens, null);
+  assert.equal(result.unattributed, 1);
+  assert.equal(result.missing, 1);
+  assert.equal(reconcileTask('t', [], []).coverage, 'unknown');
+  assert.throws(() => reconcileTask('', [], []));
+  assert.throws(() => reconcileTask('t', [], [null]));
+  assert.throws(() => reconcileTask('t', [], [link, { ...link, task: 'other' }]));
+});
+
+test('task CLI keeps missing logs unknown', async (t) => {
+  const { runCraftUsage } = await import('../cli.ts');
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-'));
+  t.after(() => fs.rmSync(dir, { recursive: true }));
+  const env = { CODEX_HOME: dir, CLAUDE_CONFIG_DIR: dir };
+  const file = path.join(dir, 'links.json');
+  const task = () => runCraftUsage(['task', 't', '--links', file, '--host', 'codex'], env);
+  assert.equal((await task()).exitCode, 2);
+  assert.equal((await runCraftUsage(['task'], env)).exitCode, 2);
+  fs.writeFileSync(file, '[]');
+  assert.equal(JSON.parse((await task()).output).coverage, 'unknown');
+  assert.equal((await runCraftUsage(['diagnose'], env)).exitCode, 2);
+  assert.equal((await runCraftUsage(['efficiency', '--trace-dir', dir], env)).exitCode, 0);
+  assert.equal((await runCraftUsage(['report', '--host', 'claude'], env)).exitCode, 0);
+});
+
+test('task cost is versioned and unknown rates remain visible', () => {
+  const record = { host: 'codex' as const, id: 'a', model: 'test', at: '', usage: { input_tokens: 1000000 } };
+  const link = { host: record.host, id: record.id, task: 't', stage: 'dev', agent: 'main' };
+  const rows = [record, { ...record, id: 'b', model: 'unlisted' }];
+  const links = [link, { ...link, id: 'b' }];
+  const run = (input: number) => reconcileTask('t', rows, links, { test: { input, output: 0 } });
+  assert.equal(run(2).billing.estimatedUsd, 2);
+  assert.equal(run(2).billing.unpriced, 1);
+  assert.notEqual(run(2).billing.tableDigest, run(3).billing.tableDigest);
+  assert.equal(run(3).hosts.codex.input_tokens, 2000000);
+  assert.throws(() => reconcileTask('t', [record, { ...record, model: 'other' }], links), /Conflicting/);
+});
+
+test('explicit host metadata binds usage across hosts, missing task IDs stay unknown', async () => {
+  const { parseClaudeLines, parseCodexLines } = await import('../transcripts.ts');
+  const { parseAntigravityLines } = await import('../antigravity-transcripts.ts');
+  const { dedupeClaude, dedupeCodex } = await import('../aggregate.ts');
+  const meta = { task_id: 't', stage: 'implement', agent_id: 'worker' };
+  const usage = { input_tokens: 4, output_tokens: 2 };
+  const timestamp = new Date().toISOString();
+  const claude = JSON.stringify({ ...meta, type: 'assistant', timestamp, message: { id: 'r', model: 'x', usage } });
+  const codex = JSON.stringify({ type: 'token_usage_record', timestamp, payload: { ...meta, response_id: 'r', usage } });
+  const agy = JSON.stringify({ craft_task_id: 't', id: 'r', timestamp, usage });
+  const rows = [...dedupeClaude(parseClaudeLines([claude, claude]).usage),
+    ...dedupeCodex(parseCodexLines([codex]).usage), ...parseAntigravityLines([agy]).usage];
+  const result = reconcileTask('t', rows, []);
+  assert.equal(result.matched, 3);
+  assert.equal(result.tokens.input_tokens, 12);
+  assert.equal(result.stages.implement.output_tokens, 4);
+  assert.equal(result.agents.unknown.output_tokens, 2);
+  assert.equal(reconcileTask('other', rows, []).matched, 0);
+});
+
+test('task CLI finds explicit metadata without a link file', async t => {
+  const { runCraftUsage } = await import('../cli.ts');
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-auto-'));
+  t.after(() => fs.rmSync(dir, { recursive: true }));
+  const env = { CODEX_HOME: dir, CLAUDE_CONFIG_DIR: dir, ANTIGRAVITY_DATA_DIR: dir };
+  fs.mkdirSync(path.join(dir, 'sessions'));
+  fs.writeFileSync(path.join(dir, 'sessions', 'row.jsonl'), JSON.stringify({
+    type: 'token_usage_record',
+    timestamp: new Date().toISOString(),
+    payload: { model: 'x', task_id: 'x1', response_id: 'r1', usage: { input_tokens: 120 } },
+  }));
+  const report = await runCraftUsage(['task', 'x1'], env);
+  const filtered = await runCraftUsage(['task', 'x1', '--host', 'codex'], env);
+  assert.equal(JSON.parse(filtered.output).matched, 1);
+  assert.equal(JSON.parse(report.output).tokens.input_tokens, 120);
+  const isolated = await runCraftUsage(['task', 'x1', '--root', dir], { ...env, CRAFT_TASK_PROVIDERS: '{"usage":false}' });
+  assert.equal(JSON.parse(isolated.output).collaboration.signals.usage.source, 'disabled');
+  assert.equal(JSON.parse(isolated.output).matched, 1);
+});
+
+test('pricing snapshots follow request time, expose rework and never substitute current rates', async t => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rates-'));
+  t.after(() => fs.rmSync(dir, { recursive: true }));
+  const file = path.join(dir, 'rates.json');
+  const at = (month: number) => new Date(Date.UTC(2026, month, 1)).toISOString();
+  const snapshot = (month: number) => ({ effective: at(month), rates: { x: { input: month, output: 0 } } });
+  const write = (data: unknown) => fs.writeFileSync(file, JSON.stringify(data));
+  const rows = [0, 1, 2, 3].map(month => ({ id: String(month),
+    at: at(month),
+    host: 'codex' as const,
+    model: 'x',
+    usage: { input_tokens: 1000000 } }));
+  const links = rows.slice(0, 3).map(({ id, host }) => ({ id, host, stage: 'rework', task: 't', agent: 'agent' }));
+  const run = () => reconcileTask('t', rows, links, {}, file);
+  write([snapshot(1), snapshot(2)]);
+  const result = run();
+  assert.equal(result.unassignedTokens.input_tokens, 1000000);
+  assert.equal(result.reworkTokens.input_tokens, 3000000);
+  assert.equal(result.billing.estimatedUsd, 3);
+  assert.equal(result.billing.unpriced, 1);
+  assert.equal(result.billing.versions[0].effective, 'unknown');
+  assert.equal(result.billing.versions[2].rates.x.input, 2);
+  assert.throws(() => reconcileTask('t', [...rows, { ...rows[1], at: at(2) }], links, {}, file));
+  assert.throws(() => reconcileTask('t', rows, links, {}, dir));
+  for (const rates of [null, 1, [], { '!': {} }, { x: {} }, { x: { input: 1 } },
+    { x: { input: -1, output: 1 } }, { x: { input: '2', output: 1 } }, { x: { input: 1, output: 2, other: 1 } }]) {
+    write([{ effective: at(1), rates }]);
+    assert.throws(run);
+  }
+  for (const value of [{}, [], Array(513).fill(null), [snapshot(2), snapshot(1)], [{ effective: at(1).slice(0, 10) }]]) {
+    write(value);
+    assert.throws(run);
+  }
+  fs.writeFileSync(file, 'a'.repeat(1048577));
+  assert.throws(run);
+});
+
+test('UTC efficiency groups host requests without time-based assignment or exposing context', async t => {
+  const { runCraftUsage } = await import('../cli.ts');
+  const { auditSessionContent } = await import('../session-audit.ts');
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'period-'));
+  t.after(() => fs.rmSync(dir, { recursive: true }));
+  const env = { CODEX_HOME: dir, CLAUDE_CONFIG_DIR: dir, ANTIGRAVITY_DATA_DIR: dir };
+  fs.mkdirSync(path.join(dir, 'sessions'));
+  const lines = ['2026-01-31', '2026-02-01', '2026-02-02', '2026-02-04'].map((day, i) =>
+    JSON.stringify({ type: 'token_usage_record',
+      timestamp: day + 'T00:00:00Z',
+      payload: { model: 'x',
+        response_id: 'r' + i,
+        usage: { input_tokens: 10 },
+        ...(i ? { task_id: 'one', stage: 'rework' } : {}) } }));
+  fs.writeFileSync(path.join(dir, 'sessions', 'row.jsonl'), lines.join('\n'));
+  const read = async (period: string) => JSON.parse((await runCraftUsage(['report', '--period', period,
+    '--from', '2026-01-01', '--to', '2026-02-04', '--host', 'codex'], env)).output).buckets;
+  assert.equal((await read('day')).length, 3);
+  const week = await read('week');
+  assert.equal(week[0].bucket, '2026-01-26');
+  assert.equal(week[0].attributedPct, 50);
+  assert.equal(week[1].rework.input_tokens, 10);
+  assert.equal((await read('month'))[1].requests, 2);
+  assert.equal((await runCraftUsage(['report', '--from', '2026-02-30'], env)).exitCode, 2);
+  const report = auditSessionContent((JSON.stringify({ hookSpecificOutput: { additionalContext: 'private-example' } }) + '\n').repeat(2));
+  assert.equal(report.repeatedInjections, 1);
+  assert.doesNotMatch(JSON.stringify(report), /private-example/);
+});
+
+test('a closed request ledger reconciles both hosts without assuming a complete account bill', () => {
+  const row = { host: 'codex' as const, id: 'x', model: 'local', at: '', usage: { input_tokens: 3, output_tokens: 2 } };
+  const link = { host: 'codex', id: 'x', task: 'job', stage: 'test', agent: 'main', usdMicros: 350 };
+  const ledger = { schema: 'craft.requests.v1', task: 'job', closed: true, requests: [link, { ...link, host: 'claude' }] };
+  const result = reconcileTask('job', [row, { ...row, host: 'claude' }], ledger);
+  assert.equal(result.coverage, 'complete');
+  assert.equal(result.coverageScope, 'declared-requests');
+  assert.equal(result.billing.actualUsd, 0.0007);
+  assert.equal(reconcileTask('job', [row], ledger).coverage, 'partial');
+  assert.equal(reconcileTask('job', [row], ledger).billing.actualUsd, null);
+  assert.equal(reconcileTask('job', [{ ...row, usage: {} }], { ...ledger, requests: [link] }).coverage, 'partial');
+  assert.throws(() => reconcileTask('job', [row], { ...ledger, closed: false }));
+  assert.throws(() => reconcileTask('job', [row], { ...ledger, requests: [link, link] }));
+  assert.throws(() => reconcileTask('job', [row], { ...ledger, requests: [{ ...link, usdMicros: -1 }] }));
+});

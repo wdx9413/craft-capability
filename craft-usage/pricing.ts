@@ -72,7 +72,7 @@ export function loadPricingTable(env: Record<string, string | undefined> = proce
 export function matchModelPrice(model: string, table: PricingTable): { key: string; price: ModelPricePerMillion } | null {
   const normalized = model.trim().toLowerCase().replace(/^[^/]+\//u, "");
   if (!normalized || normalized === "(unknown)") return null;
-  if (table[normalized]) return { key: normalized, price: table[normalized]! };
+  if (Object.hasOwn(table, normalized)) return { key: normalized, price: table[normalized]! };
   let bestKey: string | null = null;
   for (const key of Object.keys(table)) {
     const k = key.toLowerCase();

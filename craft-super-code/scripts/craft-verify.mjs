@@ -459,6 +459,7 @@ export function runVerify(options, deps = {}) {
           ctx_session_active: activeCtxIds.length > 0,
         },
       });
+      if (breaker.strikes === 2 && !breaker.tripped) bodyLines.push('Repeated failure. Change the approach or collect new evidence before retrying.');
       if (breaker.tripped) {
         bodyLines.push("", formatBreakerDiagnosis(breaker, strikeLimit));
         return { exitCode: 3, ok: false, breakerOpen: true, text: bodyLines.join("\n"), signature: dehydrated.signature, fullLog: saved.relativePath, state: breaker, ctxSessionIds: activeCtxIds };

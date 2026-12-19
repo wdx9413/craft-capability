@@ -1,6 +1,6 @@
-# Craft DataSec CLI 0.31.0
+# Craft DataSec CLI 0.35.0
 
-默认仅启用手机号和邮箱。密钥、密码、JWT、私钥等内置规则默认关闭。实际拦截和替换取决于宿主事件与模式。源入口 cli.ts，由仓库 scripts/build-cli-plugins.mjs 打包。
+默认检查手机号、邮箱、凭据字段、提供方密钥、JWT 和私钥。实际拦截和替换取决于宿主事件与模式。源入口 cli.ts，由仓库 scripts/build-cli-plugins.mjs 打包。
 
 ```sh
 npm run build

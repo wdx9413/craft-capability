@@ -1,4 +1,9 @@
 // One sample per task and plan. Repeated measurements replace cumulative totals.
+import { parseClaudeLines, parseCodexLines } from '../../../craft-usage/transcripts.ts';
+import { parseAntigravityLines } from '../../../craft-usage/antigravity-transcripts.ts';
+import { dedupeClaude, dedupeCodex } from '../../../craft-usage/aggregate.ts';
+import { reconcileTask } from '../../../craft-usage/task.ts';
+import { loadPricingTable } from '../../../craft-usage/pricing.ts';
 import path from 'node:path';
 import fs from 'node:fs';
 import { atomic, digest } from './worktree-snapshot.mjs';
@@ -15,6 +20,10 @@ function sample(root, taskId) {
   return { row: all[key], save: () => atomic(file, JSON.stringify(all)) };
 }
 
+export function usageObservation(root, taskId) {
+  try { return sample(root, taskId).row.usage; } catch { return undefined; }
+}
+
 export function recordAttempt(root, taskId, receipt) {
   if (!taskId || !receipt.commands.length) return;
   try {
@@ -25,12 +34,39 @@ export function recordAttempt(root, taskId, receipt) {
     if (!row.passed) row.failures++;
     if (receipt.ctxSessionIds?.length) row.recalled = true;
     if (receipt.ctxUseId) row.uses = [...new Set([...row.uses, digest(receipt.ctxUseId)])];
+    delete row.usage;
     delete row.tokens;
     delete row.source;
     save();
   } catch (error) {
     process.stderr.write('Outcome unavailable: ' + error.message + '\n');
   }
+}
+
+export function recordAcceptance(root, taskId, rows) {
+  const { row, save } = sample(root, taskId);
+  row.firstAcceptance ??= rows.every(item => item.result === 'pass');
+  save();
+}
+
+export function measureUsage(root, taskId, file, host) {
+  const { row, save } = sample(root, taskId);
+  const source = safePath(root, file);
+  const stat = fs.lstatSync(source);
+  requireInput(row.attempts && stat.isFile() && stat.size <= 8388608 &&
+    ['claude', 'codex', 'antigravity'].includes(host), 'Expected a verified task and a bounded host transcript');
+  const content = fs.readFileSync(source, 'utf8');
+  const lines = content.split(/\r?\n/u);
+  let records;
+  if (host === 'claude') records = dedupeClaude(parseClaudeLines(lines).usage);
+  else if (host === 'codex') records = dedupeCodex(parseCodexLines(lines).usage);
+  else records = parseAntigravityLines(lines).usage;
+  const report = reconcileTask(taskId, records, [], loadPricingTable(), process.env.CRAFT_PRICING_HISTORY);
+  requireInput(report.matched && Object.values(report.tokens).some(Number.isSafeInteger), 'No attributed usage for this task');
+  // A single host file cannot establish full coverage of the task.
+  row.usage = { host, digest: digest(content), tokens: report.tokens, matched: report.matched, coverage: report.coverage, billing: report.billing, reworkTokens: report.reworkTokens };
+  save();
+  return row;
 }
 
 export function measure(root, taskId, tokens, source) {
@@ -57,6 +93,10 @@ export function metrics(root, useId) {
       const key = [row.tier, host, use].join('/');
       const bucket = groups.get(key) || { tier: row.tier, host, use, tasks: 0, passed: 0, firstPass: 0, retries: 0, measured: 0, tokens: 0 };
       bucket.tasks++;
+      if (typeof row.firstAcceptance === 'boolean') {
+        bucket.acceptedFirst = (bucket.acceptedFirst || 0) + Number(row.firstAcceptance);
+        bucket.assessed = (bucket.assessed || 0) + 1;
+      }
       bucket.passed += Number(row.passed);
       bucket.firstPass += Number(row.firstPass);
       bucket.retries += row.failures - Number(!row.passed);
@@ -68,6 +108,7 @@ export function metrics(root, useId) {
     }
   }
   return [...groups.values()].map(b => ({ ...b,
+    firstAcceptanceRate: b.assessed ? b.acceptedFirst / b.assessed : null,
     firstPassRate: b.firstPass / b.tasks,
     retriesPerTask: b.retries / b.tasks,
     tokensPerTask: b.measured ? b.tokens / b.measured : null }));

@@ -549,6 +549,35 @@ export class StructuralCodebaseIndex {
     return capOutputLines(numbered, maxLines);
   }
 
+  callers(target: string, testsOnly: boolean, limit = DEFAULT_MAX_IMPACT_ITEMS) {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw new Error('Invalid traversal limit');
+    this.sync();
+    const refs = this.#db.prepare('SELECT rel_path, line FROM refs WHERE symbol_name = ? ORDER BY rel_path, line LIMIT ?');
+    const enclosing = this.#db.prepare('SELECT name FROM symbols WHERE rel_path = ? AND start_line <= ? AND end_line >= ? ORDER BY start_line DESC, end_line LIMIT 1');
+    const queue = [[target]];
+    const seen = new Set<string>();
+    const lines: string[] = [];
+    let visited = 0;
+    while (queue.length) {
+      const chain = queue.shift()!;
+      const name = chain[chain.length - 1];
+      if (seen.has(name)) continue;
+      seen.add(name);
+      const sites = refs.all(name, limit * 4 + 1) as Array<{ rel_path: string; line: number }>;
+      for (const site of sites) {
+        if (++visited > limit * 4 || lines.length >= limit) return { lines, truncated: true, confidence: 'candidate' };
+        const test = TEST_FILE_PATTERN.test(site.rel_path);
+        const owner = enclosing.get(site.rel_path, site.line, site.line) as { name: string } | undefined;
+        if (!test && owner) queue.push([...chain, owner.name]);
+        if (test === testsOnly) {
+          const reason = chain.join(' <- ');
+          lines.push(formatPipeLine(site.rel_path + ':' + site.line, test ? 'test' : 'caller', reason));
+        }
+      }
+    }
+    return { lines, truncated: false, confidence: 'candidate' };
+  }
+
   /**
    * Command 4: `craft-cb impact <symbol>` — direct callers + related test files,
    * hard-capped at 15-20 items with directory-level aggregated count summary.

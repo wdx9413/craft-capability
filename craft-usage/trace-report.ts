@@ -44,7 +44,11 @@ function summarizeHighlights(plugin: TracePlugin, events: readonly TraceEvent[])
   if (plugin === "craft-slim") {
     const raw = events.reduce((n, e) => n + numMetric(e, "raw_chars"), 0);
     const saved = raw - events.reduce((n, e) => n + numMetric(e, "slim_chars"), 0);
-    return { total_raw_chars: raw, total_saved_chars: saved, est_saved_tokens: Math.trunc(saved / 3),
+    return { total_raw_chars: raw,
+      total_saved_chars: saved,
+      expansions: events.filter(e => e.cmd === 'expand').length,
+      expanded_chars: events.reduce((n, e) => n + numMetric(e, 'expanded_chars'), 0),
+      est_saved_tokens: Math.trunc(saved / 3),
       avg_saved_pct: raw ? Number((saved * 100 / raw).toFixed(2)) : 0 };
   }
   if (plugin === "craft-codebase") {

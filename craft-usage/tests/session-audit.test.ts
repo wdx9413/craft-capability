@@ -40,7 +40,8 @@ test("craft-usage audit analyzes Codex, Antigravity, and Claude sessions with su
   // Codex with 0 subagents -> UNDERUSED
   const codexUnder = auditSessionContent(codexLines.replace("spawn_agent('a')", "git diff"));
   assert.equal(codexUnder.subagentVerdict, "UNDERUSED");
-  assert.equal(codexUnder.recommendations.length, 5);
+  assert.equal(codexUnder.recommendations.length, 6);
+  assert.equal(codexUnder.repeatedCalls, 11);
   assert.match(formatSessionAudit(codexUnder), /without \[craft-slim\]/);
   assert.match(formatSessionAudit(codexUnder), /UNDERUSED/);
 
@@ -115,4 +116,16 @@ test("craft-usage audit analyzes Codex, Antigravity, and Claude sessions with su
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('diagnoses repeated reads and results without storing tool text', () => {
+  const content = [{ type: 'tool_use', name: 'Read', input: { file_path: 'fixture-private' } },
+    { type: 'tool_result', content: 'ERROR: ' + 'x'.repeat(2400) }];
+  const sample = JSON.stringify({ message: { content } });
+  const audit = auditSessionContent(sample + '\n' + sample);
+  assert.equal(audit.repeatedReads, 1);
+  assert.equal(audit.repeatedOutputs, 1);
+  assert.equal(audit.failedOutputs, 2);
+  assert.equal(audit.repeatedChars, 2407);
+  assert.doesNotMatch(JSON.stringify(audit), /fixture-private/);
 });

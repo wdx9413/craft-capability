@@ -1,6 +1,6 @@
 {
   "name": "craft-capability",
-  "version": "0.34.0",
+  "version": "0.35.0",
   "private": true,
   "description": "Workspace for independently packaged Craft capabilities",
   "scripts": {
@@ -9,7 +9,8 @@
     "typecheck": "pnpm --filter \"./*\" run typecheck",
     "test:coverage": "py scripts/coverage-inventory.py",
     "test:coverage:list": "py scripts/coverage-inventory.py --list",
-    "test:e2e": "node ../.tools/verify-craft-coverage.mjs",
+    "test:e2e": "node ../craft-eval/scripts/ci/plugin-matrix.mjs",
+    "test:e2e:legacy": "node ../.tools/verify-craft-coverage.mjs",
     "typecheck:usage": "pnpm --filter @craft/capability-usage typecheck",
     "build:plugins": "node scripts/build-cli-plugins.mjs",
     "test:plugins": "node --test scripts/test-cli-plugins.mjs",

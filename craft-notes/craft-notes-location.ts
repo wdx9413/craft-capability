@@ -472,7 +472,7 @@ export class CraftNotesLocationRegistry {
       const deviceId = args.device_id === undefined || args.device_id === null ? null : normalizeDeviceId(args.device_id);
       const entries = this.store.list("craft_notes_location", 1_000, (item) => item.path === path
         && (deviceId === null ? true : String(item.device_id ?? "local") === deviceId)
-        && (String(item.status) !== "revoked" ? deviceActive(this.store, String(item.device_id ?? "local")) : true)).map(toRecord);
+        && item.status !== 'revoked' && deviceActive(this.store, String(item.device_id ?? 'local'))).map(toRecord);
       return { kind: "by_path", path, results: entries };
     }
     throw new Error("resolve requires description or path");
@@ -490,7 +490,7 @@ export class CraftNotesLocationRegistry {
         && (hostKind === null || (hostKind === "cloud" ? item.host_kind === "cloud" : item.host_kind !== "cloud"))
         && (deviceId === null || String(item.device_id ?? "local") === deviceId))
       .map(toRecord)
-      .sort((a, b) => b.useCount - a.useCount || (a.updatedAt < b.updatedAt ? 1 : -1));
+      .sort((a, b) => b.useCount - a.useCount || b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
     return { items: items.slice(0, limit) };
   }
 }
@@ -566,7 +566,7 @@ function normalizeDescription(value: unknown): string {
  * path itself when the path is a filesystem root (there is no segment then).
  */
 export function notePathSeed(path: string): string {
-  if (parse(path).root === path) return path;
+  if (parse(path).root === path || win32.parse(path).root === path) return path;
   return path.split(/[\\/]/u).filter(Boolean).at(-1)!;
 }
 

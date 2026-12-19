@@ -3,7 +3,7 @@
  * Lightweight zero-LLM `UserPromptSubmit` / `PreInvocation` hook for `craft-context`.
  *
  * Automatically injects the Top 2-3 most relevant active context notes (<= 1,200 chars)
- * at prompt start. After truncating to `MAX_INJECT_CHARS`, records ONLY the actually
+ * at prompt start. After fitting whole entries within `MAX_INJECT_CHARS`, records ONLY the actually
  * displayed `(entryId, revision)` list to the local event log (NEVER mutating team files).
  * Always fails open (`{}`) so a hook error never blocks a user prompt.
  */
@@ -14,17 +14,21 @@ import { CraftContextStore, formatSearchResults, type ContextSearchResult } from
 
 export const MAX_INJECT_CHARS = 1_200;
 
-function extractDisplayedItems(
-  items: readonly ContextSearchResult[],
-  truncatedText: string,
-): Array<{ id: string; revision: number }> {
-  const displayed: Array<{ id: string; revision: number }> = [];
-  for (const item of items) {
-    if (truncatedText.includes(item.entry.id)) {
-      displayed.push({ id: item.entry.id, revision: item.entry.revision ?? 1 });
-    }
+function fitRecall(store: CraftContextStore, res: ReturnType<CraftContextStore['search']>, sessionId: string, budget: number, visible: unknown[]) {
+  const seen = new Set(sessionId ? store.readLocalEvents()
+    .filter(event => event.type === 'display' && event.sessionId === sessionId)
+    .flatMap(event => (event.entries ?? []).map(row => row.id + '@' + row.revision)) : []);
+  const items: ContextSearchResult[] = [];
+  let text = '';
+  for (const item of res.items) {
+    if (seen.has(item.entry.id + '@' + (item.entry.revision ?? 1))) continue;
+    if (item.body && visible.some(value => typeof value === 'string' && value.includes(item.body))) continue;
+    const next = formatSearchResults({ ...res, items: [...items, item] });
+    if (next.length > budget) continue;
+    items.push(item);
+    text = next;
   }
-  return displayed;
+  return { text, displayed: items.map(({ entry }) => ({ id: entry.id, revision: entry.revision ?? 1 })) };
 }
 
 export function handleContextHookPayload(
@@ -49,14 +53,16 @@ export function handleContextHookPayload(
     const store = new CraftContextStore(cwd, { globalDir });
     const taskId = process.env.SC_TASK_ID;
   try { store.capturePending(taskId); } catch { /* Retry on next invocation, preserving recall. */ }
-  const res = store.search(prompt, { currentPath: cwd, limit: 3, recordRecall: false });
+    const res = store.search(prompt, { currentPath: cwd, limit: 3, recordRecall: false, taskId });
     const fullText = res.items.length > 0 ? formatSearchResults(res) : "";
-    const text = fullText.slice(0, maxInjectChars);
-    const displayed = res.items.length > 0 ? extractDisplayedItems(res.items, text) : [];
+    const sessionId = String(payload.session_id ?? payload.conversationId ?? '');
+    const { text, displayed } = fitRecall(store, res, sessionId, maxInjectChars, [payload.nativeMemory, payload.projectRules]);
     if (displayed.length > 0) {
       store.recordDisplayEvent({
         query: prompt,
-        items: displayed, taskId,
+        items: displayed,
+        taskId,
+        sessionId,
         host: "antigravity",
         truncated: fullText.length > maxInjectChars,
       });
@@ -99,14 +105,16 @@ export function handleContextHookPayload(
   const store = new CraftContextStore(cwd, { globalDir });
   const taskId = process.env.SC_TASK_ID;
   try { store.capturePending(taskId); } catch { /* Retry on next invocation, preserving recall. */ }
-  const res = store.search(prompt, { currentPath: cwd, limit: 3, recordRecall: false });
+  const res = store.search(prompt, { currentPath: cwd, limit: 3, recordRecall: false, taskId });
   const fullText = res.items.length > 0 ? formatSearchResults(res) : "";
-  const text = fullText.slice(0, maxInjectChars);
-  const displayed = res.items.length > 0 ? extractDisplayedItems(res.items, text) : [];
+  const sessionId = String(payload.session_id ?? payload.conversationId ?? '');
+  const { text, displayed } = fitRecall(store, res, sessionId, maxInjectChars, [payload.nativeMemory, payload.projectRules]);
   if (displayed.length > 0) {
     store.recordDisplayEvent({
       query: prompt,
-      items: displayed, taskId,
+      items: displayed,
+      taskId,
+      sessionId,
       host: hostHint ?? "claude-codex",
       truncated: fullText.length > maxInjectChars,
     });

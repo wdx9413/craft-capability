@@ -52,7 +52,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
   if (!cmd || cmd === "--help" || cmd === "-h") {
     return {
       exitCode: 0,
-      output: "Usage: craft-ctx <search|show|upsert|note|use|feedback|distill|promote|history|revoke|forget|check|maintain|migrate> [options]",
+      output: 'Usage: craft-ctx <search|show|upsert|note|suggest|visibility|use|resolve-use|feedback|distill|promote|history|revoke|forget|check|maintain|migrate|health|conflicts|workflow|rebind|explain|export|backup|import|restore> [options]',
     };
   }
 
@@ -99,6 +99,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
   let includeStale = false;
   let noSynonyms = false;
   let errorKey: string | undefined;
+  let expiresAt: string | undefined;
   let alwaysTop = false;
   let expectedRevision: number | undefined;
   let revision: number | undefined;
@@ -162,6 +163,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
     else if (arg === "--revision") revision = Number(argv[++i]);
     else if (arg === "--source") sourceSummary = argv[++i] ?? "";
     else if (arg === "--evidence-id") evidenceId = argv[++i] ?? "";
+    else if (arg === '--expires') expiresAt = argv[++i] ?? '';
     else if (arg === "--task") taskId = argv[++i] ?? "";
     else if (arg === "--recall-id") recallId = argv[++i] ?? "";
     else if (arg === "--session") sessionId = argv[++i] ?? "";
@@ -185,6 +187,24 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
   const store = new CraftContextStore(root, { globalDir });
   const execute = (): {exitCode:number;output:string} => {
 
+    if (['export', 'backup', 'import', 'restore'].includes(cmd)) {
+      if (!positional[0]) return { exitCode: 2, output: 'Archive path required' };
+      try {
+        const result = cmd === 'export' || cmd === 'backup'
+          ? store.exportNotes(positional[0], positional.slice(1), cmd === 'backup')
+          : store.importNotes(positional[0], apply, cmd === 'restore' ? sourceSummary : undefined);
+        return { exitCode: 0, output: JSON.stringify(result) };
+      } catch { return { exitCode: 1, output: 'Archive operation failed. Check integrity, content and paths.' }; }
+    }
+    if (cmd === 'rebind') {
+      const result = store.rebind(id || positional[0], targetPath ?? '', apply, expectedRevision);
+      return { exitCode: 0, output: JSON.stringify(result) };
+    }
+    if (cmd === 'workflow') {
+      const entry = id || positional.shift() || '';
+      const result = store.workflow(entry, positional[0] ?? 'status', inputJson, apply);
+      return { exitCode: 0, output: JSON.stringify(result) };
+    }
   if (cmd === "search") {
     const query = positional.join(" ");
     const res = store.search(query, {
@@ -216,7 +236,14 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
     return { exitCode: 0, output };
   }
 
-  if (cmd === "show") {
+    if (cmd === 'explain') {
+      const entry = id || positional.shift() || '';
+      const result = store.explain(entry, positional.join(' '), {
+        scopeTags, currentPath: targetPath, limit, allProjects, includeDrafts, includeStale, noSynonyms, errorKey, taskId,
+      });
+      return { exitCode: 0, output: JSON.stringify(result) };
+    }
+    if (cmd === 'show') {
     const showId = id || positional[0] || "";
     if (!showId) return { exitCode: 2, output: "craft-ctx show requires <ID> or --id <ID>" };
     const res = store.show(showId);
@@ -248,6 +275,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
       scopeTag: resolvedScopeTag,
       tags: isNote ? [...new Set([...tags, resolvedSubject ?? "note"])] : tags,
       summary,
+        expiresAt,
       sections: { conclusion, boundary, verification: verify },
       verified,
       draft,
@@ -292,6 +320,25 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
     }
     return { exitCode: res.ok ? 0 : 1, output: lines.join("\n") };
   }
+
+    if (cmd === 'suggest') {
+      return { exitCode: 0, output: JSON.stringify(store.noteSuggestions(id)) };
+    }
+    if (cmd === 'visibility') {
+      const result = store.visibility(id, actionRaw ?? '', apply, expectedRevision);
+      return { exitCode: 0, output: JSON.stringify(result) };
+    }
+    if (cmd === 'resolve-use') {
+      const [ref] = positional;
+      if (!taskId || positional.length !== 1 || !ref || !/^[a-f0-9]{64}$/u.test(ref)) {
+        return { exitCode: 2, output: 'Usage: craft-ctx resolve-use SHA256 --task ID' };
+      }
+      try {
+        return { exitCode: 0, output: JSON.stringify(store.resolveUse(taskId, ref)) };
+      } catch {
+        return { exitCode: 1, output: JSON.stringify({ status: 'unavailable' }) };
+      }
+    }
 
   if (cmd === "use") {
     const useEntryId = id || positional[0] || "";
@@ -512,7 +559,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
     return { exitCode: res.ok ? 0 : 1, output: lines.join("\n") };
   }
 
-  if (cmd === "check") {
+    if (cmd === 'check' || cmd === 'health' || cmd === 'conflicts') {
     const res = store.checkConsistency();
     recordTrace({
       plugin: "craft-context",
@@ -579,7 +626,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
 
   return { exitCode: 2, output: `craft-ctx: unsupported command ${cmd}` };
   };
-  if (["show","history","check","search"].includes(cmd)) return execute();
+  if (['show', 'history', 'check', 'search', 'resolve-use'].includes(cmd)) return execute();
   try { return dryRun ? execute() : store.withWriter(execute); }
   catch (err) { return {exitCode:1,output:"craft-ctx: " + (err as Error).message}; }
 }

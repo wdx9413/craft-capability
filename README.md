@@ -1,4 +1,4 @@
-# Craft Capability 0.34.0
+# Craft Capability 0.35.0 候选版
 
 Super Code 支持带交接的「换个会话继续」。默认压缩三次后提醒，保留原工作区，新会话核验成功才移交受管租约。原生选项和自动打开取决于宿主支持。
 
@@ -11,7 +11,7 @@ Super Code 支持带交接的「换个会话继续」。默认压缩三次后提
 | craft-codebase | craft-cb | 语义位置、依赖、变更影响与测试定位 |
 | craft-slim | craft-slim | 对受支持的命令输出分级压缩，保留错误和退出状态 |
 | craft-usage | craft-usage | 三端 Token、费用估算、Trace 和会话审计 |
-| craft-datasec | hook | 默认只启用手机号和邮箱规则。其他内置规则默认关闭 |
+| craft-datasec | hook | 默认检查手机号、邮箱、凭据字段、提供方密钥、JWT 和私钥 |
 
 Context 统一调用四个内部包的相关能力。memory、knowledge、experience 和 notes 保留内部领域实现，对外由 [Context](craft-context/README.md) 提供统一入口。
 [交付命令](craft-super-code/references/cli-tools.md) · [工具选择](craft-super-code/references/ecosystem-routing.md)

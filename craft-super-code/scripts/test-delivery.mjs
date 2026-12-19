@@ -1,3 +1,4 @@
+import { digest } from './lib/worktree-snapshot.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -49,6 +50,8 @@ test('maps every acceptance item, separates QA identity and invalidates edited e
   cli('qa', [observation], 'dev', 2);
   cli('qa', [observation], 'qa');
   assert.equal(cli('status').ready, true);
+  assert.equal(cli('status').stages.productAcceptance, 'pass');
+  assert.equal(cli('metrics').groups[0].firstAcceptanceRate, 1);
   cli('qa', [{ ...observation, result: 'fail' }], 'qa');
   assert.equal(cli('status', null, 'dev', 3).ready, false);
   write('app.mjs', 'export default 42;');
@@ -171,4 +174,242 @@ test('security has its own executable and verification rejects concurrent edits'
   const command = "node -e \"require('node:fs').appendFileSync('app.mjs',' // update')\"";
   assert.equal(runVerify({ root, command, mode: 'test' }).ok, false);
   assert.equal(readTaskEvidence(root, 'verify', { taskId: 'task' }).mutatedDuringRun, true);
+});
+
+test('portable task brief carries objectives but no authority, stale diff is read-only', t => {
+  const { root, cli, write, plan } = fixture(t);
+  writeTaskState(root, { ...plan, planSummary: 'first', constraints: ['local only'] });
+  writeTaskState(root, { ...plan, planSummary: 'latest' });
+  const file = path.join(os.tmpdir(), path.basename(root) + '.json');
+  t.after(() => fs.rmSync(file, { force: true }));
+  const args = ['--file', file];
+  const read = () => cli('import', null, 'dev', 0, args);
+  assert.equal(cli('export', null, 'dev', 0, args).exported, true);
+  const payload = JSON.parse(JSON.parse(fs.readFileSync(file, 'utf8')).payload);
+  assert.equal(payload.original, 'first');
+  assert.equal(payload.approved, undefined);
+  assert.equal(payload.lease, undefined);
+  assert.deepEqual(read().constraints, ['local only']);
+  assert.equal(read().objectiveMatches, true);
+  assert.equal(read().workspaceMatches, true);
+  assert.equal(read().planMatches, true);
+  assert.equal(read().lease, 'unregistered');
+  recordTaskEvidence(root, 'review', { diffHash: computeTargetFingerprint(root).digest, status: 'pass' });
+  assert.equal(read().evidence.review, 'pass');
+  const dir = path.join(root, '.git/craft');
+  fs.mkdirSync(dir, { recursive: true });
+  const set = task => fs.writeFileSync(path.join(dir, 'worktrees.json'), JSON.stringify({ version: 1,
+    tasks: [{ branch: 'feature', taskId: 'task', worktreePath: fs.realpathSync(root), ...task }] }));
+  set({});
+  assert.equal(read().lease, 'available');
+  set({ lease: { until: new Date(Date.now() + 60000).toISOString() } });
+  assert.equal(read().lease, 'occupied');
+  set({ taskId: 'other' });
+  assert.equal(read().lease, 'mismatch');
+  write('app.mjs', 'export default 2;');
+  assert.equal(read().workspaceMatches, false);
+  assert.equal(read().evidence.review, 'unverified');
+  assert.equal(read().readOnly, true);
+  fs.writeFileSync(file, '{}');
+  cli('import', null, 'dev', 2, args);
+});
+
+test('legacy task state with no original objective or constraints remains readable', t => {
+  const { root, cli } = fixture(t);
+  const file = path.join(root, '.craft/tmp/tasks/task/state.json');
+  const state = JSON.parse(fs.readFileSync(file, 'utf8'));
+  delete state.constraints;
+  delete state.originalObjective;
+  fs.writeFileSync(file, JSON.stringify(state));
+  const brief = path.join(root, '.craft/tmp/legacy.json');
+  cli('export', null, 'dev', 0, ['--file', brief]);
+  assert.equal(cli('import', null, 'dev', 0, ['--file', brief]).objectiveMatches, true);
+});
+
+test('measure derives partial evidence from bound host records without claiming a full task', t => {
+  const { cli, verify, write } = fixture(t);
+  verify();
+  const args = ['--host', 'codex', '--usage', '.craft/tmp/usage.jsonl'];
+  const record = { type: 'token_usage_record',
+    timestamp: new Date().toISOString(),
+    payload: { task_id: 'task', response_id: 'a', usage: { input_tokens: 7, output_tokens: 2 } } };
+  write('.craft/tmp/usage.jsonl', JSON.stringify(record));
+  assert.equal(cli('measure', null, 'dev', 0, args).usage.tokens.input_tokens, 7);
+  assert.equal(cli('metrics').groups[0].tokensPerTask, null);
+  const summary = () => cli('status', null, 'dev', 3).collaboration;
+  assert.equal(summary().signals.usage.counts.inputTokens, 7);
+  assert.equal(summary().advisory, true);
+  const { usage } = record.payload;
+  for (const host of ['claude', 'antigravity']) {
+    const row = host === 'claude' ? { type: 'assistant', message: { id: 'r', model: 'x', usage } } : { id: 'r', usage };
+    write(args[3], JSON.stringify({ ...row, task_id: 'task', timestamp: record.timestamp }));
+    assert.equal(cli('measure', null, 'dev', 0, ['--host', host, '--usage', args[3]]).usage.tokens.input_tokens, 7);
+  }
+  write('.craft/tmp/usage.jsonl', JSON.stringify({ ...record, payload: { ...record.payload, task_id: 'other' } }));
+  cli('measure', null, 'dev', 2, args);
+  cli('measure', null, 'dev', 2, ['--usage', 'app.mjs']);
+});
+
+test('downstream observations stay separate from approval and expire on diff drift', t => {
+  const { cli, write } = fixture(t);
+  const status = () => cli('status', null, 'dev', 3);
+  const row = { stage: 'runtime', target: 'demo', result: 'pass', evidence: 'synthetic health check 200' };
+  cli('observe', [row, row], 'qa', 2);
+  cli('observe', [{ ...row, stage: 'codeReview' }], 'qa', 2);
+  cli('observe', [{ ...row, result: 'approved' }], 'qa', 2);
+  cli('observe', [row, { ...row, stage: 'deployment', result: 'unknown' }], 'qa');
+  assert.equal(status().stages.runtime, 'reported:pass');
+  assert.equal(status().observations.runtime.actor, 'qa');
+  assert.equal(status().ready, false);
+  cli('observe', [{ ...row, result: 'fail' }], 'ops');
+  assert.equal(status().stages.runtime, 'reported:fail');
+  write('app.mjs', 'export default 5;');
+  assert.deepEqual(status().observations, {});
+});
+
+test('broken optional outcome data cannot change the delivery decision', t => {
+  const { cli, write } = fixture(t);
+  write('.craft/tmp/tasks/task/outcomes.json', '{');
+  const status = cli('status', null, 'dev', 3);
+  assert.equal(status.ready, false);
+  assert.equal(status.collaboration.signals.usage.source, 'unknown');
+});
+
+test('third party verification counts cannot pass a local gate', t => {
+  const { root, cli } = fixture(t);
+  const hash = cli('status', null, 'dev', 3).collaboration.task_hash;
+  const file = path.join(root, '.craft/tmp/foreign.json');
+  fs.writeFileSync(file, JSON.stringify({ schema: 'craft.observation.v1',
+    role: 'verification',
+    task_hash: hash,
+    at: new Date().toISOString(),
+    counts: { passes: 42 } }));
+  const result = spawnSync(process.execPath, [path.join(import.meta.dirname, 'craft-delivery.mjs'), 'status', '--root', root, '--json'], {
+    cwd: root, encoding: 'utf8', env: { ...process.env, CRAFT_TASK_PROVIDERS: JSON.stringify({ verification: file }) },
+  });
+  assert.equal(result.status, 3);
+  const status = JSON.parse(result.stdout);
+  assert.equal(status.collaboration.signals.verification.counts.passes, 42);
+  assert.equal(status.ready, false);
+  assert.equal(status.stages.localVerification, 'unverified');
+});
+
+test('checkpoint across hosts and independent clones remains advisory', t => {
+  const { root, cli, verify, row, observation, write, plan } = fixture(t);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'handoff-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'brief');
+  const args = ['--file', file];
+  const note = { decisions: ['keep local'], completed: ['implemented'], pending: ['review'], blockers: [] };
+  cli('map', [row]);
+  verify({ ctxUseId: 'private-context-reference' });
+  cli('qa', [observation], 'qa');
+  write('.craft/tmp/usage.jsonl', JSON.stringify({ type: 'token_usage_record',
+    timestamp: new Date().toISOString(),
+    payload: { task_id: 'task', response_id: 'a', usage: { input_tokens: 7, output_tokens: 2 } } }));
+  cli('measure', null, 'dev', 0, ['--host', 'codex', '--usage', '.craft/tmp/usage.jsonl']);
+  cli('checkpoint', { completed: ['password=synthetic'] }, 'dev', 2);
+  cli('checkpoint', { approved: true }, 'dev', 2);
+  cli('checkpoint', { blockers: ['/Users/example/file'] }, 'dev', 2);
+  cli('checkpoint', { pending: ['draft'] });
+  const env = process.env.SC_SESSION_ID;
+  try {
+    process.env.SC_SESSION_ID = 'private-session';
+    cli('checkpoint', note, 'dev', 0, ['--host', 'claude']);
+  } finally {
+    if (env === undefined) delete process.env.SC_SESSION_ID;
+    else process.env.SC_SESSION_ID = env;
+  }
+  cli('export', null, 'dev', 0, args);
+  const raw = fs.readFileSync(file, 'utf8');
+  assert.doesNotMatch(raw, /private-|approved|lease|\/Users/u);
+  const read = () => cli('import', null, 'dev', 0, args);
+  const local = read();
+  assert.deepEqual(local.reported.note.progress, note);
+  assert.equal(local.reported.note.host, 'claude');
+  assert.deepEqual(Object.keys(local.reported.refs).sort(), ['acceptance', 'context', 'usage', 'verify']);
+  assert.deepEqual(local.refChecks, { acceptance: 'matched', context: 'matched', usage: 'matched', verify: 'matched' });
+  write('.craft/tmp/usage.jsonl', JSON.stringify({ type: 'token_usage_record',
+    timestamp: new Date().toISOString(),
+    payload: { task_id: 'task', response_id: 'b', usage: { input_tokens: 8, output_tokens: 2 } } }));
+  cli('measure', null, 'dev', 0, ['--host', 'codex', '--usage', '.craft/tmp/usage.jsonl']);
+  assert.equal(read().refChecks.usage, 'changed');
+  const clone = path.join(dir, 'clone');
+  const linked = path.join(dir, 'linked');
+  execFileSync('git', ['clone', '-q', root, clone]);
+  execFileSync('git', ['-C', root, 'worktree', 'add', '-qb', 'second', linked]);
+  const preview = cwd => JSON.parse(execFileSync(process.execPath,
+    [path.join(import.meta.dirname, 'craft-delivery.mjs'), 'import', ...args, '--json'], { cwd, encoding: 'utf8' }));
+  assert.equal(preview(linked).projectMatches, true);
+  assert.equal(preview(linked).workspaceMatches, false);
+  assert.equal(preview(clone).planMatches, false);
+  assert.equal(fs.existsSync(path.join(clone, '.craft/tmp/tasks')), false);
+  for (const f of ['app.mjs', 'test-app.mjs', '.craft']) fs.cpSync(path.join(root, f), path.join(clone, f), { recursive: true });
+  const copy = preview(clone);
+  assert.equal(copy.planMatches, true);
+  assert.equal(copy.projectMatches, false);
+  assert.equal(copy.workspaceMatches, false);
+  assert.equal(copy.evidence.verify, 'unverified');
+  assert.equal(copy.refChecks.context, 'unavailable');
+  const data = JSON.parse(JSON.parse(raw).payload);
+  const save = value => {
+    const payload = JSON.stringify(value);
+    fs.writeFileSync(file, JSON.stringify({ payload, checksum: digest(payload) }));
+  };
+  save({ ...data, refs: { approved: true } });
+  cli('import', null, 'dev', 2, args);
+  save({ ...data, note: { ...data.note, at: 'invalid' } });
+  cli('import', null, 'dev', 2, args);
+  fs.writeFileSync(file, '{');
+  cli('import', null, 'dev', 2, args);
+  assert.doesNotMatch(cli('checkpoint', null, 'dev', 2, ['--data', 'private-invalid-json']), /private-invalid/u);
+  save({ ...data, schema: 'craft.task.brief.v1' });
+  assert.equal(read().reported, null);
+  assert.equal(read().workspaceMatches, false);
+  save(data);
+  writeTaskState(root, { ...plan, planSummary: 'changed' });
+  assert.equal(read().planMatches, false);
+  writeTaskState(root, { ...plan, planSummary: '' });
+  write('.craft/tmp/tasks/task/delivery.json', '{');
+  const next = ['--file', file + '-next'];
+  cli('export', null, 'dev', 0, next);
+  assert.equal(cli('import', null, 'dev', 0, next).reported.note, null);
+  const folder = path.join(root, '.git/craft');
+  fs.mkdirSync(folder, { recursive: true });
+  const register = (until, key = 'elsewhere') => fs.writeFileSync(path.join(folder, 'worktrees.json'), JSON.stringify({ version: 1,
+    tasks: [{ branch: 'feature', taskId: 'task', worktreePath: fs.realpathSync(root), lease: { key, until } }] }));
+  register(new Date(Date.now() + 60000).toISOString());
+  cli('checkpoint', note, 'dev', 3);
+  try {
+    process.env.SC_SESSION_ID = 'current-session';
+    register(new Date(Date.now() + 60000).toISOString(), digest('current-session').slice(0, 24));
+    cli('checkpoint', note);
+  } finally {
+    if (env === undefined) delete process.env.SC_SESSION_ID;
+    else process.env.SC_SESSION_ID = env;
+  }
+  register('unknown');
+  cli('checkpoint', note, 'dev', 2);
+  register(new Date(0).toISOString());
+  assert.equal(read().lease, 'available');
+  cli('checkpoint', note);
+  const stateFile = path.join(root, '.craft/tmp/tasks/task/state.json');
+  const expired = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+  expired.approvedAt = new Date(0).toISOString();
+  fs.writeFileSync(stateFile, JSON.stringify(expired));
+  assert.equal(cli('import', null, 'dev', 0, next).planMatches, false);
+  cli('checkpoint', note, 'dev', 2);
+});
+
+test('optional contract impact suggests existing local tests without executing provider strings', t => {
+  const { root, cli, write } = fixture(t);
+  const report = '.craft/tmp/impact.json';
+  const read = () => cli('status', null, 'dev', 3, ['--impact', report]);
+  assert.equal(read().impact.unavailable, true);
+  write(report, JSON.stringify({ consumers: [{ peer: fs.realpathSync(root), tests: ['test-app.mjs', 'missing', 'x/../app.mjs', 'run;echo bad'] },
+    { peer: path.dirname(root), tests: ['app.mjs'] }],
+  ready: true }));
+  const result = read();
+  assert.equal(result.ready, false);
+  assert.deepEqual(result.impact, { advisory: true, candidates: ['test-app.mjs'] });
 });

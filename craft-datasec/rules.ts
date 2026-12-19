@@ -27,10 +27,11 @@ export const DEFAULT_RULES: readonly Rule[] = [
   { name: "email", pattern: EMAIL, flags: "i" },
   { name: "ipv4", pattern: String.raw`(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1\d{2}|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d{2}|[1-9]?\d)(?![\d.])` , enabled: false },
   { name: "bank", pattern: String.raw`(?<!\d)(?:62|4|5[1-5])\d{14,17}(?!\d)` , enabled: false },
-  { name: "api_key", pattern: String.raw`\b(?:api[_-]?(?:key|secret)|access[_-]?token|secret[_-]?key|authorization)\b["']?\s*[:=]\s*["']?(?:Bearer\s+)?([A-Z0-9_./+=~-]{8,})`, flags: "i", group: 1 , enabled: false },
-  { name: "password", pattern: String.raw`\b(?:password|passwd|pwd)\b["']?\s*[:=]\s*["']?([^\s"'\x60,;}{]{4,})`, flags: "i", group: 1 , enabled: false },
-  { name: "jwt", pattern: String.raw`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}` , enabled: false },
-  { name: "private_key", pattern: String.raw`-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----` , enabled: false },
+  { name: 'api_key', pattern: String.raw`\b(?:api[_-]?(?:key|secret)|(?:access[_-]?)?token|secret[_-]?key|authorization)\b["']?\s*[:=]\s*["']?(?:Bearer\s+)?([A-Z0-9_./+=~-]{8,})`, flags: 'i', group: 1 },
+  { name: 'password', pattern: String.raw`\b(?:password|passwd|pwd)\b["']?\s*[:=]\s*["']?([^\s"'\x60,;}{]{4,})`, flags: 'i', group: 1 },
+  { name: 'provider_key', pattern: String.raw`\b(?:sk-[\w-]{24,}|gh[pousr]_[\w]{30,}|AKIA[A-Z0-9]{16})\b` },
+  { name: 'jwt', pattern: String.raw`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}` },
+  { name: 'private_key', pattern: String.raw`-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----` },
   { name: "chinese_name", pattern: String.raw`姓名["'\s:：]+([\p{Script=Han}]{2,4})`, flags: "u", group: 1, enabled: false },
   { name: "service_400", pattern: String.raw`(?<!\d)400[ -]?\d{3}[ -]?\d{4}(?!\d)`, enabled: false },
   { name: "landline", pattern: String.raw`(?<!\d)0(?:10|2\d|[3-9]\d{2})[ -]?\d{7,8}(?!\d)`, enabled: false },
@@ -86,7 +87,14 @@ export class Sanitizer {
     this.token = token;
     this.isProtected = isProtected;
     this.bypass = bypass;
-    this.rules = rules.filter(rule => rule.enabled !== false).map(rule => {
+    const active = rules.filter(rule => rule.enabled !== false);
+    for (const rule of DEFAULT_RULES) {
+      if ((rule.name === 'password' || rule.name === 'api_key') && active.some(item => item.name === rule.name)) {
+        const prefix = rule.pattern.split(String.raw`\s*[:=]`)[0];
+        active.push({ ...rule, pattern: prefix + String.raw`\s*[:=]\s*(["'])((?:\\.|(?!\1)[^\\\r\n])+)\1`, group: 2 });
+      }
+    }
+    this.rules = active.map(rule => {
       const group = rule.group ?? 0;
       if (!/^[a-z][a-z0-9_]{0,31}$/.test(rule.name) || !rule.pattern || !Number.isInteger(group) || group < 0) throw new Error("Invalid rule");
       return { name: rule.name, regex: new RegExp(rule.pattern, [...new Set(`gd${rule.flags ?? ""}`)].join("")), group, needsAt: rule.pattern.includes("@") };
@@ -135,6 +143,19 @@ export class Sanitizer {
     }
     return result + text.slice(end);
   }
+  private field(key: string, value: Json, depth: number): Json {
+    if (typeof value === 'string' && /^(?:password|passwd|pwd|api[_-]?(?:key|secret)|(?:access[_-]?)?token|secret[_-]?key|authorization)$/i.test(key)) {
+      const name = /^(?:password|passwd|pwd)$/i.test(key) ? 'password' : 'api_key';
+      if (value && this.rules.some(rule => rule.name === name)) {
+        if (this.bypass?.(name, value)) return value;
+        this.count++;
+        this.names.add(name);
+        this.values.push({ name, value });
+        return this.token(name, value);
+      }
+    }
+    return this.value(value, depth);
+  }
   value(value: Json, depth = 0): Json {
     if (depth > 64) throw new Error("Result nesting exceeds text redaction limit");
     if (typeof value === "string") return this.text(value);
@@ -143,7 +164,7 @@ export class Sanitizer {
       return safe === String(value) ? value : safe;
     }
     if (Array.isArray(value)) return value.map(item => this.value(item, depth + 1));
-    if (value !== null && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [this.text(key), this.value(item, depth + 1)]));
+    if (value !== null && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [this.text(key), this.field(key, item, depth + 1)]));
     return value;
   }
 }

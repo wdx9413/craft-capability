@@ -31,11 +31,11 @@ test("built-in rules sanitize default and opt-in sensitive values", () => {
   assert.equal(enabledBuiltinRules("bank").some(rule => rule.name === "bank" && rule.enabled), true);
 });
 
-test("default policy is phone and email only", () => {
-  assert.deepEqual(enabledRuleNames(DEFAULT_RULES), ["phone", "email"]);
-  assert.deepEqual(enabledRuleNames(enabledBuiltinRules("ipv4,password")), ["phone", "email", "ipv4", "password"]);
-  assert.deepEqual(enabledRuleNames(enabledBuiltinRules(undefined)), ["phone", "email"]);
-  assert.deepEqual(enabledRuleNames(enabledBuiltinRules("phone,email")), ["phone", "email"]);
+test('default policy includes credentials', () => {
+  assert.deepEqual(enabledRuleNames(DEFAULT_RULES), ['phone', 'email', 'api_key', 'password', 'provider_key', 'jwt', 'private_key']);
+  assert.deepEqual(enabledRuleNames(enabledBuiltinRules('ipv4,password')), ['phone', 'email', 'ipv4', 'api_key', 'password', 'provider_key', 'jwt', 'private_key']);
+  assert.deepEqual(enabledRuleNames(enabledBuiltinRules(undefined)), ['phone', 'email', 'api_key', 'password', 'provider_key', 'jwt', 'private_key']);
+  assert.deepEqual(enabledRuleNames(enabledBuiltinRules('phone,email')), ['phone', 'email', 'api_key', 'password', 'provider_key', 'jwt', 'private_key']);
 });
 
 test("phone matches grouped and ungrouped forms but not numeric column runs", () => {
@@ -178,4 +178,24 @@ test("sanitizer records the rule names that matched", () => {
   const sanitizer = new Sanitizer(DEFAULT_RULES, () => "[X]");
   sanitizer.text(`${PHONE} a${AT}example.com`);
   assert.deepEqual([...sanitizer.names].sort(), ["email", "phone"]);
+});
+
+test('credentials are redacted in nested JSON and plain text', () => {
+  const scan = new Sanitizer(DEFAULT_RULES, () => '[hidden]');
+  assert.deepEqual(scan.value({ password: 'hunter2', child: { token: 'synthetic-secret' } }),
+    { password: '[hidden]', child: { token: '[hidden]' } });
+  assert.equal(scan.text('sk-' + 'a'.repeat(26)), '[hidden]');
+});
+
+test('structured credential values are indivisible, including spaces and punctuation', () => {
+  const fields = { password: 'long phrase with spaces', token: 'a&b', pwd: '' };
+  const scan = new Sanitizer(DEFAULT_RULES, () => 'safe');
+  assert.deepEqual(scan.value(fields), { password: 'safe', token: 'safe', pwd: '' });
+  assert.deepEqual(new Sanitizer(DEFAULT_RULES, () => 'safe', undefined, () => true).value(fields), fields);
+  assert.deepEqual(new Sanitizer(DEFAULT_RULES.slice(0, 1), () => 'safe').value(fields), fields);
+});
+
+test('quoted fields include spaces and delimiters', () => {
+  const scan = new Sanitizer(DEFAULT_RULES, () => 'safe');
+  assert.equal(scan.text('{"password":"long phrase","token":"a&b"}'), '{"password":"safe","token":"safe"}');
 });

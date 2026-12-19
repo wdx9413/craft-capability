@@ -18,7 +18,11 @@ const LANGUAGE_EXTENSIONS: Readonly<Record<string, readonly string[]>> = Object.
   haskell: [".hs", ".lhs"], ocaml: [".ml", ".mli"], clojure: [".clj", ".cljs", ".cljc", ".edn"], perl: [".pl", ".pm"],
   r: [".r"], julia: [".jl"], zig: [".zig"], elm: [".elm"], erlang: [".erl", ".hrl"], fsharp: [".fs", ".fsi", ".fsx"],
   solidity: [".sol"], terraform: [".tf", ".tfvars", ".hcl"], nix: [".nix"], web: [".vue", ".svelte", ".astro", ".html", ".css", ".scss", ".sass", ".less"],
-  sql: [".sql"], powershell: [".ps1", ".psm1"], protobuf: [".proto"], config: [".toml", ".yaml", ".yml"],
+  sql: ['.sql'],
+  powershell: ['.ps1', '.psm1'],
+  graphql: ['.graphql', '.gql'],
+  protobuf: ['.proto'],
+  config: ['.toml', '.yaml', '.yml'],
 });
 const LANGUAGE_GROUPS: Readonly<Record<string, string>> = Object.freeze(Object.fromEntries(
   Object.entries(LANGUAGE_EXTENSIONS).flatMap(([group, extensions]) => extensions.map(extension => [extension, group])),
@@ -142,7 +146,8 @@ export function repositoryRoot(path: unknown, runGit: RepositoryGitRunner = git)
 }
 
 /** Git ignore rules, local opt-out and language-balanced bounded source selection precede content reads. */
-export function repositoryFiles(root: string, _query = "", runGit: RepositoryGitRunner = git): RepositoryFiles {
+export function repositoryFiles(root: string, _query = '', runGit: RepositoryGitRunner = git, includeManifests = false): RepositoryFiles {
+  if (typeof _query !== 'string') throw new Error('Expected text query');
   root = realpathSync(root);
   const configPath = join(root, ".craft-codebase.json");
   if (existsSync(configPath) && lstatSync(configPath).isSymbolicLink()) throw new Error("Repository config must be a regular file");
@@ -168,7 +173,8 @@ export function repositoryFiles(root: string, _query = "", runGit: RepositoryGit
   const context_files: RepositoryContextFile[] = [];
   let contextFilesBytes = 0, context_files_omitted = 0;
   for (const path of paths) {
-    if (!GO_CONTEXT_FILES.has(path.split("/").pop()!) || ignoredPaths.has(path)
+    const manifest = includeManifests && /(?:^|\/)(?:package\.json|pom\.xml|pyproject\.toml|Cargo\.toml|.*\.schema\.json|(?:openapi|swagger)\.json)$/i.test(path);
+    if ((!manifest && !GO_CONTEXT_FILES.has(path.split('/').pop()!)) || ignoredPaths.has(path)
       || GENERATED.test(path) || excludes.some(p => path === p || path.startsWith(`${String(p).replace(/\/$/u, "")}/`))) continue;
     const absolute = join(root, path);
     if (!existsSync(absolute) || hasSymlinkPath(root, path)) { context_files_omitted++; continue; }

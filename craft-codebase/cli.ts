@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { compareContract } from './contracts.ts';
 /**
  * craft-cb — High-density pipe-delimited code slicing & impact CLI.
  *
@@ -8,6 +9,7 @@
  *   craft-cb read <file:start-end>
  *   craft-cb impact <symbol> [--max N] [--lsp] [--json]
  */
+import { boundary, inspectProject } from './profile.ts';
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadCraftConfig } from "craft-common-base/craft-config";
@@ -56,12 +58,30 @@ export function runCraftCb(argv: readonly string[], defaultRoot = process.cwd())
   if (opts.help) {
     return {
       exitCode: 0,
-      output: "Usage: craft-cb <outline|symbol|read|impact|deps|diff-impact|hotspots> [target] [scope] [--root DIR] [--max N] [--lsp] [--json]",
+      output: 'Usage: craft-cb <outline|symbol|read|impact|deps|diff-impact|hotspots|profile|onboard|field|map|history|contracts|tests|flow|architecture> [target] [scope] [--root DIR] [--max N] [--lsp] [--json]',
     };
   }
   const cmd = opts.positional[0];
   const target = opts.positional[1] ?? (cmd === "diff-impact" ? opts.baseRef : "");
-  if (cmd === "hotspots") {
+  if (['profile', 'map', 'onboard', 'field', 'history', 'contracts'].includes(cmd) || (cmd === 'architecture' && target)) {
+    try {
+      if (cmd === 'architecture') {
+        const result = boundary(opts.root, target, opts.positional[2], opts.maxItems);
+        return { exitCode: 0, output: JSON.stringify(result) };
+      }
+      if (cmd === 'contracts' && target) {
+        const report = compareContract(opts.root, target, opts.baseRef, opts.positional.slice(2), opts.maxItems);
+        return { exitCode: 0, output: JSON.stringify(report) };
+      }
+      const reports = [opts.root, ...opts.positional.slice(2)].map(root => ({
+        root: path.resolve(root), result: inspectProject(root, cmd, target, opts.maxItems),
+      }));
+      return { exitCode: 0, output: JSON.stringify(reports, null, 2) };
+    } catch (error) {
+      return { exitCode: 1, output: (error as Error).message };
+    }
+  }
+  if (cmd === 'hotspots' || cmd === 'architecture') {
     const started = performance.now();
     const report = scanArchHotspots(opts.root, { maxCandidates: opts.maxItems });
     const output = opts.json ? JSON.stringify(report, null, 2) : formatArchHotspots(report);
@@ -76,7 +96,7 @@ export function runCraftCb(argv: readonly string[], defaultRoot = process.cwd())
     return { exitCode: 0, output };
   }
   if (!cmd || !target) {
-    return { exitCode: 2, output: "craft-cb: requires <outline|symbol|read|impact|deps|diff-impact|hotspots> and <target>" };
+    return { exitCode: 2, output: 'craft-cb: requires <outline|symbol|read|impact|deps|diff-impact|hotspots|profile|onboard|field|map|history|contracts|tests|flow|architecture> and <target>' };
   }
 
   const started = performance.now();
@@ -128,6 +148,9 @@ export function runCraftCb(argv: readonly string[], defaultRoot = process.cwd())
         metrics: { lang: detectLanguage(filePart) ?? "unknown", output_lines: lines.length, output_chars: output.length },
       });
       return { exitCode: 0, output };
+    }
+    if (cmd === 'tests' || cmd === 'flow') {
+      return { exitCode: 0, output: JSON.stringify(index.callers(target, cmd === 'tests', opts.maxItems)) };
     }
     if (cmd === "impact") {
       const res = index.impact(target, { maxItems: opts.maxItems });

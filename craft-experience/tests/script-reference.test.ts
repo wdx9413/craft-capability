@@ -57,8 +57,8 @@ test("script inspection works when the platform lacks O_NOFOLLOW", (t) => {
     const moduleUrl = new URL("../script-reference.ts", import.meta.url).href;
     writeFileSync(entry, `import { captureScriptReference } from ${JSON.stringify(moduleUrl)}; import { createHash } from "node:crypto"; const root = ${JSON.stringify(root)}, file = ${JSON.stringify(file)}; const digest = "sha256:" + createHash("sha256").update(JSON.stringify(root)).digest("hex"); const store = { list: (_k,_n,p) => [{ status:"active", alias_kind:"path", alias:root, alias_digest:digest, scope:{kind:"project",id:"project:p"} }].filter(p) }; if (!captureScriptReference(store,"project:p",file).digest) throw Error("missing digest");`);
     // A bare Windows path is parsed as a URL scheme (`c:`) by the ESM loader;
-    // both the loader and the entry must be file URLs.
-    const child = spawnSync(process.execPath, ["--experimental-strip-types", "--experimental-loader", pathToFileURL(loader).href, pathToFileURL(entry).href], { encoding: "utf8" });
+    // Node takes a URL for the loader and a filesystem path for the CLI entry.
+    const child = spawnSync(process.execPath, ['--experimental-strip-types', '--experimental-loader', pathToFileURL(loader).href, entry], { encoding: 'utf8' });
     assert.equal(child.status, 0, child.stderr);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

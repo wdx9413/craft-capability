@@ -6,6 +6,7 @@
  * Never mutates historical turns, preserving 96%+ prompt cache hit rates.
  * Full raw output is saved losslessly under `.craft/tmp/slim/` when compressed.
  */
+import { DEFAULT_RULES, Sanitizer } from '../craft-datasec/rules.ts';
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -21,9 +22,9 @@ const DEFAULT_MAX_RAW_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 const DEFAULT_SLIM_MAX_TOTAL_BYTES = 20 * 1024 * 1024;
 const VALID_KINDS = new Set(["auto", "diff", "status", "grep", "list", "json", "log"]);
-const FATAL_ERROR_RE = /error|fail|exception|panic|assert|fatal|traceback|✖|✘|\bERR\b/iu;
+const FATAL_ERROR_RE = /error|fail|exception|panic|assert|fatal|traceback|✖|✘|\bERR\b|\b(?:timeout|timed out|segmentation fault|out of memory|killed|permission denied|not ok|exit(?: code)?[=: ]+[1-9]\d*)\b/iu;
 const WARN_RE = /\bwarn(?:ing)?\b|deprecated|⚠/iu;
-const SLIM_LOG_FILE_RE = /^\d+-[a-f0-9]{8}\.log$/u;
+const SLIM_LOG_FILE_RE = /^\d+-(?:[a-f0-9]{24}-)?[a-f0-9]{8}\.log$/u;
 
 /** Prune `.craft/tmp/slim/*.log` so lossless raw logs never grow unbounded on disk. */
 export function stripAnsi(text) {
@@ -445,7 +446,7 @@ function persistRawLog(root, fileName, clean, options = {}) {
     buf = Buffer.concat([buf.subarray(0, keep), note.subarray(0, maxRawBytes - keep)]);
   }
   const file = path.join(dir, fileName);
-  fs.writeFileSync(file, buf, { mode: 0o600 });
+  fs.writeFileSync(file, buf, { mode: 0o600, flag: 'wx' });
   if (process.platform !== "win32") {
     try { fs.chmodSync(file, 0o600); } catch { /* ignore */ }
   }
@@ -456,9 +457,51 @@ function persistRawLog(root, fileName, clean, options = {}) {
   };
 }
 
+function readSlimLog(root, ref) {
+  const name = path.basename(ref);
+  const dir = path.join(root, '.craft/tmp/slim');
+  if (!SLIM_LOG_FILE_RE.test(name) || ref !== '.craft/tmp/slim/' + name
+      || fs.realpathSync(dir) !== path.join(fs.realpathSync(root), '.craft/tmp/slim')) throw new Error('Invalid log path');
+  const file = path.join(dir, name);
+  const stat = fs.lstatSync(file);
+  if (!stat.isFile() || stat.nlink !== 1 || stat.size > DEFAULT_MAX_RAW_BYTES ||
+      Date.now() - stat.mtimeMs > DEFAULT_MAX_RAW_AGE_MS) throw new Error('Unavailable log');
+  const value = fs.readFileSync(file, 'utf8');
+  const scan = new Sanitizer(DEFAULT_RULES, () => '');
+  scan.text(value);
+  if (scan.count || value.includes('[CRAFT_')) throw new Error('Unsafe log');
+  return value;
+}
+
+function expandLog(args) {
+  const lines = readSlimLog(args.root, args.expand).split(/\r?\n/u);
+  if (args.lines !== undefined) {
+    const range = /^([1-9]\d*):([1-9]\d*)$/.exec(args.lines);
+    if (!range || +range[1] > +range[2]) throw new Error('Expected START:END');
+    return lines.slice(+range[1] - 1, +range[2]).join('\n');
+  }
+  if (args.errors) return lines.filter(line => FATAL_ERROR_RE.test(line)).join('\n');
+  return lines.filter(line => line.includes(args.contains ?? '')).join('\n');
+}
+
+function changedLines(root, previous, lines, maxLines) {
+  const old = readSlimLog(root, '.craft/tmp/slim/' + previous).split(/\r?\n/u);
+  let start = 0;
+  while (start < lines.length && lines[start] === old[start]) start++;
+  let end = lines.length;
+  let oldEnd = old.length;
+  while (end > start && oldEnd > start && lines[end - 1] === old[oldEnd - 1]) { end--; oldEnd--; }
+  if (end - start + 5 > maxLines) return null;
+  return ['[craft-slim] changed lines ' + (start + 1) + ' (removed ' + (oldEnd - start) + ', added ' + (end - start) + ')',
+    ...lines.slice(Math.max(0, start - 2), end + 2)].join('\n');
+}
+
 export function compressOutput(rawText, options = {}) {
   const started = performance.now();
-  const clean = stripAnsi(rawText);
+  const scan = new Sanitizer(DEFAULT_RULES, () => '[REDACTED]');
+  const input = stripAnsi(rawText);
+  let clean;
+  try { clean = scan.text(input); } catch { return { text: '[craft-slim] Output withheld: sensitivity scan failed', compressed: false, rawPath: null }; }
   // Adaptive compression under high context-window pressure (inspired by `headroom`)
   const pressurePct = Number(options.contextUsagePct ?? process.env.CRAFT_SLIM_CONTEXT_PCT ?? 0);
   const pressureScale = Number.isFinite(pressurePct) && pressurePct >= 70 ? 0.55 : 1;
@@ -471,9 +514,18 @@ export function compressOutput(rawText, options = {}) {
   const taskMetric = taskId ? {
     task_hash: createHash("sha256").update(JSON.stringify([path.resolve(root), taskId])).digest("hex").slice(0, 24),
   } : {};
-  const saveRaw = options.saveRaw !== false;
+  const cacheParents = ['.craft', '.craft/tmp', '.craft/tmp/slim'];
+  const saveRaw = options.saveRaw !== false && scan.count === 0 && !clean.includes('[CRAFT_')
+    && cacheParents.every(parent => !fs.lstatSync(path.join(root, parent), { throwIfNoEntry: false })?.isSymbolicLink());
   const lines = clean.split(/\r?\n/u);
-  const kind = detectKind(options.hint || "auto", clean);
+  const kind = detectKind(options.hint || 'auto', clean);
+  const tool = options.command?.[0];
+  const breaker = saveRaw && tool && path.join(root, '.craft/tmp/slim',
+    'disabled-' + createHash('sha256').update(JSON.stringify([tool, kind])).digest('hex').slice(0, 24));
+  const marker = breaker && fs.lstatSync(breaker, { throwIfNoEntry: false });
+  if (marker && Date.now() - marker.mtimeMs < 86400000) {
+    return { text: clean, kind, compressed: false, rawPath: null, savedChars: 0, reason: 'quality-breaker' };
+  }
 
   if (lines.length <= maxLines && clean.length <= maxChars) {
     return {
@@ -492,6 +544,7 @@ export function compressOutput(rawText, options = {}) {
     };
   }
 
+  const critical = new Set(lines.filter(line => FATAL_ERROR_RE.test(line)));
   let body;
   if (kind === "diff") body = compressDiff(lines, maxLines);
   else if (kind === "status") body = compressStatus(lines, maxLines);
@@ -505,8 +558,62 @@ export function compressOutput(rawText, options = {}) {
   }
 
   const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
-  const hash = createHash("sha256").update(clean).digest("hex").slice(0, 8);
-  const fileName = `${nowMs}-${hash}.log`;
+  const scope = taskId ? createHash('sha256').update(JSON.stringify([taskId, kind, options.command])).digest('hex').slice(0, 24) + '-' : '';
+  const hash = scope + createHash('sha256').update(taskId ? taskId + '\0' + clean : clean).digest('hex').slice(0, 8);
+  let stamp = nowMs;
+  while (saveRaw && fs.lstatSync(path.join(root, '.craft/tmp/slim', `${stamp}-${hash}.log`), { throwIfNoEntry: false })) stamp++;
+  const fileName = `${stamp}-${hash}.log`;
+  if (saveRaw && taskId) {
+    const dir = path.join(root, '.craft', 'tmp', 'slim');
+
+    if (fs.existsSync(dir) && fs.lstatSync(dir).isDirectory()) {
+      const latest = fs.readdirSync(dir).filter(f => SLIM_LOG_FILE_RE.test(f) && f.includes('-' + scope))
+        .sort((a, b) => parseInt(b, 10) - parseInt(a, 10))[0];
+      if (latest && !latest.endsWith('-' + hash + '.log')) {
+        try {
+          const delta = changedLines(root, latest, lines, maxLines);
+          if (delta && delta.length <= maxChars) body = delta;
+        } catch { /* Ignore unavailable history and use the current output. */ }
+      }
+      const previous = latest?.endsWith('-' + hash + '.log') && latest;
+      if (previous && !critical.size) {
+        const file = path.join(dir, previous);
+        const stat = fs.lstatSync(file);
+        if (stat.isFile() && nowMs - stat.mtimeMs <= DEFAULT_MAX_RAW_AGE_MS &&
+            stat.size === Buffer.byteLength(clean) && fs.readFileSync(file, 'utf8') === clean) {
+          const rawPath = '.craft/tmp/slim/' + previous;
+          const text = '[craft-slim] identical ' + lines.length + ' lines | raw: ' + rawPath;
+          return { text,
+            rawPath,
+            compressed: true,
+            kind,
+            rawChars: clean.length,
+            slimChars: text.length,
+            savedChars: clean.length - text.length,
+            repeated: true };
+        }
+      }
+    }
+  }
+  const retained = new Set(body.split(/\r?\n/u).map(line => line.trim().replace(/ \(x\d+\)$/, '')));
+  const missing = [...critical].filter(line => !retained.has(line.trim()));
+  if (missing.length && missing.length <= maxLines && body.length + missing.join('\n').length < maxChars) {
+    body += '\n' + missing.join('\n');
+  } else if (missing.length) {
+    if (breaker) {
+      try {
+        fs.mkdirSync(path.dirname(breaker), { recursive: true, mode: 0o700 });
+        if (marker?.isFile()) fs.unlinkSync(breaker);
+        fs.writeFileSync(breaker, '', { flag: 'wx', mode: 0o600 });
+      } catch { /* A read-only workspace still gets the complete checked result. */ }
+    }
+    return { text: clean,
+      kind,
+      compressed: false,
+      rawPath: null,
+      savedChars: 0,
+      reason: 'missing-critical-evidence' };
+  }
   const candidateRawPath = saveRaw ? `.craft/tmp/slim/${fileName}` : null;
   const gitignoreHint = saveRaw ? checkSlimGitIgnore(root, options.gitCheckFn) : null;
 
@@ -605,6 +712,10 @@ export function parseSlimArgs(argv) {
     else if (tok === "--max-lines") args.maxLines = Number(argv[++i]);
     else if (tok === "--max-chars") args.maxChars = Number(argv[++i]);
     else if (tok === "--root") args.root = argv[++i] || process.cwd();
+    else if (tok === '--expand') args.expand = argv[++i];
+    else if (tok === '--lines') args.lines = argv[++i];
+    else if (tok === '--errors') args.errors = true;
+    else if (tok === '--file' || tok === '--contains') args.contains = argv[++i];
     else if (tok === "--no-save") args.saveRaw = false;
     else if (tok === "--json") args.json = true;
     else if (tok === "--help" || tok === "-h") args.help = true;
@@ -621,6 +732,11 @@ export function runWrappedCommand(cmdArgs, options = {}, execSyncFn = spawnSync)
     maxBuffer: 32 * 1024 * 1024,
     windowsHide: true,
   });
+  if (res.error || res.signal) {
+    const text = '[craft-slim] command interrupted or output incomplete';
+    return { exitCode: res.error?.code === 'ETIMEDOUT' ? 124 : 1,
+      result: { text, compressed: false, rawPath: null, reason: 'incomplete' } };
+  }
   const combined = `${res.stdout || ""}${res.stderr ? (res.stdout ? "\n" : "") + res.stderr : ""}`;
   const result = compressOutput(combined, options);
   return { exitCode: typeof res.status === "number" ? res.status : 1, result };
@@ -637,8 +753,25 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     return 2;
   }
   if (args.help) {
-    stdout.write("Usage: craft-slim [--hint auto|diff|status|grep|list|json|log] [--max-lines N] [--max-chars N] [--root DIR] [--no-save] [--json] [-- <command...>]\n");
+    stdout.write('Usage: craft-slim [--expand PATH [--lines START:END|--errors|--file NAME|--contains TEXT]] [--hint auto|diff|status|grep|list|json|log] [--max-lines N] [--max-chars N] [--root DIR] [--no-save] [--json] [-- <command...>]\n');
     return 0;
+  }
+  if (Object.hasOwn(args, 'expand')) {
+    try {
+      const start = performance.now();
+      const text = expandLog(args);
+      stdout.write(text + '\n');
+      recordTrace({ plugin: 'craft-slim',
+        cmd: 'expand',
+        outcome: 'ok',
+        durationMs: performance.now() - start,
+        repoRoot: args.root,
+        metrics: { expanded_chars: text.length } });
+      return 0;
+    } catch {
+      stderr.write('craft-slim: unavailable log or invalid range\n');
+      return 2;
+    }
   }
   if (args.command.length > 0) {
     const { exitCode, result } = runWrappedCommand(args.command, args, io.execSyncFn);

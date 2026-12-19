@@ -199,3 +199,178 @@ test("dependency edges and diff impact through CLI",async t=>{
   assert.equal(JSON.parse(result.output).changedSymbols[0].name,"loadData");
   assert.equal(JSON.parse(result.output).resolvedCalls[0].file,"b.ts");
 });
+
+test('profile and field use bounded sources with explicit peer roots', async t => {
+  const { execFileSync } = await import('node:child_process');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cb-profile-'));
+  t.after(() => fs.rmSync(root, { recursive: true }));
+  execFileSync('git', ['init', '-q'], { cwd: root });
+  fs.writeFileSync(path.join(root, 'main.ts'), 'const orderId = 1;\nconsole.log(orderId);');
+  fs.writeFileSync(path.join(root, 'order.proto'), 'message Order { string orderId = 1; }');
+  fs.writeFileSync(path.join(root, 'package.json'), '{"scripts":{"test":"false"}}');
+  const inspect = (...args: string[]) => JSON.parse(runCraftCb(args, root).output)[0].result;
+  assert.deepEqual(inspect('profile').manifests[0].scripts, ['test']);
+  assert.deepEqual(inspect('onboard').entries, ['main.ts']);
+  assert.deepEqual(inspect('contracts').candidates, ['order.proto']);
+  assert.equal(inspect('field', 'orderId', '--max', '1').truncated, true);
+  assert.equal(inspect('field', 'orderId').candidates.length, 3);
+  assert.equal(JSON.parse(runCraftCb(['field', 'orderId', root], root).output).length, 2);
+  const { repositoryFiles } = await import('../repository-files.ts');
+  assert.throws(() => repositoryFiles(root, 1 as never), /text query/);
+  fs.writeFileSync(path.join(root, 'package.json'), '{"dependencies":{"example":"1"}}');
+  assert.deepEqual(inspect('profile').manifests[0].dependencies, ['example']);
+  fs.writeFileSync(path.join(root, 'schema.ts'), 'type Order = { orderId: number };');
+  assert.ok(inspect('field', 'orderId').candidates.some((item: { kind: string }) => item.kind === 'possible-definition'));
+  fs.writeFileSync(path.join(root, 'package.json'), '{invalid');
+  fs.writeFileSync(path.join(root, 'pom.xml'), '<project/>');
+  fs.mkdirSync(path.join(root, 'src'));
+  fs.writeFileSync(path.join(root, 'src/api.ts'), 'export function lookup() {}\nlookup();');
+  fs.writeFileSync(path.join(root, 'src/api.test.ts'), 'lookup();');
+  assert.ok(inspect('profile').manifests.some((m: { unresolved?: boolean }) => m.unresolved));
+  assert.match(runCraftCb(['tests', 'lookup'], root).output, /api.test.ts/);
+  assert.match(runCraftCb(['flow', 'lookup'], root).output, /api.ts/);
+  fs.writeFileSync(path.join(root, 'src/call.ts'), 'export function outer() {\n lookup();\n outer();\n}');
+  fs.writeFileSync(path.join(root, 'src/other.test.ts'), 'outer();');
+  assert.match(runCraftCb(['tests', 'lookup'], root).output, /other.test.ts/);
+  assert.equal(JSON.parse(runCraftCb(['flow', 'lookup', '--max', '1'], root).output).truncated, true);
+  assert.equal(runCraftCb(['flow', 'lookup', '--max', '0'], root).exitCode, 1);
+  execFileSync('git', ['add', 'main.ts'], { cwd: root });
+  execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=local', 'commit', '-qm', 'fixture'], { cwd: root });
+  assert.equal(inspect('history', 'main.ts').length, 1);
+  assert.equal(runCraftCb(['field', 'x.*'], root).exitCode, 1);
+  assert.equal(runCraftCb(['history', '../bad'], root).exitCode, 1);
+  assert.equal(runCraftCb(['profile', '--max', '0'], root).exitCode, 1);
+});
+
+test('contract comparison preserves unresolved results and locates explicit consumers', async t => {
+  const { execFileSync } = await import('node:child_process');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'contracts-'));
+  t.after(() => fs.rmSync(root, { recursive: true }));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: root });
+  git('init', '-q');
+  const write = (name: string, data: string) => fs.writeFileSync(path.join(root, name), data);
+  write('order.proto', 'message Order { string id = 1; int32 amount = 2; }');
+  write('order.schema.json', '{"properties":{"id":{"type":"string"},"key":{"type":"number"}}}');
+  write('api.graphql', 'type Order { id: ID amount: Int }');
+  write('db.sql', 'CREATE TABLE orders (id INTEGER, amount INTEGER);');
+  write('openapi.json', '{"components":{"schemas":{"Order":{"properties":{"id":{"type":"string"}}}}}}');
+  write('empty.proto', 'syntax = "proto3";');
+  git('add', '.');
+  git('-c', 'user.name=test', '-c', 'user.email=local', 'commit', '-qm', 'fixture');
+  write('order.proto', 'message Order { bytes id = 1; }');
+  write('order.schema.json', '{"properties":{"id":{"type":"string"},"extra":{"type":"number"}},"required":["id","extra"]}');
+  write('api.graphql', 'type Order { id: ID! amount: Int }');
+  write('db.sql', 'CREATE TABLE orders (id TEXT, amount INTEGER NOT NULL);');
+  write('openapi.json', '{"components":{"schemas":{"Order":{"properties":{}}}}}');
+  write('app.test.ts', 'console.log(order.amount);');
+  const compare = (file: string) => JSON.parse(runCraftCb(['contracts', file, root], root).output);
+  assert.equal(compare('order.proto').changes.length, 2);
+  assert.match(JSON.stringify(compare('order.proto').consumers), /app.test.ts/);
+  assert.equal(compare('order.schema.json').changes.length, 3);
+  assert.equal(compare('api.graphql').changes.length, 1);
+  assert.equal(compare('db.sql').changes.length, 2);
+  assert.equal(compare('openapi.json').changes.length, 1);
+  assert.equal(compare('empty.proto').status, 'unresolved');
+  write('order.proto', 'message A { int32 x = 1; int32 x = 2; }');
+  assert.equal(compare('order.proto').status, 'unresolved');
+  write('openapi.json', '{"properties":{"key":{"$ref":"X"}}}');
+  assert.equal(compare('openapi.json').status, 'unresolved');
+  write('openapi.json', '{');
+  assert.equal(compare('openapi.json').status, 'unresolved');
+  assert.equal(compare('missing.proto').status, 'unresolved');
+  assert.equal(compare('../app.ts').status, 'unresolved');
+});
+
+test('nested schemas, array items and deleted files retain field-level impact', async t => {
+  const { execFileSync } = await import('node:child_process');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'schema-'));
+  t.after(() => fs.rmSync(root, { recursive: true }));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: root });
+  const file = 'order.schema.json';
+  const name = path.join(root, file);
+  const write = (schema: unknown) => fs.writeFileSync(name, JSON.stringify(schema));
+  const compare = (...args: string[]) => JSON.parse(runCraftCb(['contracts', file, root, ...args], root).output);
+  const schema = (type: string) => ({
+    definitions: { Details: { properties: { ext: { type } } } },
+    properties: {
+      lines: { type: 'array', items: { type: 'object', properties: { sku: { type } } } },
+      address: { properties: { zip: { type } } },
+    },
+  });
+  git('init', '-q');
+  write(schema('string'));
+  git('add', '.');
+  git('-c', 'user.name=test', '-c', 'user.email=local', 'commit', '-qm', 'fixture');
+  write(schema('number'));
+  fs.writeFileSync(path.join(root, 'consumer.ts'), 'const zip = order.lines[0].sku;');
+  assert.deepEqual(compare().changes.map((c: { field: string }) => c.field), ['Details.ext', 'root.lines[].sku', 'root.address.zip']);
+  assert.equal(compare('--max', '1').consumers[0].truncated, true);
+  write({ properties: {}, required: 'bad' });
+  assert.equal(compare().status, 'unresolved');
+  let deep = {};
+  for (let i = 0; i < 34; i++) deep = { properties: { child: { type: 'object', ...deep } } };
+  write(deep);
+  assert.equal(compare().status, 'unresolved');
+  fs.unlinkSync(name);
+  assert.equal(compare().deleted, true);
+  assert.equal(compare().changes.length, 5);
+  git('add', '-u');
+  assert.equal(compare().deleted, true);
+  fs.writeFileSync(name, 'a'.repeat(1200000));
+  assert.equal(compare().status, 'unresolved');
+});
+
+test('bounded schema composition compares referenced files at each Git version', async t => {
+  const { execFileSync } = await import('node:child_process');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'compose-'));
+  t.after(() => fs.rmSync(root, { recursive: true }));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: root });
+  const write = (file: string, value: object) => fs.writeFileSync(path.join(root, file), JSON.stringify(value));
+  const file = 'order.schema.json';
+  const base = (type: string) => write('shared.schema.json', { defs: { Order: { properties: { amount: { type } }, required: ['amount'] } } });
+  const ref = { $ref: 'shared.schema.json#/defs/Order' };
+  const local = { $ref: '#/definitions/Local' };
+  const schema = { definitions: { Local: { properties: { sku: { type: 'string' } } } },
+    properties: { details: { allOf: [ref, local] } } };
+  git('init', '-q');
+  base('string');
+  write(file, schema);
+  git('add', '.');
+  git('-c', 'user.name=test', '-c', 'user.email=local', 'commit', '-qm', 'fixture');
+  base('number');
+  fs.writeFileSync(path.join(root, 'consumer.test.ts'), 'const x = order.details.amount;');
+  const compare = () => JSON.parse(runCraftCb(['contracts', file, root], root).output);
+  assert.equal(compare().changes[0].field, 'root.details.amount');
+  assert.deepEqual(compare().consumers[0].tests, ['consumer.test.ts']);
+  for (const item of [{}, { allOf: [ref, ref] }, { $ref: '#/none' }, { $ref: 'other.schema.json#/x' },
+    { $ref: '../shared.schema.json#/defs/Order' }, { oneOf: [] }, { $ref: '#/properties/details' }]) {
+    write(file, { properties: { details: item } });
+    assert.equal(compare().status, 'unresolved');
+  }
+  const many: Record<string, unknown> = {};
+  for (let i = 0; i < 16; i++) {
+    const name = 'part' + i + '.schema.json';
+    write(name, { part: { type: 'string' } });
+    many['k' + i] = { $ref: name + '#/part' };
+  }
+  write(file, { properties: many });
+  assert.equal(compare().status, 'unresolved');
+});
+
+test('architecture checks explicit forbidden directory edges and identifies unscanned languages', async t => {
+  const { execFileSync } = await import('node:child_process');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'boundary-'));
+  t.after(() => fs.rmSync(root, { recursive: true }));
+  execFileSync('git', ['init', '-q'], { cwd: root });
+  fs.mkdirSync(path.join(root, 'ui'));
+  fs.writeFileSync(path.join(root, 'ui/module.ts'), "import '../store/a'; import './view'; require('../store/b');");
+  fs.writeFileSync(path.join(root, 'ui/main.go'), 'package main');
+  fs.writeFileSync(path.join(root, 'root.ts'), "import './store/c';");
+  const check = (...args: string[]) => runCraftCb(['architecture', 'ui', ...args], root);
+  assert.equal(check('../bad').exitCode, 1);
+  const report = JSON.parse(check('store', '--max', '1').output);
+  assert.deepEqual(report.candidates, [{ file: 'ui/module.ts', target: 'store/a' }]);
+  assert.equal(report.unresolved, 1);
+  assert.equal(report.truncated, true);
+  assert.equal(JSON.parse(check('store').output).candidates.length, 2);
+});

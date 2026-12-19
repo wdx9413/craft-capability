@@ -44,6 +44,7 @@ export interface TokenUsage {
  * can never be split across two hour/day buckets.
  */
 export interface UsageRecord {
+  readonly attribution?: { task: string; stage: string; agent: string };
   readonly host: HostName;
   /** Stable de-duplication key: Claude `requestRef`/`message.id`, Codex `response_id`. */
   readonly id: string;

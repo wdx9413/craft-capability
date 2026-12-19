@@ -1,5 +1,6 @@
 // Product evidence is local to a task, approved plan and exact workspace diff.
 // Session labels are audit records, not authentication or release permission.
+import { recordAcceptance } from './outcomes.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { atomic, digest, sensitive } from './worktree-snapshot.mjs';
@@ -53,7 +54,7 @@ function verified(data, verify) {
 }
 
 export function productStatus(root, taskId, fp) {
-  const { data, items, verify } = load(root, taskId, fp);
+  const { data, items, verify, review } = load(root, taskId, fp);
   const tested = Boolean(verified(data, verify));
   const fresh = tested && data.verification === hash(verify);
   const retirement = verify?.retirement;
@@ -63,7 +64,16 @@ export function productStatus(root, taskId, fp) {
     const qa = fresh && data.qa?.find(r => r.item === item);
     return { item, ...link, tested: Boolean(link && tested), qa: qa || null };
   });
-  return { verification, ready: rows.every(r => r.qa?.result === 'pass'), author: data.author, reviewer: data.reviewer, rows };
+  const accepted = rows.every(r => r.qa?.result === 'pass') ? 'pass' : 'incomplete';
+  const stages = {
+    implementation: data.rows ? 'mapped' : 'unknown',
+    localVerification: tested ? 'pass' : 'unverified',
+    codeReview: review?.status ?? 'unverified',
+    productAcceptance: fresh && data.qa ? accepted : 'unverified',
+  };
+  const observations = data.observations ?? {};
+  for (const [stage, entry] of Object.entries(observations)) stages[stage] = 'reported:' + entry.result;
+  return { stages, observations, verification, ready: rows.every(r => r.qa?.result === 'pass'), author: data.author, reviewer: data.reviewer, rows };
 }
 
 function checkMap(root, fp, rows) {
@@ -89,6 +99,24 @@ export function recordDelivery(root, taskId, action, actor, rows, findings = [])
   const who = concise(actor).toLowerCase();
   requireInput(/^[\w.-]+$/u.test(who), 'Expected a session label');
   requireInput(Array.isArray(rows) && rows.length, 'Expected a nonempty evidence array');
+  if (action === 'observe') {
+    requireInput(new Set(rows.map(row => row.stage)).size === rows.length, 'Duplicate observation');
+    data.observations ??= {};
+    for (const row of rows) {
+      requireInput(['merge', 'configuration', 'migration', 'deployment', 'runtime'].includes(row.stage) &&
+        ['pass', 'fail', 'blocked', 'unknown', 'not-run'].includes(row.result), 'Invalid observation');
+      data.observations[row.stage] = {
+        result: row.result,
+        target: concise(row.target),
+        evidence: concise(row.evidence),
+        actor: who,
+        at: new Date().toISOString(),
+      };
+    }
+    atomic(file, JSON.stringify(data));
+    requireInput(fs.readFileSync(file, 'utf8') === JSON.stringify(data), 'Observation readback failed');
+    return { recorded: action, count: rows.length, diff: fp.digest };
+  }
   if (action !== 'retire') requireInput(same(items, rows.map(r => r.item)), 'Map every acceptance item exactly once');
   if (action === 'map') {
     requireInput(!data.author || data.author === who, 'Wrong implementation owner');
@@ -124,6 +152,7 @@ export function recordDelivery(root, taskId, action, actor, rows, findings = [])
   }
   data.at = new Date().toISOString();
   atomic(file, JSON.stringify(data));
+  if (action === 'qa') recordAcceptance(root, taskId, data.qa);
   return { recorded: action, count: rows.length, diff: fp.digest };
 }
 

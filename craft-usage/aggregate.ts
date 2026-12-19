@@ -92,6 +92,7 @@ export function dedupeClaude(blocks: readonly ClaudeUsageBlock[]): UsageRecord[]
       at: first.at,
       model: first.model,
       usage: first.usage,
+      ...attributionFor(group),
     };
     if (plugin) record.plugin = plugin;
     if (buckets.size > 0) record.plugins = [...buckets];
@@ -101,17 +102,29 @@ export function dedupeClaude(blocks: readonly ClaudeUsageBlock[]): UsageRecord[]
 }
 
 /** De-duplicate Codex per-response rows by `response_id`. */
+function attributionFor(group: readonly Pick<UsageRecord, 'attribution'>[]) {
+  const identities = new Set(group.map(block => JSON.stringify(block.attribution)).filter(Boolean));
+  if (identities.size !== 1) return {};
+  return { attribution: group.find(block => block.attribution)!.attribution };
+}
+
 export function dedupeCodex(blocks: readonly CodexUsageBlock[]): UsageRecord[] {
-  const seen = new Map<string, CodexUsageBlock>();
-  for (const block of blocks) if (!seen.has(block.id)) seen.set(block.id, block);
+  const seen = new Map<string, CodexUsageBlock[]>();
+  for (const block of blocks) {
+    const group = seen.get(block.id) ?? [];
+    group.push(block);
+    seen.set(block.id, group);
+  }
   const records: UsageRecord[] = [];
-  for (const [id, block] of seen) {
+  for (const [id, group] of seen) {
+    const block = group[0];
     const record: { -readonly [K in keyof UsageRecord]: UsageRecord[K] } = {
       host: "codex",
       id,
       at: block.at,
       model: block.model,
       usage: block.usage,
+      ...attributionFor(group),
     };
     const typedBuckets = block.craftBuckets ?? [];
     const buckets = new Set<string>(typedBuckets);

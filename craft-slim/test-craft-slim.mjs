@@ -228,12 +228,12 @@ test("craft-slim-hook safely wraps allowlisted read-only/check commands on Antig
 
   // Antigravity overwrite
   const ag = decideSlimHook({ toolCall: { args: { CommandLine: "git diff HEAD" } } }, { slimBin: "/bin/craft-slim.mjs" });
-  assert.equal(ag.decision, "allow");
+  assert.equal(ag.decision, undefined);
   assert.equal(ag.overwrite.CommandLine, 'node "/bin/craft-slim.mjs" --hint diff -- git diff HEAD');
 
   // Claude updatedInput + Codex exec_command `cmd` field + default resolveSlimBin
   const cl = decideSlimHook({ tool_input: { command: "rg foo src/", timeout: 5000 } });
-  assert.equal(cl.hookSpecificOutput.permissionDecision, "allow");
+  assert.equal(cl.hookSpecificOutput.permissionDecision, undefined);
   assert.match(cl.hookSpecificOutput.updatedInput.command, /slim\.mjs" --hint grep -- rg foo src\//);
   assert.equal(cl.hookSpecificOutput.updatedInput.timeout, 5000);
   const cx = decideSlimHook({ tool_input: { cmd: "git diff HEAD" } }, { slimBin: "/bin/craft-slim.mjs" });
@@ -251,7 +251,7 @@ test("craft-slim-hook safely wraps allowlisted read-only/check commands on Antig
     stdin: Readable.from([JSON.stringify({ toolCall: { args: { CommandLine: "git status" } } })]),
     stdout: { write: (s) => { pipeOut += s; } },
   });
-  assert.equal(JSON.parse(pipeOut).decision, "allow");
+  assert.equal(JSON.parse(pipeOut).decision, undefined);
 
   // Sibling craft-slim.mjs resolution branch
   const fakeDir = fs.mkdtempSync(path.join(os.tmpdir(), "craft-slim-bin-"));
@@ -633,5 +633,116 @@ test("craft-slim preserves JSON array outliers, contiguous stack frames, and ada
     assert.deepEqual(fs.readdirSync(tmpDir), ["5-aaaaaaaa.log"]);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('credentials are masked before short output and never cached for long output', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'slim-private-'));
+  try {
+    for (const repeats of [1, 120]) {
+      const result = compressOutput('password=synthetic-secret\n'.repeat(repeats), { root });
+      assert.doesNotMatch(result.text, /synthetic-secret/);
+      assert.equal(result.rawPath, null);
+    }
+    assert.equal(fs.existsSync(path.join(root, '.craft/tmp/slim')), false);
+  } finally { fs.rmSync(root, { recursive: true }); }
+});
+
+test("identical output reuses only the same task's verified raw file", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'slim-repeat-'));
+  t.after(() => fs.rmSync(root, { recursive: true }));
+  const run = (id, text = 'same\n'.repeat(300)) => compressOutput(text, { root, env: { SC_TASK_ID: id } });
+  const first = run('a');
+  assert.equal(run('a').rawPath, first.rawPath);
+  assert.equal(run('a').repeated, true);
+  assert.notEqual(run('b').rawPath, first.rawPath);
+  assert.equal(run('a', 'x'.repeat(8 * 1024 * 1024 + 1)).rawPath, null);
+});
+
+test('unsafe command scans do not rewrite, colliding names preserve both raw logs', t => {
+  for (const command of ['git log --grep=password=synthetic', 'git diff ' + 'x'.repeat(8_388_608)]) {
+    assert.deepEqual(decideSlimHook({ tool_input: { command } }), {});
+  }
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'slim-collision-'));
+  t.after(() => fs.rmSync(root, { recursive: true }));
+  const run = () => compressOutput('build\n'.repeat(400), { root, nowMs: 1000, env: {} });
+  assert.notEqual(run().rawPath, run().rawPath);
+});
+
+test('scoped changes and controlled raw expansion', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'slim-delta-'));
+  t.after(() => fs.rmSync(root, { recursive: true }));
+  const opts = { root, command: ['build'], env: { SC_TASK_ID: 't' } };
+  const lines = Array.from({ length: 300 }, (_, i) => 'compile src/' + i);
+  compressOutput(lines.join('\n'), opts);
+  lines[130] = 'ERROR lib.ts:7 missing';
+  const result = compressOutput(lines.join('\n'), opts);
+  assert.match(result.text, /changed lines 131/);
+  assert.match(result.text, /compile src\/129/);
+  const expand = async (...args) => {
+    let out = '';
+    const sink = { write(s) { out += s; } };
+    const code = await slimMain(['--root', root, '--expand', result.rawPath, ...args], { stdout: sink, stderr: sink });
+    return { code, out };
+  };
+  assert.match((await expand('--lines', '131:132')).out, /compile src\/131/);
+  assert.match((await expand('--errors')).out, /lib.ts/);
+  assert.match((await expand('--file', 'lib.ts')).out, /ERROR/);
+  assert.match((await expand('--contains', 'src/85')).out, /src\/85/);
+  assert.match((await expand()).out, /src\/298/);
+  assert.equal((await expand('--lines', '0:2')).code, 2);
+  assert.doesNotMatch(compressOutput('new content\n'.repeat(300), opts).text, /changed lines/);
+  const file = path.join(root, result.rawPath);
+  fs.utimesSync(file, 1, 1);
+  assert.equal((await expand()).code, 2);
+  fs.writeFileSync(file, 'password=synthetic');
+  assert.equal((await expand()).code, 2);
+  assert.equal((await expand('--expand', '../bad')).code, 2);
+  const errors = Array.from({ length: 300 }, (_, i) => 'ERROR test ' + i).join('\n');
+  const fallback = compressOutput(errors, { root, maxLines: 10 });
+  assert.equal(fallback.text, errors);
+  assert.equal(fallback.compressed, false);
+});
+
+test('lost critical evidence disables that tool and output kind across processes', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'slim-quality-'));
+  t.after(() => fs.rmSync(root, { recursive: true }));
+  const run = (tool, text) => compressOutput(text, { root, command: [tool], hint: 'log', maxLines: 10 });
+  const noisy = Array.from({ length: 300 }, (_, i) => 'ERROR failure ' + i).join('\n');
+  assert.equal(run('build', noisy).reason, 'missing-critical-evidence');
+  const ordinary = 'progress\n'.repeat(500);
+  assert.equal(run('build', ordinary).reason, 'quality-breaker');
+  assert.equal(run('other', ordinary).compressed, true);
+  const dir = path.join(root, '.craft/tmp/slim');
+  const marker = path.join(dir, fs.readdirSync(dir).find(name => name.startsWith('disabled-')));
+  fs.utimesSync(marker, 1, 1);
+  assert.equal(run('build', noisy).reason, 'missing-critical-evidence');
+});
+
+test('shell protection and explicit third party rewrite ownership suppress automatic Slim edits', () => {
+  const payload = { tool_input: { command: 'git diff HEAD' } };
+  for (const env of [{ CRAFT_DATASEC_BLOCK_SHELL: '1' }, { CRAFT_SHELL_REWRITER: 'other' }, { CRAFT_SHELL_REWRITER: 'off' }]) {
+    assert.deepEqual(decideSlimHook(payload, { env }), {});
+  }
+  assert.ok(decideSlimHook(payload, { env: { CRAFT_SHELL_REWRITER: 'craft-slim' } }).hookSpecificOutput);
+});
+
+test('prior denials and rewrites win, repeated failures remain visible across output kinds', t => {
+  for (const change of [{ decision: 'deny' }, { overwrite: {} }, { hookSpecificOutput: { permissionDecision: 'deny' } },
+    { hookSpecificOutput: { updatedInput: {} } }, { updatedInput: {} }]) {
+    assert.deepEqual(decideSlimHook({ ...change, tool_input: { command: 'git diff HEAD' } }), {});
+  }
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'slim-evidence-'));
+  t.after(() => fs.rmSync(root, { recursive: true }));
+  for (const hint of ['diff', 'log', 'grep', 'list', 'status', 'json']) {
+    const input = 'progress\n'.repeat(200) + 'permission denied at file.ts:5\n' + 'progress\n'.repeat(200);
+    for (let i = 0; i < 2; i++) {
+      assert.match(compressOutput(input, { hint, root, env: { SC_TASK_ID: 'demo' } }).text, /permission denied at file.ts:5/);
+    }
+  }
+  for (const error of [{ code: 'ETIMEDOUT' }, { code: 'ENOBUFS' }]) {
+    const outcome = runWrappedCommand(['node'], {}, () => ({ error, stdout: 'partial' }));
+    assert.equal(outcome.exitCode, error.code === 'ETIMEDOUT' ? 124 : 1);
+    assert.doesNotMatch(outcome.result.text, /partial/);
   }
 });

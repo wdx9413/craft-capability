@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -383,6 +384,7 @@ test("Pure reads never mutate team files, hook records only displayed truncated 
     assert.equal(storeWt.search("STRICT_MODE").items.some((i) => i.entry.id === globalProj.id), true);
     assert.equal(storeB.search("STRICT_MODE").items.some((i) => i.entry.id === globalProj.id), false);
 
+    assert.deepEqual(storeB.explain(globalProj.id, 'STRICT_MODE').reasons, ['outside-query-scope-or-rank']);
     // Pure reads (search, show, history, hook) NEVER mutate team/index.yaml
     const team1 = storeA.upsert({
       member: "knowledge", concept: "rule", scopeTier: "team", scopeTag: storeA.defaultRepoScope,
@@ -405,12 +407,15 @@ test("Pure reads never mutate team files, hook records only displayed truncated 
     storeA.show(team1.id);
     storeA.history(team1.id);
 
+    assert.deepEqual(handleContextHookPayload(
+      { hook_event_name: 'UserPromptSubmit', prompt: 'teamread 事务代理', cwd: repoA }, globalDir, 'claude', 10,
+    ), {});
     // Hook with tight maxInjectChars that fits ONLY the 1st entry, truncating the 2nd
     const hookRes = handleContextHookPayload(
       { hook_event_name: "UserPromptSubmit", prompt: "teamread 事务代理", cwd: repoA },
       globalDir,
       "claude",
-      180,
+      340,
     );
     assert.ok((hookRes.hookSpecificOutput as Record<string, unknown>)?.additionalContext);
 
@@ -431,7 +436,7 @@ test("Pure reads never mutate team files, hook records only displayed truncated 
       { hookEventName: "PreInvocation", invocationNum: 0, lastUserInput: "teamread 事务代理", workspacePaths: [repoA] },
       globalDir,
       "antigravity",
-      180,
+      340,
     );
     assert.ok(Array.isArray(agRes.injectSteps));
     assert.equal(fs.readFileSync(teamIndexPath, "utf8"), rawBefore);
@@ -653,4 +658,410 @@ test("Storage resilience & governance: optimistic revision conflict, index corru
   } finally {
     cleanup();
   }
+});
+
+test('knowledge checks uncommitted sources and session display history, archives restore only drafts', t => {
+  const f = makeTempDirs('transfer');
+  const other = makeTempDirs('receiver');
+  t.after(f.cleanup);
+  t.after(other.cleanup);
+  const store = new CraftContextStore(f.root, { globalDir: f.globalDir });
+  const targetPath = 'example.ts';
+  const source = path.join(f.root, targetPath);
+  fs.writeFileSync(source, 'export const x = 1;');
+  const entry = store.upsert({
+    member: 'knowledge',
+    concept: 'rule',
+    scopeTier: 'local',
+    scopeTag: store.defaultRepoScope,
+    targetPath,
+    tags: ['freshness'],
+    summary: '构建必须使用 freshness 配置',
+    sections: { conclusion: '构建必须开启严格模式', boundary: '本地构建', verification: 'BuildTest PASS' },
+    verified: true,
+  }).entry!;
+  const hook = () => handleContextHookPayload({ cwd: f.root, session_id: 's', prompt: 'freshness', hook_event_name: 'UserPromptSubmit' }, f.globalDir);
+  assert.ok(hook().hookSpecificOutput);
+  assert.deepEqual(hook(), {});
+  fs.writeFileSync(source, 'changed');
+  assert.equal(store.search('freshness').items.length, 0);
+  fs.unlinkSync(source);
+  assert.equal(store.search('freshness').items.length, 0);
+  const archive = path.join(f.root, 'export.json');
+  assert.equal(store.exportNotes(archive, [entry.id]).count, 1);
+  const receiver = new CraftContextStore(other.root, { globalDir: other.globalDir });
+  assert.equal(receiver.importNotes(archive, false).candidates, 1);
+  assert.equal(receiver.importNotes(archive, true).imported, 1);
+  assert.equal(receiver.search('freshness').items.length, 0);
+  store.forget(entry.id, true);
+  const fresh = makeTempDirs('archive-fresh');
+  t.after(() => fresh.cleanup());
+  const target = new CraftContextStore(fresh.root, { globalDir: fresh.globalDir });
+  const deleted = path.join(f.root, 'deleted.json');
+  store.exportNotes(deleted, []);
+  assert.equal(target.importNotes(deleted, false).forgotten, 1);
+  assert.equal(target.importNotes(archive, false).candidates, 1);
+  assert.equal(target.importNotes(deleted, true).forgotten, 1);
+  assert.equal(target.importNotes(deleted, true).forgotten, 0);
+  assert.equal(target.importNotes(archive, true).candidates, 0);
+  assert.equal(store.importNotes(archive, true).imported, 0);
+  fs.writeFileSync(archive, '{"payload":"changed"}');
+  assert.throws(() => receiver.importNotes(archive, true));
+});
+
+test('workflow requires three independent adoptions and never auto-enables a draft', t => {
+  const f = makeTempDirs('workflow');
+  t.after(f.cleanup);
+  const store = new CraftContextStore(f.root, { globalDir: f.globalDir });
+  const cli = (...args: string[]) => runCraftCtx([...args, '--global-dir', f.globalDir, '--json'], f.root);
+  assert.equal(cli('workflow').exitCode, 1);
+  const { id } = store.upsert({ member: 'experience',
+    concept: 'procedure',
+    scopeTier: 'local',
+    scopeTag: store.defaultRepoScope,
+    tags: ['build'],
+    summary: '本地构建前必须检查编译器版本',
+    sections: { conclusion: '先检查编译器版本', boundary: '本地构建', verification: 'BuildTest PASS' },
+    verified: true }).entry!;
+  const workflow = () => JSON.parse(cli('workflow', id).output);
+  assert.equal(workflow().candidate, false);
+  for (const taskId of ['t1', 't2', 't3']) {
+    const used = store.use({ id, taskId, actionId: 'check' });
+    assert.ok(used.useId);
+    assert.ok(store.feedbackFromUse(used.useId, 'hit', undefined, { taskId, evidenceId: taskId + '-test' }).ok);
+  }
+  assert.equal(workflow().candidate, true);
+  assert.equal(workflow().enabled, false);
+  const evaluate = (task: string, pass: boolean) => cli('workflow', id, 'evaluate', '--apply', '--input',
+    JSON.stringify({ fingerprint: workflow().fingerprint,
+      task,
+      baseline: { evidence: 'base-' + task, pass: false },
+      trial: { evidence: 'trial-' + task, pass } }));
+  assert.equal(cli('workflow', id, 'enable').exitCode, 1);
+  assert.equal(cli('workflow', id, 'enable', '--apply').exitCode, 1);
+  assert.equal(evaluate('t1', true).exitCode, 1);
+  assert.equal(evaluate('negative', false).exitCode, 0);
+  assert.equal(workflow().state, 'failed');
+  assert.equal(evaluate('independent', true).exitCode, 0);
+  assert.equal(cli('workflow', id, 'enable', '--apply').exitCode, 0);
+  assert.equal(workflow().enabled, true);
+  assert.ok(store.search('build').items[0].hitReason.includes('workflow'));
+  assert.equal(cli('workflow', id, 'disable', '--apply').exitCode, 0);
+  assert.equal(workflow().enabled, false);
+  assert.equal(cli('explain').exitCode, 1);
+  const explanation = JSON.parse(cli('explain', '--id', id, 'build', '--task', 't1').output);
+  assert.equal(explanation.selected, true);
+  assert.equal(explanation.uses, 3);
+  assert.ok(explanation.reasons.includes('tag_overlap'));
+  assert.equal(explanation.body, undefined);
+  assert.equal(cli('health').exitCode, 0);
+  assert.equal(cli('conflicts').exitCode, 0);
+  const archive = path.join(f.root, 'archive.json');
+  assert.equal(cli('export').exitCode, 2);
+  assert.equal(cli('backup', archive).exitCode, 0);
+  assert.equal(cli('export', archive).exitCode, 1);
+  assert.equal(JSON.parse(cli('restore', archive).output).candidates, 0);
+  assert.equal(JSON.parse(cli('import', archive).output).preview, true);
+  store.feedback(id, 'fail', undefined, { taskId: 't4', evidenceId: 'new' });
+  assert.equal(workflow().candidate, false);
+});
+
+test('archive validation checks schema, file type, drafts and snapshot safety', async t => {
+  const f = makeTempDirs('archive-guard');
+  t.after(f.cleanup);
+  const store = new CraftContextStore(f.root, { globalDir: f.globalDir });
+  const file = path.join(f.root, 'archive.json');
+  const row = { id: 'e1', member: 'experience', concept: 'procedure', summary: '本地编译必须核实编译器版本', tags: ['build'], body: 'legacy text' };
+  function write(records: unknown[], schema = 'craft.context.notes.v1') {
+    const payload = JSON.stringify({ schema, records, forgotten: [] });
+    fs.writeFileSync(file, JSON.stringify({ payload, digest: createHash('sha256').update(payload).digest('hex') }));
+  }
+  assert.throws(() => store.importNotes(f.root, false), /archive file/);
+  const payload = JSON.stringify({ schema: 'craft.context.notes.v1', records: [], forgotten: [null] });
+  fs.writeFileSync(file, JSON.stringify({ payload, digest: createHash('sha256').update(payload).digest('hex') }));
+  assert.throws(() => store.importNotes(file, true), /tombstone/);
+  write([], 'invalid');
+  assert.throws(() => store.importNotes(file, true), /Unsupported/);
+  for (const invalid of [null, { ...row, tags: [1] }]) {
+    write([invalid]);
+    assert.throws(() => store.importNotes(file, true), /Invalid archive record/);
+  }
+  write([row]);
+  const dir = store.tierDir('local');
+  fs.mkdirSync(dir, { recursive: true });
+  const snapshots = path.join(dir, '.snapshots');
+  fs.symlinkSync(f.globalDir, snapshots);
+  assert.throws(() => store.importNotes(file, true), /Unsafe archive directory/);
+  fs.unlinkSync(snapshots);
+  fs.mkdirSync(snapshots);
+  assert.equal(store.importNotes(file, true).imported, 1);
+  const imported = store.search('build', { includeDrafts: true }).items[0].entry;
+  assert.deepEqual(store.explain(imported.id, 'build').reasons, ['inactive-or-excluded']);
+  const index = path.join(dir, 'index.yaml');
+  const original = fs.readFileSync(index, 'utf8');
+  fs.writeFileSync(index, original.replace('本地编译必须核实编译器版本', 'password=synthetic-marker'));
+  assert.throws(() => store.exportNotes(file + '.private', []), /Sensitive/);
+  fs.unlinkSync(index);
+  fs.mkdirSync(index);
+  assert.throws(() => store.exportNotes(file + '.missing', []), /Unreadable/);
+});
+
+test('source digest survives index recovery, directories are not file sources', t => {
+  const f = makeTempDirs('recover-source');
+  t.after(f.cleanup);
+  const store = new CraftContextStore(f.root, { globalDir: f.globalDir });
+  const file = path.join(f.root, 'main.ts');
+  fs.writeFileSync(file, 'first');
+  const entry = store.upsert({ member: 'knowledge',
+    concept: 'rule',
+    scopeTier: 'local',
+    scopeTag: store.defaultRepoScope,
+    targetPath: 'main.ts',
+    tags: ['sourcecheck'],
+    summary: 'sourcecheck 构建必须检查编译器版本',
+    sections: { conclusion: '本地构建必须检查编译器版本', boundary: '构建', verification: 'test pass' },
+    verified: true }).entry!;
+  fs.writeFileSync(path.join(store.tierDir('local'), 'index.yaml'), 'broken');
+  assert.equal(store.show(entry.id).entry?.sourceDigest, entry.sourceDigest);
+  fs.unlinkSync(file);
+  fs.mkdirSync(file);
+  assert.equal(store.search('sourcecheck').items.length, 0);
+});
+
+test('legacy recall without revision or display entries uses revision one', t => {
+  const f = makeTempDirs('legacy-display');
+  t.after(f.cleanup);
+  const store = new CraftContextStore(f.root, { globalDir: f.globalDir });
+  const entry = store.upsert({
+    member: 'experience',
+    concept: 'procedure',
+    scopeTier: 'local',
+    scopeTag: store.defaultRepoScope,
+    tags: ['legacytest'],
+    summary: 'legacytest 本地编译必须检查工具版本',
+    sections: { conclusion: '先检查版本', boundary: '本地构建', verification: 'test ok' },
+    verified: true,
+  }).entry!;
+  const legacy = { ...entry, revision: undefined };
+  const res = store.search('legacytest');
+  t.mock.method(CraftContextStore.prototype, 'search', () => ({ ...res, items: [{ ...res.items[0], entry: legacy }] }));
+  t.mock.method(CraftContextStore.prototype, 'show', () => ({ ok: true, entry: legacy }));
+  const file = path.join(f.root, '.craft/tmp/context-events.jsonl');
+  fs.appendFileSync(file, JSON.stringify({ type: 'display', eventId: 'old', sessionId: 'legacy' }) + '\n');
+  const hook = () => handleContextHookPayload({ cwd: f.root,
+    session_id: 'legacy',
+    prompt: 'legacytest',
+    hook_event_name: 'UserPromptSubmit' }, f.globalDir);
+  assert.ok(hook().hookSpecificOutput);
+  assert.equal(store.readLocalEvents().at(-1)?.entries?.[0]?.revision, 1);
+  assert.deepEqual(hook(), {});
+  const result = runCraftCtx(['workflow', entry.id, '--global-dir', f.globalDir], f.root);
+  assert.equal(JSON.parse(result.output).candidate, false);
+});
+
+test('oversized archives and mismatched readback fail closed', t => {
+  const f = makeTempDirs('archive-io');
+  t.after(f.cleanup);
+  const store = new CraftContextStore(f.root, { globalDir: f.globalDir });
+  const file = path.join(f.root, 'backup');
+  const index = store.tierDir('local');
+  fs.mkdirSync(index, { recursive: true });
+  fs.writeFileSync(path.join(index, 'tombstones.json'), JSON.stringify([{ id: '大'.repeat(2_700_000) }]));
+  assert.throws(() => store.exportNotes(file, []), /size limit/);
+  assert.equal(fs.existsSync(file), false);
+  fs.unlinkSync(path.join(index, 'tombstones.json'));
+  const output = fs.writeFileSync;
+  t.mock.method(fs, 'writeFileSync', () => output(file, 'truncated'));
+  assert.throws(() => store.exportNotes(file, []), /readback/);
+});
+
+test('temporary preferences require local task binding and expire even after index repair', t => {
+  const f = makeTempDirs('temporary');
+  t.after(f.cleanup);
+  const store = new CraftContextStore(f.root, { globalDir: f.globalDir });
+  const args = ['upsert', '--member', 'memory', '--summary', '这次使用 temporary 中文报告',
+    '--conclusion', '用中文', '--boundary', '本次', '--verify', '用户指定', '--verified', '--global-dir', f.globalDir];
+  const save = (...extra: string[]) => runCraftCtx([...args, ...extra], f.root);
+  assert.notEqual(save('--task', '').exitCode, 0);
+  assert.notEqual(save('--task', 'a', '--scope', 'global').exitCode, 0);
+  assert.notEqual(save('--task', 'a', '--expires', 'invalid').exitCode, 0);
+  const until = Date.now() + 60000;
+  assert.equal(save('--task', 'a', '--expires', new Date(until).toISOString()).exitCode, 0);
+  const read = (taskId: string, nowMs = Date.now()) => store.search('temporary', { taskId, nowMs }).items.length;
+  assert.equal(read('a'), 1);
+  assert.equal(read('b'), 0);
+  assert.equal(read('a', until), 0);
+  const { id } = store.search('temporary', { taskId: 'a' }).items[0].entry;
+  const use = (taskId: string) => store.use({ id, taskId, actionId: 'check' });
+  assert.deepEqual(store.explain(id, 'temporary').reasons, ['different-task']);
+  assert.deepEqual(store.explain(id, 'temporary', { taskId: 'a', nowMs: until }).reasons, ['expired']);
+  assert.equal(use('b').ok, false);
+  const used = use('a');
+  assert.equal(used.ok, true);
+  const ref = createHash('sha256').update(JSON.stringify(used.useId)).digest('hex');
+  assert.equal(store.resolveUse('a', ref).status, 'current');
+  const clock = t.mock.method(Date, 'now', () => until);
+  assert.deepEqual(store.explain(id, 'temporary', { taskId: 'a' }).reasons, ['expired']);
+  assert.equal(use('a').ok, false);
+  assert.equal(store.resolveUse('a', ref).status, 'unavailable');
+  clock.mock.restore();
+  assert.equal(store.exportNotes(path.join(f.root, 'archive.json'), []).count, 0);
+  fs.writeFileSync(path.join(store.tierDir('local'), 'index.yaml'), 'bad');
+  assert.equal(read('a'), 1);
+  assert.equal(read('b'), 0);
+  assert.equal(read('a', until), 0);
+});
+
+test('file notes follow exact content only with a current revision and explicit rebind', t => {
+  const f = makeTempDirs('move');
+  t.after(f.cleanup);
+  const store = new CraftContextStore(f.root, { globalDir: f.globalDir });
+  const old = path.join(f.root, 'old.ts');
+  fs.writeFileSync(old, 'original');
+  const { id } = store.upsert({ member: 'notes',
+    concept: 'rule',
+    scopeTier: 'local',
+    scopeTag: store.defaultRepoScope,
+    targetPath: 'old.ts',
+    subjectType: 'file',
+    tags: ['move'],
+    summary: '订单目录构建注意事项',
+    sections: { conclusion: '先检查编译器版本', boundary: '本地构建', verification: '测试通过' },
+    verified: true }).entry!;
+  assert.throws(() => store.noteSuggestions('missing'));
+  const related = store.upsert({ member: 'notes',
+    concept: 'rule',
+    scopeTier: 'local',
+    scopeTag: store.defaultRepoScope,
+    subjectType: 'file',
+    targetPath: 'other.ts',
+    tags: ['move'],
+    summary: '某些构建依赖需要本地更新',
+    sections: { conclusion: '检查依赖', boundary: '本地', verification: '测试' },
+    verified: true,
+    forceNew: true }).entry!;
+  assert.deepEqual(store.noteSuggestions(id).related, [related.id]);
+  store.forget(related.id, true);
+  assert.deepEqual(store.noteSuggestions(id).paths, []);
+  const adopted = store.use({ id, taskId: 'demo', actionId: 'verify' });
+  const ref = createHash('sha256').update(JSON.stringify(adopted.useId)).digest('hex');
+  const resolve = (task = 'demo') => runCraftCtx(['resolve-use', ref, '--task', task, '--global-dir', f.globalDir], f.root);
+  const events = path.join(f.root, '.craft/tmp/context-events.jsonl');
+  const original = fs.readFileSync(events, 'utf8');
+  assert.equal(runCraftCtx(['resolve-use', 'invalid', '--task', 'demo'], f.root).exitCode, 2);
+  assert.deepEqual(JSON.parse(resolve().output), { status: 'current', adoptedRevision: 1, currentRevision: 1 });
+  assert.deepEqual(JSON.parse(resolve('other').output), { status: 'unavailable' });
+  assert.equal(fs.readFileSync(events, 'utf8'), original);
+  fs.appendFileSync(events, original);
+  assert.equal(JSON.parse(resolve().output).status, 'unavailable');
+  fs.unlinkSync(events);
+  assert.equal(JSON.parse(resolve().output).status, 'unavailable');
+  fs.writeFileSync(events, original);
+  const broken = t.mock.method(CraftContextStore.prototype, 'readLocalEvents', () => { throw Error('private'); });
+  assert.equal(resolve().exitCode, 1);
+  broken.mock.restore();
+  fs.renameSync(old, path.join(f.root, 'new.ts'));
+  fs.writeFileSync(old, 'unrelated');
+  assert.equal(store.search('move').items.length, 0);
+  assert.equal(store.noteSuggestions(id).truncated, true);
+  execFileSync('git', ['init', '-q'], { cwd: f.root });
+  const suggestions = runCraftCtx(['suggest', '--id', id, '--global-dir', f.globalDir], f.root);
+  assert.deepEqual(JSON.parse(suggestions.output).paths, ['new.ts']);
+  assert.equal(JSON.parse(resolve().output).status, 'source-changed-or-unavailable');
+  assert.deepEqual(store.explain(id, 'move').reasons, ['source-changed-or-unavailable']);
+  assert.throws(() => store.rebind(id, '../no', true));
+  assert.throws(() => store.rebind(id, 'old.ts', true, 1));
+  assert.throws(() => store.rebind(id, 'new.ts', true, 0));
+  assert.equal(store.rebind(id, 'new.ts', false).matches, true);
+  const result = runCraftCtx(['rebind', id, '--path', 'new.ts', '--apply', '--expected-revision', '1', '--global-dir', f.globalDir], f.root);
+  assert.equal(result.exitCode, 0);
+  assert.equal(store.search('move').items[0].entry.targetPath, 'new.ts');
+  assert.deepEqual(JSON.parse(resolve().output), { status: 'revision-changed', adoptedRevision: 1, currentRevision: 2 });
+  fs.writeFileSync(events, original.replace('"revision":1', '"revision":99').replaceAll('"revision":1,', '"revision":99,'));
+  assert.equal(JSON.parse(resolve().output).status, 'unavailable');
+  fs.writeFileSync(events, original);
+  t.mock.method(store, 'show', () => ({ ok: false }));
+  assert.throws(() => store.rebind(id, 'new.ts', true, 2), /readback/);
+  store.forget(id, true);
+  assert.equal(JSON.parse(resolve().output).status, 'unavailable');
+});
+
+test('same-repository backup restores missing notes at exact revisions using an independent digest', async t => {
+  const f = makeTempDirs('v2-recovery');
+  t.after(f.cleanup);
+  const store = new CraftContextStore(f.root, { globalDir: f.globalDir });
+  const { id, file } = store.upsert({ member: 'experience',
+    concept: 'procedure',
+    scopeTier: 'local',
+    scopeTag: store.defaultRepoScope,
+    tags: ['recover'],
+    summary: '本地测试必须先检查依赖版本',
+    sections: { conclusion: '检查版本', boundary: '编译时', verification: '编译通过' },
+    verified: true }).entry!;
+  const archive = path.join(f.root, 'snapshot.json');
+  const original = store.show(id);
+  const { digest } = store.exportNotes(archive, [], true);
+  const dir = store.tierDir('local');
+  fs.unlinkSync(path.join(dir, 'index.yaml'));
+  assert.equal(store.importNotes(archive, false, digest).conflicts, 1);
+  fs.unlinkSync(path.join(dir, file));
+  assert.throws(() => store.importNotes(archive, true, 'wrong'));
+  const data = JSON.parse(JSON.parse(fs.readFileSync(archive, 'utf8')).payload);
+  delete data.records[0].entry;
+  const payload = JSON.stringify(data);
+  const hash = createHash('sha256').update(payload).digest('hex');
+  fs.writeFileSync(archive + '.bad', JSON.stringify({ payload, digest: hash }));
+  assert.throws(() => store.importNotes(archive + '.bad', true, hash), /Inconsistent/);
+  assert.equal(store.importNotes(archive, false, digest).candidates, 1);
+  assert.equal(store.show(id).ok, false);
+  assert.equal(store.importNotes(archive, true, digest).imported, 1);
+  assert.deepEqual(store.show(id), original);
+  fs.unlinkSync(path.join(dir, file));
+  fs.unlinkSync(path.join(dir, 'index.yaml'));
+  const broken = t.mock.method(store, 'show', () => ({ ok: false }));
+  assert.throws(() => store.importNotes(archive, true, digest), /readback/);
+  broken.mock.restore();
+  assert.equal(store.importNotes(archive, true, digest).imported, 0);
+  store.forget(id, true);
+  assert.equal(store.importNotes(archive, true, digest).imported, 0);
+});
+
+test('personal visibility is revision scoped and cannot revive a forgotten entry', t => {
+  const f = makeTempDirs('visibility');
+  t.after(f.cleanup);
+  const store = new CraftContextStore(f.root, { globalDir: f.globalDir });
+  const create = (summary: string) => store.upsert({ summary,
+    member: 'knowledge',
+    concept: 'rule',
+    scopeTier: 'local',
+    scopeTag: store.defaultRepoScope,
+    tags: ['compiler'],
+    sections: { conclusion: summary, boundary: 'local', verification: 'test' },
+    verified: true,
+    forceNew: true }).entry!.id;
+  const ids = [create('compiler flags for release builds'), create('compiler warnings for test builds')];
+  const list = () => store.search('compiler', { recordRecall: false }).items.map(r => r.entry.id);
+  const nativeMemory = store.search('compiler', { recordRecall: false }).items.map(r => r.body).join('\n');
+  assert.deepEqual(handleContextHookPayload({ cwd: f.root,
+    hook_event_name: 'UserPromptSubmit',
+    prompt: 'compiler',
+    nativeMemory }, f.globalDir), {});
+  const id = list()[1];
+  assert.ok(ids.includes(id));
+  assert.equal(store.visibility(id, 'pin', false).current, 'normal');
+  assert.throws(() => store.visibility(id, 'pin', true, 2));
+  assert.throws(() => store.visibility(id, 'invalid', false));
+  const run = (action: string) => JSON.parse(runCraftCtx(['visibility', '--id', id, '--action', action,
+    '--apply', '--expected-revision', '1', '--global-dir', f.globalDir], f.root).output);
+  assert.equal(run('pin').current, 'pin');
+  assert.equal(list()[0], id);
+  run('hide');
+  assert.equal(list().includes(id), false);
+  assert.equal(store.explain(id, 'compiler').selected, true);
+  run('archive');
+  assert.equal(store.explain(id, 'compiler').selected, false);
+  run('normal');
+  assert.ok(list().includes(id));
+  store.forget(id, true);
+  assert.equal(list().includes(id), false);
 });

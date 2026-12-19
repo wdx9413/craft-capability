@@ -33,7 +33,17 @@ export interface CraftContextCostEvent extends ContextCostEvent {
  * matching `tool_result` can later be charged back. `craftCodebaseToolCallIds`
  * does the same for craft-codebase MCP calls.
  */
+// Only billing metadata can carry task identity. Never infer it from prompt text or time.
+export function taskMetadata(row: Record<string, unknown>) {
+  const task = asString(row.craft_task_id) ?? asString(row.task_id);
+  if (!task) return {};
+  return { attribution: { task,
+    stage: asString(row.stage) ?? 'unknown',
+    agent: asString(row.agent_id) ?? 'unknown' } };
+}
+
 export interface ClaudeUsageBlock {
+  readonly attribution?: import('./types.ts').UsageRecord['attribution'];
   readonly id: string;
   readonly at: string;
   readonly model: string;
@@ -56,6 +66,7 @@ export interface ParsedClaude {
 
 /** One per-response Codex usage row, before de-duplication. */
 export interface CodexUsageBlock {
+  readonly attribution?: import('./types.ts').UsageRecord['attribution'];
   readonly id: string;
   readonly at: string;
   readonly turnId: string;
@@ -249,6 +260,7 @@ export function parseClaudeLine(
       at,
       model: normalizeModel(model),
       usage,
+      ...taskMetadata(obj),
       craftToolCallIds,
       craftCodebaseToolCallIds,
       craftBuckets,
@@ -416,6 +428,7 @@ export function parseCodexLines(lines: readonly string[]): ParsedCodex {
         turnId,
         model: rawModel === undefined ? "(unknown)" : normalizeModel(rawModel),
         usage: usageRaw,
+        ...taskMetadata(payload),
         craftTurn: false,
         craftCodebaseTurn: false,
         craftBuckets: [],

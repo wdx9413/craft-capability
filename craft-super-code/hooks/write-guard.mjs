@@ -90,7 +90,17 @@ export function decideWriteGuard(input, options = {}) {
   if (!WRITE_TOOLS.has(toolName.toLowerCase())) return allow();
 
   const toolInput = input?.tool_input || input?.toolCall?.args;
-  const rawTarget = extractTargetPath(toolInput);
+  if (toolName.toLowerCase() === 'apply_patch' && !options.checkedTarget) {
+    const patch = toolInput?.input ?? toolInput?.patch ?? '';
+    const paths = new Set(Array.from(String(patch).matchAll(/^\*\*\*[ \t]+(?:(?:Update|Add|Delete) File|Move to):[ \t]*(.+)$/gm),
+      match => match[1].trim()));
+    for (const checkedTarget of paths) {
+      const decision = decideWriteGuard(input, { ...options, checkedTarget });
+      if (decision.decision === 'deny' || decision.hookSpecificOutput?.permissionDecision === 'deny') return decision;
+    }
+    if (paths.size) return allow();
+  }
+  const rawTarget = options.checkedTarget || extractTargetPath(toolInput);
   if (!rawTarget) return allow();
 
   const started = performance.now();
@@ -117,6 +127,12 @@ export function decideWriteGuard(input, options = {}) {
   if (!isMetaPath) {
     const state = readTaskState(root, { taskId: env.SC_TASK_ID });
     const gate = state.task;
+    if (gate && !state.stale && Array.isArray(gate.constraints)) {
+      if (gate.constraints.some(item => /^(?:read-only|只读|禁止写入)$/iu.test(item))) return deny('Super Code: 当前任务只读');
+      if (gate.constraints.includes('scope-only') && !gate.scopeFiles?.some(file => toRelPosix(file, root) === rel)) {
+        return deny('Super Code: 目标超出本次批准的文件范围');
+      }
+    }
     if (gate && !state.stale && !state.effectiveApproved && (gate.gate === "plan" || state.source === "task")) {
       const reason = `Super Code write-guard: 当前任务处于 WAIT_PLAN 人工门禁（tier=${gate.recommendedTier}），尚未获得用户批准，禁止编辑 ${rel}。请先向用户呈现计划，获批后执行 craft-classify --gate plan --approve-plan 再修改。`;
       recordTrace({ plugin: "craft-super-code", cmd: "write-guard", host, outcome: "denied", durationMs: performance.now() - started, repoRoot: root, metrics: { rule: "unapproved_plan_gate", path: rel } }, { env });

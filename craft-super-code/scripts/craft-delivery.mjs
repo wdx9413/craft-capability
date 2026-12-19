@@ -1,23 +1,50 @@
 #!/usr/bin/env node
-import { runTool, requireInput } from './lib/tool-cli.mjs';
+import fs from 'node:fs';
+import { checkpoint, transfer } from './lib/task-transfer.mjs';
+import { runTool, requireInput, safePath } from './lib/tool-cli.mjs';
 import { computeTargetFingerprint } from './lib/diff-fingerprint.mjs';
 import { readTaskState } from './lib/task-state.mjs';
 import { scanRepoAntiGaming } from './gate-edit-check.mjs';
 import { identify, productStatus, recordDelivery } from './lib/delivery.mjs';
-import { measure, metrics } from './lib/outcomes.mjs';
+import { taskSignals } from 'craft-common-base/trace';
+import { measure, measureUsage, metrics, usageObservation } from './lib/outcomes.mjs';
 
-runTool('delivery', ['actor', 'data', 'tokens', 'host', 'ctx-use-id'], [], ({ root, opts, args: [cmd] }) => {
-  if (opts.help) return { text: 'Usage: craft-delivery map|qa|retire|status|measure|metrics [--actor SESSION --data JSON] [--ctx-use-id ID] [--tokens N --host HOST] [--root DIR --task-id ID --json]' };
+// Treat optional provider output as data. No commands, gate decisions or path traversal.
+function suggestedTests(root, file) {
+  if (!file) return undefined;
+  try {
+    const input = safePath(root, file);
+    const stat = fs.lstatSync(input);
+    requireInput(stat.isFile() && stat.size <= 262144, 'Expected bounded report');
+    const data = JSON.parse(fs.readFileSync(input, 'utf8'));
+    const paths = new Set();
+    for (const peer of data.consumers) {
+      if (peer.peer !== root) continue;
+      for (const name of peer.tests) {
+        if (typeof name !== 'string' || !/^[\w][\w./-]{0,239}$/u.test(name) || name.split('/').includes('..')) continue;
+        if (fs.lstatSync(safePath(root, name), { throwIfNoEntry: false })?.isFile()) paths.add(name);
+      }
+    }
+    return { advisory: true, candidates: [...paths].slice(0, 50) };
+  } catch { return { advisory: true, unavailable: true }; }
+}
+
+runTool('delivery', ['impact', 'file', 'usage', 'actor', 'data', 'tokens', 'host', 'ctx-use-id'], [], ({ root, opts, args: [cmd] }) => {
+  if (opts.help) return { text: 'Usage: craft-delivery map|qa|retire|observe|status|measure|metrics|checkpoint|export|import [--file PATH] [--impact REPORT] [--actor SESSION --data JSON] [--ctx-use-id ID] [--tokens N | --usage FILE] [--host HOST] [--root DIR --task-id ID --json]' };
   if (cmd === 'metrics') return { groups: metrics(root, opts['ctx-use-id']) };
   const taskId = opts['task-id'] || process.env.SC_TASK_ID || readTaskState(root).taskId;
+  if (cmd === 'checkpoint') return checkpoint(root, taskId, opts);
+  if (cmd === 'export' || cmd === 'import') return transfer(root, taskId, opts.file, cmd);
+  if (cmd === 'measure' && opts.usage) return measureUsage(root, taskId, opts.usage, opts.host);
   if (cmd === 'measure') return measure(root, taskId, Number(opts.tokens || 'invalid'), opts.host);
   const scan = scanRepoAntiGaming(root);
   requireInput(!scan.error, 'Cannot inspect Git diff');
   const findings = identify(scan.findings);
   if (cmd === 'status') {
     const status = productStatus(root, taskId, computeTargetFingerprint(root));
-    return { ...status, findings, code: status.ready ? 0 : 3 };
+    const collaboration = taskSignals(root, taskId, {}, usageObservation(root, taskId));
+    return { ...status, findings, collaboration, impact: suggestedTests(root, opts.impact), code: status.ready ? 0 : 3 };
   }
-  requireInput(['map', 'qa', 'retire'].includes(cmd) && opts.data, 'Expected a command and --data JSON');
+  requireInput(['map', 'qa', 'retire', 'observe'].includes(cmd) && opts.data, 'Expected a command and --data JSON');
   return recordDelivery(root, taskId, cmd, opts.actor || process.env.SC_SESSION_ID, JSON.parse(opts.data), findings);
 });

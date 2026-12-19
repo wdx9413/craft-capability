@@ -8,6 +8,7 @@
  * (overwrite.CommandLine) and Claude Code / Codex (hookSpecificOutput.updatedInput).
  * Never touches pipes, redirects, subshells, extra chained commands, or write commands.
  */
+import { DEFAULT_RULES, Sanitizer } from '../craft-datasec/rules.ts';
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -212,12 +213,21 @@ export function decideSlimHook(payload, options = {}) {
   const env = options.env || process.env;
   if (String(env.CRAFT_SLIM || "").trim().toLowerCase() === "off") return {};
 
+  // Only act on an untouched command when the host supplies prior hook decisions.
+  if (payload?.decision || payload?.overwrite || payload?.hookSpecificOutput?.permissionDecision ||
+    payload?.hookSpecificOutput?.updatedInput || payload?.updatedInput) return {};
+  if (env.CRAFT_DATASEC_BLOCK_SHELL === '1' ||
+    (env.CRAFT_SHELL_REWRITER !== undefined && env.CRAFT_SHELL_REWRITER !== 'craft-slim')) return {};
   const isAntigravity = options.host === "antigravity" || Boolean(payload?.toolCall);
   const cmdField = payload?.tool_input && typeof payload.tool_input.cmd === "string" ? "cmd" : "command";
   const command = isAntigravity
     ? payload?.toolCall?.args?.CommandLine
     : payload?.tool_input?.[cmdField];
 
+  if (typeof command !== 'string') return {};
+  const scan = new Sanitizer(DEFAULT_RULES, () => '');
+  try { scan.text(command); } catch { return {}; }
+  if (scan.count || command.includes('[CRAFT_')) return {};
   const analysis = analyzeSlimCommand(command);
   if (!analysis) return {};
 
@@ -228,7 +238,6 @@ export function decideSlimHook(payload, options = {}) {
 
   if (isAntigravity) {
     return {
-      decision: "allow",
       overwrite: {
         CommandLine: wrapped,
       },
@@ -237,7 +246,6 @@ export function decideSlimHook(payload, options = {}) {
   return {
     hookSpecificOutput: {
       hookEventName: "PreToolUse",
-      permissionDecision: "allow",
       updatedInput: {
         ...payload.tool_input,
         [cmdField]: wrapped,

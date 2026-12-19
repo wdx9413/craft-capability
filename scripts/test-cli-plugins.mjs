@@ -99,7 +99,7 @@ test("shipped Super Code hook generates a usable handoff outside the source tree
   const slimHookOut = execFileSync(process.execPath, [path.join(slimDir, "bin/craft-slim-hook.mjs"), "--host", "antigravity"], {
     cwd: root, input: JSON.stringify({ toolCall: { args: { CommandLine: "git diff HEAD" } } }), encoding: "utf8",
   });
-  assert.equal(JSON.parse(slimHookOut).decision, "allow");
+  assert.equal(JSON.parse(slimHookOut).decision, undefined);
   assert.match(JSON.parse(slimHookOut).overwrite.CommandLine, /craft-slim\.mjs" --hint diff -- git diff HEAD/);
   const agHooks = JSON.parse(fs.readFileSync(path.join(dir, "hooks.json"), "utf8"));
   assert.ok(Array.isArray(agHooks["craft-super-code-bash-guard"]?.SessionStart));

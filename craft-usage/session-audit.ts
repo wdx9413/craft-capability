@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fs from "node:fs";
 import path from "node:path";
 
@@ -28,6 +29,12 @@ export interface SessionAuditReport {
   readonly host: AuditHost;
   readonly lines: number;
   readonly toolCalls: number;
+  readonly repeatedInjections: number;
+  readonly repeatedCalls: number;
+  readonly repeatedReads: number;
+  readonly repeatedOutputs: number;
+  readonly repeatedChars: number;
+  readonly failedOutputs: number;
   readonly subagentCalls: number;
   readonly compactions: number;
   readonly truncatedOutputs: number;
@@ -60,6 +67,32 @@ export function auditSessionContent(raw: string, fileLabel = "(memory)"): Sessio
   const lines = raw.split(/\r?\n/u).filter((l) => l.trim().length > 0);
   let host: AuditHost = "unknown";
   let toolCalls = 0;
+  let repeatedInjections = 0;
+  let repeatedCalls = 0;
+  let repeatedReads = 0;
+  let repeatedOutputs = 0;
+  let repeatedChars = 0;
+  let failedOutputs = 0;
+  const fingerprints = new Set<string>();
+  const repeated = (category: string, item: unknown) => {
+    const key = createHash('sha256').update(JSON.stringify([category, item])).digest('hex');
+    if (fingerprints.has(key)) return true;
+    fingerprints.add(key);
+    return false;
+  };
+  const track = (name: string, input: unknown) => {
+    if (name && input && repeated('call', [name, input])) {
+      repeatedCalls++;
+      if (/^(read|read_file|readfile)$/i.test(name)) repeatedReads++;
+    }
+  };
+  const output = (value: string) => {
+    if (value.length > 2000 && repeated('output', value)) {
+      repeatedOutputs++;
+      repeatedChars += value.length;
+    }
+    if (/^(?:error:|exit code [1-9]|fatal:)/im.test(value)) failedOutputs++;
+  };
   let subagentCalls = 0;
   let compactions = 0;
   let truncatedOutputs = 0, unmarked = 0;
@@ -117,6 +150,8 @@ export function auditSessionContent(raw: string, fileLabel = "(memory)"): Sessio
       continue;
     }
 
+    const injection = toStr(obj.additionalContext) || toStr((obj.hookSpecificOutput as Record<string, unknown>)?.additionalContext);
+    if (injection && repeated('injection', injection)) repeatedInjections++;
     const type = toStr(obj.type);
     const payload = (obj.payload && typeof obj.payload === "object" ? obj.payload : null) as Record<string, unknown> | null;
     const payloadType = toStr(payload?.type);
@@ -182,6 +217,7 @@ export function auditSessionContent(raw: string, fileLabel = "(memory)"): Sessio
       toolCalls += 1;
       const toolName = toStr(payload?.name);
       const bodyStr = toStr(payload?.input) || toStr(payload?.arguments);
+      track(toolName, bodyStr);
       if (SUBAGENT_TOOL_RE.test(toolName) || /spawn_agent\(/u.test(bodyStr)) {
         subagentCalls += 1;
         trackSubagentType(toolName);
@@ -190,6 +226,7 @@ export function auditSessionContent(raw: string, fileLabel = "(memory)"): Sessio
       for (const tc of obj.tool_calls as Array<Record<string, unknown>>) {
         toolCalls += 1;
         const name = toStr(tc?.name);
+        track(name, tc?.args);
         if (SUBAGENT_TOOL_RE.test(name)) {
           subagentCalls += 1;
           const args = tc?.args && typeof tc.args === "object" ? (tc.args as Record<string, unknown>) : null;
@@ -200,9 +237,11 @@ export function auditSessionContent(raw: string, fileLabel = "(memory)"): Sessio
       const content = (obj.message as Record<string, unknown>).content;
       if (Array.isArray(content)) {
         for (const block of content as Array<Record<string, unknown>>) {
+          if (block?.type === 'tool_result') output(toStr(block.content));
           if (block?.type === "tool_use") {
             toolCalls += 1;
             const name = toStr(block.name);
+            track(name, block.input);
             if (SUBAGENT_TOOL_RE.test(name)) {
               subagentCalls += 1;
               const inp = block.input && typeof block.input === "object" ? (block.input as Record<string, unknown>) : null;
@@ -214,6 +253,7 @@ export function auditSessionContent(raw: string, fileLabel = "(memory)"): Sessio
     }
 
     const rawText = toStr(obj.content) || (payloadType.endsWith("_output") ? toStr(payload?.output) : "");
+    if (payloadType.endsWith('_output') || type === 'TOOL_RESULT') output(rawText);
     if (rawText) {
       if (TRUNCATED_RE.test(rawText)) { truncatedOutputs++; if (!rawText.includes("[craft-slim]")) unmarked++; }
       if (HOOK_SIGNAL_RE.test(rawText)) hookEvents += 1;
@@ -243,6 +283,10 @@ export function auditSessionContent(raw: string, fileLabel = "(memory)"): Sessio
     .slice(0, 10);
 
   const recommendations: string[] = [];
+  if (repeatedInjections) recommendations.push(repeatedInjections + ' repeated context injections. Check duplicate hooks.');
+  if (repeatedCalls) recommendations.push(repeatedCalls + ' identical requests including ' + repeatedReads + ' reads. Check changes before repeating.');
+  if (repeatedOutputs) recommendations.push(repeatedChars + ' repeated output characters. Reuse the earlier evidence or expand only changed lines.');
+  if (failedOutputs > 1) recommendations.push(failedOutputs + ' possible failures. Compare failure signatures before retrying.');
   if (unmarked) recommendations.push(`${unmarked} truncated outputs without [craft-slim] marker. Check hook activity.`);
   if (cacheDenom > 0 && cacheHitRatePct < 20) recommendations.push("Cache hit rate below 20%. Check prompt stability.");
   if (peakUsagePct >= 75 || compactions > 0) {
@@ -273,6 +317,12 @@ export function auditSessionContent(raw: string, fileLabel = "(memory)"): Sessio
     host,
     lines: lines.length,
     toolCalls,
+    repeatedInjections,
+    repeatedCalls,
+    repeatedReads,
+    repeatedOutputs,
+    repeatedChars,
+    failedOutputs,
     subagentCalls,
     compactions,
     truncatedOutputs,

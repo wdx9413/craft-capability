@@ -7,16 +7,18 @@
  *   craft-usage [summary] [--days N] [--host all|claude|codex|antigravity] [--json]
  *   craft-usage trace [--days N] [--plugin all|craft-codebase|craft-super-code|craft-context|craft-datasec|craft-usage] [--root DIR] [--trace-dir DIR] [--json]
  */
+import { reconcileTask } from './task.ts';
 import { findLatestSessionFile } from "./latest.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { TracePlugin } from "craft-common-base/trace";
+import { taskSignals, type TracePlugin } from 'craft-common-base/trace';
 import { auditSessionFile, formatSessionAudit } from "./session-audit.ts";
 import { readHostLogs, resolveHostLogRoots } from "./transcripts.ts";
 import { buildUsageReport, recordsFromLogs, totalTokens } from "./report.ts";
 import { readAntigravityLogs, resolveAntigravityLogRoots } from "./antigravity-transcripts.ts";
 import {
+  addUsage,
   aggregateOverview,
   aggregateCraftContext,
   aggregateCraftCodebase,
@@ -86,6 +88,18 @@ function fmtTokens(t: MetricTotals): string {
 }
 
 export async function runCraftUsage(argv: readonly string[], env: Record<string, string | undefined> = process.env): Promise<{ exitCode: number; output: string }> {
+  const task = argv[0] === 'task' ? argv[1] : undefined;
+  if (argv[0] === 'task') {
+    if (!task || task.startsWith('-') || (argv[2] === '--links' && !argv[3])) return { exitCode: 2, output: 'Usage: task ID [--links FILE]' };
+  }
+  const links = task && argv[2] === '--links' ? argv[3] : undefined;
+  if (task) argv = argv.slice(links ? 4 : 2);
+  const periodReport = argv[0] === 'report' || argv[0] === 'efficiency';
+  if (periodReport) argv = argv.slice(1);
+  let period = 'day';
+  let start = '';
+  let end = '';
+  if (argv[0] === 'diagnose') argv = ['audit', ...argv.slice(1)];
   let subcmd: "summary" | "trace" | "audit" = "summary";
   let auditFile = "";
   let latest = false;
@@ -103,12 +117,18 @@ export async function runCraftUsage(argv: readonly string[], env: Record<string,
     if (arg === "--help" || arg === "-h") {
       return {
         exitCode: 0,
-        output: "Usage: craft-usage [summary|trace|audit <session.jsonl|--latest>] [--days N] [--host all|claude|codex|antigravity] [--plugin all|craft-codebase|craft-super-code|craft-context|craft-datasec|craft-slim|craft-usage] [--root DIR] [--with-git] [--html FILE] [--json]",
+        output: 'Usage: craft-usage [summary|trace|task ID [--links FILE]|efficiency|report [--period day|week|month --from DATE --to DATE]|diagnose|audit <session.jsonl|--latest>] [--days N] [--host all|claude|codex|antigravity] [--plugin all|craft-codebase|craft-super-code|craft-context|craft-datasec|craft-slim|craft-usage] [--root DIR] [--with-git] [--html FILE] [--json]',
       };
     } else if (arg === "summary" || arg === "trace" || arg === "audit") {
       subcmd = arg;
     } else if (arg === "--latest" && subcmd === "audit") {
       latest = true;
+    } else if (periodReport && arg === '--period') {
+      period = argv[++i] ?? '';
+    } else if (periodReport && arg === '--from') {
+      start = argv[++i] ?? 'invalid';
+    } else if (periodReport && arg === '--to') {
+      end = argv[++i] ?? 'invalid';
     } else if (arg === "--days") {
       days = Number(argv[++i]);
       if (!Number.isSafeInteger(days) || days < 1 || !Number.isFinite(new Date(Date.now() - days * 86_400_000).getTime())) {
@@ -175,13 +195,19 @@ export async function runCraftUsage(argv: readonly string[], env: Record<string,
     return { exitCode: 0, output: json ? JSON.stringify(report, null, 2) : formatTraceHealthReport(report) };
   }
 
-  const from = new Date(Date.now() - days * 86_400_000).toISOString();
+  const date = (s: string) => /^\d{4}-\d{2}-\d{2}$/u.test(s) && Number.isFinite(Date.parse(s)) &&
+    new Date(s).toISOString().startsWith(s);
+  if (!['day', 'week', 'month'].includes(period) || ((start || end) && (!date(start) || !date(end) || start >= end))) {
+    return { exitCode: 2, output: 'Expected --period day|week|month and paired UTC --from YYYY-MM-DD --to YYYY-MM-DD (exclusive)' };
+  }
+  const from = new Date(start || Date.now() - days * 86_400_000).toISOString();
+  const to = new Date(end || Date.now()).toISOString();
   const tzOffsetMinutes = -new Date().getTimezoneOffset();
   const pricing = loadPricingTable(env);
   const roots = resolveHostLogRoots(env);
   const logs = host === "antigravity"
     ? { claude: { usage: [], contextCosts: [], toolResults: [], instructions: [] }, codex: { usage: [], instructions: [] }, unavailable: [] }
-    : await readHostLogs(roots, { from });
+    : await readHostLogs(roots, { from, to });
   const agy = host === "claude" || host === "codex"
     ? { parsed: { usage: [], contextCosts: [], instructions: [] }, unavailable: [] }
     : await readAntigravityLogs(resolveAntigravityLogRoots(env), { from });
@@ -195,6 +221,60 @@ export async function runCraftUsage(argv: readonly string[], env: Record<string,
   const agyUsage = agy.parsed.usage.filter((r) => r.at >= from);
   const aggOpts = { tzOffsetMinutes, granularity: "day" as const, charsPerToken: 3.5 };
   const allCcRecords = recordsFromLogs(logs);
+  if (periodReport) {
+    const records = [...allCcRecords, ...agyUsage].filter(row => (host === 'all' || row.host === host) &&
+      Date.parse(row.at) >= Date.parse(from) && Date.parse(row.at) < Date.parse(to));
+    const groups = new Map<string, typeof records>();
+    for (const row of records) {
+      const day = new Date(row.at);
+      if (period === 'week') day.setUTCDate(day.getUTCDate() - ((day.getUTCDay() + 6) % 7));
+      const key = day.toISOString().slice(0, period === 'month' ? 7 : 10);
+      const group = groups.get(key) ?? [];
+      group.push(row);
+      groups.set(key, group);
+    }
+    const buckets = [...groups].sort(([a], [b]) => a.localeCompare(b)).map(([bucket, rows]) => {
+      const tasks = new Set<string>();
+      const tokens = emptyTotals();
+      const rework = emptyTotals();
+      const byHost = new Map<string, number>();
+      let unassigned = 0;
+      for (const row of rows) {
+        addUsage(tokens, row.usage);
+        byHost.set(row.host, (byHost.get(row.host) ?? 0) + 1);
+        if (!row.attribution) unassigned++;
+        else {
+          tasks.add(row.attribution.task);
+          if (row.attribution.stage === 'rework') addUsage(rework, row.usage);
+        }
+      }
+      return { bucket,
+        requests: rows.length,
+        hosts: Object.fromEntries(byHost),
+        tasks: tasks.size,
+        unassigned,
+        tokens,
+        rework,
+        attributedPct: 100 * (rows.length - unassigned) / rows.length };
+    });
+    const unavailable = logs.unavailable.length + agy.unavailable.length;
+    return { exitCode: 0,
+      output: JSON.stringify({ from,
+        to,
+        period,
+        host,
+        unavailable,
+        coverage: records.length ? 'partial' : 'unknown',
+        buckets }, null, 2) };
+  }
+  if (task) {
+    try {
+      const records = [...allCcRecords, ...agyUsage].filter(row => host === 'all' || row.host === host);
+      const result = reconcileTask(task, records, links ? JSON.parse(fs.readFileSync(links, 'utf8')) : [], pricing, env.CRAFT_PRICING_HISTORY);
+      const collaboration = taskSignals(root ?? process.cwd(), task, { env, traceDir }, result);
+      return { exitCode: 0, output: JSON.stringify({ ...result, collaboration }, null, 2) };
+    } catch { return { exitCode: 2, output: 'Invalid, missing or conflicting request links or pricing history' }; }
+  }
   const claudeOverview = host === "codex" || host === "antigravity"
     ? []
     : aggregateOverview(allCcRecords.filter((r) => r.host === "claude"), aggOpts);

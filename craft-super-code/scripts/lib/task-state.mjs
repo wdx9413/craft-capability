@@ -80,11 +80,13 @@ export function computePlanHash({
   files = [],
   keywords = [],
   recommendedTier = "L1",
+  constraints = [],
   acceptanceItems = [],
   publicApiChange = false,
   stateOrConcurrency = false,
 } = {}) {
   const canonical = {
+    ...(constraints.length ? { constraints: [...new Set(constraints)].sort() } : {}),
     planSummary: String(planSummary || "").trim(),
     files: [...new Set((Array.isArray(files) ? files : []).map((f) => String(f).replace(/\\/gu, "/").trim()).filter(Boolean))].sort(),
     keywords: [...new Set((Array.isArray(keywords) ? keywords : []).map((k) => String(k).trim().toLowerCase()).filter(Boolean))].sort(),
@@ -227,6 +229,7 @@ export function writeTaskState(root, input, options = {}) {
     files: input.scopeFiles || input.files || [],
     keywords: input.keywords || [],
     recommendedTier: input.recommendedTier || prev?.recommendedTier || "L1",
+    constraints: input.constraints ?? prev?.constraints ?? [],
     acceptanceItems: input.acceptanceItems || [],
     publicApiChange: input.publicApiChange,
     stateOrConcurrency: input.stateOrConcurrency,
@@ -263,6 +266,8 @@ export function writeTaskState(root, input, options = {}) {
     approved,
     scopeFiles: Array.isArray(input.scopeFiles) ? input.scopeFiles : (Array.isArray(input.files) ? input.files : (prev?.scopeFiles || [])),
     acceptanceItems: Array.isArray(input.acceptanceItems) ? input.acceptanceItems : (prev?.acceptanceItems || []),
+    originalObjective: prev?.originalObjective || prev?.planSummary || input.planSummary || '',
+    constraints: input.constraints ?? prev?.constraints ?? [],
     planSummary: input.planSummary !== undefined ? String(input.planSummary) : (prev?.planSummary || ""),
     branch,
     baseSha: prev?.baseSha || currentHead || null,
@@ -329,6 +334,7 @@ export function recordTaskEvidence(root, kind, receipt, options = {}) {
   const enriched = {
     ...receipt,
     planHash: activeState.task?.planHash,
+    planVersion: activeState.task?.planVersion,
     ...(taskId ? { taskId } : {}),
     ...(branch ? { branch } : {}),
   };
@@ -386,7 +392,7 @@ export function clearTaskReworkCounter(root, options = {}) {
   }
 }
 
-function checkReceiptFreshness(receipt, { fp, currentBranch, taskId }) {
+export function checkReceiptFreshness(receipt, { fp, currentBranch, taskId }) {
   const reasons = [];
   if (receipt.mutatedDuringRun === true || (receipt.beforeDigest && receipt.afterDigest && receipt.beforeDigest !== receipt.afterDigest)) {
     reasons.push("mutated_during_run");

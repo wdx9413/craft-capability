@@ -294,3 +294,46 @@ test('plan gate persists task-gate.json with approval state without leaking auto
   assert.equal(rFallback.code, 1);
   assert.equal(JSON.parse(rFallback.stdout).action, "BLOCKED");
 });
+
+test('constraints bind approval and tool discovery never invokes the tool', () => {
+  const root = makeRoot();
+  const first = runJson(root, ['--constraint', 'local only']);
+  assert.notEqual(first.planHash, runJson(root, ['--constraint', 'read only']).planHash);
+  assert.equal(run(['--root', root, '--constraint']).code, 2);
+  const tool = path.join(here, 'craft-tools.mjs');
+  const call = (...args) => spawnSync(process.execPath, [tool, ...args], {
+    cwd: root, encoding: 'utf8', env: { PATH: root },
+  });
+  fs.chmodSync(write(root, 'git', '#!/bin/sh\ntouch ran'), 0o755);
+  assert.deepEqual(JSON.parse(call('discover', 'repository').stdout), { repository: ['git'] });
+  assert.ok(JSON.parse(call('discover').stdout).api);
+  assert.equal(call('discover', 'invalid').status, 2);
+  assert.deepEqual(JSON.parse(call('discover', '--task', '检查仓库和日志').stdout), { logs: [], repository: ['git'] });
+  assert.equal(call('discover', '--task').status, 2);
+  assert.equal(call('run').status, 2);
+  assert.equal(fs.existsSync(path.join(root, 'ran')), false);
+});
+
+test('tool discovery with no search path returns no suggestions', () => {
+  const result = spawnSync(process.execPath, [path.join(here, 'craft-tools.mjs'), 'discover', 'api'], { env: {}, encoding: 'utf8' });
+  assert.deepEqual(JSON.parse(result.stdout), { api: [] });
+});
+
+test('replanning keeps constraints and explicit vetoes, drift reopens approval', () => {
+  const root = makeRoot();
+  const gate = (...args) => JSON.parse(run(['--root', root, '--json', '--gate', 'plan', '--task-id', 'drift', ...args]).stdout);
+  gate('--approve-plan', '--plan-summary', 'original', '--acceptance', 'one,two', '--constraint', 'local', '--reject', 'publish');
+  assert.equal(gate('--approve-plan').objectiveChanged, false);
+  const state = () => JSON.parse(fs.readFileSync(path.join(root, '.craft/tmp/tasks/drift/state.json'), 'utf8'));
+  assert.deepEqual(state().constraints, ['local', 'REJECT publish']);
+  assert.deepEqual(state().acceptanceItems, ['one', 'two']);
+  assert.deepEqual(gate('--acceptance', 'one').droppedAcceptance, ['two']);
+  assert.equal(state().approved, false);
+  assert.equal(gate('--plan-summary', 'different').action, 'WAIT_PLAN');
+  assert.equal(state().originalObjective, 'original');
+  const legacy = state();
+  delete legacy.constraints;
+  fs.writeFileSync(path.join(root, '.craft/tmp/tasks/drift/state.json'), JSON.stringify(legacy));
+  gate('--constraint', 'new');
+  assert.deepEqual(state().constraints, ['new']);
+});

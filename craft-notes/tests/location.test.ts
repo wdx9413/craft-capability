@@ -512,7 +512,9 @@ test("device sorting covers newer and older timestamps", async () => {
   }
 });
 
-test("place listing sorts by use count and recency", async () => {
+test('place listing sorts by use count and recency', async t => {
+  // CraftStore assigns timestamps on save, ignoring timestamps in the payload.
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-01-01T00:00:00Z') });
   const f = await fixture();
   try {
     f.store.save("craft_notes_location", "low", {
@@ -523,6 +525,7 @@ test("place listing sorts by use count and recency", async () => {
       id: "high-old", device_id: "local", path: "/work/high-old", description: "high old", status: "observed", use_count: 5,
       created_at: "2026-01-01T00:00:00.000Z", updated_at: "2026-01-01T00:00:00.000Z",
     });
+    t.mock.timers.tick(1000);
     f.store.save("craft_notes_location", "high-new", {
       id: "high-new", device_id: "local", path: "/work/high-new", description: "high new", status: "observed", use_count: 5,
       created_at: "2026-01-01T00:00:00.000Z", updated_at: "2026-02-01T00:00:00.000Z",
@@ -624,7 +627,8 @@ test("sparse rows drive every predicate default through a minimal store", () => 
   assert.equal(results(registry.resolve({ description: "promoted local" })).length, 1);
   assert.equal(results(registry.resolve({ description: "revoked local" })).length, 0);
   assert.equal(results(registry.resolve({ path: at("promoted") })).length, 1);
-  assert.equal(results(registry.resolve({ path: at("revoked-local") })).length, 1);
+  assert.equal(results(registry.resolve({ path: at('revoked-local') })).length, 0);
+  assert.ok(items(registry.list({ status: 'revoked' })).some(item => item.id === 'revoked-local'));
   rows.set("repo-empty", {
     id: "repo-empty", device_id: "local", path: at("repo-empty"), description: "repo empty",
     status: "promoted", repo_identity: {}, use_count: 1,
