@@ -1,0 +1,187 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { execFileSync } from 'node:child_process';
+import { runRollover, parseRolloverArgs } from './craft-handoff.mjs';
+import { register, checkOwner } from './lib/continuity.mjs';
+import { handleContextMonitor } from '../hooks/context-monitor.mjs';
+
+function setup(t) {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'craft session-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+  const workspace = path.join(dir,'project');
+  const env = { XDG_STATE_HOME: dir };
+  const repos = ['a','b'].map(name => {
+    const root = path.join(workspace,'.worktrees','task',name);
+    fs.mkdirSync(root,{recursive:true});
+    const git = (...args) => execFileSync('git',args,{cwd:root});
+    git('init','-q','-b','feature');
+    git('-c','user.name=t','-c','user.email=t','-c','commit.gpgsign=false','commit','-qm','init','--allow-empty');
+    register(root,{branch:'feature',owner:'old'});
+    fs.writeFileSync(path.join(root,'file.txt'),'dirty');
+    return root;
+  });
+  const run = (...args) => runRollover(parseRolloverArgs(['--host','codex',...args]),{env});
+  const prepare = () => run('--workspace',workspace,'--root',repos[0],'--repos',repos[1],'--from-session','old');
+  const claim = (p,owner='new',cwd=workspace) => run('--root',cwd,'--accept',p.ticket,'--from-session',owner);
+  return {workspace,env,repos,run,prepare,claim};
+}
+
+test('workspace survives cross-repo rollover, stale and duplicate transfers fail closed', async t=>{
+  const {workspace,repos,prepare,claim} = setup(t);
+  const p = await prepare();
+  assert.equal(p.workspaceRoot,workspace);
+  assert.equal(p.repositories.length,2);
+  assert.ok(p.command.startsWith("cd '"+workspace+"'"));
+  assert.doesNotMatch(p.command,/ release /);
+  assert.ok(fs.existsSync(path.join(workspace,p.handoffPath)));
+  assert.ok(p.prompt.includes(p.ticket) && Buffer.byteLength(p.prompt)<=1000);
+  await assert.rejects(claim(p,'old'),/session/);
+  await assert.rejects(claim(p,'new',repos[0]),/workspace/);
+  const dirty = path.join(repos[1],'file.txt');
+  fs.writeFileSync(dirty,'changed');
+  await assert.rejects(claim(p),/changed/);
+  for (const r of repos) checkOwner(r,'old');
+  fs.writeFileSync(dirty,'dirty');
+  assert.equal((await claim(p)).mode,'accepted');
+  for (const r of repos) {
+    checkOwner(r,'new');
+    assert.throws(()=>checkOwner(r,'old'),/occupied/);
+  }
+  await assert.rejects(claim(p,'third'),/consumed/);
+});
+
+test('third compression prompts across cwd once, then snoozes two compressions', t=>{
+  const {workspace,env,repos} = setup(t);
+  const event = (hook_event_name,cwd=workspace)=>handleContextMonitor({session_id:'old',cwd,hook_event_name},{env});
+  for(const cwd of [...repos,workspace]) event('PostCompact',cwd);
+  assert.match(event('PostToolUse').hookSpecificOutput.additionalContext,/换个会话继续/);
+  assert.deepEqual(event('PostToolUse'),{});
+  event('PostCompact');
+  assert.deepEqual(event('PostToolUse'),{});
+  event('PostCompact');
+  assert.match(event('UserPromptSubmit').hookSpecificOutput.additionalContext,/5 次/);
+});
+
+test('first session directory persists, simple tasks need no worktrees', async t=>{
+  const {workspace,repos,env,run} = setup(t);
+  const {sessionWorkspace} = await import('./lib/rollover.mjs');
+  assert.equal(sessionWorkspace(env,'old',workspace,true),workspace);
+  assert.equal(sessionWorkspace(env,'old',repos[0],true),workspace);
+  const p = await run('--root',repos[0],'--from-session','old');
+  assert.equal(p.workspaceRoot,workspace);
+  assert.deepEqual(p.repositories.map(r=>r.root),[repos[0]]);
+  const plain = await run('--root',workspace,'--from-session','plain');
+  assert.deepEqual(plain.repositories,[]);
+  assert.equal((await run('--status',plain.ticket)).mode,'pending');
+  assert.equal((await run('--accept',plain.ticket,'--root',workspace,'--from-session','target')).mode,'accepted');
+  assert.equal((await run('--status',plain.ticket)).mode,'accepted');
+  await assert.rejects(run('--accept','../x','--from-session','target'),/Invalid ticket/);
+  await assert.rejects(run('--accept',p.ticket,'--dry-run'),/Invalid accept/);
+  await assert.rejects(run('--root',workspace,'--repos',workspace),/Cannot verify/);
+  await assert.rejects(run('--root',workspace,'--from-session','😀'.repeat(80)),/Invalid session ID/);
+});
+
+test('refuse edited or expired snapshots and restore both leases on commit failure', async t=>{
+  const {workspace,repos,env,run,prepare,claim} = setup(t);
+  const p = await prepare();
+  const file = path.join(workspace,p.handoffPath);
+  const saved = fs.readFileSync(file);
+  fs.appendFileSync(file,'edit');
+  await assert.rejects(claim(p),/Handoff changed/);
+  fs.writeFileSync(file,saved);
+  const receipt = path.join(env.XDG_STATE_HOME,'craft','rollover','tickets',p.ticket+'.json');
+  const rename = fs.renameSync;
+  t.mock.method(fs,'renameSync',(a,b)=>{
+    if (b===receipt) throw Error('simulated disk failure');
+    return rename(a,b);
+  });
+  await assert.rejects(claim(p),/disk failure/);
+  for (const r of repos) checkOwner(r,'old');
+  assert.equal((await run('--status',p.ticket)).mode,'pending');
+  t.mock.method(Date,'now',()=>Number.MAX_SAFE_INTEGER);
+  assert.equal((await run('--status',p.ticket)).mode,'expired');
+  await assert.rejects(claim(p),/expired/);
+});
+
+test('configured threshold and completed work do not cause repeated offers',t=>{
+  const {workspace,env} = setup(t);
+  env.SC_ROLLOVER_AFTER='1';
+  const hook = (hook_event_name,state={})=>handleContextMonitor({session_id:'s',cwd:workspace,hook_event_name},{env,state});
+  hook('PostCompact');
+  assert.deepEqual(hook('PostToolUse',{task:{deliveryStatus:'completed'}}),{});
+  assert.match(hook('PostToolUse').hookSpecificOutput.additionalContext,/1 次/);
+  assert.deepEqual(hook('PostToolUse'),{});
+});
+
+test('explicit switch means handoff with no second confirmation, discussion does not launch', t=>{
+  const {env,workspace}=setup(t);
+  const prompt = text => handleContextMonitor({cwd:workspace,session_id:'id',hook_event_name:'UserPromptSubmit',prompt:text},{env});
+  assert.match(prompt('换个会话继续').hookSpecificOutput.additionalContext,/先刷新快照再启动/);
+  assert.match(prompt('准备交接').hookSpecificOutput.additionalContext,/不启动/);
+  assert.deepEqual(prompt('换个会话继续是有交接的吗？'),{});
+  const ag = handleContextMonitor({workspacePaths:[workspace],conversationId:'id',hookEventName:'PreInvocation',invocationNum:0,lastUserInput:'换个会话继续'},{env});
+  assert.match(ag.injectSteps[0].systemMessage.systemMessage,/无需再次确认/);
+});
+
+test('handoff cannot overwrite a replacement lease even when expired',async t=>{
+  const {repos,prepare,claim} = setup(t);
+  const p = await prepare();
+  const file = path.join(repos[1],'.git','craft','worktrees.json');
+  const state=JSON.parse(fs.readFileSync(file));
+  state.tasks[0].lease={key:'replacement',until:new Date(0).toISOString()};
+  fs.writeFileSync(file,JSON.stringify(state));
+  await assert.rejects(claim(p),/Lease changed/);
+  checkOwner(repos[0],'old');
+});
+
+test('plan drift prevents transfer and CLI reports the pending ticket', async t=>{
+  const {env,repos,prepare,claim} = setup(t);
+  const dir=path.join(repos[0],'.craft','tmp');
+  fs.mkdirSync(dir,{recursive:true});
+  const update = planHash=>fs.writeFileSync(path.join(dir,'task-gate.json'),JSON.stringify({taskId:'demo',planHash}));
+  update('one');
+  const p=await prepare();
+  update('two');
+  await assert.rejects(claim(p),/changed/);
+  const {main} = await import('./craft-handoff.mjs');
+  const output=[];
+  const write = t.mock.method(process.stdout,'write',chunk=>output.push(chunk));
+  const status = await main(['rollover','--status',p.ticket],{env});
+  write.mock.restore();
+  assert.equal(status,0);
+  assert.equal(JSON.parse(output.join('')).mode,'pending');
+});
+
+test('legacy workspace pointer is explicitly opt-in', async t=>{
+  const {workspace}=setup(t);
+  const {buildRecoverySummary}=await import('../hooks/session-start.mjs');
+  fs.mkdirSync(path.join(workspace,'.super-code'));
+  fs.writeFileSync(path.join(workspace,'legacy.md'),'old');
+  fs.writeFileSync(path.join(workspace,'.super-code','handoff-index.json'),JSON.stringify({
+    path:'legacy.md',status:'active',generated_at:new Date().toISOString()
+  }));
+  const prev=process.env;
+  process.env={...prev};
+  t.after(()=>{process.env=prev;});
+  delete process.env.SC_HANDOFF_FILE;
+  delete process.env.SC_LEGACY_HANDOFF;
+  assert.doesNotMatch(buildRecoverySummary(workspace),/legacy.md/);
+  process.env.SC_LEGACY_HANDOFF='on';
+  assert.match(buildRecoverySummary(workspace),/legacy.md/);
+});
+
+test('managed secondary repo prevents automatic external launch',async t=>{
+  const {workspace,env,repos}=setup(t);
+  const fetch = t.mock.fn();
+  const result=await runRollover({root:workspace,host:'antigravity',fromSession:'old',launch:true,repos:[repos[0]]},{
+    env:{...env,ANTIGRAVITY_LS_ADDRESS:'fixture',ANTIGRAVITY_CSRF_TOKEN:'fixture'},
+    fetch
+  });
+  assert.equal(result.mode,'manual_resume');
+  assert.equal(fetch.mock.callCount(),0);
+  assert.equal(result.fallbackReason,undefined);
+  checkOwner(repos[0],'old');
+});

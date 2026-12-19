@@ -37,6 +37,7 @@ test("shipped Super Code hook generates a usable handoff outside the source tree
     const hooks = JSON.parse(fs.readFileSync(path.join(dir, manifest), 'utf8')).hooks;
     assert.ok(hooks.UserPromptSubmit);
     assert.ok(hooks.PostCompact);
+    assert.ok(hooks.PostToolUse);
     assert.equal(hooks.PreModelRequest, undefined);
   }
   execFileSync(process.execPath, [path.join(dir, 'bin/craft-handoff.mjs'), 'generate', '--root', root]);
@@ -108,7 +109,7 @@ test("shipped Super Code hook generates a usable handoff outside the source tree
   const sessionOut = execFileSync(process.execPath, [path.join(dir, "bin/session-start.mjs"), "antigravity"], {
     cwd: root, input: JSON.stringify({ hookEventName: "SessionStart", workspacePaths: [root] }), encoding: "utf8",
   });
-  assert.match(JSON.parse(sessionOut).injectSteps?.[0]?.systemMessage?.systemMessage ?? "", /Handoff active/);
+  assert.doesNotMatch(sessionOut, /Handoff active/);
   const selected = execFileSync(process.execPath, [path.join(dir, 'bin/session-start.mjs')], {
     cwd: root, env: { ...process.env, SC_HANDOFF_FILE: prepared.handoffPath }, input: JSON.stringify({ cwd: root }), encoding: 'utf8',
   });
@@ -138,6 +139,10 @@ test("shipped Super Code hook generates a usable handoff outside the source tree
     assert.equal(fs.statSync(saved.briefPath).mode & 0o777, 0o600);
     const manual = hook('craft-handoff', {}, ['rollover', '--host', host, '--from-session', id, '--json']);
     assert.equal(manual.mode, 'manual_resume');
+    assert.ok(manual.prompt.includes('--accept ' + manual.ticket));
+    const take = hook('craft-handoff', {}, ['rollover','--host',host,'--accept',manual.ticket,'--from-session',id+'-new','--json']);
+    assert.equal(take.mode,'accepted');
+    assert.equal(hook('craft-handoff', {}, ['rollover','--status',manual.ticket,'--json']).mode,'accepted');
     assert.equal(fs.readFileSync(path.join(root, manual.handoffPath), 'utf8'), saved.content);
   }
   const cmOut = execFileSync(process.execPath, [path.join(dir, "bin/context-monitor.mjs")], {

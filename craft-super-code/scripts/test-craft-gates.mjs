@@ -566,7 +566,7 @@ test('PostCompact counts are isolated and advisory only at normal Stop', async t
   }
   handleContextMonitor(compact, options);
   assert.deepEqual(decideStopGate({ ...input, session_id: 'other' }, options), { continue: true });
-  assert.deepEqual(handleContextMonitor(input, { ...options, state: { taskId: 'other' }, stop: true }), {});
+  assert.deepEqual(handleContextMonitor({ ...input, session_id: 'other' }, { ...options, state: { taskId: 'other' }, stop: true }), {});
   assert.deepEqual(handleContextMonitor(input, { ...options, state: { task: { mode: 'auto', deliveryStatus: 'passed' } }, stop: true }), {});
   const advice = stop();
   const pending = { ...options, state: { task: { mode: 'manual', deliveryStatus: 'passed' } }, stop: true };

@@ -145,14 +145,14 @@ test("session-start hook stays silent on clean repo and injects compact recovery
 
     const agOut = processRawSessionStart(JSON.stringify({ hookEventName: "SessionStart", workspacePaths: [root] }), "antigravity");
     const msg = agOut.injectSteps?.[0]?.systemMessage?.systemMessage ?? "";
-    assert.match(msg, /Handoff active/);
+    assert.doesNotMatch(msg, /Handoff active/);
     assert.match(msg, /Loop running/);
     assert.match(msg, /pending=\[F1\]/);
     assert.match(msg, /Context drafts: 1/);
 
     const claudeOut = handleSessionStart({ cwd: root });
     assert.equal(claudeOut.hookSpecificOutput?.hookEventName, "SessionStart");
-    assert.match(claudeOut.hookSpecificOutput?.additionalContext ?? "", /Handoff active/);
+    assert.doesNotMatch(claudeOut.hookSpecificOutput.additionalContext, /Handoff active/);
 
     // Direct CLI invocation smoke for both scripts
     const here = path.dirname(fileURLToPath(import.meta.url));
@@ -161,7 +161,7 @@ test("session-start hook stays silent on clean repo and injects compact recovery
       input: JSON.stringify({ hookEventName: "SessionStart", workspacePaths: [root] }),
       encoding: "utf8",
     });
-    assert.match(cliSession, /Handoff active/);
+    assert.doesNotMatch(cliSession, /Handoff active/);
     const cliSessionClaude = execFileSync(process.execPath, [path.join(here, "../hooks/session-start.mjs")], {
       input: JSON.stringify({ cwd: root }),
       encoding: "utf8",

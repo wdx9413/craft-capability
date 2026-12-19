@@ -3,12 +3,13 @@
  * session-start.mjs — Lightweight tri-host `SessionStart` recovery hook.
  *
  * Checks for:
- *   1) Fresh (<24h) active `.super-code/handoff-index.json`
+ *   1) Explicit handoff snapshot or opt-in legacy index
  *   2) Active `running` `.super-code/loop/state.json`
  *   3) Pending troubleshooting drafts in `.craft/tmp/ctx-drafts.jsonl`
  *
  * Emits zero output (`{}`) when nothing needs recovery; always fails open.
  */
+import { sessionWorkspace } from '../scripts/lib/rollover.mjs';
 import { briefFile } from '../scripts/lib/task-brief.mjs';
 import { hookTask, ownerFor } from '../scripts/lib/continuity.mjs';
 import { readTaskState, getHeadSha } from "../scripts/lib/task-state.mjs";
@@ -47,7 +48,7 @@ export function buildRecoverySummary(root, nowMs = Date.now()) {
   }
 
   const selected = process.env.SC_HANDOFF_FILE;
-  const handoffIdx = selected ? null : readJsonSafe(path.join(root, '.super-code', 'handoff-index.json'));
+  const handoffIdx = selected || process.env.SC_LEGACY_HANDOFF !== "on" ? null : readJsonSafe(path.join(root, '.super-code', 'handoff-index.json'));
   if (selected && /^\.scratch\/super-code-handoff\/[a-f0-9]{24}\/[a-f0-9-]{36}\.md$/u.test(selected)
       && fs.existsSync(path.join(root, selected))) {
     lines.push(`Handoff active: read ${selected} before restarting work.`);
@@ -102,7 +103,11 @@ export function handleSessionStart(payload, hostHint, nowMs = Date.now()) {
   const root = resolveWorkspaceRoot(payload);
   const isAntigravity = hostHint === "antigravity" || payload?.hookEventName === "SessionStart" || Array.isArray(payload?.workspacePaths);
   let warning = "";
-  try { hookTask(root,payload,"open"); }
+  try {
+    if (!payload.agent_id && process.env.SC_CONTINUITY !== 'off')
+      sessionWorkspace(process.env, ownerFor(payload), root, true);
+    hookTask(root,payload,"open");
+  }
   catch (error) { warning = "Continuity: "+error.message+"\n"; }
   let summary = warning + buildRecoverySummary(root, nowMs);
   const session = ownerFor(payload);
@@ -115,6 +120,10 @@ export function handleSessionStart(payload, hostHint, nowMs = Date.now()) {
     }
   }
 
+  if (session && !payload.agent_id && process.env.SC_CONTINUITY !== 'off' &&
+      /^[a-zA-Z0-9_.:-]{1,128}$/u.test(session) && payload.source !== 'resume') {
+    summary += '\nCraft 当前会话 ID（仅供本地交接） ' + session;
+  }
   recordTrace({
     plugin: "craft-super-code",
     cmd: "session-start",

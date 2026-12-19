@@ -84,7 +84,8 @@
 | 更新当前任务 | `node scripts/craft-handoff.mjs brief --from-session ID --data JSON` | 私有四段交接，省略数据时只读 |
 | 用户请求 | `node scripts/craft-handoff.mjs rollover --host codex --root .` | 独立快照和同工作区启动命令 |
 | 校验交接 | `node scripts/handoff.mjs validate --input <快照路径>` | 核对四段交接或既有交接格式 |
-| 选定接续 | 在新终端执行返回的命令 | 加载选定快照，保留旧会话 |
+| 选定接续 | 新线程执行 `node scripts/craft-handoff.mjs rollover --accept TICKET --from-session NEW_ID --json` | 核对并接管，保留旧会话 |
+| 回读状态 | `node scripts/craft-handoff.mjs rollover --status TICKET --json` | pending、accepted 或 expired |
 
 ## 不应工具化的步骤（显式标注，避免"工具化一切"）
 

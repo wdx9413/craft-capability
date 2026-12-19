@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 
 const CAP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const OUT_ROOT = path.join(CAP_ROOT, "dist", "plugins");
-const VERSION = "0.33.0";
+const VERSION = "0.34.0";
 const ANTIGRAVITY_ALLOWED_MANIFEST_KEYS = new Set([
   "name",
   "displayName",
@@ -167,7 +167,7 @@ const SUPER_CODE_STANDARDS_REF = `# 开工必读：工程红线、编码与验�
 - **静态检查与测试**：代码改动必跑类型检查、lint 与相关测试（\`craft-verify.mjs [--anti-gaming]\`）。
 - **增量覆盖率双 100%**：新增或修改的可执行行与分支覆盖率均须达 **100%**，用 \`craft-coverage.mjs --coverage <lcov|cobertura|jacoco> --base HEAD [--include-untracked]\` 校验并报告实际覆盖数与总数（生成代码、配置、纯样式、纯转发胶水可排除并说明理由）。
 - **拦截后重修**：\`stop-gate\` 会在验证未通过或增量覆盖率未达标时自动拦截结单并要求重修；若触发 3-strike 熔断（exit 3）则停止盲改，向用户输出 3 点诊断。
-- 宿主负责压缩。只在用户请求时调用 craft-rollover 准备交接，默认保留当前会话。
+- 宿主负责压缩。按提醒自动准备交接，用户选择换会话后才启动。
 
 ## 4. Subagent 决策边界（Context-Centric，拒绝机械按角色拆分）
 - **禁止过度拆分**：单仓 L1 / 简单 L2 改动由主循环直接完成，不按前端/后端/测试机械拆角色（避免 3–10× 无谓 Token 开销）。
@@ -262,7 +262,7 @@ node "<plugin_root>/bin/craft-cb.mjs" <command> ...
       longDescription: "用确定性脚本封装构建/测试日志脱水、反作弊门禁、三振熔断器、L3 隔离式高危 Diff 审查与高危命令防护。",
       developerName: "wdx9413",
       category: "Coding",
-      defaultPrompt: ['使用 craft-rollover 准备交接，给我新会话接续命令，保留当前会话。'],
+      defaultPrompt: ['使用 craft-rollover 准备交接，展示续接选项。'],
       capabilities: ["L1/L2/L3 routing", "Dehydrated verify & 3-strike breaker", "Isolated L3 diff review"],
     },
     commands: [
@@ -300,6 +300,7 @@ node "<plugin_root>/bin/craft-cb.mjs" <command> ...
           { matcher: "Write|Edit|MultiEdit|NotebookEdit", hooks: [{ type: "command", command: "node \"${CLAUDE_PLUGIN_ROOT}/bin/write-guard.mjs\"", timeout: 10 }] },
         ],
         UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/bin/context-monitor.mjs"', timeout: 5 }] }],
+        PostToolUse: [{ hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/bin/context-monitor.mjs"', timeout: 5 }] }],
         PostCompact: [{ hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/bin/context-monitor.mjs"', timeout: 5 }] }],
         PreCompact: [{ hooks: [{ type: "command", command: "node \"${CLAUDE_PLUGIN_ROOT}/bin/pre-compact.mjs\"", timeout: 15 }] }],
         Stop: [{ hooks: [{ type: "command", command: "node \"${CLAUDE_PLUGIN_ROOT}/bin/stop-gate.mjs\"", timeout: 15 }] }],
@@ -313,6 +314,7 @@ node "<plugin_root>/bin/craft-cb.mjs" <command> ...
           { matcher: "apply_patch|Write|Edit|MultiEdit|NotebookEdit", hooks: [{ type: "command", command: "node \"${PLUGIN_ROOT}/bin/write-guard.mjs\" --host codex", timeout: 10 }] },
         ],
         UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'node "${PLUGIN_ROOT}/bin/context-monitor.mjs"', timeout: 5 }] }],
+        PostToolUse: [{ hooks: [{ type: 'command', command: 'node "${PLUGIN_ROOT}/bin/context-monitor.mjs"', timeout: 5 }] }],
         PostCompact: [{ hooks: [{ type: 'command', command: 'node "${PLUGIN_ROOT}/bin/context-monitor.mjs"', timeout: 5 }] }],
         PreCompact: [{ hooks: [{ type: "command", command: "node \"${PLUGIN_ROOT}/bin/pre-compact.mjs\"", timeout: 15 }] }],
         Stop: [{ hooks: [{ type: "command", command: "node \"${PLUGIN_ROOT}/bin/stop-gate.mjs\" --host codex", timeout: 15 }] }],
@@ -403,16 +405,18 @@ node "<plugin_root>/bin/craft-security.mjs" guidance [--root .] [--json]
       },
       {
         name: "craft-rollover",
-        description: '准备交接、换会话、在新会话继续。Prepare a same-workspace continuation command on user request without starting or archiving a session.',
+        description: "准备交接、换个会话继续、自动交接提醒、接管已有快照。Continue the same task in a fresh session.",
         body: `# craft-rollover
 
-可随时输入「准备交接」。Codex 用 $craft-rollover，Claude Code 用 /craft-super-code:craft-rollover，Antigravity 可直接说「使用 craft-rollover 准备交接」。
+优先识别接管。收到明确的 --accept 和快照路径时，只读核对原任务与最新授权，在会话启动目录执行 node "<plugin_root>/bin/craft-handoff.mjs" rollover --accept TICKET --from-session 当前真实会话ID --host HOST --json。失败停止写入，不再开会话。成功后读指定快照、复查返回目录的 git diff、HEAD、验证和授权，用 brief 在新会话记录核实的目标、约束与进度，再从 Next 继续。不要继承额外权限。
 
-Only act on an explicit user request. Use the current task worktree as root. Read the private brief first. For a different requirement suggest a blank chat without the old snapshot. Replace HOST with codex, claude or antigravity. Pass the current session ID via --from-session when available. Fill the JSON from actual progress including approvals, remaining checks and risks. Never include secrets.
+独立新需求开空白会话，不附快照。原任务先读 brief。HOST 为 codex、claude 或 antigravity。ROOT 为当前任务目录，工作区取 SessionStart 记录，缺失时用 --workspace 指定会话原始目录。仅按需用 --repos 指定本任务额外仓库（相对 ROOT 或绝对路径，逗号分隔）。不扫描其他任务。不含秘密。
 
-    node "<plugin_root>/bin/craft-handoff.mjs" rollover --root . --host HOST --json --data '{"goal":"...","done":["..."],"constraints":["..."],"decided":["..."],"verified":["..."],"next":["..."],"watch_out":["..."]}'
+    node "<plugin_root>/bin/craft-handoff.mjs" rollover --root ROOT --host HOST --from-session ID --json --data '{"goal":"...","done":["..."],"constraints":["..."],"decided":["..."],"verified":["..."],"next":["..."],"watch_out":["..."]}'
 
-Show the returned command in a copyable code block for a new terminal. Explain that running it checkpoints and releases a managed lease before starting the interactive CLI. Ignoring it keeps the current session. Never run it, invoke create_thread, archive, release a lease, or use --launch just to prepare. Only start when the user explicitly requests immediate launch. Keep the exact snapshot path. Do not clear unrelated workspace handoffs.`,
+在安全停顿点准备，等写入完成。「准备交接」或自动提醒时展示目标、进度、下一步和工作区，用 request_user_input_async 或 AskUserQuestion 等原生选项提供「继续当前会话」「换个会话继续」「查看交接详情」，无交互能力用文字。详情只展示脱敏快照。未明确选择切换就保留当前会话和租约。
+
+「换个会话继续」或明确点选即授权本次切换，不重复询问。始终先生成最新快照，暂停旧会话写入。Codex 在宿主继承目录等于 workspaceRoot 且支持 create_thread 时，用返回的 title 和 prompt 原样创建一次，不 fork。Antigravity 明确切换时可在上述准备命令加 --launch。显示宿主返回的入口，有聚焦能力则打开。仅创建成功不能声称已接管，用同一 CLI 的 rollover --status TICKET --json 回读，accepted 后才报告完成。pending 期间旧会话暂停写入，expired 需重新准备。创建结果不明先核实，禁止重复启动。无法原生启动时才展示返回的 command。永不主动释放租约或归档。`,
       },
     ],
     skillDesc: "AI-native engineering workflow with manual gates by default or explicit auto mode, L1/L2/L3 routing, hard SQLi & security auto-fix write guard, log-dehydrating verify, 100% diff coverage, append-only loop ledger, and isolated diff review. Use whenever implementing features, fixing bugs, refactoring, verifying code, running security checks, or managing git worktree delivery. 人工门禁、全自动研发、SQL注入硬拦截自动修复、分级验证与审查。",
@@ -442,7 +446,7 @@ Use bin/craft-git.mjs, craft-contract.mjs and craft-diagnose.mjs as detailed in 
 - **Two-tier Git delivery** Use craft-git worktree and stage only for approved files. Never force-push. Respect explicit local-only scope. Preview target merges first, verify merged content, and ask the user before pushing to remote target branches.
 - Close the self-evolution loop: when \`craft-verify.mjs\` reports \`ctx_session\`, run \`craft-ctx feedback --from-verify\`; when \`draft_captured\` appears after a failure-to-pass recovery, review via \`craft-ctx maintain\` and \`upsert\` verified durable lessons. For multi-iteration tasks, track bounded state via \`craft-loop.mjs\`.
 - **Context-centric subagents (do not split by job role)**: keep L1/simple single-repo work in the main loop; delegate read-only subagents as tool-style helpers (returning distilled findings + file:line while the main loop owns state) ONLY when: (1) high-noise multi-repo exploration/log triage would pollute the main context, (2) independent directions (>=2 repos or backend/frontend/DB) benefit from parallel exploration, (3) tool/instruction conflicts persist after lazy loading, or (4) independent Verifier / incremental diff review (\`craft-code-review\`) needs a fresh context without author confirmation bias.
-- Read \`references/standards.md\` before writing code for engineering redlines, TDD, and 100% diff line/branch coverage rules. Hardware gates: \`write-guard\` blocks generated/lockfile hand-edits and unapproved \`WAIT_PLAN\` edits; \`stop-gate\` intercepts unverified/failed work and missing/stale incremental code review. Use craft-code-review for manual diff review. Let the host compact. Never force a switch. On “准备交接” use craft-rollover to prepare a command only.
+- Read \`references/standards.md\` before writing code for engineering redlines, TDD, and 100% diff line/branch coverage rules. Hardware gates: \`write-guard\` blocks generated/lockfile hand-edits and unapproved \`WAIT_PLAN\` edits; \`stop-gate\` intercepts unverified/failed work and missing/stale incremental code review. Use craft-code-review for manual diff review. Let the host compact. Never force a switch. Use craft-rollover for automatic offers, 准备交接 and 换个会话继续. Only the last starts a new session.
 - Note for **Codex** users: Codex enforces content-hash trust on plugin hooks; run \`/hooks\` inside Codex once after installing or updating plugins to approve hooks.
 
 Invoke the bundled CLIs directly from this plugin's root (\`<plugin_root>\` is two directories above this \`SKILL.md\`, i.e. \`../../bin/\`; on Claude Code \`\${CLAUDE_PLUGIN_ROOT}/bin/\`; on Codex \`\${PLUGIN_ROOT}/bin/\`):

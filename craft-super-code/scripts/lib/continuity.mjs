@@ -312,3 +312,44 @@ export function archiveBeforeRemoval(root, branch, wt, main, remove) {
     return result;
   });
 }
+
+// Lock each shared Git registry once, including sibling worktrees. Recheck
+// evidence inside the locks and undo earlier writes on a later failure.
+export function transferLeases(repos, source, owner, host, validate, consume) {
+  const stores = new Map();
+  for (const repo of repos.filter(r => r.taskId)) {
+    const dir = storePath(repo.root, true);
+    if (!stores.has(dir)) stores.set(dir, []);
+    stores.get(dir).push(repo);
+  }
+  const locks = [];
+  const originals = new Map();
+  try {
+    for (const dir of [...stores.keys()].sort()) {
+      const lock = path.join(dir, 'writer.lock');
+      fs.writeFileSync(lock, String(process.pid), { flag: 'wx', mode: 0o600 });
+      locks.push(lock);
+    }
+    validate();
+    for (const [dir, entries] of stores) {
+      const tasks = load(dir);
+      const file = path.join(dir, 'worktrees.json');
+      const original = fs.readFileSync(file);
+      for (const repo of entries) {
+        const task = active(tasks, repo.branch);
+        if (task.lease && task.lease.key !== ownerKey(source)) throw Error('Lease changed');
+        checkpoint(repo.root, dir, task, 'handoff');
+        delete task.lease;
+        update(task, {owner, host});
+      }
+      atomic(file, JSON.stringify({version:1, tasks}));
+      originals.set(file, original);
+    }
+    consume();
+  } catch (error) {
+    for (const [file, original] of originals) atomic(file, original);
+    throw error;
+  } finally {
+    for (const lock of locks) fs.unlinkSync(lock);
+  }
+}

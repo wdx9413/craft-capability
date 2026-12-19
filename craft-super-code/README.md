@@ -68,9 +68,9 @@ Go / Rust 目前只做额外探测，不属于承诺范围。
 
 随时输入「使用 craft-rollover 准备交接」。Codex 可用 `$craft-rollover`，Claude Code 可用 `/craft-super-code:craft-rollover`。Antigravity 可通过插件建议或上述自然语言调用。
 
-在新终端运行返回的命令，进入原工作目录并读取本次独立快照。有租约时命令会先以来源会话身份保存检查点并释放租约。原会话不再写入，待新会话取得租约再继续。未执行命令时可以继续原会话。仅在明确传入 `--launch` 且不涉及受管工作树时才尝试 Antigravity RPC，归档还须显式传入 `--archive-source`。
+「准备交接」保存快照并展示选项。「换个会话继续」刷新快照后直接请求新会话，无需再次确认。新会话保留启动工作区，只恢复当前任务明确涉及的目录。普通新会话默认忽略共享交接索引。宿主提供原生选项和创建能力时优先使用，缺少能力时回退到文字或命令。前台聚焦由客户端决定。
 
-压缩由宿主管理。Codex 和 Claude Code 在收到三次 PostCompact，或宿主明确报告压缩后仍占用至少 75% 时，在正常 Stop 提示一次。没有压缩事件时按 40 轮估算。Antigravity 在第 40 轮起通过 PreInvocation 提醒模型仅在有待办的最终回复末尾提供入口。实际位置由宿主决定。设置 `SC_CONTEXT_MONITOR=off` 可停用建议，原百分比拦截配置不再生效。计数按工作区、任务和会话分开保存在用户状态目录，缺失会话标识时不提示。
+默认在第 3 次压缩后建议交接。可设置 SC_ROLLOVER_AFTER（1 至 999），继续后再压缩 2 次才提醒。计数跟随会话，不随工作目录或分支变化。压缩后占用仍达 75% 时可提前提醒。无压缩事件时按 40 轮估算。Codex 和 Claude Code 通过后续 PostToolUse 或 UserPromptSubmit 请求 Agent 在安全停顿点准备，若直接到 Stop 则输出文字提示。Antigravity 用 PreInvocation 提醒。SC_CONTEXT_MONITOR=off 可关闭提醒。
 
 ## 目录
 

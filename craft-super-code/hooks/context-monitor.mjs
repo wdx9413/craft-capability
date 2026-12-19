@@ -3,7 +3,7 @@
 // feed a context warning back into a Stop decision.
 import fs from "node:fs";
 import path from "node:path";
-import os from 'node:os';
+import { rolloverDir } from '../scripts/lib/rollover.mjs';
 import { digest, atomic } from '../scripts/lib/worktree-snapshot.mjs';
 import { fileURLToPath } from "node:url";
 import { readTaskState } from '../scripts/lib/task-state.mjs';
@@ -23,19 +23,28 @@ export function handleContextMonitor(input, options = {}) {
   const compact = input.hook_event_name === 'PostCompact';
   const preview = input.hookEventName === 'PreInvocation' && input.invocationNum === 0;
   const submit = input.hook_event_name === 'UserPromptSubmit';
-  if (!compact && !preview && !submit && !options.stop) return {};
+  const post = input.hook_event_name === 'PostToolUse';
+  if (!post && !compact && !preview && !submit && !options.stop) return {};
   try {
+    const dir = rolloverDir(env);
+    const file = path.join(dir, digest(session) + '.json');
+    const counts = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : { compact: 0, turns: 0 };
+    if (post && !counts.pending) return {};
     const root = path.resolve(options.root || input.cwd || input.workspacePaths?.[0] || process.cwd());
     const state = options.state || readTaskState(root, { taskId: env.SC_TASK_ID });
     const task = state.task;
     const request = submit || preview ? parseRequest(input.prompt || input.lastUserInput) : {};
     const finished = task?.deliveryStatus === 'completed' || task?.action === 'READY' ||
       (task?.mode === 'auto' && task.deliveryStatus === 'passed');
-    const key = digest(JSON.stringify([root, state.currentBranch, state.taskId, session]));
-    const dir = path.join(env.XDG_STATE_HOME || path.join(os.homedir(), '.local/state'), 'craft', 'rollover');
-    const file = path.join(dir, key + '.json');
-    const counts = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : { compact: 0, turns: 0 };
     if (submit || preview) {
+      const intent = String(input.prompt || input.lastUserInput || '').trim();
+      if (/^(换个会话继续|准备交接)[。！!]?$/u.test(intent)) {
+        const instruction = intent.startsWith('换') ?
+          '用户已明确要求换个会话继续。调用 craft-rollover，先刷新快照再启动并接续原任务，无需再次确认。' :
+          '调用 craft-rollover 准备交接并展示选项，不启动会话。';
+        if (preview) return { injectSteps: [{ systemMessage: { systemMessage: instruction } }] };
+        return { hookSpecificOutput: { hookEventName: input.hook_event_name, additionalContext: instruction } };
+      }
       if (!request.fresh && env.SC_CONTINUITY !== 'off' && (request.goal || request.constraints?.length)) {
         updateBrief({ root, state, session, env, data: request, snapshot: collectSnapshot(root), save: true });
       }
@@ -49,10 +58,10 @@ export function handleContextMonitor(input, options = {}) {
           '建议核对最新差异和用户约束，收尾后可输入「准备交接」在新会话继续。';
         return preview ? inject(message) : { systemMessage: message };
       }
-      if (submit) return {};
+      if (submit && !counts.pending) return {};
     }
     if (finished) return {};
-    if (counts.shown) return {};
+    if (counts.shown && !compact) return {};
     if (compact) {
       counts.compact++;
       // Only trust an explicit post-compaction measurement.
@@ -63,20 +72,26 @@ export function handleContextMonitor(input, options = {}) {
       counts.turns++;
     }
     if (options.signal) counts.signal = options.signal;
-    const due = counts.signal || counts.high || counts.compact >= COMPACTIONS ||
+    const threshold = /^[1-9]\d{0,2}$/u.test(env.SC_ROLLOVER_AFTER) ? Number(env.SC_ROLLOVER_AFTER) : COMPACTIONS;
+    const due = counts.next != null ? counts.compact >= counts.next :
+      counts.signal || counts.high || counts.compact >= threshold ||
       (counts.compact === 0 && counts.turns + Number(preview) >= FALLBACK_TURNS);
     // Antigravity Stop cannot display a message without restarting the loop.
     if (preview && !due) return {};
     counts.shown = due && !compact && options.host !== 'antigravity';
+    counts.pending = Boolean(due && !counts.shown);
+    if (counts.shown) counts.next = counts.compact + 2;
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     atomic(file, JSON.stringify(counts));
     if (!counts.shown) return {};
     let reason = counts.compact ? `已压缩 ${counts.compact} 次` : `已完成 ${counts.turns} 轮对话`;
     if (counts.high) reason = '压缩后上下文占用仍较高';
     if (counts.signal) reason = counts.signal;
-    if (preview) return inject(reason + '。仍有待办时可输入「准备交接」，也可继续当前会话。');
+    const advice = reason + '。同一任务仍有待办时，在本轮安全停顿点自动调用 craft-rollover 准备交接，使用宿主交互选项提供「换个会话继续」「继续当前会话」「查看交接详情」。只有用户选择换会话才启动。已完成、独立新需求或正在交接时跳过。';
+    if (preview) return inject(advice);
+    if (post || submit) return { hookSpecificOutput: { hookEventName: input.hook_event_name, additionalContext: advice } };
     const action = options.host === 'codex' ? '$craft-rollover' : '/craft-super-code:craft-rollover';
-    return { systemMessage: `${reason}。如需新会话继续，输入 ${action} 准备交接。忽略即可继续当前会话。` };
+    return { systemMessage: `${reason}。回复「换个会话继续」即可交接，或用 ${action} 查看详情。` };
   } catch (error) {
     process.stderr.write('[craft] context advice unavailable: ' + error.message + '\n');
     return {};

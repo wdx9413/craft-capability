@@ -216,7 +216,7 @@ test('short branch names only include tickets by explicit configuration and suff
   assert.equal(cli(root, ...args).branch, first.branch + '-3');
 });
 
-test('prepared command releases the source lease only on user execution', async t => {
+test('launch alone retains source lease until verified acceptance', async t => {
   const { root, tmp, git } = fixture(t);
   git(root, 'checkout', '-qb', 'feat/manual');
   const { hookTask, registry } = await import('./lib/continuity.mjs');
@@ -224,7 +224,8 @@ test('prepared command releases the source lease only on user execution', async 
   hookTask(root, { session_id: 'source' }, 'open', {});
   await assert.rejects(runRollover({ root }, { env: {} }), /from-session/);
   await assert.rejects(runRollover({ root, fromSession: 'other' }, { env: {} }), /occupied/);
-  const { command, handoffPath } = await runRollover({
+  const before = registry(root)[0].lease;
+  const { command, handoffPath, ticket } = await runRollover({
     root,
     host: 'codex',
     fromSession: 'source',
@@ -240,5 +241,9 @@ test('prepared command releases the source lease only on user execution', async 
   });
   assert.ok(result.includes(handoffPath));
   assert.ok(result.includes(root));
-  assert.equal(registry(root)[0].lease, undefined);
+  assert.deepEqual(registry(root)[0].lease, before);
+  assert.ok(result.includes(ticket));
+  const accepted = await runRollover({ root, accept: ticket, fromSession: 'target' }, { env: {} });
+  assert.equal(accepted.mode, 'accepted');
+  assert.notEqual(registry(root)[0].lease.key, before.key);
 });

@@ -104,6 +104,7 @@ test('repeated diagnostics and rollbacks offer continuation without bypassing ve
   const old = process.env;
   try {
     process.env = { ...old, XDG_STATE_HOME: env.XDG_STATE_HOME };
+    process.env.SC_HANDOFF_FILE = '.scratch/super-code-handoff/' + 'a'.repeat(24) + '/' + 'b'.repeat(36) + '.md';
     const resumed = handleSessionStart({ ...input, source: 'compact' });
     assert.match(resumed.hookSpecificOutput.additionalContext, /交接记录/);
   } finally {
