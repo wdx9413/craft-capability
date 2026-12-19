@@ -1,11 +1,11 @@
-# Craft Capability 0.32.0
+# Craft Capability 0.33.0
 
 面向 Claude Code、Codex 和 Antigravity 的六个独立 CLI 插件。宿主通过命令和 Hook 按需调用。无需后台 MCP 服务。
 
 | 插件 | 入口 | 用途 |
 | --- | --- | --- |
 | craft-context | craft-ctx | 记忆、笔记、经验和知识的检索、采用、验证、晋升和撤销 |
-| craft-super-code | craft-classify、craft-verify、craft-coverage、craft-review | 分级、授权、验证、评审和交接，含 craft-git、craft-contract、craft-diagnose |
+| craft-super-code | craft-classify、craft-verify、craft-coverage、craft-review、craft-delivery | 分级、授权、验证、评审、独立验收和交接，含 craft-git、craft-contract、craft-diagnose |
 | craft-codebase | craft-cb | 语义位置、依赖、变更影响与测试定位 |
 | craft-slim | craft-slim | 对受支持的命令输出分级压缩，保留错误和退出状态 |
 | craft-usage | craft-usage | 三端 Token、费用估算、Trace 和会话审计 |

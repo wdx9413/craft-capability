@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 
 const CAP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const OUT_ROOT = path.join(CAP_ROOT, "dist", "plugins");
-const VERSION = "0.32.0";
+const VERSION = "0.33.0";
 const ANTIGRAVITY_ALLOWED_MANIFEST_KEYS = new Set([
   "name",
   "displayName",
