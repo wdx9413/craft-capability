@@ -67,7 +67,7 @@ node bin/craft-delivery.mjs joint --root /workspace --data '{"repositories":[{"n
 
 在 needs 中列出本仓直接消费的上游仓名。contract.item 必须是联调仓已批准的验收项。joint 按依赖生成 waves，同一批可并行。联调仓须位于末端，自动等待所有独立分支。重复依赖、环、缺少依赖声明或把联调仓作为上游均退出 2。
 
-每轮按 execution 中的 name、task 和 action 推进，再用相同计划运行 joint。它只读取各仓证据，不执行仓库提供的命令。退出 3 表示仍有待办。
+每轮按 execution 中的 name、task 和 action 推进，再用相同计划运行 joint。默认只读取各仓证据。退出 3 表示仍有待办。
 
 - advance 表示在该仓使用 craft-delivery advance 查询当前步骤，按计划完成开发、测试映射、验证、评审和独立 QA。
 - resolve 表示先检查仓库、任务批准状态及可验证的差异。
@@ -77,6 +77,18 @@ node bin/craft-delivery.mjs joint --root /workspace --data '{"repositories":[{"n
 每仓的 inputs 汇总直接上游的 output，output 绑定本仓任务、计划、HEAD、差异、验证时间与 inputs。为避免漏判，按整个上游差异计算契约影响。上游变化会沿依赖链改变摘要，旧联调报告无法复用。独立分支保留有效验证。
 
 ready 只表示本地联合验收通过。stages.local 保留本仓结果，commit 的 uncommitted 表示仍有差异，clean_tree 仅表示工作树干净，不能据此证明任务已提交。push、merge、deployment 和 runtime 默认 unknown，可通过各仓 craft-delivery observe 独立记录，reported 前缀表示人工提供的观察。提交后原差异证据失效。joint 不访问远端，也不授予推送或发布权限。
+
+### 执行一批本地验证
+
+1. 先用 joint 读取当前 binding 和 execution。按 waves 找到最早仍有待办的一批。在各仓执行 craft-delivery advance --root 仓目录 --task-id 任务名 --json。仅对 action 为 verify 的任务逐项审查映射测试和依赖，确认允许在本机执行。测试拥有当前用户权限，命令不提供沙箱。
+2. 在原计划顶层加入 mapped，按 execution 顺序列出这些仓的 name 和各自 advance 的 binding。已验证且待覆盖率、评审或 QA 的仓库跳过。遇到 repair、resolve、reverify 或其他阻塞先在对应仓处理。上游变更触发的 reverify 需要用该仓已审查的测试命令重新验证。
+3. 只有显式传入 --run-mapped 和刚才的 joint binding 才执行。以下示例假设 api 已映射测试，ui 在等待 api。将占位符替换为各自当前值。
+
+```sh
+node bin/craft-delivery.mjs joint --root /workspace --json --run-mapped "$JOINT_BINDING" --data '{"repositories":[{"name":"api","task":"service","needs":[]},{"name":"ui","task":"web","needs":["api"]}],"contract":{"repository":"ui","item":"订单契约联调"},"mapped":[{"name":"api","binding":"API_BINDING"}]}'
+```
+
+整批预检通过后逐仓调用 run，仅执行本地映射的 Node 测试。缺项、顺序不符、凭据过期或 SC_DELIVERY_RUN=off 会拒绝执行。预算来自本次进程启动时宿主传入的 SC_TOKEN_LIMIT 和 SC_TOKEN_USED。预算不足或用量未知时暂停。每仓执行后复查各仓差异和证据，失败、漂移或阻塞时停止后续执行。查看 runs 和 stop，退出 3 可能表示测试已通过、仍需评审和 QA。中断后重新读取 joint 和 advance，按当前待办重新绑定。命令不会自动进入下一批或批准联调。
 
 ### 核对联调报告
 

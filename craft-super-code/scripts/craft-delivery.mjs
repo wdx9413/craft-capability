@@ -40,11 +40,13 @@ runTool('delivery', ['run-mapped', 'impact', 'file', 'before', 'item', 'usage', 
     const selected = opts['task-id'] || process.env.SC_TASK_ID || readTaskState(root).taskId;
     return (cmd === 'run' ? runDelivery : advance)(root, selected, opts['run-mapped'], opts['ctx-use-id']);
   }
-  requireInput(opts['run-mapped'] === undefined, '--run-mapped requires advance or run');
+  requireInput(cmd === 'joint' || opts['run-mapped'] === undefined, 'Expected advance, run or joint');
   if (opts.links !== undefined) requireInput(cmd === 'measure' && opts.usage && opts.links, 'Expected measure --usage FILE --links FILE');
   if (cmd === 'replay') return replay(report(root, opts.before), report(root, opts.file), opts.item);
   if (cmd === 'requirements') return requirements(report(root, opts.file), opts.before && report(root, opts.before));
-  if (cmd === 'joint') return joint(root, JSON.parse(opts.data || 'null'), opts.file);
+  if (cmd === 'joint') {
+    return joint(root, JSON.parse(opts.data || 'null'), opts.file, opts['run-mapped']);
+  }
   if (cmd === 'metrics') return { groups: metrics(root, opts['ctx-use-id']) };
   const taskId = opts['task-id'] || process.env.SC_TASK_ID || readTaskState(root).taskId;
   if (cmd === 'checkpoint') return checkpoint(root, taskId, opts);

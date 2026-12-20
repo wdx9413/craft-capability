@@ -629,10 +629,9 @@ export function compressOutput(rawText, options = {}) {
 
   const extraLines = saveRaw && pressureScale === 1 && (lines.length > maxLines || clean.length > maxChars)
     ? retentionBonus(root, taskId, options) : 0;
-  maxLines += extraLines;
-  maxChars += extraLines * DEFAULT_MAX_CHARS / DEFAULT_MAX_LINES;
+  const expandedChars = maxChars + extraLines * DEFAULT_MAX_CHARS / DEFAULT_MAX_LINES;
   const policy = extraLines ? { retention_bonus_lines: extraLines } : {};
-  if (lines.length <= maxLines && clean.length <= maxChars) {
+  if (lines.length <= maxLines + extraLines && clean.length <= expandedChars) {
     if (extraLines) {
       recordTrace({
         plugin: 'craft-slim',
@@ -666,7 +665,7 @@ export function compressOutput(rawText, options = {}) {
   else if (kind === "grep") body = compressGrep(lines, maxLines);
   else if (kind === "list") body = compressList(lines, maxLines);
   else if (kind === "json") body = compressJson(clean, maxLines);
-  else body = compressLog(lines, maxLines, extraLines);
+  else body = compressLog(lines, maxLines);
 
   if (body.length > maxChars) {
     body = `${body.slice(0, maxChars - 40)}\n... [truncated to ${maxChars} chars]`;
@@ -701,6 +700,8 @@ export function compressOutput(rawText, options = {}) {
             stat.size === Buffer.byteLength(clean) && fs.readFileSync(file, 'utf8') === clean) {
           const rawPath = '.craft/tmp/slim/' + previous;
           const notice = '[craft-slim] identical ' + lines.length + ' lines | raw: ' + rawPath;
+          // Only a verified repeat warrants additional sampling of an oversized log.
+          if (extraLines && kind === 'log') body = compressLog(lines, maxLines + extraLines, extraLines).slice(0, expandedChars);
           const text = extraLines && body.length + notice.length + 1 < clean.length ? body + '\n' + notice : notice;
           recordTrace({ plugin: 'craft-slim',
             cmd: 'compress',
@@ -815,7 +816,7 @@ export function compressOutput(rawText, options = {}) {
     outcome: "ok",
     durationMs: performance.now() - started,
     repoRoot: root,
-    metrics: { ...taskMetric, ...policy, kind, tokens_before_est: tokensBeforeEst, tokens_after_est: tokensAfterEst, raw_chars: clean.length, slim_chars: text.length, saved_chars: savedChars, saved_pct: savedPct },
+    metrics: { ...taskMetric, kind, tokens_before_est: tokensBeforeEst, tokens_after_est: tokensAfterEst, raw_chars: clean.length, slim_chars: text.length, saved_chars: savedChars, saved_pct: savedPct },
   }, { env: options.env, traceDir: options.traceDir });
 
   return {

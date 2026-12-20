@@ -1,3 +1,4 @@
+import { prepareMapped, runDelivery } from './advance.mjs';
 import { report } from './report.mjs';
 import { checkRun } from './replay.mjs';
 import { digest } from './worktree-snapshot.mjs';
@@ -99,7 +100,7 @@ function schedule(results, repo, info, execution) {
 }
 
 // Explicit, direct child repositories only. No commands from the project description.
-export function joint(root, plan, file) {
+function inspectJoint(root, plan, file) {
   const pending = plan?.repositories;
   requireInput(Array.isArray(pending) && pending.length >= 2 && pending.length <= 32, 'Expected 2–32 repositories');
   const names = new Set();
@@ -166,4 +167,61 @@ export function joint(root, plan, file) {
     execution.push({ name: terminal, task: owner.task, action: 'joint' });
   }
   return { ready, binding, waves, execution, repositories, contract, code: ready ? 0 : 3 };
+}
+
+const verifiedSteps = new Set(['coverage', 'review', 'qa', 'acceptance_gate']);
+
+// Preflight the entire earliest outstanding wave before running even its first test.
+function prepareWave(root, current, mapped) {
+  const wave = current.waves.find((names) => names.includes(current.execution[0]?.name));
+  requireInput(wave && Array.isArray(mapped) && mapped.length, 'Expected mapped wave');
+  const pending = [];
+  const steps = current.execution.filter((step) => wave.includes(step.name));
+  for (const { name, task, action } of steps) {
+    requireInput(action === 'advance', 'Resolve blocked repositories first');
+    const dir = safePath(root, name);
+    const next = prepareMapped(dir, task);
+    if (verifiedSteps.has(next.action)) continue;
+    const entry = mapped[pending.length];
+    requireInput(next.action === 'verify' && entry?.name === name && entry.binding === next.binding,
+      'Expected approved mapped bindings in execution order');
+    pending.push({ dir, name, task, binding: next.binding, validateOwner: next.validateOwner });
+  }
+  requireInput(pending.length === mapped.length, 'Unexpected mapped repositories');
+  return pending;
+}
+
+// Verification may update its own receipt, never another target or its checkpoints.
+function drifted(before, after, name) {
+  return before.repositories.some((repo, i) => {
+    const next = after.repositories[i];
+    const snapshot = ({ head, diff, plan }) => JSON.stringify([head, diff, plan]);
+    if (repo.name === name) return snapshot(repo) !== snapshot(next);
+    const evidence = ({ verifiedAt, state, stages }) => JSON.stringify([verifiedAt, state, stages]);
+    return snapshot(repo) !== snapshot(next) || evidence(repo) !== evidence(next);
+  });
+}
+
+export function joint(root, plan, file, expected) {
+  let current = inspectJoint(root, plan, file);
+  if (expected === undefined) return current;
+  requireInput(expected === current.binding, 'Expected current joint binding');
+  const pending = prepareWave(root, current, plan.mapped);
+  requireInput(JSON.stringify(current) === JSON.stringify(inspectJoint(root, plan, file)),
+    'Joint state changed during preflight');
+  const runs = [];
+  for (const { name, task, dir, binding, validateOwner } of pending) {
+    safePath(root, name);
+    validateOwner();
+    const { action, verificationExit, stop } = runDelivery(dir, task, binding);
+    if (action === 'pause') return { ...current, runs, stop };
+    runs.push({ name, action, verificationExit });
+    const after = inspectJoint(root, plan, file);
+    if (drifted(current, after, name)) return { ...after, runs, stop: 'drift' };
+    if (verificationExit !== 0 || !verifiedSteps.has(action)) {
+      return { ...after, runs, stop: action };
+    }
+    current = after;
+  }
+  return { ...current, runs, stop: 'host' };
 }

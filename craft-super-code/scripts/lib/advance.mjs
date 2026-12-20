@@ -74,7 +74,7 @@ function tokenBudget() {
 
 // A host resumes after each agent-owned step. Only an exact, trusted test
 // binding may cross the boundary from observation into local execution.
-export function runDelivery(root, taskId, expected, ctxUseId) {
+function deliveryGuard(root, taskId) {
   requireInput(process.env.SC_DELIVERY_RUN !== 'off', 'Delivery run disabled');
   const originalBranch = git(root, 'branch', '--show-current');
   let registered = false;
@@ -92,6 +92,21 @@ export function runDelivery(root, taskId, expected, ctxUseId) {
     'Revalidate task ownership and renew lease');
     checkOwner(root, process.env.SC_SESSION_ID);
   };
+  validateOwner();
+  return validateOwner;
+}
+
+export function prepareMapped(root, taskId) {
+  const validateOwner = deliveryGuard(root, taskId);
+  const next = nextAction(root, taskId);
+  if (next.action === 'verify') {
+    for (const file of next.tests) safePath(root, file);
+  }
+  return { ...next, validateOwner };
+}
+
+export function runDelivery(root, taskId, expected, ctxUseId) {
+  const validateOwner = deliveryGuard(root, taskId);
   let state = evaluateDeliveryEvidence(root, { taskId });
   validateOwner();
   const budget = tokenBudget();

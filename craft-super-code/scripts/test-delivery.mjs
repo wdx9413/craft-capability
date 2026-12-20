@@ -592,6 +592,78 @@ test('joint schedules independent work and invalidates dependent checks across f
   check(2);
 });
 
+test('joint executes only a preflighted mapped wave, stops on failure or drift and resumes', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'joint-run-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const repos = Array.from({ length: 3 }, () => fixture(t, root));
+  const [first, second, last] = repos;
+  const repositories = repos.map((repo) => ({
+    name: path.basename(repo.root),
+    task: 'task',
+    needs: [],
+  }));
+  const plan = { repositories, contract: { repository: repositories[2].name, item: 'switch' } };
+  function check(code, binding, env = {}) {
+    const args = [path.join(import.meta.dirname, 'craft-delivery.mjs'), 'joint', '--json',
+      '--root', root, '--data', JSON.stringify(plan)];
+    if (binding) args.push('--run-mapped', binding);
+    const result = spawnSync(process.execPath, args, { encoding: 'utf8', env: { ...process.env, ...env } });
+    assert.equal(result.status, code, result.stdout + result.stderr);
+    return result.stdout && JSON.parse(result.stdout);
+  }
+  function map(repo) {
+    repo.cli('map', [repo.row]);
+    return { name: path.basename(repo.root), binding: repo.cli('advance').binding };
+  }
+  const empty = spawnSync(process.execPath, [path.join(import.meta.dirname, 'craft-delivery.mjs'),
+    'joint', '--root', root, '--run-mapped', 'invalid']);
+  assert.equal(empty.status, 2);
+  const secondStep = map(second);
+  const firstStep = map(first);
+  const initial = check(3).binding;
+  check(2, initial);
+  plan.mapped = [firstStep, secondStep];
+  check(2, 'wrong');
+  plan.mapped[1] = { ...secondStep, binding: 'wrong' };
+  check(2, initial);
+  plan.mapped.pop();
+  check(2, initial);
+  plan.mapped.push(secondStep);
+  check(2, initial, { SC_DELIVERY_RUN: 'off' });
+  const paused = check(3, initial, { SC_TOKEN_LIMIT: '1', SC_TOKEN_USED: '1' });
+  assert.equal(paused.stop, 'budget');
+  assert.equal(readTaskEvidence(first.root, 'verify'), null);
+  first.write('test-app.mjs', 'import assert from "node:assert"; assert.equal(1, 2);');
+  plan.mapped[0] = map(first);
+  const failed = check(3, check(3).binding);
+  assert.equal(failed.stop, 'repair');
+  assert.equal(failed.runs[0].verificationExit, 1);
+  assert.equal(readTaskEvidence(second.root, 'verify'), null);
+  check(2, failed.binding);
+  const body = 'import assert from "node:assert"; import app from "./app.mjs"; assert.equal(app,true);';
+  first.write('test-app.mjs', `${body}
+    import fs from 'node:fs';
+    fs.appendFileSync('../${secondStep.name}/app.mjs', ' // modified');`);
+  plan.mapped[0] = map(first);
+  const drift = check(3, check(3).binding);
+  assert.equal(drift.stop, 'drift');
+  assert.equal(readTaskEvidence(second.root, 'verify'), null);
+  plan.mapped = [map(second)];
+  const receipt = readTaskEvidence(first.root, 'verify');
+  const resumed = check(3, check(3).binding);
+  assert.equal(resumed.runs.length, 1);
+  assert.equal(resumed.runs[0].name, secondStep.name);
+  assert.deepEqual(readTaskEvidence(first.root, 'verify'), receipt);
+  check(2, resumed.binding);
+  first.write('test-app.mjs', body);
+  second.write('app.mjs', 'export default true; // changed again');
+  plan.mapped = [map(first), map(second)];
+  const ready = check(3, check(3).binding);
+  assert.deepEqual(ready.runs.map((row) => row.verificationExit), [0, 0]);
+  assert.equal(ready.ready, false);
+  assert.equal(readTaskEvidence(last.root, 'verify'), null);
+});
+
 test('a passing sibling or an empty file cannot prove the mapped assertion', (t) => {
   const { cli, row, observation, verify, write } = fixture(t);
   for (const body of [
