@@ -4,6 +4,8 @@ Super Code 支持带交接的「换个会话继续」。默认压缩三次后提
 
 面向 Claude Code、Codex 和 Antigravity 的六个独立 CLI 插件。宿主通过命令和 Hook 按需调用。无需后台 MCP 服务。
 
+[六个插件的定位与能力边界](docs/capability-boundaries.md)说明各插件负责的事实和决策。目标系统的运行观测（Runtime）归入 Super Code，供诊断、验证和交付共用，设计上不依赖特定企业平台或 Skill。
+
 | 插件 | 入口 | 用途 |
 | --- | --- | --- |
 | craft-context | craft-ctx | 记忆、笔记、经验和知识的检索、采用、验证、晋升和撤销 |
