@@ -199,3 +199,12 @@ test('quoted fields include spaces and delimiters', () => {
   const scan = new Sanitizer(DEFAULT_RULES, () => 'safe');
   assert.equal(scan.text('{"password":"long phrase","token":"a&b"}'), '{"password":"safe","token":"safe"}');
 });
+
+test('escaped sensitive fragments never retain their encoded source', () => {
+  const scan = new Sanitizer(DEFAULT_RULES, () => '[MASK]');
+  const value = JSON.stringify({ password: 'fixture-only' }).replace('p', '\\u0070');
+  assert.doesNotMatch(scan.text(JSON.stringify(value)), /fixture-only/);
+  assert.equal(scan.text('a\\u0020b'), 'a\\u0020b');
+  assert.equal(scan.text('normal'), 'normal');
+  assert.throws(() => scan.text('\\'.repeat(64) + 'u0041'));
+});

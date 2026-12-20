@@ -115,6 +115,37 @@ export function runDataSecCli(args: readonly string[], raw: string, env: NodeJS.
   const root = env.CRAFT_DATASEC_DIR ?? join(homedir(), ".craft-datasec");
   const mode = resolveMode(env);
 
+  if (cmd === 'flow') {
+    const target = args[1];
+    const targets = ['input', 'arguments', 'success', 'failure', 'timeout', 'attachment', 'temporary', 'memory', 'report'];
+    if (!targets.includes(target) || raw.includes('\0')) return { exitCode: 2, stderr: 'Unsupported target or input\n' };
+    const rules = resolveActiveRules(process.cwd(), env);
+    const scan = new Sanitizer(rules, () => '[REDACTED]', () => false);
+    const structured = new Sanitizer(rules, () => '[REDACTED]', () => false);
+    // Inspect the wire representation and decoded keys, including JSON embedded in strings.
+    function decode(text: string, depth: number): Json {
+      if (!/^\s*[[{"]/u.test(text)) return text;
+      if (depth > 4) throw Error('Nested encoding limit');
+      return JSON.parse(text, (_, value) => (typeof value === 'string' ? decode(value, depth + 1) : value));
+    }
+    try {
+      if (args.length > 2) raw = localText(['flow', ...args.slice(2)], BINARY_EXT);
+      scan.text(raw);
+      if (args[3]?.endsWith('.jsonl')) {
+        for (const line of raw.split('\n')) structured.value(decode(line, 0));
+      } else structured.value(decode(raw, 0));
+    } catch {
+      return { exitCode: 2, stderr: 'Incomplete structured inspection\n' };
+    }
+    const count = Math.max(scan.count, structured.count);
+    const categories = [...new Set([...scan.names, ...structured.names])];
+    const restricted = categories.some((name) => !['email', 'phone'].includes(name));
+    const durable = ['memory', 'report', 'temporary', 'attachment'].includes(target);
+    const action = restricted || durable ? 'block' : 'redact';
+    const decision = count ? action : 'clear';
+    return { exitCode: count ? 1 : 0,
+      stdout: `${JSON.stringify({ target, categories, count, decision, enforced: false })}\n` };
+  }
   if (cmd === 'rules' || cmd === 'doctor' || cmd === 'check' || cmd === 'explain' || cmd === 'protect' || cmd === 'audit') {
     const rules = resolveActiveRules(process.cwd(), env);
     if (cmd === 'protect' && args[1] === '--') return protectCommand(args.slice(2), rules);
@@ -292,7 +323,9 @@ const invokedDirectly = Boolean(process.argv[1]) && resolve(process.argv[1]) ===
 if (invokedDirectly) {
   const configured = Number(process.env.CRAFT_DATASEC_STDIN_DEADLINE_MS);
   const deadline = Number.isFinite(configured) && configured >= 0 && configured <= 10_000 ? configured : 2_000;
-  const raw = process.argv[2] === 'protect' && process.argv[3] === '--' ? '' : await readStdinBounded(deadline);
+  const noInput = (process.argv[2] === 'protect' && process.argv[3] === '--') ||
+    (process.argv[2] === 'flow' && process.argv[4] === '--file');
+  const raw = noInput ? '' : await readStdinBounded(deadline);
   const hook = ['claude', 'codex', 'antigravity'].includes(process.argv[2]);
   const res: HookCliResult = raw === null && !hook
     ? { exitCode: 2, stderr: 'craft-datasec: incomplete or invalid input withheld.\n' }
