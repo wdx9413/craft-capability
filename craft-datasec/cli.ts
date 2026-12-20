@@ -52,12 +52,12 @@ function handleAntigravityEvent(
     }
     return {};
   }
+  if (opaqueAttachments(payload as HookInput)) return { decision: 'deny', reason: FAILURE };
   if (event === 'PreInvocation' || event === 'PostToolUse') {
     const scan = new Sanitizer(rules, () => '[REDACTED]', () => false);
     if (event === 'PreInvocation') {
-      if (opaqueAttachments(payload as HookInput)) return { decision: 'deny', reason: FAILURE };
-      if (typeof payload.lastUserInput !== 'string') return {};
-      scan.text(payload.lastUserInput);
+      if (typeof payload.lastUserInput === 'string') scan.text(payload.lastUserInput);
+      if (payload.content !== undefined) scan.value(payload.content as Json);
     } else {
       // Include error details irrespective of the host-specific tool result shape.
       scan.value(payload as Json);
@@ -70,6 +70,7 @@ function handleAntigravityEvent(
     ? payload.toolCall as Record<string, unknown>
     : {};
   const toolName = typeof toolCall.name === "string" ? toolCall.name : "";
+  if (toolName === 'view_image') return { decision: 'deny', reason: FAILURE };
   if (blockedShell(env, toolName)) return { decision: 'deny', reason: 'craft-datasec：当前会话已禁用命令工具。' };
   const args = (toolCall.args && typeof toolCall.args === "object" ? toolCall.args : {}) as Json;
 

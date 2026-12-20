@@ -9,7 +9,7 @@ export type Event = 'PostToolUseFailure' | 'PreToolUse' | 'PostToolUse' | 'UserP
 /** How the host treats a redaction hit. */
 export type Mode = "silent" | "notify" | "ask";
 export const MODES: readonly Mode[] = ["silent", "notify", "ask"];
-export interface HookInput { attachments?: unknown; images?: unknown; files?: unknown; error?: string; cwd?: string; session_id?: string; hook_event_name?: string; tool_name?: string; tool_input?: Json; tool_response?: Json; prompt?: string }
+export interface HookInput { content?: Json; attachments?: unknown; images?: unknown; files?: unknown; error?: string; cwd?: string; session_id?: string; hook_event_name?: string; tool_name?: string; tool_input?: Json; tool_response?: Json; prompt?: string }
 export const FAILURE = "craft-datasec：本地脱敏失败，内容已隐藏。请检查本地规则和私有映射目录。";
 const BINARY = /\.(?:xls[xmb]?|xlt[xm]|pdf|png|jpe?g|gif|webp|bmp|svg|ico|zip|gz|tar|7z|docx?|pptx?|mp[34]|wav)$/i;
 const EDIT = /^(?:Edit|Write|MultiEdit|NotebookEdit)$/;
@@ -39,8 +39,26 @@ export function blockedShell(env: NodeJS.ProcessEnv, name: string) {
 }
 
 export function opaqueAttachments(payload: HookInput) {
-  return [payload.attachments, payload.images, payload.files].some(value =>
-    value != null && (!Array.isArray(value) || value.length > 0));
+  // Inspect the JSON envelope only. Opaque bytes must never enter the vault.
+  let remaining = 4096;
+  function inspect(value: unknown, depth: number): boolean {
+    if (--remaining < 0 || depth > 24) return true;
+    if (!value || typeof value !== 'object') return false;
+    const envelope = value as Record<string, unknown>;
+    if (typeof envelope.type === 'string' && /^(?:(?:input|output)_)?(?:image|audio|video|document|file|image_url|base64)$/iu.test(envelope.type) &&
+        ['data', 'source', 'url', 'file_id', 'file_url', 'image_url', 'bytes'].some(key => key in envelope)) return true;
+    if ('blob' in envelope && ('mimeType' in envelope || 'uri' in envelope)) return true;
+    for (const key of Object.keys(envelope)) {
+      const child = envelope[key];
+      if (/^(?:attachments?|image_url|input_audio|file_data|fileData|inlineData|inline_data)$/iu.test(key) ||
+          (depth === 0 && ['images', 'files'].includes(key))) {
+        if (child != null && (!Array.isArray(child) || child.length)) return true;
+      }
+      if (inspect(child, depth + 1)) return true;
+    }
+    return false;
+  }
+  return payload.tool_name === 'view_image' || inspect(payload, 0);
 }
 
 // Failed shell results cannot reliably be withdrawn from Claude's next request.
@@ -134,7 +152,7 @@ export function handleHook(host: Host, event: Event, input: HookInput, root: str
   rules: readonly Rule[] = DEFAULT_RULES, mode: Mode = 'silent', env: NodeJS.ProcessEnv = process.env): object {
   if (event === 'PostToolUseFailure') {
     // Claude allows stopping but has no replacement field for failed tool results.
-    if (typeof input.error === 'string') {
+    if (typeof input.error === 'string' && !opaqueAttachments(input)) {
       const scan = new Sanitizer(rules, () => '');
       scan.text(input.error);
       if (!scan.count) return {};
@@ -148,6 +166,7 @@ export function handleHook(host: Host, event: Event, input: HookInput, root: str
       if (typeof input.prompt !== 'string' || (input.hook_event_name && input.hook_event_name !== event)) return block;
       if (opaqueAttachments(input)) return { decision: 'block', reason: 'craft-datasec：请先在本地检查附件并移除未验证内容。' };
       scan.text(input.prompt);
+      if (input.content !== undefined) scan.value(input.content);
       return scan.count ? { decision: 'block', reason: 'craft-datasec：请先在本地脱敏后再提交。' } : {};
     } catch { return block; }
   }
@@ -162,6 +181,7 @@ export function handleHook(host: Host, event: Event, input: HookInput, root: str
     if (event === "PreToolUse") {
       const args = input.tool_input ?? {};
       const name = input.tool_name ?? "";
+      if (opaqueAttachments(input)) return denied(FAILURE);
       if (host === 'claude' && riskyShell(name, args)) return denied('craft-datasec：命令可能输出凭据，请在本地检查。');
       if (blockedShell(env, name)) return denied('craft-datasec：当前会话已禁用命令工具，请在本地检查输出。');
       // Approvals are session-scoped and only exist in the interactive modes; silent mode
@@ -197,6 +217,7 @@ export function handleHook(host: Host, event: Event, input: HookInput, root: str
       // permission flow instead of treating the hook as the approval.
       return { hookSpecificOutput: { hookEventName: event, updatedInput: restore(args, getVault()) } };
     }
+    if (opaqueAttachments(input)) return { ...hidden(host, FAILURE, null), continue: false, stopReason: FAILURE };
     if (input.tool_response === undefined) throw new Error("Missing tool result");
     const sanitizer = new Sanitizer(rules, (name, text) => getVault().token(name, text),
       token => getVault().isKnown(token), () => false);
