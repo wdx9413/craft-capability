@@ -1,3 +1,4 @@
+import { preflight } from './script-preflight.ts';
 import { lstatSync, realpathSync, mkdirSync, writeFileSync } from 'node:fs';
 import { extname, join, relative, resolve, isAbsolute } from 'node:path';
 import { DEFAULT_RULES, Sanitizer, TOKEN_PREFIX, type Json, type Rule } from "./rules.ts";
@@ -178,7 +179,13 @@ export function handleHook(host: Host, event: Event, input: HookInput, root: str
       if (name === "Read" && typeof args === "object" && args !== null && !Array.isArray(args) && typeof args.file_path === "string" && BINARY.test(extname(args.file_path))) {
         return denied("craft-datasec：此文件不是受支持的纯文本，请先在本地导出纯文本并脱敏。");
       }
-      if (!JSON.stringify(args).includes(TOKEN_MARK)) return {};
+      const containsToken = JSON.stringify(args).includes(TOKEN_MARK);
+      if (host === 'claude' && !containsToken) {
+        const status = preflight(name, args, input.cwd, rules);
+        if (status === 'sensitive') return denied('craft-datasec：本地脚本含敏感内容，已阻止执行。请先在本地脱敏。');
+        if (status === 'unknown') return askOrDeny(host, 'craft-datasec：无法安全预检本地脚本，失败输出可能暴露敏感内容。请先在本地检查。');
+      }
+      if (!containsToken) return {};
       // A literal prefix in documentation or source is not a placeholder. Read-only tools
       // must not be blocked just because the text looks like one.
       if (!EDIT.test(name)) {
