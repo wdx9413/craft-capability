@@ -1,0 +1,19 @@
+craft-super-code/scripts/test-marketplace-build.mjs
+  s_ba82e6f2f1bd77::t_6b7765b44ed9fa 12-13
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8-2612172125.163",
+  "base_commit_sha": "dfed4e77793147749a5f15acbef510e544fa4aac",
+  "prompts": {},
+  "sessions": {
+    "s_ba82e6f2f1bd77": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a291be-83c6-7102-ba01-c651e500e926",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "weidongxuan <weidongxuan@didiglobal.com>"
+    }
+  }
+}
