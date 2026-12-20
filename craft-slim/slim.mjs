@@ -492,7 +492,11 @@ function changedLines(root, previous, lines, maxLines) {
   let oldEnd = old.length;
   while (end > start && oldEnd > start && lines[end - 1] === old[oldEnd - 1]) { end--; oldEnd--; }
   if (end - start + 5 > maxLines) return null;
+  const before = new Set(old.filter(line => FATAL_ERROR_RE.test(line)));
+  const after = new Set(lines.filter(line => FATAL_ERROR_RE.test(line)));
+  const persistent = [...after].filter(line => before.has(line)).length;
   return ['[craft-slim] changed lines ' + (start + 1) + ' (removed ' + (oldEnd - start) + ', added ' + (end - start) + ')',
+    `failure lines: added=${after.size - persistent} persistent=${persistent} absent=${before.size - persistent}`,
     ...lines.slice(Math.max(0, start - 2), end + 2)].join('\n');
 }
 
@@ -518,7 +522,9 @@ export function compressOutput(rawText, options = {}) {
   const saveRaw = options.saveRaw !== false && scan.count === 0 && !clean.includes('[CRAFT_')
     && cacheParents.every(parent => !fs.lstatSync(path.join(root, parent), { throwIfNoEntry: false })?.isSymbolicLink());
   const lines = clean.split(/\r?\n/u);
-  const kind = detectKind(options.hint || 'auto', clean);
+  const intent = (options.env ?? process.env).CRAFT_SLIM_INTENT;
+  const hint = new Map([['review', 'diff'], ['diagnose', 'log'], ['search', 'grep']]).get(intent);
+  const kind = detectKind(options.hint && options.hint !== 'auto' ? options.hint : hint, clean);
   const tool = options.command?.[0];
   const breaker = saveRaw && tool && path.join(root, '.craft/tmp/slim',
     'disabled-' + createHash('sha256').update(JSON.stringify([tool, kind])).digest('hex').slice(0, 24));
@@ -558,31 +564,40 @@ export function compressOutput(rawText, options = {}) {
   }
 
   const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
-  const scope = taskId ? createHash('sha256').update(JSON.stringify([taskId, kind, options.command])).digest('hex').slice(0, 24) + '-' : '';
+  const scope = taskId ? taskMetric.task_hash.slice(0, 12) + createHash('sha256').update(JSON.stringify([kind, options.command])).digest('hex').slice(0, 12) + '-' : '';
   const hash = scope + createHash('sha256').update(taskId ? taskId + '\0' + clean : clean).digest('hex').slice(0, 8);
   let stamp = nowMs;
   while (saveRaw && fs.lstatSync(path.join(root, '.craft/tmp/slim', `${stamp}-${hash}.log`), { throwIfNoEntry: false })) stamp++;
-  const fileName = `${stamp}-${hash}.log`;
   if (saveRaw && taskId) {
     const dir = path.join(root, '.craft', 'tmp', 'slim');
 
     if (fs.existsSync(dir) && fs.lstatSync(dir).isDirectory()) {
-      const latest = fs.readdirSync(dir).filter(f => SLIM_LOG_FILE_RE.test(f) && f.includes('-' + scope))
+      const files = fs.readdirSync(dir).filter((f) => SLIM_LOG_FILE_RE.test(f));
+      const latest = files.filter((f) => f.includes(`-${scope}`))
         .sort((a, b) => parseInt(b, 10) - parseInt(a, 10))[0];
+      if (latest) stamp = Math.max(stamp, parseInt(latest, 10) + 1);
       if (latest && !latest.endsWith('-' + hash + '.log')) {
         try {
           const delta = changedLines(root, latest, lines, maxLines);
           if (delta && delta.length <= maxChars) body = delta;
         } catch { /* Ignore unavailable history and use the current output. */ }
       }
-      const previous = latest?.endsWith('-' + hash + '.log') && latest;
-      if (previous && !critical.size) {
+      // A task-salted content digest permits reuse across tools. Only compare deltas within a command.
+      const previous = latest ?? files.find((f) => f.endsWith(`-${hash.slice(-8)}.log`) && f.split('-')[1].startsWith(scope.slice(0, 12)));
+      if (previous && !critical.size && previous.endsWith(`-${hash.slice(-8)}.log`)) {
         const file = path.join(dir, previous);
         const stat = fs.lstatSync(file);
         if (stat.isFile() && nowMs - stat.mtimeMs <= DEFAULT_MAX_RAW_AGE_MS &&
             stat.size === Buffer.byteLength(clean) && fs.readFileSync(file, 'utf8') === clean) {
           const rawPath = '.craft/tmp/slim/' + previous;
           const text = '[craft-slim] identical ' + lines.length + ' lines | raw: ' + rawPath;
+          recordTrace({ plugin: 'craft-slim',
+            cmd: 'compress',
+            outcome: 'ok',
+            repoRoot: root,
+            durationMs: performance.now() - started,
+            metrics: { ...taskMetric, raw_chars: clean.length, slim_chars: text.length, saved_chars: clean.length - text.length, repeated: true } },
+          { env: options.env, traceDir: options.traceDir });
           return { text,
             rawPath,
             compressed: true,
@@ -594,6 +609,11 @@ export function compressOutput(rawText, options = {}) {
         }
       }
     }
+  }
+  const focus = (options.env ?? process.env).CRAFT_SLIM_FOCUS;
+  if (focus) {
+    const hits = lines.filter((line) => line.includes(focus)).slice(0, 5).join('\n');
+    if (hits && hits.length + body.length < maxChars) body = `${hits}\n${body}`;
   }
   const retained = new Set(body.split(/\r?\n/u).map(line => line.trim().replace(/ \(x\d+\)$/, '')));
   const missing = [...critical].filter(line => !retained.has(line.trim()));
@@ -614,6 +634,7 @@ export function compressOutput(rawText, options = {}) {
       savedChars: 0,
       reason: 'missing-critical-evidence' };
   }
+  const fileName = `${stamp}-${hash}.log`;
   const candidateRawPath = saveRaw ? `.craft/tmp/slim/${fileName}` : null;
   const gitignoreHint = saveRaw ? checkSlimGitIgnore(root, options.gitCheckFn) : null;
 

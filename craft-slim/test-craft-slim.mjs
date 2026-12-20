@@ -746,3 +746,48 @@ test('prior denials and rewrites win, repeated failures remain visible across ou
     assert.doesNotMatch(outcome.result.text, /partial/);
   }
 });
+
+test('changed failures distinguish absent evidence from recovery and keep focus', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'focus-'));
+  t.after(() => fs.rmSync(root, { recursive: true }));
+  const opts = { root, env: { SC_TASK_ID: 'one', CRAFT_SLIM_FOCUS: 'src/60' } };
+  const lines = Array.from({ length: 300 }, (_, i) => `compile src/${i}`);
+  lines[101] = 'FAIL shared';
+  lines[102] = 'FAIL old';
+  compressOutput(lines.join('\n'), opts);
+  lines[102] = 'FAIL new';
+  const result = compressOutput(lines.join('\n'), opts);
+  assert.match(result.text, /added=1 persistent=1 absent=1/);
+  assert.match(result.text, /compile src\/60/);
+  assert.match(result.text, /FAIL shared/);
+  assert.ok(result.savedChars > 0);
+});
+
+test('two tools can share a verified identical output within one task', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tools-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const run = (tool, task) => compressOutput('same\n'.repeat(500), { root, command: [tool], env: { SC_TASK_ID: task } });
+  const first = run('one', 'shared');
+  assert.equal(run('two', 'shared').rawPath, first.rawPath);
+  assert.notEqual(run('two', 'private').rawPath, first.rawPath);
+});
+
+test('returning to earlier output still compares against the latest failure', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sequence-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  const lines = Array.from({ length: 300 }, (_, i) => `compile src/${i}`);
+  const run = (nowMs) => compressOutput(lines.join('\n'), { root, nowMs, env: { SC_TASK_ID: 'one' } });
+  const now = Date.now();
+  run(now);
+  lines[80] = 'FAIL test';
+  run(now);
+  lines[80] = 'compile src/80';
+  assert.match(run(now).text, /absent=1/);
+  assert.equal(run(now + 3).repeated, true);
+});
+
+test('explicit hint takes precedence over task intent', () => {
+  const env = { CRAFT_SLIM_INTENT: 'review' };
+  assert.equal(compressOutput('plain', { env, hint: 'auto' }).kind, 'diff');
+  assert.equal(compressOutput('plain', { env, hint: 'log' }).kind, 'log');
+});

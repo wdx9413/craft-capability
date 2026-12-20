@@ -1,3 +1,9 @@
 # Craft Slim CLI 0.31.0
 
 craft-slim -- COMMAND 压缩差异和长日志，优先展示严重错误并保留退出码。敏感数据请使用 --no-save。原文保留在 .craft/tmp/slim，默认最多 50 份且不超过 7 天。设置 CRAFT_SLIM=off 关闭 Hook 改写。
+
+## 任务内差异
+
+设置 SC_TASK_ID 后，同一命令重复执行会比较错误行集合。added、persistent 和 absent 表示新增、持续出现和本次未见，未见不能证明恢复。设置 CRAFT_SLIM_FOCUS 为路径或关键词时优先补充最多五个匹配行。相同任务的工具可复用内容完全一致且不含关键失败的缓存。禁用保存可用 --no-save。
+
+CRAFT_SLIM_INTENT 可设为 review、diagnose、search，分别优先处理差异、日志和检索结果。显式 --hint 优先。CRAFT_SLIM_CONTEXT_PCT 达到 70 时收紧输出预算，关键失败无法保留时返回完整的已清洗文本。可用相同 SC_TASK_ID 在 Usage trace 核对重复输出和回读。
