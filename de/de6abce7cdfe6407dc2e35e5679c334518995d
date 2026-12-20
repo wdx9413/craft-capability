@@ -1,0 +1,19 @@
+docs/acceptance.md
+  s_afe845328c6252::t_b170a4f503db10 57-72
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8-2612172125.163",
+  "base_commit_sha": "dede6abce7cdfe6407dc2e35e5679c334518995d",
+  "prompts": {},
+  "sessions": {
+    "s_afe845328c6252": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29245-46b0-7540-910f-36ac4cea879c",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "weidongxuan <weidongxuan@didiglobal.com>"
+    }
+  }
+}
