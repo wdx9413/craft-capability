@@ -71,7 +71,7 @@ function environment(root) {
 
 runTool('diagnose', ['log', 'logs', 'pid', 'before-port', 'before-revision', 'port', 'path', 'container', 'timeout-ms', 'before', 'total', 'revision', 'text', 'id', 'evidence', 'error'], [], ({ root, args, opts }) => {
   const [cmd,action] = args;
-  if (opts.help) return { text: 'craft-diagnose env | runtime local [--pid PID] | runtime observe [--log FILE] [--revision SHA] [--total N] | runtime compare --before FILE --log FILE [--before-revision OLD --revision NEW] | runtime replay --before-port A --before-revision OLD --port B --revision NEW | runtime trace [--log FILE] [--evidence METRICS] [--logs LOGS] | runtime http|port --port N [--path /health] | runtime container --container ID | analyze [--log FILE] | hypothesis add|list|confirm|reject|clear --task-id ID' };
+  if (opts.help) return { text: 'craft-diagnose env | runtime local [--pid PID] | runtime observe [--log FILE] [--revision SHA] [--total N] | runtime environments --before FILE --log FILE | runtime compare --before FILE --log FILE [--before-revision OLD --revision NEW] | runtime replay --before-port A --before-revision OLD --port B --revision NEW | runtime trace [--log FILE] [--evidence METRICS] [--logs LOGS] | runtime http|port --port N [--path /health] | runtime container --container ID | analyze [--log FILE] | hypothesis add|list|confirm|reject|clear --task-id ID' };
   if (cmd === "env") return environment(root);
   if (cmd === 'runtime') return runtime(root, action, opts, scrub);
   const taskId = opts["task-id"] || readTaskState(root).taskId;

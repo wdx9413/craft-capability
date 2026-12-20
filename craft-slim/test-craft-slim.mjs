@@ -890,3 +890,26 @@ test('structured media and encoded fields cannot enter Slim output, cache or exp
   assert.equal(await slimMain(['--root', root, '--expand', cached], { stdout: sink, stderr: sink }), 2);
   assert.doesNotMatch(output, /mediaMarker/u);
 });
+
+test('failure query reports source lines, incomplete evidence and sensitive input', async () => {
+  const inspect = (input) => compressOutput(input, parseSlimArgs(['--failures']));
+  const rows = ['ok', 'ERROR module=core exit_code=13', 'module=api failed exit 1'];
+  const result = inspect(rows.join('\n'));
+  assert.deepEqual(result.failures, [
+    { line: 2, module: 'core', exitCode: 13 },
+    { line: 3, module: 'api', exitCode: 1 },
+  ]);
+  assert.equal(result.complete, true);
+  assert.match(result.text, /core.*13/u);
+  for (const row of ['ok', 'ERROR module=foo', 'fatal exit 8', 'module=a exit 0', 'module=a exit 3 exit 1']) {
+    assert.equal(inspect(row).complete, false);
+  }
+  const sensitive = inspect(`ERROR module=core exit 1 ${['a', 'example.org'].join('@')}`);
+  assert.equal(sensitive.complete, false);
+  assert.equal(sensitive.rawPath, null);
+  assert.doesNotMatch(JSON.stringify(sensitive), /example.org/u);
+  assert.equal(inspect('module=foo exit 2').complete, true);
+  assert.equal(inspect('ERROR module=a module=b exit 1').complete, false);
+  assert.equal(inspect('ERROR module=b exit 0').complete, false);
+  assert.equal(inspect('ERROR module=b exit 123456789012345678').complete, false);
+});

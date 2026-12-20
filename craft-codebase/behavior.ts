@@ -18,7 +18,20 @@ const rules = [
   ['dynamic', /\b(?:getattr|invoke|Reflect|MethodByName)\b/u],
 ] as const;
 
+const domainRules = [
+  ['permission', /permission|authorize|hasRole|canAccess|accessDenied/iu],
+  ['approval', /approv|reject|audit|review/iu],
+  ['idempotency', /idempoten|dedup|putIfAbsent|setnx/iu],
+  ['recovery', /retry|rollback|compensat|backoff/iu],
+  ['consistency', /transaction|commit|compareAndSet|for update/iu],
+  ['feature', /featureFlag|toggle|enabled|rollout|experiment/iu],
+  ['calculation', /(?:amount|price|quantity|count|total|fee).*[+*/%-]/iu],
+  ...rules.slice(2, 4), rules[5],
+] as const;
+
 export interface Event {
+  fields?: string[];
+  rules?: string[];
   path: string;
   line: number;
   kind: string;
@@ -31,6 +44,8 @@ export interface Event {
 export function behavior(db: DatabaseSync, root: string, mode: string, target: string, limit = 50) {
   if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw Error('Invalid traversal limit');
   if (!/^[\w$-]{1,128}(?:\.[\w$-]{1,128}){0,7}$/u.test(target)) throw Error('Expected a field or symbol');
+  const domain = mode === 'domain';
+  const trackStates = domain || mode === 'state';
   const repo = repositoryFiles(root);
   const { byName, report } = behaviorIndex(db, repo.files, target, limit);
   const calls: Array<{ path: string; line: number; name: string; position: number }> = [];
@@ -60,7 +75,8 @@ export function behavior(db: DatabaseSync, root: string, mode: string, target: s
       }
       const source = raw[0].trim();
       if (/^(?:\/\/|#|\/\*|\*)/u.test(source)) continue;
-      const entry = declaration.exec(source);
+      const code = domain ? source.replace(/"[^"]*"|'[^']*'|\x60[^\x60]*\x60|\/\/.*|#.*/gu, ' ') : source;
+      const entry = declaration.exec(code);
       if (entry) {
         aliases.clear();
         guardLine = undefined;
@@ -68,13 +84,13 @@ export function behavior(db: DatabaseSync, root: string, mode: string, target: s
         inFunction = mode === 'flow' && (entry[1] || entry[2]) === target;
       }
       const assign = assignment.exec(source);
-      const tokens = source.match(identifiers) ?? [];
+      const tokens = code.match(identifiers) ?? [];
       const direct = tokens.some((token) => token === target || token.endsWith(`.${target}`)) ||
         (mode === 'config-impact' && source.split(/[:=]/u, 1)[0].trim() === target);
       const rhs = assign ? assign[2].match(identifiers) ?? [] : tokens;
       const origin = rhs.map((token) => aliases.get(token)).find((value) => value !== undefined);
       if (assign) aliases.delete(assign[1]);
-      const rule = rules.find(([, regex]) => regex.test(source))?.[0];
+      const rule = rules.find(([, regex]) => regex.test(code))?.[0];
       if (!direct && !origin && !(inFunction && rule)) continue;
       if (events.length >= limit) {
         truncated = true;
@@ -99,8 +115,8 @@ export function behavior(db: DatabaseSync, root: string, mode: string, target: s
       let kind: string = rule ?? 'reference';
       if (entry) kind = 'entry';
       else if (configs.has(file.language)) kind = 'configuration';
-      else if (assign && !rule) kind = mode === 'state' ? 'transition' : 'transform';
-      if (mode === 'state') {
+      else if (assign && !rule) kind = trackStates ? 'transition' : 'transform';
+      if (trackStates) {
         const change = stateChange.exec(source);
         if (change && (change[1] === target || change[1].endsWith(`.${target}`))) {
           const key = `${change[1]}:${change[3]}`;
@@ -111,7 +127,13 @@ export function behavior(db: DatabaseSync, root: string, mode: string, target: s
         }
       }
       if (testPath.test(file.path)) tests.add(file.path);
-      events.push({ path: file.path, line, kind, originLine, guardLine });
+      const event: Event = { path: file.path, line, kind, originLine, guardLine };
+      if (domain) {
+        event.fields = [...new Set(tokens.filter(token =>
+          token === target || token.endsWith('.' + target)))];
+        event.rules = domainRules.filter(([, pattern]) => pattern.test(code)).map(([name]) => name);
+      }
+      events.push(event);
     }
   }
   const edges = parameterHops(repo.files, byName, calls, limit);

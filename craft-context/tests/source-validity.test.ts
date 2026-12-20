@@ -82,3 +82,42 @@ test('code evidence gates adoption, maintenance and revision-by-revision revalid
   assert.equal(store.show(base).entry?.sourceDigest, digest);
   assert.equal(use(base).exitCode, 1);
 });
+
+test('effect counts adopted tasks separately from displays, retries and revoked outcomes', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'effect-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const globalDir = path.join(root, 'personal');
+  const store = new CraftContextStore(root, { globalDir });
+  const { id } = store.upsert({ member: 'experience',
+    concept: 'procedure',
+    scopeTier: 'local',
+    scopeTag: store.defaultRepoScope,
+    summary: '重跑最小失败用例',
+    tags: ['retry'],
+    verified: true,
+    sections: { conclusion: '先复现', verification: '单测', boundary: '回归测试' } }).entry!;
+  assert.match(runCraftCtx(['--help'], root).output, /\beffect\b/u);
+  assert.equal(runCraftCtx(['effect', '--global-dir', globalDir], root).exitCode, 1);
+  const read = () => JSON.parse(runCraftCtx(['effect', id, '--global-dir', globalDir], root).output);
+  const use = (taskId: string) => store.use({ id, taskId, actionId: 'probe' }).useId!;
+  store.search('retry', { taskId: 'seen' });
+  store.recordDisplayEvent({ taskId: 'seen', items: [{ id, revision: 1 }], query: 'retry' });
+  store.search('retry');
+  use('pending');
+  store.feedbackFromUse(use('neutral'), 'unknown');
+  const hit = store.feedbackFromUse(use('success'), 'hit', undefined, { evidenceId: 'check' });
+  assert.equal(store.feedbackFromUse(use('success'), 'hit', undefined, { evidenceId: 'check' }).skipped, true);
+  const history = runCraftCtx(['history', id, '--global-dir', globalDir, '--json'], root);
+  assert.equal(JSON.parse(history.output).feedbacks.filter((item: { outcome: string }) => item.outcome === 'hit').length, 1);
+  assert.equal(store.feedbackFromUse(use('bad'), 'fail').skipped, true);
+  store.feedbackFromUse(use('bad'), 'hit', undefined, { evidenceId: 'failure' });
+  store.feedbackFromUse(use('bad'), 'fail', undefined, { evidenceId: 'failure' });
+  assert.equal(store.feedbackFromUse(use('bad'), 'fail', undefined, { evidenceId: 'retry' }).skipped, true);
+  assert.equal(store.feedbackFromUse(use('bad'), 'fail').skipped, true);
+  assert.deepEqual(read(), { revision: 1, displayed: 1, adopted: 4, successful: 1, failed: 1, unknown: 2 });
+  store.revoke(id, hit.eventId);
+  assert.equal(read().successful, 0);
+  assert.equal(store.feedbackFromUse(use('other'), 'fail', undefined, { evidenceId: 'other' }).demoted, true);
+  assert.equal(read().failed, 2);
+  assert.equal(runCraftCtx(['effect', '--id', 'missing', '--global-dir', globalDir], root).exitCode, 1);
+});

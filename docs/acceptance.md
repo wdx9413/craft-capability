@@ -96,3 +96,24 @@ taskSignals 延续按工作目录和任务标识关联的本地观察，增加 e
 |paired-host|四项合成工程任务在隔离 Codex 中执行，两侧均通过。评测仓 docs/paired-observations 记录输入身份、工具摘要和实测用量|仅比较命令输出对答题的影响。未验证长期返工、跨宿主或团队提效|
 
 复核命令包括 pnpm build、pnpm typecheck、pnpm build:plugins、pnpm test:plugins 和 node --test。五个插件领域集 345 项，Super Code 相关集 89 项，打包后另复验 advance 两个场景。评测仓 npm test 共 322 项。按相对 9a753b7 和 0c73d78 的 Git 增量与 c8 交集统计，含测试的行分别为 821/821 和 140/140，分支分别为 351/351 和 90/90。配置和 Markdown 不计，市场产物独立核对。增量 lint 无错误，整文件仍有存量错误。
+
+## 本次批准计划的实施台账
+
+本节更新先前结论。完整范围见[实施计划](capability-evolution.md)。
+
+|领域|已实现及验证|边界|
+|---|---|---|
+|Common|补充节点、认知、成本与安全契约。新事件标识去重，内容冲突标记不完整|旧记录继续按行统计|
+|Super Code|requirements 按依赖和文件所有权输出 dispatch。run 检查范围、租约、回执和进展，保存检查点。切换分支和执行中失去租约会阻止验证回执写入|宿主负责编码、修复、再次调用和多仓调度，写入没有跨进程事务保证|
+|预算|SC_TOKEN_LIMIT 和 SC_TOKEN_USED 控制 run，达到八成提醒，超限或缺读数暂停，已批准任务保存检查点|宿主须更新累计读数，无法拦截独立命令|
+|Context|craft-ctx effect ID 按当前修订核算展示、采用及有凭据结果，同任务失败优先|还需扩展经验来源和自动淘汰，未迁移日常库|
+|Codebase|craft-cb domain 输出字段、规则和转换候选。impact --json 增加间接测试链|静态匹配，动态调用和复杂别名需复核|
+|Runtime|craft-diagnose runtime environments --before FILE --log FILE 对照不同环境同服务同输入的耗时和配置等差异|不能判定部署生效，未全面验证外部适配与自动复现|
+|Slim 与 Usage|craft-slim --failures --json 提取同行模块、退出码和行号。craft-usage billing 合并重叠请求。diagnose 识别重复委派和展开|多行日志关联有限，冲突账单金额未知，尚未自动应用策略|
+|DataSec|flow 新增外发、缓存、上下文、子代理、评测和交接。无法检查时建议阻止，明确 enforced 为假|调用方负责执行，多模态解析和宿主副本未全覆盖|
+
+按计划表四仓起点核算。Common 执行 pnpm -r run build、pnpm -r run typecheck、pnpm test，410 通过、3 跳过。Capability 执行 pnpm build、typecheck、test:slim、build:plugins、test:plugins 全部通过。领域 node --test 561 通过、1 跳过，含修改文件的 c8 回归 117 通过，存在重叠。评测仓 npm test 分组通过 279、1、13、30 项。c8 与 craft-coverage 按 Git 差异含测试统计，Common 行 72/72、分支 9/9，Capability 行 654/654、分支 303/303，评测配对功能行 73/73、分支 29/29。ali-eslint 以上差异无新增错误，整文件仍有历史问题。文档、题面和观察数据不计代码，生成包另验。
+
+历史四题复算双方各 4/4，命令共 4 和 10。新日志和账单各三轮，Codex 只读会话双方各 6/6，输入加输出 287746 和 183033，耗时 112437 和 96366 毫秒。命令入口由题目指定，日志耗时上升，不能外推总体效果。评测仓 docs/paired-observations 保留明细。examples/engineering 有 120 个题面及判据，按行号分为 80 和 40，尚欠独立夹具和盲测。
+
+协作按计划编号。1 和 7 已有共享任务观察、压缩与展开计量，run 自动读取。2、3、4 仍需显式调用复核、影响和运行路径。5、6 仅覆盖已有恢复草稿和绑定回执的反馈。8 给出观察建议。9 仅部分入口实际拦截。未通过九条完整自动触发验收。三宿主真实会话、长期复发率、独立交付率、无泄露及性能门槛均未证实。回退设置 SC_DELIVERY_RUN=off，保留任务库和遗忘记录，隔离恢复原市场提交后核对来源。没有合入、发布或替换日常安装。

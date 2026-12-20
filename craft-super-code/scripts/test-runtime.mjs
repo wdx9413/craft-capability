@@ -168,3 +168,38 @@ test('reject padded revisions and malformed UTF-8 before comparing cohorts', (t)
   assert.equal(run(['runtime', 'observe'], old, 3).status, 'invalid');
   assert.match(run(['--help']).text, /compare --before FILE --log FILE .*--before-revision OLD --revision NEW/u);
 });
+
+test('environment pairs need stable input and service, never infer deployment recovery', t => {
+  const { run, write } = fixture(t);
+  const compare = ['runtime', 'environments', '--before', 'dev', '--log', 'pre'];
+  const base = { id: 'a',
+    environment: 'dev',
+    service: 'private-value',
+    inputDigest: 'private-value',
+    revision: 'one',
+    configDigest: 'private-value',
+    dependencyDigest: 'up',
+    outcome: 'failure',
+    durationMs: 60 };
+  const next = { ...base, environment: 'pre', revision: 'two', outcome: 'success', durationMs: 10, configDigest: 'changed' };
+  write('dev', line(base));
+  write('pre', line(next));
+  const report = run(compare);
+  assert.equal(report.paired, 1);
+  assert.equal(report.verifiedRecovery, false);
+  assert.equal(report.meanDurationDeltaMs, -50);
+  assert.deepEqual(report.changed, { revision: 1, configDigest: 1, dependencyDigest: 0 });
+  assert.equal(report.current.successRate, 1);
+  assert.equal(report.before.failureRate, 1);
+  assert.match(run(['--help']).text, /runtime environments --before FILE --log FILE/u);
+  for (const omitted of [{ environment: 'dev' }, { environment: undefined }, { inputDigest: undefined }]) {
+    write('pre', line({ ...next, ...omitted }));
+    assert.equal(run(compare).paired, 0);
+  }
+  write('pre', line({ ...next, inputDigest: 'other' }));
+  assert.equal(run(compare).paired, 0);
+  write('pre', line({ ...next, durationMs: -1 }));
+  assert.equal(run(compare).current.invalid, 1);
+  write('pre', line(next) + line({ ...next, environment: 'test' }));
+  assert.equal(run(compare).paired, 0);
+});

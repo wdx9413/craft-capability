@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { advance } from './lib/advance.mjs';
+import { advance, runDelivery } from './lib/advance.mjs';
 import { replay } from './lib/replay.mjs';
 import { report } from './lib/report.mjs';
 import { requirements } from './lib/requirements.mjs';
@@ -35,12 +35,12 @@ function suggestedTests(root, file) {
 }
 
 runTool('delivery', ['run-mapped', 'impact', 'file', 'before', 'item', 'usage', 'links', 'actor', 'data', 'tokens', 'host', 'ctx-use-id'], [], ({ root, opts, args: [cmd] }) => {
-  if (opts.help) return { text: 'Usage: craft-delivery advance|replay|requirements|joint|map|qa|retire|observe|status|measure|metrics|checkpoint|export|import [--file PATH] [--impact REPORT] [--run-mapped BINDING] [--actor SESSION --data JSON] [--ctx-use-id ID] [--tokens N | --usage FILE [--links FILE]] [--host HOST] [--root DIR --task-id ID --json]' };
-  if (cmd === 'advance') {
+  if (opts.help) return { text: 'Usage: craft-delivery advance|run|replay|requirements|joint|map|qa|retire|observe|status|measure|metrics|checkpoint|export|import [--file PATH] [--impact REPORT] [--run-mapped BINDING] [--actor SESSION --data JSON] [--ctx-use-id ID] [--tokens N | --usage FILE [--links FILE]] [--host HOST] [--root DIR --task-id ID --json]' };
+  if (cmd === 'advance' || cmd === 'run') {
     const selected = opts['task-id'] || process.env.SC_TASK_ID || readTaskState(root).taskId;
-    return advance(root, selected, opts['run-mapped'], opts['ctx-use-id']);
+    return (cmd === 'run' ? runDelivery : advance)(root, selected, opts['run-mapped'], opts['ctx-use-id']);
   }
-  requireInput(opts['run-mapped'] === undefined, '--run-mapped requires advance');
+  requireInput(opts['run-mapped'] === undefined, '--run-mapped requires advance or run');
   if (opts.links !== undefined) requireInput(cmd === 'measure' && opts.usage && opts.links, 'Expected measure --usage FILE --links FILE');
   if (cmd === 'replay') return replay(report(root, opts.before), report(root, opts.file), opts.item);
   if (cmd === 'requirements') return requirements(report(root, opts.file), opts.before && report(root, opts.before));

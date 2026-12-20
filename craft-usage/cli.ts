@@ -7,7 +7,7 @@
  *   craft-usage [summary] [--days N] [--host all|claude|codex|antigravity] [--json]
  *   craft-usage trace [--days N] [--plugin all|craft-codebase|craft-super-code|craft-context|craft-datasec|craft-usage] [--root DIR] [--trace-dir DIR] [--json]
  */
-import { outcomes, forecast } from './outcomes.ts';
+import { outcomes, forecast, billing } from './outcomes.ts';
 import { reconcileTask } from './task.ts';
 import { findLatestSessionFile } from "./latest.ts";
 import fs from "node:fs";
@@ -89,9 +89,10 @@ function fmtTokens(t: MetricTotals): string {
 }
 
 export async function runCraftUsage(argv: readonly string[], env: Record<string, string | undefined> = process.env): Promise<{ exitCode: number; output: string }> {
-  if (argv[0] === 'outcomes') {
+  if (argv[0] === 'outcomes' || argv[0] === 'billing') {
     try {
-      return { exitCode: 0, output: JSON.stringify(outcomes(argv.length > 1 ? argv.slice(1) : [process.cwd()])) };
+      const report = outcomes(argv.length > 1 ? argv.slice(1) : [process.cwd()]);
+      return { exitCode: 0, output: JSON.stringify(argv[0] === 'billing' ? billing(report) : report) };
     } catch {
       return { exitCode: 2, output: 'Cannot inspect selected delivery histories' };
     }

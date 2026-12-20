@@ -50,6 +50,7 @@ export interface SymbolLocation {
 }
 
 export interface ImpactOutput {
+  readonly verification?: { lines: string[]; truncated: boolean; confidence: string };
   readonly lines: readonly string[];
   readonly callerCount: number;
   readonly testCount: number;
@@ -557,6 +558,10 @@ export class StructuralCodebaseIndex {
   callers(target: string, testsOnly: boolean, limit = DEFAULT_MAX_IMPACT_ITEMS) {
     if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw new Error('Invalid traversal limit');
     this.sync();
+    return this.traceCallers(target, testsOnly, limit);
+  }
+
+  private traceCallers(target: string, testsOnly: boolean, limit: number) {
     const refs = this.#db.prepare('SELECT rel_path, line FROM refs WHERE symbol_name = ? ORDER BY rel_path, line LIMIT ?');
     const enclosing = this.#db.prepare('SELECT name FROM symbols WHERE rel_path = ? AND start_line <= ? AND end_line >= ? ORDER BY start_line DESC, end_line LIMIT 1');
     const queue = [[target]];
@@ -587,7 +592,7 @@ export class StructuralCodebaseIndex {
    * Command 4: `craft-cb impact <symbol>` — direct callers + related test files,
    * hard-capped at 15-20 items with directory-level aggregated count summary.
    */
-  impact(symbolName: string, options: { maxItems?: number } = {}): ImpactOutput {
+  impact(symbolName: string, options: { maxItems?: number; traceTests?: boolean } = {}): ImpactOutput {
     this.sync();
     const refRows = this.#db.prepare(
       "SELECT rel_path, line, snippet FROM refs WHERE symbol_name = ? ORDER BY rel_path ASC, line ASC",
@@ -625,6 +630,9 @@ export class StructuralCodebaseIndex {
       lines: bounded.lines,
       callerCount,
       testCount: testFiles.size,
+      verification: options.traceTests
+        ? this.traceCallers(symbolName, true, Math.min(500, options.maxItems ?? DEFAULT_MAX_IMPACT_ITEMS))
+        : undefined,
       escalate: callerCount > 5,
       truncated: bounded.truncated,
       summary: bounded.summary,

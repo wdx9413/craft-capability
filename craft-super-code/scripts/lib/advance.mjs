@@ -1,12 +1,14 @@
+import { taskSignals } from 'craft-common-base/trace';
+import { usageObservation } from './outcomes.mjs';
 import { runVerify } from '../craft-verify.mjs';
 import { productStatus } from './delivery.mjs';
-import { evaluateDeliveryEvidence } from './task-state.mjs';
+import { registry, checkOwner } from './continuity.mjs';
+import { evaluateDeliveryEvidence, readTaskEvidence, recordTaskEvidence } from './task-state.mjs';
 import { requireInput, safePath } from './tool-cli.mjs';
-import { digest } from './worktree-snapshot.mjs';
+import { digest, git } from './worktree-snapshot.mjs';
 
 // Only stage trusted, explicitly mapped test paths. Never interpret a command from a report.
-function nextAction(root, taskId) {
-  const evidence = evaluateDeliveryEvidence(root, { taskId });
+function nextAction(root, taskId, evidence = evaluateDeliveryEvidence(root, { taskId })) {
   const { taskState, fingerprint, checks } = evidence;
   if (!taskState.effectiveApproved) return { action: 'plan' };
   const { task } = taskState;
@@ -40,7 +42,7 @@ function nextAction(root, taskId) {
   return step(status.ready ? 'acceptance_gate' : 'qa');
 }
 
-export function advance(root, taskId, expected, ctxUseId) {
+export function advance(root, taskId, expected, ctxUseId, beforePersist) {
   const next = nextAction(root, taskId);
   if (expected === undefined) return next;
   requireInput(next.action === 'verify' && expected === next.binding, 'Expected current verification binding');
@@ -52,6 +54,91 @@ export function advance(root, taskId, expected, ctxUseId) {
     mode: 'test',
     antiGaming: true,
     command: `node --test ${next.tests.join(' ')}`,
-  });
+  }, { beforePersist });
   return { ...nextAction(root, taskId), verificationExit: result.exitCode };
+}
+
+// Only the host can supply a current cumulative total. Advisory providers never set limits.
+function tokenBudget() {
+  const { SC_TOKEN_LIMIT: cap, SC_TOKEN_USED: count } = process.env;
+  if (cap === undefined) return undefined;
+  const limit = Number(cap);
+  requireInput(Number.isSafeInteger(limit) && limit > 0, 'Invalid SC_TOKEN_LIMIT');
+  const used = Number(count);
+  if (!count?.trim() || !Number.isSafeInteger(used) || used < 0) return { limit, stop: 'usage_unknown' };
+  if (used >= limit) return { limit, used, stop: 'budget' };
+  return { limit, used, warning: used >= limit * 0.8 };
+}
+
+// A host resumes after each agent-owned step. Only an exact, trusted test
+// binding may cross the boundary from observation into local execution.
+export function runDelivery(root, taskId, expected, ctxUseId) {
+  requireInput(process.env.SC_DELIVERY_RUN !== 'off', 'Delivery run disabled');
+  const originalBranch = git(root, 'branch', '--show-current');
+  let registered = false;
+  const validateOwner = () => {
+    const branch = git(root, 'branch', '--show-current');
+    const matches = registry(root).filter(row => !row.archivedAt &&
+      (row.branch === branch || row.worktreePath === root));
+    requireInput(branch === originalBranch && matches.length <= 1 && (!registered || matches.length),
+      'Worktree registration changed');
+    if (!matches.length) return;
+    registered = true;
+    const [row] = matches;
+    requireInput(row.branch === branch && row.taskId === taskId && row.worktreePath === root &&
+      process.env.SC_SESSION_ID && Date.parse(row.lease?.until) > Date.now(),
+    'Revalidate task ownership and renew lease');
+    checkOwner(root, process.env.SC_SESSION_ID);
+  };
+  let state = evaluateDeliveryEvidence(root, { taskId });
+  validateOwner();
+  const budget = tokenBudget();
+  if (budget?.stop) {
+    const pending = nextAction(root, taskId, state).action;
+    const key = digest(JSON.stringify([budget, pending, state.fingerprint.digest, state.taskState.task?.planHash]));
+    if (state.taskState.effectiveApproved && readTaskEvidence(root, 'budget', { taskId })?.key !== key) {
+      validateOwner();
+      recordTaskEvidence(root, 'budget', { ...budget, pending, key }, { taskId });
+      requireInput(readTaskEvidence(root, 'budget', { taskId })?.key === key, 'Budget checkpoint unavailable');
+    }
+    return { code: 3, action: 'pause', pending, ...budget };
+  }
+  let verificationExit;
+  if (expected !== undefined) {
+    ({ verificationExit } = advance(root, taskId, expected, ctxUseId, validateOwner));
+    state = evaluateDeliveryEvidence(root, { taskId });
+    validateOwner();
+  }
+  const next = nextAction(root, taskId, state);
+  const fp = state.fingerprint;
+  const gaps = Object.entries(state.checks)
+    .filter(([, check]) => ['fail', 'unverified'].includes(check.status)).map(([key]) => key);
+  const result = { ...next, gaps, verificationExit, stop: 'host' };
+  if (!state.taskState.effectiveApproved || !fp.ok || !taskId) return result;
+
+  const previous = readTaskEvidence(root, 'run', { taskId });
+  const key = digest(JSON.stringify([fp.headSha, fp.digest, state.taskState.task.planVersion, next, gaps,
+    Object.values(state.checks).map(check => check.receipt)]));
+  const unchanged = previous?.key === key;
+  let failure = previous?.failure;
+  let failures = previous?.failures ?? 0;
+  if (state.breakerTripped) {
+    failures = 3;
+  } else if (!unchanged && next.action === 'repair') {
+    const reason = next.reason;
+    failures = failure === reason ? failures + 1 : 1;
+    failure = reason;
+  } else if (['coverage', 'review', 'qa', 'acceptance_gate'].includes(next.action)) {
+    failure = null;
+    failures = 0;
+  }
+  if (!unchanged) {
+    validateOwner();
+    recordTaskEvidence(root, 'run', { key, failure, failures, diffHash: fp.digest, action: next.action }, { taskId });
+    requireInput(readTaskEvidence(root, 'run', { taskId })?.key === key, 'Run checkpoint unavailable');
+  }
+  if (unchanged) result.stop = 'no_progress';
+  if (state.breakerTripped || (failures >= 3 && next.action === 'repair')) result.stop = 'rediagnose';
+  const collaboration = taskSignals(root, taskId, {}, usageObservation(root, taskId));
+  return { ...result, failures, budget, collaboration };
 }

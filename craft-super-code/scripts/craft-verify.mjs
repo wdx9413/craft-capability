@@ -327,6 +327,10 @@ function appendRecoveryDraft(repoRoot, failureEntry, commands, nowIso, taskId) {
 
 export function runVerify(options, deps = {}) {
   const repoRoot = path.resolve(options.root);
+  const saveOutcome = (...args) => {
+    deps.beforePersist?.();
+    return persistVerifyOutcome(...args);
+  };
   const execFn = deps.exec ?? defaultExec;
   const craftConfig = loadCraftConfig(repoRoot);
   const strikeLimit = craftConfig.verify.circuitBreakerLimit ?? DEFAULT_STRIKE_LIMIT;
@@ -349,7 +353,7 @@ export function runVerify(options, deps = {}) {
   const preState = readBreakerState(breakerRoot);
   if (preState.tripped) {
     const snap = computeTargetFingerprint(repoRoot, { scope, baseRef });
-    persistVerifyOutcome(repoRoot, {
+    saveOutcome(repoRoot, {
       at: new Date().toISOString(),
       ok: false,
       exitCode: 3,
@@ -411,6 +415,7 @@ export function runVerify(options, deps = {}) {
       ? collectAssertions(cmd, repoRoot, (directory) => execFn(cmd, repoRoot, timeoutMs, directory))
       : execFn(cmd, repoRoot, timeoutMs);
     totalDurationMs += res.durationMs;
+    deps.beforePersist?.();
     const raw = [res.stdout, res.stderr, res.error].filter(Boolean).join("\n");
     // Only link explicit test files from successful runner invocations reporting actual passes.
     if (res.exitCode === 0 && res.assertionsRun !== false && !/(?:\b[1-9]\d* (?:skipped|deselected|todo|pending|xfailed)\b|(?:ℹ|#) (?:skipped|todo|cancelled) [1-9]\d*\b|#\s*(?:skip|todo)\b(?!\s+0\b)|--- SKIP:|\[no tests to run\])/imu.test(raw) &&
@@ -433,7 +438,7 @@ export function runVerify(options, deps = {}) {
       const outLines = dehydrated.lines.length;
       const compressionPct = Math.max(0, Math.round(((rawLines - outLines) / rawLines) * 100));
       const afterFp = computeTargetFingerprint(repoRoot, { scope, baseRef });
-      persistVerifyOutcome(repoRoot, {
+      saveOutcome(repoRoot, {
         at: new Date().toISOString(),
         ok: false,
         exitCode: breaker.tripped ? 3 : 1,
@@ -476,7 +481,7 @@ export function runVerify(options, deps = {}) {
   if (runAntiGaming) {
     const anti = deps.antiGamingScan ? deps.antiGamingScan(repoRoot) : scanRepoAntiGaming(repoRoot);
     if (anti.error) {
-      persistVerifyOutcome(repoRoot, {
+      saveOutcome(repoRoot, {
         at: new Date().toISOString(),
         ok: false,
         exitCode: 2,
@@ -491,7 +496,7 @@ export function runVerify(options, deps = {}) {
     if (!anti.ok && !retirement) {
       const detail = anti.findings.slice(0, 10).map((f) => `  ${f.severity.toUpperCase()} ${f.file}:${f.line} [${f.rule}] ${f.evidence}`).join("\n");
       const afterFp = computeTargetFingerprint(repoRoot, { scope, baseRef });
-      persistVerifyOutcome(repoRoot, {
+      saveOutcome(repoRoot, {
         at: new Date().toISOString(),
         ok: false,
         exitCode: 1,
@@ -521,7 +526,7 @@ export function runVerify(options, deps = {}) {
       .filter((f) => f.action === "block");
     if (secFindings.length > 0) {
       const detail = secFindings.slice(0, 10).map((f) => `  ${f.severity} ${f.file}:${f.line} [${f.ruleName}/${f.cwe}] ${f.fixHint}`).join("\n");
-      persistVerifyOutcome(repoRoot, {
+      saveOutcome(repoRoot, {
         at: new Date().toISOString(),
         ok: false,
         exitCode: 1,
@@ -564,7 +569,7 @@ export function runVerify(options, deps = {}) {
     });
     if (covRes.exitCode !== 0) {
       const afterFp = computeTargetFingerprint(repoRoot, { scope, baseRef });
-      persistVerifyOutcome(repoRoot, {
+      saveOutcome(repoRoot, {
         at: new Date().toISOString(),
         ok: false,
         exitCode: covRes.exitCode,
@@ -582,7 +587,7 @@ export function runVerify(options, deps = {}) {
   const evidenceMeta = buildEvidenceMeta(beforeFp, afterFp, "pass");
   const nowIso = new Date().toISOString();
   if (evidenceMeta.mutatedDuringRun) {
-    persistVerifyOutcome(repoRoot, {
+    saveOutcome(repoRoot, {
       at: nowIso,
       ok: false,
       exitCode: 1,
@@ -612,7 +617,7 @@ export function runVerify(options, deps = {}) {
 
   resetBreaker(breakerRoot);
   const capturedDraft = priorFailure ? appendRecoveryDraft(repoRoot, priorFailure, commands, nowIso, taskId) : null;
-  persistVerifyOutcome(repoRoot, {
+  saveOutcome(repoRoot, {
     at: nowIso,
     ok: true,
     exitCode: 0,

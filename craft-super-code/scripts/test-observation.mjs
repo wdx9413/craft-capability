@@ -284,3 +284,15 @@ test('worker evidence has a per-file cap and a bounded aggregate budget', async 
   assert.equal(readAssertions(root, dir, command), false);
   mock.mock.restore();
 });
+
+test('dispatch serializes overlapping owners and unscoped nodes', async t => {
+  const { run, write } = fixture(t);
+  const node = (id, scopeFiles) => ({ id, scopeFiles, needs: [], constraints: {}, acceptance: [] });
+  const schedule = (nodes, code) => {
+    write('nodes', JSON.stringify(nodes));
+    return run(['requirements', '--file', 'nodes'], code, 'delivery');
+  };
+  const result = await schedule([node('a'), node('b', ['A.js']), node('c', ['a.js']), node('d', ['b.js'])], 3);
+  assert.deepEqual(result.dispatch, [['a'], ['b', 'd'], ['c']]);
+  await schedule([node('bad', ['../escape'])], 2);
+});

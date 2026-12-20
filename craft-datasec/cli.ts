@@ -119,25 +119,29 @@ export function runDataSecCli(args: readonly string[], raw: string, env: NodeJS.
 
   if (cmd === 'flow') {
     const target = args[1];
-    const targets = ['input', 'arguments', 'success', 'failure', 'timeout', 'attachment', 'temporary', 'memory', 'report'];
-    if (!targets.includes(target) || raw.includes('\0')) return { exitCode: 2, stderr: 'Unsupported target or input\n' };
+    const protectedTargets = ['memory', 'report', 'temporary', 'attachment', 'external', 'cache', 'subagent', 'context', 'evaluation', 'handoff'];
+    const targets = ['input', 'arguments', 'success', 'failure', 'timeout', ...protectedTargets];
+    if (!targets.includes(target)) return { exitCode: 2, stderr: 'Unsupported target or input\n' };
     const rules = resolveActiveRules(process.cwd(), env);
     const scan = new Sanitizer(rules, () => '[REDACTED]', () => false);
     if (args[2] === '--ocr' && args.length === 4) return inspectImage(target, args[3], rules);
     const structured = new Sanitizer(rules, () => '[REDACTED]', () => false);
     try {
+      if (raw.includes('\0')) throw new Error('Binary input');
       if (args.length > 2) raw = localText(['flow', ...args.slice(2)], BINARY_EXT);
       scan.text(raw);
       if (args[3]?.endsWith('.jsonl')) {
         for (const line of raw.split('\n')) inspectStructured(line, structured);
       } else inspectStructured(raw, structured);
     } catch {
-      return { exitCode: 2, stderr: 'Incomplete structured inspection\n' };
+      return { exitCode: 2,
+        stdout: `${JSON.stringify({ target, decision: 'uninspectable', recommendation: 'block', enforced: false })}\n`,
+        stderr: 'Incomplete structured inspection\n' };
     }
     const count = Math.max(scan.count, structured.count);
     const categories = [...new Set([...scan.names, ...structured.names])];
     const restricted = categories.some((name) => !['email', 'phone'].includes(name));
-    const durable = ['memory', 'report', 'temporary', 'attachment'].includes(target);
+    const durable = protectedTargets.includes(target);
     const action = restricted || durable ? 'block' : 'redact';
     const decision = count ? action : 'clear';
     return { exitCode: count ? 1 : 0,

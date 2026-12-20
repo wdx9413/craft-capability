@@ -232,6 +232,8 @@ test('profile and field use bounded sources with explicit peer roots', async t =
   fs.writeFileSync(path.join(root, 'src/call.ts'), 'export function outer() {\n lookup();\n outer();\n}');
   fs.writeFileSync(path.join(root, 'src/other.test.ts'), 'outer();');
   assert.match(runCraftCb(['tests', 'lookup'], root).output, /other.test.ts/);
+  const impact = JSON.parse(runCraftCb(['impact', 'lookup', '--json'], root).output);
+  assert.match(impact.verification.lines.join(), /other.test.ts.*lookup <- outer/);
   assert.equal(JSON.parse(runCraftCb(['flow', 'lookup', '--max', '1'], root).output).truncated, true);
   assert.equal(runCraftCb(['flow', 'lookup', '--max', '0'], root).exitCode, 1);
   execFileSync('git', ['add', 'main.ts'], { cwd: root });

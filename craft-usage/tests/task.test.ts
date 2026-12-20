@@ -380,6 +380,17 @@ test('outcomes counts overlapping requests once across worktrees, independent of
   assert.equal(total.tasks, 3);
   assert.equal(total.billedMicros, 3000);
   assert.equal(total.uniqueRequests, 3);
+  const billing = async (...roots: string[]) =>
+    JSON.parse((await runCraftUsage(['billing', ...roots])).output);
+  assert.deepEqual(await billing(...dirs), {
+    complete: true,
+    uniqueRequests: 3,
+    duplicateRequests: 3,
+    actualUsd: 0.003,
+    disputed: false,
+    copiedTasks: 1,
+  });
+  assert.equal((await billing(root)).complete, false);
   assert.equal(total.actualUsdPerPass, 0.001);
   assert.equal(total.groups[0].billedMicros, 3000);
   assert.equal(total.trend[0].billedMicros, 3000);
@@ -392,6 +403,7 @@ test('outcomes counts overlapping requests once across worktrees, independent of
   const unknown = await report(...dirs);
   assert.equal(unknown.tasks, 2);
   assert.equal(unknown.uniqueRequests, null);
+  assert.equal((await billing(...dirs)).actualUsd, null);
   assert.equal(unknown.billedMicros, null);
   assert.equal(unknown.actualUsdPerPass, null);
   assert.equal(unknown.tokensPerPass, 7);
@@ -403,6 +415,7 @@ test('outcomes counts overlapping requests once across worktrees, independent of
     { ...first, usage: { ...first.usage, billing: { actualUsd: 0.1 } } }]) {
     write(1, { first: invalid });
     const result = await report(...dirs);
+    assert.equal((await billing(...dirs)).disputed, true);
     assert.equal(result.billedMicros, null);
 
     assert.equal(result.actualUsdPerPass, null);

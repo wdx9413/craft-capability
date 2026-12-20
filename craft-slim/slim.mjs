@@ -548,6 +548,26 @@ function changedLines(root, previous, lines, maxLines) {
     ...lines.slice(Math.max(0, start - 2), end + 2)].join('\n');
 }
 
+// Pair facts only within a single record. Interleaved jobs may share the same stream.
+function failureSummary(lines, redacted) {
+  const failures = [];
+  let complete = !redacted;
+  for (const [index, line] of lines.entries()) {
+    const exits = [...line.matchAll(/\bexit(?:ed)?(?:[ _-]+(?:with )?(?:code|status))?[ :=]+(-?\d+)(?=$|[,;\s])/giu)];
+    if (!isFailureLine(line) && !exits.some((match) => Number(match[1]) !== 0)) continue;
+    const modules = [...line.matchAll(/\bmodule[ :=]+([\w@./-]{1,128})(?=$|[,;\s])/giu)];
+    const module = modules.length === 1 ? modules[0][1] : null;
+    const code = exits.length === 1 ? Number(exits[0][1]) : null;
+    const exitCode = Number.isSafeInteger(code) && code !== 0 ? code : null;
+    if (!module || !exitCode) complete = false;
+    failures.push({ line: index + 1, module, exitCode });
+  }
+  complete = complete && failures.length > 0;
+  const text = [complete ? 'complete' : 'incomplete: check missing or ambiguous module / exit code',
+    ...failures.map((row) => `L${row.line} module=${row.module ?? '?'} exit=${row.exitCode ?? '?'}`)].join('\n');
+  return { text, failures, complete, rawPath: null };
+}
+
 export function compressOutput(rawText, options = {}) {
   const started = performance.now();
   const scan = new Sanitizer(DEFAULT_RULES, () => '[REDACTED]');
@@ -561,6 +581,7 @@ export function compressOutput(rawText, options = {}) {
   } catch {
     return { text: '[craft-slim] Output withheld: sensitivity scan failed', compressed: false, rawPath: null };
   }
+  if (options.failures) return failureSummary(clean.split(/\r?\n/u), scan.count > 0);
   // Adaptive compression under high context-window pressure (inspired by `headroom`)
   const pressurePct = Number(options.contextUsagePct ?? process.env.CRAFT_SLIM_CONTEXT_PCT ?? 0);
   const pressureScale = Number.isFinite(pressurePct) && pressurePct >= 70 ? 0.55 : 1;
@@ -798,7 +819,8 @@ export function parseSlimArgs(argv) {
       args.command = argv.slice(i + 1);
       break;
     }
-    if (tok === "--hint") args.hint = argv[++i] || "";
+    if (tok === '--failures') args.failures = true;
+    else if (tok === '--hint') args.hint = argv[++i] || '';
     else if (tok === "--max-lines") args.maxLines = Number(argv[++i]);
     else if (tok === "--max-chars") args.maxChars = Number(argv[++i]);
     else if (tok === "--root") args.root = argv[++i] || process.cwd();
@@ -843,7 +865,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     return 2;
   }
   if (args.help) {
-    stdout.write('Usage: craft-slim [--expand PATH [--lines START:END|--errors|--file NAME|--contains TEXT]] [--hint auto|diff|status|grep|list|json|log] [--max-lines N] [--max-chars N] [--root DIR] [--no-save] [--json] [-- <command...>]\n');
+    stdout.write('Usage: craft-slim [--failures] [--expand PATH [--lines START:END|--errors|--file NAME|--contains TEXT]] [--hint auto|diff|status|grep|list|json|log] [--max-lines N] [--max-chars N] [--root DIR] [--no-save] [--json] [-- <command...>]\n');
     return 0;
   }
   if (Object.hasOwn(args, 'expand')) {

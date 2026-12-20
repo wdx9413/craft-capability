@@ -60,7 +60,7 @@ export function runCraftCb(argv: readonly string[], defaultRoot = process.cwd())
   if (opts.help) {
     return {
       exitCode: 0,
-      output: 'Usage: craft-cb <outline|symbol|read|impact|deps|diff-impact|hotspots|profile|onboard|field|map|history|contracts|tests|flow|dataflow|state|config-impact|architecture|runtime-path> [target] [scope] [--root DIR] [--max N] [--lsp] [--json]',
+      output: 'Usage: craft-cb <outline|symbol|read|impact|deps|diff-impact|hotspots|profile|onboard|field|map|history|contracts|tests|flow|dataflow|state|domain|config-impact|architecture|runtime-path> [target] [scope] [--root DIR] [--max N] [--lsp] [--json]',
     };
   }
   const cmd = opts.positional[0];
@@ -107,7 +107,7 @@ export function runCraftCb(argv: readonly string[], defaultRoot = process.cwd())
     return { exitCode: 0, output };
   }
   if (!cmd || !target) {
-    return { exitCode: 2, output: 'craft-cb: requires <outline|symbol|read|impact|deps|diff-impact|hotspots|profile|onboard|field|map|history|contracts|tests|flow|dataflow|state|config-impact|architecture|runtime-path> and <target>' };
+    return { exitCode: 2, output: 'craft-cb: requires <outline|symbol|read|impact|deps|diff-impact|hotspots|profile|onboard|field|map|history|contracts|tests|flow|dataflow|state|domain|config-impact|architecture|runtime-path> and <target>' };
   }
 
   const started = performance.now();
@@ -160,7 +160,7 @@ export function runCraftCb(argv: readonly string[], defaultRoot = process.cwd())
       });
       return { exitCode: 0, output };
     }
-    if (['dataflow', 'state', 'config-impact'].includes(cmd)) {
+    if (['dataflow', 'domain', 'state', 'config-impact'].includes(cmd)) {
       const report = index.behavior(cmd, target, opts.maxItems);
       return { exitCode: 0, output: JSON.stringify(report) };
     }
@@ -173,7 +173,7 @@ export function runCraftCb(argv: readonly string[], defaultRoot = process.cwd())
       return { exitCode: 0, output: JSON.stringify(index.callers(target, cmd === 'tests', opts.maxItems)) };
     }
     if (cmd === "impact") {
-      const res = index.impact(target, { maxItems: opts.maxItems });
+      const res = index.impact(target, { maxItems: opts.maxItems, traceTests: opts.json });
       const lines = [...res.lines];
       if (res.escalate) lines.push(`ESCALATE | callers=${res.callerCount} (>5), check affected callers and regression tests`);
       const output = opts.json ? JSON.stringify(res) : (lines.join("\n") || "(no callers)");

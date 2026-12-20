@@ -163,3 +163,16 @@ test('audit counts repeated failures and requires explicit unique agent decision
   assert.doesNotMatch(JSON.stringify(report), /private/);
   assert.match(formatSessionAudit(report), /agents_unknown=3/);
 });
+
+test('diagnose flags duplicated delegation and frequent targeted expansions without arguments', () => {
+  const call = (name: string, input: string) => JSON.stringify({ payload: { type: 'function_call', name, input } });
+  const session = [call('spawn_agent', 'private'), call('spawn_agent', 'private'),
+    call('exec_command', 'craft-slim --expand private'), call('Bash', 'node craft-slim.mjs --expand private'),
+    call('Bash', 'something-else --expand private')].join('\n');
+  const report = auditSessionContent(session);
+  assert.equal(report.repeatedDelegations, 1);
+  assert.equal(report.expansionRequests, 2);
+  assert.match(formatSessionAudit(report), /delegation requests/u);
+  assert.match(formatSessionAudit(report), /expansion requests/u);
+  assert.doesNotMatch(JSON.stringify(report), /private/u);
+});

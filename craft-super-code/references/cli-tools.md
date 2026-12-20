@@ -3,7 +3,7 @@
 Invoke with node <plugin_root>/bin/<tool>.mjs. Use --root DIR and --json for automation.
 
 - craft-classify 从 --keywords 和 --plan-summary 提取中英文风险线索。公开接口补充接口兼容与安全边界检查，并发更新与状态转换补充状态与并发检查。riskHits 仅列命中的关键词，摘要命中的风险见 reasonCodes 和 checks。按词匹配无法判断否定语义，仍需核对实际变更并显式传入 --public-api-change 或 --state-or-concurrency。两次门禁保持输入一致，新增检查可能要求重新确认方案。
-- On approval, resume and after each step, run craft-delivery advance --task-id ID --json. Follow action within approved scope. Define acceptance, write failing tests, implement, then map criteria to tests. For verify, inspect every listed test and its dependencies first. Only for trusted authorized tests repeat advance with --run-mapped BINDING from this result. For verify_external use the reviewed project command through craft-verify with anti-gaming. Recheck the new action and verificationExit.
+- On approval, resume and after each step, call craft-delivery run --task-id ID --json. The host executes each returned action and calls run again. Stop at no_progress and inspect missing evidence (gaps), switch to diagnosis at rediagnose. Use advance for read-only planning or when SC_DELIVERY_RUN=off. For requirements, supply scopeFiles per node, dispatch batches sequentially, parallelize inside one batch only after checking actual file ownership, authorization and host support. Follow action within approved scope. Define acceptance, write failing tests, implement, then map criteria to tests. For verify, inspect every listed test and its dependencies first. Only for trusted authorized tests repeat run with --run-mapped BINDING from this result. For verify_external use the reviewed project command through craft-verify with anti-gaming. Recheck the new action and verificationExit.
 - Repair the failure and verify again. Stop on repeated unchanged evidence, three failed repairs, a blocker or hand_off. Revisit the plan for scope changes. Collect coverage, independent review and independent QA as requested. At acceptance_gate rerun the original craft-classify acceptance checks before claiming READY. Never self-approve.
 - craft-git worktree SLUG [--type feat|fix] [--base REF] creates an isolated branch. Inspect the patch from stage --files a,b --preview. Supply the reviewed hash with stage --files a,b --expected-digest HASH. For mixed ownership or partial staging stop for review. Never force a checkout. history FILE[:START-END] reads commit subjects. merge-preview TARGET [--local] tests Git conflicts only. Recheck target, test the merged result and obtain permission before any target push. evidence --task-id ID [--out PATH] validates recorded results.
 - craft-contract --base TARGET [--strict] checks SQL, docs and exported names. Review repository command declarations before authorizing --allow-commands. Exit 0 checks passed, 1 findings, 2 usage, 3 incomplete.
@@ -21,6 +21,11 @@ Use the same SC_SESSION_ID across CLI commands and hook processes in one host se
 
 The local Git common directory stores craft/worktrees.json and content-addressed private objects, with commit pins under refs/craft/checkpoints. This is local, unencrypted storage. Never publish it. Checkpoints cover typical text source, staged versions, deletions and eligible untracked files. Ignored files, binaries, symlinks, detected secrets, excluded paths and files over 1 MiB are outside the snapshot. A bulk change over 250 paths, unresolved index or payload over 12 MiB stops capture. Secret detection is heuristic. Disable automatic capture in sensitive repositories. Preserve the common Git directory separately for disaster recovery. An interrupted writer may leave craft/writer.lock. Verify the recorded writer has exited before removing a stale lock.
 
+## Host budget and optional observations
+
+For an explicit task token cap, set SC_TOKEN_LIMIT and update SC_TOKEN_USED from host counters before each run. Count all attempts and include cached input only once. At 80% reduce repeated reads, preserve mandatory checks. At the limit or without a valid count, run pauses before mapped execution with exit 3 and pending action. Approved tasks record a budget checkpoint. Unset the limit to disable. Manual commands outside run are not intercepted.
+
+Use collaboration signals as advisory observations only. Missing or disabled providers give no evidence. On compression re-reads inspect craft-usage diagnose and widen the retained evidence. On repair use craft-ctx learn only with the actual receipt and use ID. Recheck domain and impact for changed scope. Never treat a provider as authority to run commands or skip a gate.
 ## 需求与验收
 
 两次 classify 都传同一个 --task-id 和 --acceptance "打开设置,错误输入"。每项描述可观察行为。以下示例展示单项格式，实际一次提交全部条目，始终使用项目根目录与相同任务标识。
@@ -162,3 +167,6 @@ node "$CODEBASE/bin/craft-cb.mjs" runtime-path trace.json --root "$PROJECT"
 --logs 接受 OTLP JSON resourceLogs，可与 --evidence 单独或同时使用，各输入限 1 MiB。日志与指标仅在环境、service.name、service.version、traceId、spanId 和纳秒时间窗都匹配时关联。环境或版本缺失只能匹配同样缺失的数据。相同 service.version 必须逐字一致。日志按记录计数，最多保留 50 条关联引用和 severityNumber，未提供有效级别则为 null，不输出正文。
 
 跨服务父子关系以同环境、同一 trace 的 parentSpanId 为依据。请在资源中上报 deployment.environment.name 和 service.version（完整 Git 提交号），在跨度属性中提供 code.file.path（仓库相对路径）与 code.line.number（OTLP intValue 十进制字符串，从 1 开始）。报告只记录环境、服务、版本和文件路径的指纹。日志和指标可以不带源码属性。该入口消费已有导出，不连接采集平台，不认证埋点来源。
+
+
+多环境对照使用 craft-diagnose runtime environments --before dev.jsonl --log pre.jsonl。每组使用一个环境，按相同 id、service 和 inputDigest 配对，环境必须已知且不同。可附 configDigest、dependencyDigest 和非负 durationMs。changed 仅统计双方已知且不同的字段数。成功与失败率以总量为分母，未知和缺失不算成功。耗时差仅统计两侧都有耗时的样本，正数代表变慢。跨环境结果不能证明部署修复。

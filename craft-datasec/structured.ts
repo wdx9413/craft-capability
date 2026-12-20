@@ -6,13 +6,13 @@ export function opaqueAttachments(payload: HookInput) {
   let remaining = 4096;
   function inspect(value: unknown, depth: number): boolean {
     if (--remaining < 0 || depth > 24) return true;
-    if (typeof value === 'string') return /\bdata:(?:(?:image|audio|video)\/|application\/(?:pdf|octet-stream)|[^,\s]{0,128};base64,)/iu.test(value);
+    if (typeof value === 'string') return /\bdata:(?:(?:image|audio|video)\/|application\/(?:pdf|octet-stream|zip|gzip|x-7z-compressed|vnd\.|msword)|[^,\s]{0,128};base64,)/iu.test(value);
     if (!value || typeof value !== 'object') return false;
     const envelope = value as Record<string, unknown>;
     if (typeof envelope.type === 'string' && /^(?:(?:input|output)_)?(?:image|audio|video|document|file|image_url|base64)$/iu.test(envelope.type) &&
         ['data', 'source', 'url', 'file_id', 'file_url', 'image_url', 'bytes'].some((key) => key in envelope)) return true;
     const mime = envelope.mimeType ?? envelope.mime_type;
-    if (typeof mime === 'string' && /^(?:(?:audio|video|image)\/|application\/(?:pdf|octet-stream))/iu.test(mime)
+    if (typeof mime === 'string' && /^(?:(?:audio|video|image)\/|application\/(?:pdf|octet-stream|zip|gzip|x-7z-compressed|vnd\.|msword))/iu.test(mime)
       && ['bytes', 'data', 'blob', 'base64'].some((key) => key in envelope)) return true;
     if ('blob' in envelope && ('mimeType' in envelope || 'uri' in envelope)) return true;
     for (const key of Object.keys(envelope)) {

@@ -70,3 +70,15 @@ test('a retained file is inspected without waiting for piped input', async (t) =
   const [code] = await once(probe, 'close');
   assert.equal(code, 0);
 });
+
+test('external and persistent targets fail closed without reflecting input', () => {
+  for (const target of ['external', 'cache', 'subagent', 'context', 'evaluation', 'handoff']) {
+    const inspect = (raw: string) => runDataSecCli(['flow', target], raw, {});
+    assert.equal(JSON.parse(inspect(['user', 'example.org'].join('@')).stdout!).decision, 'block');
+    const opaque = inspect('{"mimeType":"application/zip","bytes":"private"}');
+    assert.equal(opaque.exitCode, 2);
+    assert.deepEqual(JSON.parse(opaque.stdout!), { target, decision: 'uninspectable', recommendation: 'block', enforced: false });
+    assert.equal(inspect('safe').exitCode, 0);
+    assert.equal(inspect('\0').exitCode, 2);
+  }
+});

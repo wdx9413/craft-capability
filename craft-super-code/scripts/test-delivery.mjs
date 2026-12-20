@@ -684,3 +684,120 @@ test('advance never executes unsafe paths or adopts unapproved changes', (t) => 
   write('app.mjs', 'export default 13;');
   assert.equal(advance().reason, 'unknown_target');
 });
+
+test('run resumes trusted verification, stops unchanged work and distrusts modified targets', t => {
+  const { cli, row, write, root } = fixture(t);
+  const run = (...args) => cli('run', null, 'dev', 0, args);
+  assert.equal(run().action, 'map');
+  const cursor = readTaskEvidence(root, 'run');
+  assert.equal(run().stop, 'no_progress');
+  assert.deepEqual(readTaskEvidence(root, 'run'), cursor);
+  cli('map', [row]);
+  const pending = run();
+  assert.equal(pending.action, 'verify');
+  write('app.mjs', 'export default true; // new');
+  cli('run', null, 'dev', 2, ['--run-mapped', pending.binding]);
+  cli('map', [row]);
+  const result = run('--run-mapped', run().binding);
+  assert.equal(result.verificationExit, 0);
+  assert.equal(result.action, 'coverage');
+  assert.equal(run().stop, 'no_progress');
+  const verified = readTaskEvidence(root, 'verify');
+  recordTaskEvidence(root, 'verify', { ...verified, at: new Date().toISOString() });
+  assert.equal(run().stop, 'host');
+  write('other', 'external');
+  assert.equal(run().action, 'revise_scope');
+});
+
+test('run stops repeating the same repair strategy across changed attempts', t => {
+  const { cli, row, write } = fixture(t);
+  for (let i = 1; i <= 3; i++) {
+    write('app.mjs', 'export default false; // ' + i);
+    cli('map', [row]);
+    const result = cli('run', null, 'dev', 0, ['--run-mapped', cli('run').binding]);
+    assert.equal(result.failures, i);
+    assert.equal(result.stop, i === 3 ? 'rediagnose' : 'host');
+  }
+  assert.equal(cli('run').stop, 'rediagnose');
+});
+
+test('run respects the active lease and refuses expired worktree ownership', t => {
+  const { root, cli, plan, write } = fixture(t);
+  const env = { ...process.env };
+  t.after(() => { process.env = env; });
+  process.env.SC_DELIVERY_RUN = 'off';
+  cli('run', null, 'dev', 2);
+  delete process.env.SC_DELIVERY_RUN;
+  writeTaskState(root, { ...plan, approved: false });
+  assert.equal(cli('run').action, 'plan');
+  writeTaskState(root, plan);
+  process.env.SC_SESSION_ID = 'owner';
+  fs.mkdirSync(path.join(root, '.git', 'craft'), { recursive: true });
+  const register = (until, branch = 'feature') => write('.git/craft/worktrees.json', JSON.stringify({ version: 1,
+    tasks: [{
+      branch,
+      taskId: 'task',
+      worktreePath: fs.realpathSync(root),
+      lease: { key: digest('owner').slice(0, 24), until: new Date(until).toISOString() },
+    }] }));
+  register(Date.now() + 60000, 'other');
+  cli('run', null, 'dev', 2);
+  register(0);
+  cli('run', null, 'dev', 2);
+  register(Date.now() + 60000);
+  assert.equal(cli('run').action, 'map');
+
+  write('test-app.mjs', `import fs from 'node:fs';
+    import assert from 'node:assert/strict';
+    import app from './app.mjs';
+    fs.writeFileSync('.git/craft/worktrees.json', '{"version":1,"tasks":[]}');
+    assert.equal(app, true);`);
+  cli('map', [{ item: 'switch', files: ['app.mjs'], tests: ['test-app.mjs'], entry: 'settings', expected: 'enabled' }]);
+  const binding = cli('run').binding;
+  assert.match(cli('run', null, 'dev', 2, ['--run-mapped', binding]), /registration changed/);
+  assert.equal(readTaskEvidence(root, 'verify'), null);
+});
+
+test('coverage repeats trigger diagnosis even without a verification breaker', t => {
+  const { cli, row, root, verify } = fixture(t);
+  cli('map', [row]);
+  assert.equal(verify().exitCode, 0);
+  for (let i = 1; i <= 3; i++) {
+    recordTaskEvidence(root, 'coverage', {
+      diffHash: computeTargetFingerprint(root).digest,
+      lines: { covered: i, total: 4 },
+      branches: { covered: 1, total: 1 },
+      ok: false,
+    });
+    const step = cli('run');
+    assert.equal(step.action, 'repair');
+    assert.equal(step.failures, i);
+    assert.equal(step.stop, i === 3 ? 'rediagnose' : 'host');
+  }
+});
+
+test('host limits checkpoint before mapped tests and never treat missing metering as zero', t => {
+  const { root, cli, row } = fixture(t);
+  const env = { ...process.env };
+  t.after(() => { process.env = env; });
+  process.env = { ...env, SC_TOKEN_LIMIT: '100', CRAFT_TASK_PROVIDERS: '{"impact":false}' };
+  delete process.env.SC_TOKEN_USED;
+  cli('map', [row]);
+  const binding = cli('advance').binding;
+  const stop = () => cli('run', null, 'dev', 3, ['--run-mapped', binding]);
+  assert.equal(stop().stop, 'usage_unknown');
+  const saved = readTaskEvidence(root, 'budget');
+  assert.equal(saved.limit, 100);
+  assert.equal(stop().stop, 'usage_unknown');
+  assert.deepEqual(readTaskEvidence(root, 'budget'), saved);
+  process.env.SC_TOKEN_USED = '100';
+  assert.equal(stop().stop, 'budget');
+  assert.equal(readTaskEvidence(root, 'verify'), null);
+  process.env.SC_TOKEN_USED = '90';
+  const next = cli('run');
+  assert.equal(next.budget.warning, true);
+  assert.equal(next.collaboration.signals.impact.source, 'disabled');
+  assert.equal(next.action, 'verify');
+  process.env.SC_TOKEN_LIMIT = '-1';
+  cli('run', null, 'dev', 2);
+});

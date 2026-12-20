@@ -52,7 +52,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
   if (!cmd || cmd === "--help" || cmd === "-h") {
     return {
       exitCode: 0,
-      output: 'Usage: craft-ctx <search|show|upsert|note|suggest|visibility|use|resolve-use|feedback|distill|promote|history|revoke|forget|check|maintain|migrate|migrate-project|learn|review-rule|recheck|health|conflicts|workflow|rebind|explain|export|backup|import|restore> [options]',
+      output: 'Usage: craft-ctx <search|show|upsert|note|suggest|visibility|use|resolve-use|feedback|distill|promote|effect|history|revoke|forget|check|maintain|migrate|migrate-project|learn|review-rule|recheck|health|conflicts|workflow|rebind|explain|export|backup|import|restore> [options]',
     };
   }
 
@@ -487,6 +487,11 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
     }
     return { exitCode: 0, output: lines.join("\n") };
   }
+
+    if (cmd === 'effect') {
+      const result = store.effect(id || positional[0]);
+      return result ? { exitCode: 0, output: JSON.stringify(result) } : { exitCode: 1, output: 'Unknown entry' };
+    }
 
   if (cmd === "history") {
     const histId = id || positional[0] || "";

@@ -100,7 +100,7 @@ test('contract consumers include mapped wire fields and primitive type risks', (
 
 test('contracts preserve hyphenated aliases across four consumer languages', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'wire-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
   const peer = join(root, 'peer');
   for (const dir of [root, peer]) execFileSync('git', ['init', '-q', dir]);
   const schema = join(root, 'item.schema.json');
@@ -126,7 +126,7 @@ test('contracts preserve hyphenated aliases across four consumer languages', (t)
 
 test('named contract paths follow unique TypeScript members and retain source locations', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'named-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
   const peer = join(root, 'consumer');
   for (const dir of [root, peer]) execFileSync('git', ['init', '-q', dir]);
   const schema = (type: string, legacy: object) => JSON.stringify({ components: { schemas: {
@@ -164,4 +164,36 @@ test('named contract paths follow unique TypeScript members and retain source lo
   write('duplicate.ts', 'type Alias = string;');
   write('order.ts', 'interface Order { billing: Bill[]; shipping: Address }');
   assert.deepEqual(report().candidates, []);
+});
+
+test('domain locates field rules, guarded transitions and bounded static evidence', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'domain-'));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  execFileSync('git', ['init', '-q', root]);
+  writeFileSync(join(root, 'service.py'), [
+    'if order.status == "OPEN" and hasPermission(user):',
+    '    order.status = APPROVED',
+    '    save(order.status)',
+    '    retry(order.status)',
+    '    invoke(order.status)',
+    '    publish(order.status)',
+    '    if idempotency(order.status): pass',
+    '    if featureFlag(order.status): pass',
+    '    amount = order.price * order.quantity',
+    '    if transaction(order.status): pass',
+    '    if order.status == "PRIVATE_VALUE": pass',
+    '    debug("status = OPEN")',
+    '    debug() # status = CANCELLED',
+  ].join('\n'));
+  const domain = (target: string) => JSON.parse(runCraftCb(['domain', target], root).output);
+  const result = domain('status');
+  assert.deepEqual(result.transitions, [{ path: 'service.py', line: 2, from: 1, to: 2 }]);
+  assert.equal(result.events.length, 10);
+  assert.deepEqual(result.events[0].fields, ['order.status']);
+  assert.equal(result.events[1].guardLine, 1);
+  assert.deepEqual(result.events.flatMap((e: any) => e.rules),
+    ['permission', 'approval', 'storage', 'recovery', 'dynamic', 'message', 'idempotency', 'feature', 'consistency']);
+  assert.deepEqual(domain('amount').events[0].rules, ['calculation']);
+  assert.doesNotMatch(JSON.stringify(result), /PRIVATE_VALUE/);
+  assert.equal(domain('missing').status, 'unresolved');
 });

@@ -31,6 +31,8 @@ export interface SessionAuditReport {
   readonly toolCalls: number;
   readonly repeatedInjections: number;
   readonly repeatedCalls: number;
+  readonly repeatedDelegations: number;
+  readonly expansionRequests: number;
   readonly repeatedReads: number;
   readonly repeatedSearches: number;
   readonly repeatedOutputs: number;
@@ -73,6 +75,8 @@ export function auditSessionContent(raw: string, fileLabel = "(memory)"): Sessio
   let toolCalls = 0;
   let repeatedInjections = 0;
   let repeatedCalls = 0;
+  let repeatedDelegations = 0;
+  let expansionRequests = 0;
   let repeatedReads = 0;
   let repeatedSearches = 0;
   let repeatedOutputs = 0;
@@ -94,8 +98,11 @@ export function auditSessionContent(raw: string, fileLabel = "(memory)"): Sessio
       unattributedFailures += calls.get(id)?.matchedFailures ?? 0;
       calls.set(id, calls.has(id) ? null : { fingerprint, agent, matchedFailures: 0 });
     }
+    if (/^(?:exec_command|bash|shell|run_command)$/iu.test(name) &&
+        /\bcraft-slim(?:\.mjs)?\s+[^\n]{0,256}--expand\b/u.test(JSON.stringify(input))) expansionRequests++;
     if (name && input && repeated('call', [name, input])) {
       repeatedCalls++;
+      if (agent) repeatedDelegations++;
       if (/^(read|read_file|readfile)$/i.test(name)) repeatedReads++;
       if (/^(grep|search|glob|web_search|search_file)$/i.test(name)) repeatedSearches++;
     }
@@ -319,6 +326,8 @@ export function auditSessionContent(raw: string, fileLabel = "(memory)"): Sessio
     }
   }
   const recommendations: string[] = [];
+  if (repeatedDelegations) recommendations.push(`${repeatedDelegations} repeated delegation requests. Compare the earlier agent evidence before dispatch.`);
+  if (expansionRequests > 1) recommendations.push(`${expansionRequests} Slim expansion requests. Check omitted evidence and widen the initial selection.`);
   if (repeatedFailures) recommendations.push(repeatedFailures + ' identical failed retries. Check prerequisites before retrying.');
   if (subagentResults.unused) recommendations.push(subagentResults.unused + ' explicitly unused agent results. Review delegation scope.');
   if (repeatedInjections) recommendations.push(repeatedInjections + ' repeated context injections. Check duplicate hooks.');
@@ -358,6 +367,8 @@ export function auditSessionContent(raw: string, fileLabel = "(memory)"): Sessio
     repeatedInjections,
     repeatedCalls,
     repeatedReads,
+    repeatedDelegations,
+    expansionRequests,
     repeatedSearches,
     repeatedOutputs,
     repeatedChars,

@@ -2247,6 +2247,42 @@ export class CraftContextStore {
     };
   }
 
+  // Each current-revision task contributes at most one outcome. Failure takes
+  // precedence over a later successful retry so the original cost remains visible.
+  effect(id: string) {
+    const revision = this.findEntryAcrossTiers(id)?.entry.revision;
+    if (!revision) return;
+    const events = this.readLocalEvents();
+    const revoked = new Set(events.map(e => e.revokedEventId));
+    const displayed = new Set<string>();
+    const uses = new Map<string, string>();
+    const adopted = new Set<string>();
+    const successful = new Set<string>();
+    const failed = new Set<string>();
+    for (const event of events) {
+      const { taskId, useId } = event;
+      if (!taskId || revoked.has(event.eventId)) continue;
+      if (event.entries?.some(ref => ref.id === id && ref.revision === revision)) displayed.add(taskId);
+      if (event.entryId !== id || event.revision !== revision || !useId) continue;
+      if (event.type === 'use' && event.actionId) {
+        uses.set(useId, taskId);
+        adopted.add(taskId);
+      }
+      if (event.type !== 'feedback' || uses.get(useId) !== taskId || !event.evidenceId) continue;
+      if (event.outcome === 'fail' || event.outcome === 'misleading') {
+        failed.add(taskId);
+        successful.delete(taskId);
+      }
+      if (event.outcome === 'hit' && !failed.has(taskId)) successful.add(taskId);
+    }
+    return { revision,
+      displayed: displayed.size,
+      adopted: adopted.size,
+      successful: successful.size,
+      failed: failed.size,
+      unknown: adopted.size - successful.size - failed.size };
+  }
+
   /** Apply feedback bound to a prior `use` event ID. */
   feedbackFromUse(
     useId: string,
@@ -2677,7 +2713,15 @@ export class CraftContextStore {
 
     // Persist an explicit counterexample as negative evidence even after neutral feedback.
     const outcome = options.counterExample?.trim() ? 'misleading' : reportedOutcome;
-    // Deduplicate by (taskId, entryId, revision, evidenceId)
+    // Changing the evidence ID on a retry does not create another independent task.
+    const taskFailure = outcome === 'fail' && Boolean(options.taskId);
+    if (taskFailure && !options.evidenceId?.trim()) {
+      return { ok: true,
+        skipped: true,
+        entry: current,
+        demoted: false,
+        message: 'FEEDBACK | provide task failure evidence before scoring' };
+    }
     if (options.evidenceId) {
       const events = this.readLocalEvents();
       const revokedIds = new Set(events.filter((e) => e.type === "revoke" && e.revokedEventId).map((e) => e.revokedEventId!));
@@ -2687,7 +2731,7 @@ export class CraftContextStore {
         && e.entryId === current.id
         && (e.revision ?? 1) === targetRev
         && (e.taskId ?? "") === (options.taskId ?? "")
-        && e.evidenceId === options.evidenceId
+        && (taskFailure ? e.outcome === 'fail' : e.evidenceId === options.evidenceId)
         && (outcome !== 'misleading' || e.outcome === 'misleading'),
       );
       const repeatedHit = outcome === 'hit' && !options.counterExample

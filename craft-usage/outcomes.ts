@@ -19,6 +19,7 @@ function empty() {
     measured: 0,
     billedTasks: 0,
     billedMicros: 0,
+    duplicateRequests: 0,
     requests: new Map<string, number>(),
     legacy: 0,
     disputed: false,
@@ -70,6 +71,7 @@ function summarize(bucket: ReturnType<typeof empty>, incomplete: boolean) {
 export function outcomes(directories: string[]) {
   const roots = new Set(directories.map((dir) => fs.realpathSync(dir)));
   const total = empty();
+  let copiedTasks = 0;
   const copies = new Set<string>();
   const months = new Map<string, ReturnType<typeof empty>>();
   let undated = 0;
@@ -106,7 +108,10 @@ export function outcomes(directories: string[]) {
         const items = billed ? checkedCharges(row.usage.charges, row.usage.matched, micros) : null;
         if (items) {
           const copy = JSON.stringify([entry.name, plan, row]);
-          if (copies.has(copy)) continue;
+          if (copies.has(copy)) {
+            copiedTasks++;
+            continue;
+          }
           copies.add(copy);
         }
         const mode = ['manual', 'auto'].includes(row.mode) ? row.mode : 'unknown';
@@ -136,6 +141,7 @@ export function outcomes(directories: string[]) {
                   bucket.requests.set(id, amount);
                   bucket.billedMicros += amount;
                 } else if (known !== amount) bucket.disputed = true;
+                else bucket.duplicateRequests++;
               }
             } else if (row.usage.charges === undefined) {
               bucket.legacy++;
@@ -171,8 +177,25 @@ export function outcomes(directories: string[]) {
   }
   return { advisory: true,
     incomplete,
+    copiedTasks,
+    disputed: total.disputed,
     ...summarize(total, incomplete),
     undated,
     trend: [...months.keys()].sort().map((month) => ({ month, ...summarize(months.get(month)!, incomplete) })),
     groups: [...groups].map(([cohort, values]) => ({ cohort, ...summarize(values, incomplete) })) };
+}
+
+// Only publish a total for a complete, request-level ledger. Never extrapolate missing charges.
+export function billing(report: ReturnType<typeof outcomes>) {
+  const { tasks, billedTasks, uniqueRequests, duplicateRequests } = report;
+  const { billedMicros, copiedTasks, disputed } = report;
+  const complete = !report.incomplete && tasks > 0 && billedTasks === tasks
+    && uniqueRequests !== null && billedMicros !== null;
+  return {
+    complete,
+    copiedTasks,
+    disputed,
+    uniqueRequests: complete ? uniqueRequests : null,
+    duplicateRequests: complete ? duplicateRequests : null,
+    actualUsd: complete ? billedMicros / 1e6 : null };
 }

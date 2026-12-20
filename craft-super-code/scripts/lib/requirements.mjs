@@ -62,6 +62,7 @@ export function requirements(current, before) {
   return {
     digest: digest(JSON.stringify(current)),
     waves,
+    dispatch: waves.flatMap(wave => schedule(wave, next)),
     added,
     changed,
     removed,
@@ -72,4 +73,28 @@ export function requirements(current, before) {
     advisory: true,
     code: missingAcceptance.length || incompleteDesign.length || conflicts.length ? 3 : 0,
   };
+}
+
+// Missing ownership is exclusive. Never infer authority from these advisory batches.
+function schedule(wave, nodes) {
+  const batches = [];
+  for (const id of wave) {
+    const { scopeFiles } = nodes.get(id);
+    if (scopeFiles === undefined) {
+      batches.push({ ids: [id] });
+      continue;
+    }
+    requireInput(distinct(scopeFiles) && scopeFiles.length && scopeFiles.every(name =>
+      text(name) && /^[\w.-]+(?:\/[\w.-]+)*$/u.test(name) &&
+      name.split('/').every(part => !['.', '..', '.git'].includes(part))), 'Expected relative scope files');
+    const paths = scopeFiles.map(name => name.toLowerCase());
+    let batch = batches.find(entry => entry.owned && paths.every(name => !entry.owned.has(name)));
+    if (!batch) {
+      batch = { ids: [], owned: new Set() };
+      batches.push(batch);
+    }
+    batch.ids.push(id);
+    for (const name of paths) batch.owned.add(name);
+  }
+  return batches.map(batch => batch.ids);
 }
