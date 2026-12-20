@@ -125,3 +125,21 @@ taskSignals 延续按工作目录和任务标识关联的本地观察，增加 e
 - 首次隔离安装 Codex、Claude Code、Antigravity 各六包，18 份文件均匹配。DataSec 三端均降级，Claude 缺失败输出替换，另外两端缺 PostToolUseFailure。隔离 Codex 和 Claude 未登录，Antigravity 会话超时。真实配对测的是开发期间的命令入口，未重测最终全部包。
 - 首次离线回退按市场 636f9b1、候选、636f9b1 顺序切换，在同一隔离库读取同一经验成功。macOS 经 /var 别名运行旧 Context 脚本可能无输出，复核使用解析后的物理路径。未验证所有旧格式和迁移中断。每侧预热一次后交替启动 20 次 doctor codex，Slim、Context、Super Code 旧包与候选 P95 分别为 32.68/30.11、47.80/39.05、28.29/30.02 毫秒。只测进程启动到退出，不代表完整 Hook。
 - Super Code 全目录在空工作目录和隔离 HOME 下 390/393 通过。review、verify、quality-check 三个测试文件从仓库目录复跑共 13 项通过。该次整套隔离结果仍有三项失败，不能当作全部通过。独立评审发现租约和反馈去重缺陷，修正后补测切换分支、测试中注销和无凭据后补证据。独立产品检查覆盖日志缺失、复制账单、空任务和关闭执行。
+
+## 跨插件自动处理与异常回放
+
+本节接续 Common 7597da5、Capability 4bb7ecf、评测仓 ce97b99、市场 0216a41。下表按批准计划的九条链路记录新增行为。插件继续独立打包，Super Code 内置所需的 Codebase 解析与 Usage 建议函数。仅使用当前任务提供的范围和已有本地证据。
+
+|链路|已复核的入口|限制与关闭方式|
+|---|---|---|
+|1 任务关联|同一 SC_TASK_ID 下，打包后的分类、推进、压缩、展开与用量汇总关联到同一任务|仍需宿主传播任务标识。没有观察不等于未安装|
+|2 来源复核|召回按需核对来源，采用后来源失效的知识不再记为命中。craft-ctx reconcile --task ID --json 返回直接和派生失效数|全库复核为显式操作，无文件监听器|
+|3 验证计划|craft-delivery run 到 map 时，自动给出已批准范围内的测试及一层间接调用候选。超限和文件不可读标记 partial|按文件声明和名称推断。最多 100 个路径、单文件 256 KiB、总计 2 MiB，不自动执行候选。SC_TEST_IMPACT=off|
+|4 运行关联|craft-diagnose runtime trace 对失败跨度自动核对当前仓提交，用 Git 对象定位声明区间。脏工作区不覆盖运行证据|只返回路径摘要和位置，旧提交或缺证据明确降级。跨仓需提供授权根目录。SC_RUNTIME_SOURCE=off|
+|5 修复学习|Context 在下一次召回按任务检查输入变化，匹配真实恢复回执后生成试用记录。重复输入复用游标|不处理无凭据的任意结论。CRAFT_CTX_AUTO_LEARN=off|
+|6 采用反馈|独立任务采用后由召回处理对应回执，重复召回不重复记分。无关账本超限时只核验有界回执|需真实采用标识。关闭自动晋升仍可记录普通反馈。恢复晋升由 CRAFT_CTX_AUTO_PROMOTE 控制|
+|7 展开计量|打包后的 Slim 两次展开，Usage 和 Delivery 计数一致。展开字符缺失、非法或溢出时保留次数，字符量未知|字符节省不代表账单节省|
+|8 效率反馈|同任务累计两次展开后 Usage 和 run 给出保留更多上下文的观察建议。验证状态不变|SC_USAGE_ADVICE=off 关闭 run 提示。未向 Context 自动写入长期策略|
+|9 数据保护|Codex 与 Antigravity 增加工作目录内显式脚本预检，Claude 和 Codex 检查响应旁的错误字段|CRAFT_DATASEC_SCRIPT_PREFLIGHT 支持 off 和 strict。脚本为静态启发式检查，无法撤回宿主副本或补齐缺失失败事件|
+
+工程检查采用 pnpm build、pnpm typecheck、pnpm test:slim、pnpm build:plugins、pnpm test:plugins。Common 运行 pnpm -r run build、pnpm -r run typecheck、pnpm test，411 通过、3 跳过。Capability 的领域测试与指定 Runtime 和协作测试共 579 通过、1 跳过，另有 observation 10 项、runtime-links 1 项通过。评测仓打包入口 engineering-replay 5 项通过。按本节起点用 c8、LCOV 与 craft-coverage 交集计入测试，Common 行 33/33、分支 11/11，Capability 行 550/550、分支 208/208，评测仓行 90/90、分支 12/12。ali-eslint 增量无错误，整文件仍有历史项。文档、类型检查配置与生成包单独核对。上述结果不证明全部链路在缺装、第三方替换、超时、重复及过期场景均已通过，也不证明真实三宿主和长期成本指标达标。

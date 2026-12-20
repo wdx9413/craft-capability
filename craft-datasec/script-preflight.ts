@@ -41,6 +41,12 @@ function scriptText(cwd: string, target: string) {
   }
 }
 
+function printsEnvironment(command: string) {
+  return /(?:^|[|;&\n])\s*(?:printenv|env|export\s+-p|Get-ChildItem\s+Env:)\s*(?:$|[|;&\n>])/iu.test(command) ||
+    /(?:^|[|;&\n])\s*(?:echo|printf)\s+["']?\$\{?(?:[A-Z0-9_]+_)?(?:SECRET|TOKEN|PASSWORD|API_KEY)\b/iu.test(command) ||
+    /(?:console\.(?:log|error)\(\s*process\.env|print\(\s*os\.environ)\s*\)/u.test(command);
+}
+
 export function preflight(name: string, args: Json, cwd: string | undefined,
   rules: readonly Rule[]) {
   if (!/^(Bash|PowerShell)$/iu.test(name)) return;
@@ -66,7 +72,26 @@ export function preflight(name: string, args: Json, cwd: string | undefined,
       const source = scriptText(cwd, target);
       const scan = new Sanitizer(rules, () => '');
       scan.text(source);
-      if (scan.count) return 'sensitive';
+      if (scan.count || printsEnvironment(source)) return 'sensitive';
     } catch { return 'unknown'; }
   }
+}
+
+// Some hosts omit failed tool results. Look only at literal scripts in the
+// host workspace, never resolve a tool-supplied working directory as authority.
+export function nativeShellRisk(name: string, args: Json, cwd: string | undefined,
+  rules: readonly Rule[], env: NodeJS.ProcessEnv) {
+  const mode = env.CRAFT_DATASEC_SCRIPT_PREFLIGHT;
+  if (mode === 'off' || !/^(?:exec_command|shell_command|run_command|shell)$/iu.test(name)) return;
+  const input = args as Record<string, Json>;
+  const raw = input.cmd ?? input.CommandLine ?? input.command;
+  const command = Array.isArray(raw) && raw.length === 3 && /^-(?:lc|c)$/u.test(String(raw[1])) ? raw[2] : raw;
+  const directory = input.workdir ?? input.Cwd ?? cwd;
+  if (typeof command !== 'string') return;
+  if (printsEnvironment(command)) {
+    return 'craft-datasec：命令可能输出环境凭据，请在本地检查。';
+  }
+  const status = preflight('Bash', { command }, directory === cwd ? cwd : undefined, rules);
+  if (status === 'sensitive') return 'craft-datasec：脚本可能输出敏感内容，请在本地检查。';
+  if (status === 'unknown' && mode === 'strict') return 'craft-datasec：严格模式无法安全预检脚本。';
 }

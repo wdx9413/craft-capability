@@ -15,6 +15,7 @@ import { opaqueAttachments, blockedShell, blankResult, FAILURE, handleHook, hidd
 import { Sanitizer, enabledBuiltinRules, enabledRuleNames, type Json, type Rule } from './rules.ts';
 import { loadCustomDatasecRules, readPauseState, setPauseState } from "./custom-rules.ts";
 import { inspectStructured, protectCommand } from './command-output.ts';
+import { nativeShellRisk } from './script-preflight.ts';
 import { inspectImage } from './ocr.ts';
 import { localText } from './local-check.ts';
 import { TokenVault } from './vault.ts';
@@ -41,6 +42,7 @@ export function resolveMode(env: NodeJS.ProcessEnv = process.env): Mode {
 function handleAntigravityEvent(
   event: CliEvent,
   payload: Record<string, unknown>,
+  workspace: string | undefined,
   root: string,
   rules: readonly Rule[],
   mode: Mode,
@@ -92,6 +94,9 @@ function handleAntigravityEvent(
       reason: `craft-datasec：工具参数包含 ${detector.count} 处敏感信息（${categories}，模式=${mode}），请确认是否继续。`,
     };
   }
+
+  const risk = nativeShellRisk(toolName, args, workspace, rules, env);
+  if (risk) return { decision: 'deny', reason: risk };
 
   if (toolName === "read_file" && args && typeof args === "object" && !Array.isArray(args)) {
     const p = (args as Record<string, unknown>).Path;
@@ -209,7 +214,7 @@ export function runDataSecCli(args: readonly string[], raw: string, env: NodeJS.
         ? parsed.cwd
         : (Array.isArray(parsed.workspacePaths) && typeof parsed.workspacePaths[0] === "string" ? parsed.workspacePaths[0] : undefined);
       const rules = resolveActiveRules(repoRoot, env);
-      const out = handleAntigravityEvent(event, parsed, root, rules, mode, env) as { decision?: string; reason?: string };
+      const out = handleAntigravityEvent(event, parsed, repoRoot, root, rules, mode, env) as { decision?: string; reason?: string };
       const decision = out.decision === "deny" ? "denied" : out.decision === "ask" ? "asked" : "ok";
       recordTrace({
         plugin: "craft-datasec",

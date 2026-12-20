@@ -118,7 +118,14 @@ function summarizeHighlights(plugin: TracePlugin, events: readonly TraceEvent[])
   return {};
 }
 
+// Expansion cost is an observation. It does not establish that compression caused a failure.
+export function expansionAdvice(expansions?: number, expandedChars?: number | null) {
+  if (expansions === undefined || expansions < 2) return undefined;
+  return { advisory: true, strategy: 'retain_more_context', expansions, expandedChars: expandedChars ?? null };
+}
+
 interface TaskTotals {
+  optimization?: ReturnType<typeof expansionAdvice>;
   task_hash: string;
   calls: number;
   duration_ms: number;
@@ -150,6 +157,7 @@ function summarizeTasks(events: readonly TraceEvent[]): TaskTotals[] {
     const reread = expanded.length ? sum('expanded_chars', expanded) : 0;
     const saved = raw === null || output === null || reread === null ? null : raw - output - reread;
     return {
+      optimization: expansionAdvice(expanded.length, reread),
       task_hash, calls: group.length,
       duration_ms: group.reduce((n,e) => n + e.duration_ms, 0),
       net_saved_chars: saved,

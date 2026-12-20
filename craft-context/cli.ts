@@ -29,6 +29,7 @@
  *   craft-ctx migrate --from <LEGACY_CRAFT_DATA_DIR> [--dry-run] [--scope global|team|local]
  */
 import path from "node:path";
+import { existsSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import { recordTrace } from "craft-common-base/trace";
@@ -52,7 +53,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
   if (!cmd || cmd === "--help" || cmd === "-h") {
     return {
       exitCode: 0,
-      output: 'Usage: craft-ctx <search|show|upsert|note|suggest|visibility|use|resolve-use|feedback|distill|promote|effect|history|revoke|forget|check|maintain|migrate|migrate-project|learn|review-rule|recheck|health|conflicts|workflow|rebind|explain|export|backup|import|restore> [options]',
+      output: 'Usage: craft-ctx <search|show|upsert|note|suggest|visibility|use|resolve-use|feedback|distill|promote|effect|history|revoke|forget|check|maintain|migrate|migrate-project|learn|reconcile|review-rule|recheck|health|conflicts|workflow|rebind|explain|export|backup|import|restore> [options]',
     };
   }
 
@@ -185,6 +186,14 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
     task_hash: createHash("sha256").update(JSON.stringify([path.resolve(root), taskId])).digest("hex").slice(0, 24),
   } : {};
   const store = new CraftContextStore(root, { globalDir });
+  if (cmd === 'reconcile') {
+    if (!taskId) return { exitCode: 2, output: 'Expected --task ID' };
+    try {
+      return { exitCode: 0, output: JSON.stringify(store.reconcile(taskId)) };
+    } catch {
+      return { exitCode: 1, output: 'Reconciliation unavailable' };
+    }
+  }
   const execute = (): {exitCode:number;output:string} => {
 
     if (['export', 'backup', 'import', 'restore'].includes(cmd)) {
@@ -649,7 +658,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
   catch (err) { return {exitCode:1,output:"craft-ctx: " + (err as Error).message}; }
 }
 
-const invokedDirectly = Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+const invokedDirectly = existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
 if (invokedDirectly) {
   const result = runCraftCtx(process.argv.slice(2));
   process.stdout.write(`${result.output}\n`);

@@ -39,6 +39,20 @@ test('code evidence gates adoption, maintenance and revision-by-revision revalid
   assert.equal(resolve(), 'current');
   assert.equal(store.maintain().staleCandidates.length, 0);
   write('rule.ts', 'export const limit = 5;');
+  fs.mkdirSync(path.join(root, '.craft/tmp/tasks/case'), { recursive: true });
+  write('.craft/tmp/tasks/case/verify-last.json', JSON.stringify({ taskId: 'case',
+    at: new Date().toISOString(),
+    ctxUseId: applied.useId,
+    ok: true,
+    status: 'pass',
+    antiGaming: true,
+    mutatedDuringRun: false,
+    testCommands: ['node --test'],
+    diffHash: 'verified' }));
+  const review = JSON.parse(cli('reconcile', '--task', 'case').output);
+  assert.equal(store.history(leaf).feedbacks.length, 0);
+  assert.equal(review.direct, 2);
+  assert.equal(review.derived, 2);
   assert.equal(resolve(), 'source-changed-or-unavailable');
   assert.equal(use(leaf).exitCode, 1);
   assert.equal(use(base).exitCode, 1);

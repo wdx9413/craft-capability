@@ -34,7 +34,7 @@ function readReport(file: string) {
 function git(root: string, args: string[], maxBuffer: number) {
   return execFileSync('git', ['--no-replace-objects', ...args], {
     cwd: root,
-    env: { ...process.env, GIT_NO_LAZY_FETCH: '1' },
+    env: { PATH: process.env.PATH, GIT_NO_LAZY_FETCH: '1' },
     timeout: 1500,
     stdio: ['ignore', 'pipe', 'ignore'],
     maxBuffer,
@@ -43,8 +43,8 @@ function git(root: string, args: string[], maxBuffer: number) {
 }
 
 // Only Git-selected paths and object IDs can reach the parser. Never resolve paths from the report.
-function repository(root: string) {
-  const commit = git(root, ['rev-parse', '--verify', 'HEAD^{commit}'], 128).trim();
+function repository(root: string, pinned?: string) {
+  const commit = pinned ?? git(root, ['rev-parse', '--verify', 'HEAD^{commit}'], 128).trim();
   const tree = git(root, ['ls-tree', '--full-tree', '-rz', commit], 4194304);
   const files = new Map<string, { blob: string; file: string }>();
   for (const row of tree.split('\0')) {
@@ -84,7 +84,38 @@ function identifier(value: unknown) {
 }
 
 export function runtimePath(file: string, roots: string[]) {
-  const report = readReport(file);
+  return mapReport(readReport(file), roots);
+}
+
+interface TraceReport {
+  status: string;
+  omitted: number;
+  timeline: Frame[];
+}
+
+// Automatic diagnostics may return positions, never file names, identifiers or source text.
+export function traceSourceMap(report: TraceReport, root: string) {
+  const usable = report.timeline.filter(frame => frame.source && frame.environment && frame.revision);
+  if (!usable.length) return { status: 'missing_evidence' };
+  try {
+    const commit = git(root, ['--git-dir=.git', 'rev-parse', '--verify', 'HEAD^{commit}'], 128).trim();
+    const revision = ref(commit);
+    if (!usable.some(frame => frame.revision === revision)) return { status: 'revision_mismatch' };
+    const mapped = mapReport(report, [root], commit);
+    const nodes = mapped.nodes.map(({ span, language, file, line, declarations }) => ({
+      span,
+      language,
+      path: ref(file),
+      line,
+      declarations: declarations.map(({ startLine, endLine }) => ({ startLine, endLine })),
+    }));
+    return { ...mapped, nodes };
+  } catch {
+    return { status: 'unavailable' };
+  }
+}
+
+function mapReport(report: TraceReport, roots: string[], pinned?: string) {
   const frames: Frame[] = report.timeline;
   if (!Array.isArray(frames) || frames.length > 50 || roots.length > 8 ||
       new Set(frames.map((item) => item.span)).size !== frames.length) throw Error('Invalid trace bounds');
@@ -99,7 +130,7 @@ export function runtimePath(file: string, roots: string[]) {
     }
   }
   const repos = new Map(roots.map((root) => {
-    const repo = repository(root);
+    const repo = repository(root, pinned);
     return [ref(repo.commit), repo];
   }));
   const nodes = [];

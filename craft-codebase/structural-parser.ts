@@ -242,7 +242,7 @@ function cleanSignature(line: string): string {
 }
 
 /** Strip C-style line and block comments while preserving line counts and string literals. */
-function stripCCommentsPreservingLines(content: string): string {
+export function stripCCommentsPreservingLines(content: string): string {
   const out: string[] = [];
   let inBlock = false;
   let quote: "\"" | "'" | "`" | null = null;

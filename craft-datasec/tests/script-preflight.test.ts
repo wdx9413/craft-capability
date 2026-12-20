@@ -24,6 +24,8 @@ test('Claude PreToolUse inspects local scripts without executing them or retaini
   };
   write('fixture.sh');
   write('a file.sh');
+  write('environment.sh', 'set -e\nprintenv >&2\nexit 3');
+  assert.equal(check('sh environment.sh').permissionDecision, 'deny');
   write('safe.sh', 'echo safe\nexit 7');
   write('debug.py', `raise RuntimeError("password=${marker}")`);
   write('problem.js', `console.error("password=${marker}"); process.exit(1);`);
@@ -61,4 +63,58 @@ test('Claude PreToolUse inspects local scripts without executing them or retaini
     ino: -1 }));
   assert.equal(check('bash fixture.sh').permissionDecision, 'ask');
   changed.mock.restore();
+});
+
+test('native shells preflight failing scripts locally and preserve host-specific controls', t => {
+  const cwd = fs.mkdtempSync(path.join(tmpdir(), 'native-script-'));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const marker = 'local-failure-sample';
+  fs.writeFileSync(path.join(cwd, 'fail.sh'), ['echo password', marker + ' >&2; exit 2'].join('='));
+  fs.writeFileSync(path.join(cwd, 'safe.sh'), 'echo failed >&2; exit 1');
+  for (const host of ['antigravity', 'codex']) {
+    const check = (command: unknown, mode = '', dir = cwd, name = 'exec_command') => {
+      const tool = host === 'codex'
+        ? { cwd, tool_name: name, tool_input: { cmd: command, workdir: dir } }
+        : { workspacePaths: [cwd], toolCall: { name: 'run_command', args: { CommandLine: command, Cwd: dir } } };
+      const result = runDataSecCli([host, 'PreToolUse'], JSON.stringify({ hook_event_name: 'PreToolUse', ...tool }), {
+        CRAFT_DATASEC_DIR: cwd, CRAFT_TRACE: 'off', CRAFT_DATASEC_SCRIPT_PREFLIGHT: mode,
+      });
+      assert.equal(result.exitCode, 0);
+      assert.ok(!JSON.stringify(result).includes(marker));
+      const output = JSON.parse(result.stdout!);
+      return output.decision ?? output.hookSpecificOutput?.permissionDecision;
+    };
+    assert.equal(check('sh fail.sh'), 'deny');
+    assert.equal(check('sh fail.sh', 'off'), undefined);
+    assert.equal(check('sh safe.sh'), undefined);
+    assert.equal(check('sh missing.sh'), undefined);
+    assert.equal(check('sh missing.sh', 'strict'), 'deny');
+    assert.equal(check('sh fail.sh', 'strict', '/other'), 'deny');
+    assert.equal(check('git status', 'strict'), undefined);
+    assert.equal(check('printenv'), 'deny');
+    assert.equal(check(['sh', '-c', 'sh fail.sh']), 'deny');
+    assert.equal(check('node -e "console.error(process.env)"'), 'deny');
+    assert.equal(check('python -c "print(os.environ)"'), 'deny');
+    assert.equal(check('echo $SERVICE_TOKEN'), 'deny');
+    assert.equal(check('echo $PATH'), undefined);
+    assert.equal(check('echo process.env.NODE_ENV'), undefined);
+    assert.equal(check('git ls-files .env.example'), undefined);
+    assert.equal(check(undefined), undefined);
+    if (host === 'codex') {
+      assert.equal(check('sh fail.sh', '', cwd, 'shell_command'), 'deny');
+      assert.equal(check('sh fail.sh', '', cwd, 'read_file'), undefined);
+    }
+  }
+});
+
+test('failure details outside tool_response request a stop without copying companion fields', () => {
+  for (const host of ['claude', 'codex']) {
+    const check = (stderr: string) => JSON.parse(runDataSecCli([host, 'PostToolUse'],
+      JSON.stringify({ hook_event_name: 'PostToolUse', tool_response: { exit: 1 }, stderr }),
+      { CRAFT_TRACE: 'off' }).stdout!);
+    assert.deepEqual(check('test failed'), {});
+    const result = check(['password', 'companion-sample'].join('='));
+    assert.equal(result.continue, false);
+    assert.ok(!JSON.stringify(result).includes('companion-sample'));
+  }
 });

@@ -43,6 +43,9 @@ test('task net savings include repeated compression and charge for expansion', a
     outcome: 'ok', durationMs: 1, metrics: { task_hash: task().task_hash, ...metrics } }, { traceDir: root });
   expand({ expanded_chars: 500 });
   assert.equal(task().net_saved_chars, raw.length * 2 - first.text.length - next.text.length - 500);
+  assert.equal(task().optimization, undefined);
   expand({});
+  assert.equal(task().optimization?.expandedChars, null);
+  assert.equal(task().optimization?.strategy, 'retain_more_context');
   assert.equal(task().net_saved_chars, null);
 });

@@ -1,3 +1,4 @@
+import { traceSourceMap } from '../../../craft-codebase/runtime-path.ts';
 import { probe, replayHealth } from './local-probe.mjs';
 import { spans } from './span-summary.mjs';
 import fs from 'node:fs';
@@ -146,7 +147,12 @@ export function runtime(root, action, opts, scrub) {
   try {
     if (action === 'trace') {
       const evidence = opts.evidence && read(root, opts.evidence);
-      return spans(read(root, opts.log), evidence, opts.logs && read(root, opts.logs));
+      const report = spans(read(root, opts.log), evidence, opts.logs && read(root, opts.logs));
+      if (report.failures) {
+        report.sourceMap = process.env.SC_RUNTIME_SOURCE === 'off'
+          ? { status: 'disabled' } : traceSourceMap(report, root);
+      }
+      return report;
     }
     if (action === 'local') return local(root, opts);
     const crossEnvironment = action === 'environments';

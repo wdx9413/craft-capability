@@ -170,3 +170,10 @@ node "$CODEBASE/bin/craft-cb.mjs" runtime-path trace.json --root "$PROJECT"
 
 
 多环境对照使用 craft-diagnose runtime environments --before dev.jsonl --log pre.jsonl。每组使用一个环境，按相同 id、service 和 inputDigest 配对，环境必须已知且不同。可附 configDigest、dependencyDigest 和非负 durationMs。changed 仅统计双方已知且不同的字段数。成功与失败率以总量为分母，未知和缺失不算成功。耗时差仅统计两侧都有耗时的样本，正数代表变慢。跨环境结果不能证明部署修复。
+
+## Automatic collaboration
+
+- At the map step, inspect run.impact.candidates and the one-hop indirect subset. Static symbol matches can be ambiguous. Inspect the actual assertions and add required tests to the approved map. No candidate authorizes execution. SC_TEST_IMPACT=off disables the scan. The scan considers up to 100 approved paths, 256 KiB per source and 2 MiB combined. A partial result requires additional inspection.
+- If run.optimization suggests retain_more_context, review the task's expansions with craft-usage trace. Keep the critical evidence in the first response. Never remove verification steps. SC_USAGE_ADVICE=off hides this suggestion in run.
+- For failed runtime trace spans inspect sourceMap. The automatic lookup uses only matching committed sources in the current repository. Resolve redacted positions using craft-cb runtime-path with explicitly approved repositories. SC_RUNTIME_SOURCE=off disables this lookup.
+- Pass SC_TASK_ID to participating tools. The Context recall hook checks pending recovery receipts per task. Use craft-ctx reconcile --task ID --json for aggregate source and capture status. CRAFT_CTX_AUTO_LEARN=off disables automatic learning. CRAFT_CTX_AUTO_PROMOTE=off separately disables recovery promotion.

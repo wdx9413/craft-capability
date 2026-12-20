@@ -23,7 +23,7 @@ npm run coverage
 
 使用 `node bin/hook.mjs flow memory --file relative/path.jsonl` 在本地复查留存文件。单文件限制 4 MiB。无法解码、多层嵌套超限及不支持的二进制内容需另行检查。先在隔离样本上验证宿主是否真的拦截，再决定可用范围。
 
-## Claude 本地脚本预检
+## 本地脚本预检
 
 Claude 的失败输出可能在 PostToolUseFailure 到达前已对模型可见。PreToolUse 会在执行前只读检查 Bash 和 PowerShell 命令中的本地脚本。例如 `bash fixture.sh`、`./task.sh`、`python3 -u debug.py`、`node check.js`、`pwsh -File check.ps1`。预检不执行脚本，不保存脚本文本，也不代替宿主审批。
 
@@ -31,9 +31,11 @@ Claude 的失败输出可能在 PostToolUseFailure 到达前已对模型可见�
 - 已识别的脚本如不在当前目录内、路径含符号链接、文件有多个硬链接、无法读取 UTF-8 文本、含二进制零字节或超过 256 KiB，会请求人工检查。当前命令已切换目录或需要检查超过 8 个脚本时也会请求检查。
 - 普通开发命令和通过预检的脚本继续使用原宿主权限。预检只能识别有限的字面量路径与常见选项。复杂 Shell 表达式、包管理器间接调用、动态拼接、导入文件、运行时环境和预检后文件变化仍可能产生敏感输出。高风险会话可显式设置 `CRAFT_DATASEC_BLOCK_SHELL=1` 禁用命令工具。
 
+Codex 和 Antigravity 没有单独的失败事件时，PreToolUse 也会预检 exec_command、shell_command、shell 和 run_command 给出的命令字符串或三元素的 -c、-lc 调用。命令直接打印完整环境、显式输出常见凭据变量，或识别出的本地脚本命中敏感规则时，插件向宿主返回拒绝。默认仅处理已识别风险，普通命令、未识别的语法或无法读取的文件保留原宿主权限。设置 CRAFT_DATASEC_SCRIPT_PREFLIGHT=strict 可进一步拒绝已识别但无法检查的脚本，设为 off 关闭这两端的新增预检。只有命令工作目录与宿主提供的工作目录一致时才读脚本，插件不跟随工作目录覆盖到其他位置。
+
 ## 失败输出与媒体检查范围
 
-Claude 的 PostToolUseFailure 收到错误文本后，也检查同一事件的 stderr、工具响应和其他结构字段。命中后请求停止，不回显原始数据。宿主此前已保存或发送的副本无法撤回。
+Claude 的 PostToolUseFailure 收到错误文本后，也检查同一事件的 stderr、工具响应和其他结构字段。命中后请求停止，不回显原始数据。宿主此前已保存或发送的副本无法撤回。Claude 和 Codex 若在 PostToolUse 的 tool_response 旁附带 error、stderr、stdout、error_message 或 errorMessage，命中敏感规则也请求停止，响应中不包含这些原文。宿主未发送的结果不可检查，返回停止请求不能证明宿主已经阻断或替换。
 
 三端 Hook、flow 和显式保护命令会检查媒体数据 URI、带媒体 MIME 类型的二进制字段及已识别的附件结构。flow 对无法检查的媒体返回 2，包括本地 JSONL 文件中的记录。protect -- 对命令的两个输出流分别检查，发现媒体、敏感内容或无法解析的疑似结构化输出时一并隐藏，并保留已完成子进程的退出码。普通日志中的独立 JSON 对象行也会检查。混排的任意文本片段、无类型的原始编码、OCR 和宿主未提供的附件仍无法可靠判定。
 

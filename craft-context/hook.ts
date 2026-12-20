@@ -7,7 +7,7 @@
  * displayed `(entryId, revision)` list to the local event log (NEVER mutating team files).
  * Always fails open (`{}`) so a hook error never blocks a user prompt.
  */
-import path from "node:path";
+import { existsSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from "node:url";
 import { recordTrace } from "craft-common-base/trace";
 import { CraftContextStore, formatSearchResults, type ContextSearchResult } from "./context-cli-store.ts";
@@ -31,6 +31,14 @@ function fitRecall(store: CraftContextStore, res: ReturnType<CraftContextStore['
   return { text, displayed: items.map(({ entry }) => ({ id: entry.id, revision: entry.revision ?? 1 })) };
 }
 
+function captureForRecall(store: CraftContextStore, taskId?: string) {
+  try {
+    return store.capturePending(taskId);
+  } catch {
+    return 'unavailable';
+  }
+}
+
 export function handleContextHookPayload(
   payload: Record<string, unknown>,
   globalDir?: string,
@@ -52,8 +60,8 @@ export function handleContextHookPayload(
     const started = performance.now();
     const store = new CraftContextStore(cwd, { globalDir });
     const taskId = process.env.SC_TASK_ID;
-  try { store.capturePending(taskId); } catch { /* Retry on next invocation, preserving recall. */ }
-    const res = store.search(prompt, { currentPath: cwd, limit: 3, recordRecall: false, taskId });
+    const capture = captureForRecall(store, taskId);
+    const res = store.search(prompt, { currentPath: cwd, limit: 3, recordRecall: false, reconciled: true, taskId });
     const fullText = res.items.length > 0 ? formatSearchResults(res) : "";
     const sessionId = String(payload.session_id ?? payload.conversationId ?? '');
     const { text, displayed } = fitRecall(store, res, sessionId, maxInjectChars, [payload.nativeMemory, payload.projectRules]);
@@ -75,6 +83,7 @@ export function handleContextHookPayload(
       durationMs: performance.now() - started,
       repoRoot: cwd,
       metrics: {
+        capture,
         hit_count: res.items.length,
         displayed_count: displayed.length,
         displayed_ids: displayed.map((d) => `${d.id}@r${d.revision}`),
@@ -104,8 +113,8 @@ export function handleContextHookPayload(
   const started = performance.now();
   const store = new CraftContextStore(cwd, { globalDir });
   const taskId = process.env.SC_TASK_ID;
-  try { store.capturePending(taskId); } catch { /* Retry on next invocation, preserving recall. */ }
-  const res = store.search(prompt, { currentPath: cwd, limit: 3, recordRecall: false, taskId });
+  const capture = captureForRecall(store, taskId);
+  const res = store.search(prompt, { currentPath: cwd, limit: 3, recordRecall: false, reconciled: true, taskId });
   const fullText = res.items.length > 0 ? formatSearchResults(res) : "";
   const sessionId = String(payload.session_id ?? payload.conversationId ?? '');
   const { text, displayed } = fitRecall(store, res, sessionId, maxInjectChars, [payload.nativeMemory, payload.projectRules]);
@@ -126,6 +135,7 @@ export function handleContextHookPayload(
     durationMs: performance.now() - started,
     repoRoot: cwd,
     metrics: {
+      capture,
       hit_count: res.items.length,
       displayed_count: displayed.length,
       displayed_ids: displayed.map((d) => `${d.id}@r${d.revision}`),
@@ -160,7 +170,7 @@ async function main(): Promise<void> {
   }
 }
 
-const invokedDirectly = Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+const invokedDirectly = existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
 if (invokedDirectly) {
   await main();
 }

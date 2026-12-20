@@ -1,6 +1,6 @@
 import { opaqueAttachments } from './structured.ts';
 export { opaqueAttachments };
-import { preflight } from './script-preflight.ts';
+import { nativeShellRisk, preflight } from './script-preflight.ts';
 import { lstatSync, realpathSync, mkdirSync, writeFileSync } from 'node:fs';
 import { extname, join, relative, resolve, isAbsolute } from 'node:path';
 import { DEFAULT_RULES, Sanitizer, TOKEN_PREFIX, type Json, type Rule } from "./rules.ts";
@@ -178,6 +178,10 @@ export function handleHook(host: Host, event: Event, input: HookInput, root: str
       if (name === "Read" && typeof args === "object" && args !== null && !Array.isArray(args) && typeof args.file_path === "string" && BINARY.test(extname(args.file_path))) {
         return denied("craft-datasec：此文件不是受支持的纯文本，请先在本地导出纯文本并脱敏。");
       }
+      if (host === 'codex') {
+        const risk = nativeShellRisk(name, args, input.cwd, rules, env);
+        if (risk) return denied(risk);
+      }
       const containsToken = JSON.stringify(args).includes(TOKEN_MARK);
       if (host === 'claude' && !containsToken) {
         const status = preflight(name, args, input.cwd, rules);
@@ -197,6 +201,16 @@ export function handleHook(host: Host, event: Event, input: HookInput, root: str
       return { hookSpecificOutput: { hookEventName: event, updatedInput: restore(args, getVault()) } };
     }
     if (opaqueAttachments(input)) return { ...hidden(host, FAILURE, null), continue: false, stopReason: FAILURE };
+    // A result replacement cannot remove sibling fields in the host envelope.
+    const companions = new Sanitizer(rules, () => '');
+    for (const field of ['error', 'stderr', 'stdout', 'error_message', 'errorMessage']) {
+      const value = (input as Record<string, Json>)[field];
+      if (value !== undefined) companions.value(value);
+    }
+    if (companions.count) {
+      const reason = 'craft-datasec：工具返回的附加字段含敏感内容，已请求停止。';
+      return { ...hidden(host, reason, null), continue: false, stopReason: reason };
+    }
     if (input.tool_response === undefined) throw new Error("Missing tool result");
     const sanitizer = new Sanitizer(rules, (name, text) => getVault().token(name, text),
       token => getVault().isKnown(token), () => false);

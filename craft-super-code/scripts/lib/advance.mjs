@@ -1,3 +1,5 @@
+import { proposeTests } from './scoped-impact.mjs';
+import { expansionAdvice } from '../../../craft-usage/trace-report.ts';
 import { taskSignals } from 'craft-common-base/trace';
 import { usageObservation } from './outcomes.mjs';
 import { runVerify } from '../craft-verify.mjs';
@@ -140,5 +142,10 @@ export function runDelivery(root, taskId, expected, ctxUseId) {
   if (unchanged) result.stop = 'no_progress';
   if (state.breakerTripped || (failures >= 3 && next.action === 'repair')) result.stop = 'rediagnose';
   const collaboration = taskSignals(root, taskId, {}, usageObservation(root, taskId));
-  return { ...result, failures, budget, collaboration };
+  const counts = collaboration.signals.compression.counts;
+  const optimization = process.env.SC_USAGE_ADVICE === 'off'
+    ? undefined : expansionAdvice(counts?.expansions, counts?.expandedChars);
+  const impact = next.action === 'map'
+    ? proposeTests(root, state.taskState.task.scopeFiles, fp.files) : undefined;
+  return { ...result, failures, budget, collaboration, impact, optimization };
 }

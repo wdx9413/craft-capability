@@ -1500,13 +1500,14 @@ export class CraftContextStore {
       taskId?: string;
       noSynonyms?: boolean;
       recordRecall?: boolean;
+      reconciled?: boolean;
       previewOnly?: boolean;
       nowMs?: number;
     } = {},
   ): ContextSearchResponse {
     const limit = Math.max(1, Math.min(3, options.limit ?? this.maxItems));
     const nowMs = options.nowMs ?? Date.now();
-    if (options.taskId && !options.previewOnly) {
+    if (options.taskId && !options.previewOnly && !options.reconciled && process.env.CRAFT_CTX_AUTO_LEARN !== 'off') {
       this.withWriter(() =>
         this.feedbackFromVerify(new Date(nowMs).toISOString(), undefined, {
           taskId: options.taskId,
@@ -2544,6 +2545,7 @@ export class CraftContextStore {
     let evidenceId = typeof verifyData.evidenceId === 'string' && verifyData.evidenceId.trim()
       ? verifyData.evidenceId.trim() : (verifiedRunId(verifyData) ?? use.useId!);
     const skip = { ok: true, skipped: true, results: [], message: 'FEEDBACK | check outside recovery scope' };
+    if (bound && this.sourceCheck(this.loadAllActive().entries)(bound)) return skip;
     if (bound && scenario?.startsWith('recovery:')) {
       if (bound.scopeTier !== 'local' || bound.repoId !== this.repoId || bound.revision !== use.revision
           || bound.status !== 'active' || process.env.CRAFT_CTX_AUTO_PROMOTE === 'off') return skip;
@@ -3595,34 +3597,68 @@ export class CraftContextStore {
     } catch { return []; }
   }
 
-  capturePending(taskId?: string): void {
-    const dir = path.join(this.repoRoot, ".craft", "tmp");
-    const ledger = taskId ? path.join(path.dirname(this.sessionReceiptPath(taskId)), "diagnose-ledger.json") : path.join(dir,"diagnose-ledger.json");
-    const inputs = [...(this.sharedTasks ? [this.sharedTasks] : []),ledger, path.join(dir,"ctx-drafts.jsonl"),path.join(dir,"ctx-corrections.jsonl"),
-      path.join(this.repoRoot,".scratch","super-code-handoff","handoff.md")];
-    if (taskId) inputs.push(path.join(path.dirname(ledger), 'verify-last.json'));
-    const stamp = fs.statSync(this.distillStatePath(),{throwIfNoEntry:false})?.mtimeMs ?? 0;
-    const files = inputs.map(f=>fs.lstatSync(f,{throwIfNoEntry:false})).filter(f=>f !== undefined);
-    if (!files.some(f=>f.mtimeMs > stamp) || files.some(f=>!f.isFile() || f.size>256*1024)) return;
-    this.withWriter(() => this.learn(taskId));
+  reconcile(taskId: string) {
+    const capture = this.capturePending(taskId);
+    const { entries } = this.loadAllActive();
+    const blockedBy = this.sourceCheck(entries);
+    let direct = 0;
+    let derived = 0;
+    for (const entry of entries) {
+      const issue = blockedBy(entry);
+      if (issue === entry.id) direct++;
+      else if (issue) derived++;
+    }
+    return { capture, direct, derived };
+  }
+
+  capturePending(taskId?: string) {
+    if (process.env.CRAFT_CTX_AUTO_LEARN === 'off') return 'disabled';
+    const dir = path.join(this.repoRoot, '.craft', 'tmp');
+    const target = path.dirname(this.sessionReceiptPath(taskId));
+    const inputs = [...(this.sharedTasks ? [this.sharedTasks] : []), path.join(target, 'diagnose-ledger.json'),
+      path.join(dir, 'ctx-drafts.jsonl'), path.join(dir, 'ctx-corrections.jsonl'),
+      path.join(this.repoRoot, '.scratch', 'super-code-handoff', 'handoff.md')];
+    if (taskId) inputs.push(path.join(target, 'verify-last.json'));
+    const files = inputs.map(file => fs.lstatSync(file, { throwIfNoEntry: false }));
+    if (!files.some(Boolean)) return 'empty';
+    if (files.some(f => f && (!f.isFile() || f.size > 256 * 1024))) {
+      // A large unrelated ledger must not suppress feedback on a bounded task receipt.
+      const receipt = files.at(-1);
+      if (taskId && receipt?.isFile() && receipt.size <= 256 * 1024) {
+        this.withWriter(() => this.learn(taskId, false));
+        return 'feedback-only';
+      }
+      return 'unavailable';
+    }
+
+    // A workspace-wide distillation timestamp can hide another task's older receipt.
+    const cursor = path.join(target, 'ctx-capture.json');
+    const key = hashNormalizedText(JSON.stringify([process.env.CRAFT_CTX_AUTO_PROMOTE,
+      files.map(f => f && [f.ino, f.size, f.ctimeMs, f.mtimeMs])]));
+    const stat = fs.lstatSync(cursor, { throwIfNoEntry: false });
+    if (stat?.isFile() && stat.size < 256 && fs.readFileSync(cursor, 'utf8') === JSON.stringify(key)
+        && fs.existsSync(this.distillStatePath())) return 'unchanged';
+    return this.withWriter(() => {
+      const trial = this.learn(taskId);
+      atomicWriteFileSync(cursor, JSON.stringify(key));
+      return trial ? 'trial' : 'processed';
+    });
   }
 
   // A draft alone is not evidence. Only one matching task-bound recovery may enter project trial.
-  learn(taskId?: string) {
-    const { candidates } = this.distill(undefined, taskId);
-    if (!taskId || process.env.CRAFT_CTX_AUTO_PROMOTE === 'off') return;
+  learn(taskId?: string, includeDrafts = true) {
+    const candidates = includeDrafts ? this.distill(undefined, taskId).candidates : [];
+    if (!taskId) return;
     const receipt = path.join(path.dirname(this.sessionReceiptPath(taskId)), 'verify-last.json');
     const stat = fs.lstatSync(receipt, { throwIfNoEntry: false });
     if (!stat?.isFile() || stat.size > 256 * 1024) return;
     const check = JSON.parse(fs.readFileSync(receipt, 'utf8'));
     if (check.taskId !== taskId) return;
-    if (check.ctxUseId && check.status === 'fail') {
-      this.feedbackFromVerify(undefined, undefined, { taskId });
-      return;
-    }
+    // Feedback carries its own action/scope checks, independent of creating a new trial.
+    if (check.ctxUseId) this.feedbackFromVerify(undefined, undefined, { taskId });
+    if (process.env.CRAFT_CTX_AUTO_PROMOTE === 'off') return;
     const evidenceId = verifiedRunId(check);
     if (!evidenceId) return;
-    if (check.ctxUseId) this.feedbackFromVerify(undefined, undefined, { taskId });
     const command = checkKey(check.testCommands);
     if (!command || !check.recoveredFromFailure || !this.projectDir) return;
     const matches = candidates.filter((c) => c.source === 'verify_draft' && c.trustState === 'trial'
