@@ -36,9 +36,10 @@ export function consumerBindings(entry: RepositoryFile, affected: Set<string>,
       const field = /^\s*(\w+)\s*:\s*(\w+)(\s*\|\s*None)?(?:\s*=\s*Field\(alias=["']([\w-]+)["']\))?\s*$/u.exec(raw);
       if (field) match = ['', field[1], field[3], field[2], field[4]];
     } else if (go) {
-      match = /^\s*(\w+)\s+(\w+)\s+`json:"(\w+)(,omitempty)?"`/u.exec(raw);
+      match = /^\s*(\w+)\s+(\w+)\s+`json:"([\w-]+)(,omitempty)?"`/u.exec(raw);
     } else {
-      match = /^\s*(\w+)(\??)\s*:\s*(\w+)\s*[,;]?\s*$/u.exec(raw);
+      const property = raw.replace(/^\s*(["'])([\w-]+)\1(?=\??\s*:)/u, '$2');
+      match = /^\s*([\w-]+)(\??)\s*:\s*(\w+)\s*[,;]?\s*$/u.exec(property);
     }
     if (!match) continue;
     const wire = go ? match[3] : match[4] || match[1];

@@ -33,8 +33,9 @@ function suggestedTests(root, file) {
   } catch { return { advisory: true, unavailable: true }; }
 }
 
-runTool('delivery', ['impact', 'file', 'before', 'item', 'usage', 'actor', 'data', 'tokens', 'host', 'ctx-use-id'], [], ({ root, opts, args: [cmd] }) => {
-  if (opts.help) return { text: 'Usage: craft-delivery replay|requirements|joint|map|qa|retire|observe|status|measure|metrics|checkpoint|export|import [--file PATH] [--impact REPORT] [--actor SESSION --data JSON] [--ctx-use-id ID] [--tokens N | --usage FILE] [--host HOST] [--root DIR --task-id ID --json]' };
+runTool('delivery', ['impact', 'file', 'before', 'item', 'usage', 'links', 'actor', 'data', 'tokens', 'host', 'ctx-use-id'], [], ({ root, opts, args: [cmd] }) => {
+  if (opts.help) return { text: 'Usage: craft-delivery replay|requirements|joint|map|qa|retire|observe|status|measure|metrics|checkpoint|export|import [--file PATH] [--impact REPORT] [--actor SESSION --data JSON] [--ctx-use-id ID] [--tokens N | --usage FILE [--links FILE]] [--host HOST] [--root DIR --task-id ID --json]' };
+  if (opts.links !== undefined) requireInput(cmd === 'measure' && opts.usage && opts.links, 'Expected measure --usage FILE --links FILE');
   if (cmd === 'replay') return replay(report(root, opts.before), report(root, opts.file), opts.item);
   if (cmd === 'requirements') return requirements(report(root, opts.file), opts.before && report(root, opts.before));
   if (cmd === 'joint') return joint(root, JSON.parse(opts.data || 'null'));
@@ -42,7 +43,7 @@ runTool('delivery', ['impact', 'file', 'before', 'item', 'usage', 'actor', 'data
   const taskId = opts['task-id'] || process.env.SC_TASK_ID || readTaskState(root).taskId;
   if (cmd === 'checkpoint') return checkpoint(root, taskId, opts);
   if (cmd === 'export' || cmd === 'import') return transfer(root, taskId, opts.file, cmd);
-  if (cmd === 'measure' && opts.usage) return measureUsage(root, taskId, opts.usage, opts.host);
+  if (cmd === 'measure' && opts.usage) return measureUsage(root, taskId, opts.usage, opts.host, opts.links);
   if (cmd === 'measure') return measure(root, taskId, Number(opts.tokens || 'invalid'), opts.host);
   const scan = scanRepoAntiGaming(root);
   requireInput(!scan.error, 'Cannot inspect Git diff');

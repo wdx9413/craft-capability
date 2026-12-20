@@ -815,3 +815,26 @@ test('focus is retained when five lines or a single line exceed the output budge
   assert.match(sample('x'.repeat(700) + 'focus-here'), /focus-here/);
   assert.match(sample('focus-match'), /focus-match/);
 });
+
+test('中文失败和进程退出证据在高压缩与重复读取时仍可见', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'slim-cn-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const issues = ['工单查询失败', '请求超时', '权限不足', '异常退出', '错误码 504', '连接被拒绝', '退出码 137', 'exit status 137'];
+  const sample = (line) => 'ok\n'.repeat(300) + line + '\nok\n'.repeat(300);
+  const options = { root, env: { SC_TASK_ID: 'cn' }, hint: 'log', maxChars: 400, contextUsagePct: 90 };
+  for (const issue of issues) {
+    compressOutput(sample(issue), options);
+    assert.ok(compressOutput(sample(issue), options).text.includes(issue), issue);
+  }
+});
+
+test('passing Node test names do not crowd out real failures or force a full log', () => {
+  const passed = Array.from({ length: 120 }, (_, i) => `✔ handle error case ${i} (2.01ms)`);
+  const failed = '✖ 超时后恢复 (3.4ms)';
+  const lines = [...passed, failed, '✔ deployment failed', ...passed, 'ℹ fail 1'];
+  const result = compressOutput(lines.join('\n'), { maxChars: 1200, saveRaw: false, hint: 'log' });
+  assert.equal(result.compressed, true);
+  assert.ok(result.text.includes(failed));
+  assert.ok(result.text.includes('✔ deployment failed'));
+  assert.ok(result.text.includes('ℹ fail 1'));
+});

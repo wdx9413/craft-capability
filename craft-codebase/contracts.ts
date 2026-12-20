@@ -138,6 +138,9 @@ export function compareContract(root: string, file: string, base: string, peers:
       for (const entry of files.files) {
         const names = new Set<string>();
         for (const token of entry.content.matchAll(/\w+/g)) if (affected.has(token[0])) names.add(token[0]);
+        for (const [, , wire] of entry.content.matchAll(/(["'])(\w+(?:-\w+)+)(?:,omitempty)?\1/gu)) {
+          if (affected.has(wire)) names.add(wire);
+        }
         if (names.size > limit) truncated = true;
         if (names.size) {
           const bindings: ReturnType<typeof consumerBindings> = matches.length < limit

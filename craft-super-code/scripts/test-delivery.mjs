@@ -494,3 +494,67 @@ test('a passing sibling or an empty file cannot prove the mapped assertion', (t)
     cli('qa', [observation], 'qa', 2);
   }
 });
+
+test('measure binds a closed request bill to a complete transcript and rejects conflicting evidence', (t) => {
+  const { root, cli, verify, write } = fixture(t);
+  verify();
+  const file = '.craft/tmp/usage.jsonl';
+  const links = '.craft/tmp/requests.json';
+  const args = ['--host', 'codex', '--usage', file, '--links', links];
+  assert.match(cli('--help').text, /--links FILE/u);
+  const record = (task) => JSON.stringify({
+    type: 'token_usage_record',
+    timestamp: new Date().toISOString(),
+    payload: { task_id: task, response_id: 'a', usage: { input_tokens: 7, output_tokens: 2 } } });
+  const bill = { task: 'task', host: 'codex', id: 'a', stage: 'unknown', agent: 'unknown', usdMicros: 125000 };
+  const ledger = { schema: 'craft.requests.v1', task: 'task', closed: true, requests: [bill] };
+  const measure = (code) => cli('measure', null, 'dev', code, args).usage;
+  const valid = record('task');
+  write(file, `${valid}\n`);
+  write(links, JSON.stringify(ledger));
+  const result = measure(0);
+  assert.equal(result.coverage, 'complete');
+  assert.equal(result.billing.actualUsd, 0.125);
+  const completeMetrics = cli('metrics').groups[0];
+  assert.equal(completeMetrics.host, 'codex');
+  assert.equal(completeMetrics.tokensPerTask, 9);
+  write(links, JSON.stringify({ ...ledger, requests: [{ ...bill, usdMicros: 0 }] }));
+  assert.notEqual(measure(0).digest, result.digest);
+  write(links, JSON.stringify({ ...ledger, requests: [bill, { ...bill, id: 'missing' }] }));
+  const partial = measure(0);
+  assert.equal(partial.coverage, 'partial');
+  assert.equal(partial.billing.actualUsd, null);
+  const partialMetrics = cli('metrics').groups[0];
+  assert.equal(partialMetrics.host, 'codex');
+  assert.equal(partialMetrics.tokensPerTask, null);
+  for (const invalid of [[], null, { ...ledger, task: 'wrong' }, { ...ledger, closed: false }]) {
+    write(links, JSON.stringify(invalid));
+    measure(2);
+  }
+  for (const text of ['{"private-marker":', ' '.repeat(1048577), Buffer.from([255])]) {
+    write(links, text);
+    assert.doesNotMatch(cli('measure', null, 'dev', 2, args), /private-marker/u);
+  }
+  write(links, JSON.stringify(ledger));
+  for (const text of [`${valid}\n{`, `${valid}\n${record('other')}`]) {
+    write(file, text);
+    measure(2);
+  }
+  fs.symlinkSync(path.join(root, links), path.join(root, 'alias'));
+  cli('measure', null, 'dev', 2, [...args.slice(0, -1), 'alias']);
+  cli('measure', null, 'dev', 2, ['--tokens', '9', '--host', 'codex', '--links', links]);
+  const stored = JSON.parse(fs.readFileSync(path.join(root, '.craft/tmp/tasks/task/outcomes.json'), 'utf8'));
+  assert.deepEqual(Object.values(stored)[0].usage, partial);
+  const manual = cli('measure', null, 'dev', 0, ['--tokens', '99', '--host', 'claude']);
+  assert.equal(manual.tokens, 99);
+  assert.equal(manual.usage, undefined);
+  measure(2);
+  const manualMetrics = cli('metrics').groups[0];
+  assert.equal(manualMetrics.host, 'claude');
+  assert.equal(manualMetrics.tokensPerTask, 99);
+  write(file, valid);
+  const replaced = cli('measure', null, 'dev', 0, args);
+  assert.equal(replaced.usage.billing.actualUsd, 0.125);
+  assert.equal(replaced.tokens, undefined);
+  assert.equal(replaced.source, undefined);
+});

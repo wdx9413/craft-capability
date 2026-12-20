@@ -3,11 +3,20 @@ const durations = new Set([
   'rpc.client.duration', 'db.client.operation.duration', 'http.server.duration', 'http.client.duration',
 ]);
 
+export function deployment(attributes) {
+  const tags = attributes.filter((attr) => ['deployment.environment.name', 'deployment.environment'].includes(attr.key));
+  const names = new Set(tags.map((attr) => attr.value.stringValue));
+  if (names.size > 1 || tags.some(({ value }) => typeof value.stringValue !== 'string' || !value.stringValue.trim())) {
+    throw new Error('Invalid deployment environment');
+  }
+  return tags[0]?.value.stringValue;
+}
+
 export function metricLinks(input, lookup) {
   if (input.status) return { status: input.status };
   const result = { linked: 0, unmatched: 0, unsupported: 0, invalid: 0, duplicates: 0, links: [] };
   const seen = new Set();
-  function collect(metric, service) {
+  function collect(metric, service, environment) {
     const series = metric.histogram ?? metric.exponentialHistogram ?? metric.gauge;
     if (!durations.has(metric.name) || !['s', 'ms'].includes(metric.unit) || !Array.isArray(series?.dataPoints)) {
       result.unsupported++;
@@ -29,7 +38,7 @@ export function metricLinks(input, lookup) {
           result.invalid++;
           continue;
         }
-        const link = lookup(traceId, spanId, service, BigInt(timeUnixNano));
+        const link = lookup(traceId, spanId, service, BigInt(timeUnixNano), environment);
         if (!link) {
           result.unmatched++;
           continue;
@@ -49,8 +58,9 @@ export function metricLinks(input, lookup) {
   try {
     for (const group of JSON.parse(input.text).resourceMetrics) {
       const service = group.resource.attributes.find((attr) => attr.key === 'service.name').value.stringValue;
+      const environment = deployment(group.resource.attributes);
       for (const scope of group.scopeMetrics) {
-        for (const metric of scope.metrics) collect(metric, service);
+        for (const metric of scope.metrics) collect(metric, service, environment);
       }
     }
   } catch { return { status: 'invalid' }; }

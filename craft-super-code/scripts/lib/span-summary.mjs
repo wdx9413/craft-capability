@@ -1,21 +1,26 @@
-import { metricLinks } from './metric-links.mjs';
+import { deployment, metricLinks } from './metric-links.mjs';
 import { createHash } from 'node:crypto';
 
 function reference(...values) {
   return createHash('sha256').update(JSON.stringify(values)).digest('hex').slice(0, 24);
 }
 
-function span(service, raw) {
+function scopedTrace(traceId, environment) {
+  return environment === undefined ? traceId : [environment, traceId];
+}
+
+function span(service, raw, environment) {
   const { traceId, spanId, parentSpanId, startTimeUnixNano, endTimeUnixNano } = raw;
   if (![traceId, spanId].every((id) => typeof id === 'string' && id.trim()) ||
       ![startTimeUnixNano, endTimeUnixNano].every((n) => typeof n === 'string' && /^\d{1,20}$/u.test(n))) return null;
+  const scope = scopedTrace(traceId, environment);
   const duration = BigInt(endTimeUnixNano) - BigInt(startTimeUnixNano);
   if (duration < 0n || parentSpanId === spanId) return null;
   const status = new Map([[1, 'success'], [2, 'failure'], ['STATUS_CODE_OK', 'success'], ['STATUS_CODE_ERROR', 'failure']]);
   return {
-    trace: reference(traceId),
-    span: reference(traceId, spanId),
-    parent: parentSpanId ? reference(traceId, parentSpanId) : null,
+    trace: reference(scope),
+    span: reference(scope, spanId),
+    parent: parentSpanId ? reference(scope, parentSpanId) : null,
     service: reference(service),
     startMs: Number(BigInt(startTimeUnixNano) / 1000000n),
     durationMs: Number(duration) / 1e6,
@@ -36,10 +41,11 @@ export function spans(input, evidence) {
   try {
     for (const resource of JSON.parse(input.text).resourceSpans) {
       const service = resource.resource.attributes.find((a) => a.key === 'service.name').value.stringValue;
+      const environment = deployment(resource.resource.attributes);
       for (const scope of resource.scopeSpans) {
         for (const raw of scope.spans) {
           if (++seen > 5000) return { status: 'truncated', code: 3 };
-          const item = span(service, raw);
+          const item = span(service, raw, environment);
           if (!item) { invalid++; continue; }
           const start = BigInt(raw.startTimeUnixNano);
           const end = BigInt(raw.endTimeUnixNano);
@@ -70,8 +76,8 @@ export function spans(input, evidence) {
   let metrics;
   let code;
   if (evidence) {
-    metrics = metricLinks(evidence, (traceId, spanId, service, time) => {
-      const entry = index.get(reference(traceId, spanId));
+    metrics = metricLinks(evidence, (traceId, spanId, service, time, environment) => {
+      const entry = index.get(reference(scopedTrace(traceId, environment), spanId));
       if (!service || !entry || entry.service !== reference(service)) return null;
       const [start, end] = windows.get(entry.span);
       if (time < start || time > end) return null;

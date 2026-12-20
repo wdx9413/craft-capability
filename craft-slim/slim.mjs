@@ -22,7 +22,13 @@ const DEFAULT_MAX_RAW_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 const DEFAULT_SLIM_MAX_TOTAL_BYTES = 20 * 1024 * 1024;
 const VALID_KINDS = new Set(["auto", "diff", "status", "grep", "list", "json", "log"]);
-const FATAL_ERROR_RE = /error|fail|exception|panic|assert|fatal|traceback|✖|✘|\bERR\b|\b(?:timeout|timed out|segmentation fault|out of memory|killed|permission denied|not ok|exit(?: code)?[=: ]+[1-9]\d*)\b/iu;
+const FATAL_ERROR_RE = /失败|超时|权限不足|异常|错误|拒绝|退出码[：: =]*[1-9]\d*|error|fail|exception|panic|assert|fatal|traceback|✖|✘|\bERR\b|\b(?:timeout|timed out|segmentation fault|out of memory|killed|permission denied|not ok|exit(?: code| status)?[=: ]+[1-9]\d*)\b/iu;
+
+function isFailureLine(line) {
+  // Node's spec reporter includes the test name even when a negative case passes.
+  return !/^✔ .+ \(\d+(?:\.\d+)?ms\)$/u.test(line) && FATAL_ERROR_RE.test(line);
+}
+
 const WARN_RE = /\bwarn(?:ing)?\b|deprecated|⚠/iu;
 const SLIM_LOG_FILE_RE = /^\d+-(?:[a-f0-9]{24}-)?[a-f0-9]{8}\.log$/u;
 
@@ -334,7 +340,7 @@ function compressLog(lines, maxLines) {
   // Tier 2: fatal error lines FIRST, then their ±1 neighbor context.
   const fatalIndices = [];
   for (let i = 0; i < deduped.length; i += 1) {
-    if (FATAL_ERROR_RE.test(deduped[i])) fatalIndices.push(i);
+    if (isFailureLine(deduped[i])) fatalIndices.push(i);
   }
   for (const idx of fatalIndices) addIdx(idx);
   for (const idx of fatalIndices) {
@@ -480,7 +486,7 @@ function expandLog(args) {
     if (!range || +range[1] > +range[2]) throw new Error('Expected START:END');
     return lines.slice(+range[1] - 1, +range[2]).join('\n');
   }
-  if (args.errors) return lines.filter(line => FATAL_ERROR_RE.test(line)).join('\n');
+  if (args.errors) return lines.filter(isFailureLine).join('\n');
   return lines.filter(line => line.includes(args.contains ?? '')).join('\n');
 }
 
@@ -492,8 +498,8 @@ function changedLines(root, previous, lines, maxLines) {
   let oldEnd = old.length;
   while (end > start && oldEnd > start && lines[end - 1] === old[oldEnd - 1]) { end--; oldEnd--; }
   if (end - start + 5 > maxLines) return null;
-  const before = new Set(old.filter(line => FATAL_ERROR_RE.test(line)));
-  const after = new Set(lines.filter(line => FATAL_ERROR_RE.test(line)));
+  const before = new Set(old.filter(isFailureLine));
+  const after = new Set(lines.filter(isFailureLine));
   const persistent = [...after].filter(line => before.has(line)).length;
   return ['[craft-slim] changed lines ' + (start + 1) + ' (removed ' + (oldEnd - start) + ', added ' + (end - start) + ')',
     `failure lines: added=${after.size - persistent} persistent=${persistent} absent=${before.size - persistent}`,
@@ -550,7 +556,7 @@ export function compressOutput(rawText, options = {}) {
     };
   }
 
-  const critical = new Set(lines.filter(line => FATAL_ERROR_RE.test(line)));
+  const critical = new Set(lines.filter(isFailureLine));
   let body;
   if (kind === "diff") body = compressDiff(lines, maxLines);
   else if (kind === "status") body = compressStatus(lines, maxLines);

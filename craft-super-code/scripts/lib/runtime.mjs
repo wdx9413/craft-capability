@@ -1,6 +1,7 @@
 import { probe, replayHealth } from './local-probe.mjs';
 import { spans } from './span-summary.mjs';
 import fs from 'node:fs';
+import { isUtf8 } from 'node:buffer';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { requireInput, safePath } from './tool-cli.mjs';
@@ -9,13 +10,21 @@ const limit = 1024 * 1024;
 const causes = new Set(['timeout', 'connection', 'permission', 'validation', 'exception']);
 const fingerprint = (text) => createHash('sha256').update(text).digest('hex').slice(0, 16);
 
+function decode(data) {
+  return isUtf8(data) ? { text: data.toString('utf8') } : { status: 'invalid' };
+}
+
+function validRevision(value) {
+  return value === undefined || (typeof value === 'string' && value.length > 0 && value.trim() === value);
+}
+
 function read(root, file) {
   if (file === undefined) {
     // Keep synchronous CLI dispatch while bounding a stalled pipe.
     const result = spawnSync(process.execPath, ['-e', 'process.stdin.pipe(process.stdout)'],
       { stdio: ['inherit', 'pipe', 'ignore'], timeout: 3000, maxBuffer: limit });
     if (result.status !== 0) return { status: result.error?.code === 'ENOBUFS' ? 'truncated' : 'failed' };
-    return { text: result.stdout.toString() };
+    return decode(result.stdout);
   }
   const target = safePath(root, file);
   requireInput(fs.lstatSync(target, { throwIfNoEntry: false })?.isFile() !== false, 'Expected a regular file');
@@ -28,7 +37,7 @@ function read(root, file) {
       if (!n) break;
       size += n;
     }
-    return size > limit ? { status: 'truncated' } : { text: data.toString('utf8', 0, size) };
+    return size > limit ? { status: 'truncated' } : decode(data.subarray(0, size));
   } finally { fs.closeSync(fd); }
 }
 
@@ -50,18 +59,22 @@ function sample(root, file, opts, scrub) {
     let row;
     try { row = JSON.parse(line); } catch { invalid++; continue; }
     if (typeof row?.id !== 'string' || !row.id.trim() ||
+        !validRevision(row.revision) ||
+        (Object.hasOwn(row, 'environment') && (typeof row.environment !== 'string' || !row.environment.trim())) ||
         !['success', 'failure', 'unknown'].includes(row.outcome)) { invalid++; continue; }
     const value = {
       outcome: row.outcome,
       cause: row.outcome === 'failure' && causes.has(row.cause) ? row.cause : 'unknown',
-      service: typeof row.service === 'string' ? fingerprint(row.service) : null,
-      revision: typeof row.revision === 'string' ? fingerprint(row.revision) : null,
+      environment: row.environment ? fingerprint(row.environment) : null,
+      service: typeof row.service === 'string' && row.service.trim() ? fingerprint(row.service) : null,
+      revision: row.revision ? fingerprint(row.revision) : null,
       location: location(root, row, scrub),
     };
-    if (rows.has(row.id)) {
+    const key = JSON.stringify([value.environment, value.service, row.id]);
+    if (rows.has(key)) {
       duplicates++;
-      if (JSON.stringify(rows.get(row.id)) !== JSON.stringify(value)) rows.set(row.id, { outcome: 'unknown', cause: 'conflict' });
-    } else rows.set(row.id, value);
+      if (JSON.stringify(rows.get(key)) !== JSON.stringify(value)) rows.set(key, { outcome: 'unknown', cause: 'conflict' });
+    } else rows.set(key, value);
     if (rows.size > 5000) return { status: 'truncated' };
   }
   const total = Number(opts.total ?? rows.size);
@@ -108,6 +121,7 @@ function local(root, opts) {
 
 export function runtime(root, action, opts, scrub) {
   requireInput(process.env.SC_RUNTIME !== 'off', 'Runtime disabled');
+  requireInput(validRevision(opts.revision) && validRevision(opts['before-revision']), 'Invalid revision');
   if (action === 'replay') return replayHealth(opts);
   if (['http', 'container', 'port'].includes(action)) return probe(action, opts);
   requireInput(action === 'trace' || action === 'local' || action === 'observe' || (action === 'compare' && opts.before && opts.log), 'Expected local, observe or compare --before FILE --log FILE');
@@ -117,7 +131,7 @@ export function runtime(root, action, opts, scrub) {
     const { rows, ...current } = sample(root, opts.log, opts, scrub);
     if (!rows) return { ...current, code: 3 };
     if (action === 'observe') return current;
-    const { rows: previous, ...before } = sample(root, opts.before, opts, scrub);
+    const { rows: previous, ...before } = sample(root, opts.before, { ...opts, revision: opts['before-revision'] }, scrub);
     if (!previous) return { before, current, code: 3 };
     let paired = 0;
     let recovered = 0;
@@ -132,7 +146,10 @@ export function runtime(root, action, opts, scrub) {
       }
     }
     const comparable = before.status === 'observed' && current.status === 'observed' && paired === rows.size && paired === previous.size;
-    return { before, current, paired, recovered, regressed, comparable };
+    const verifiedRecovery = comparable && recovered > 0 && !current.outcomes.failure
+      && before.revision === 'match' && current.revision === 'match' && opts['before-revision'] !== opts.revision
+      && [...rows.values()].every((row) => row.environment && row.service);
+    return { before, current, paired, recovered, regressed, comparable, verifiedRecovery };
   } catch (error) {
     if (error.exitCode) throw error;
     const status = error.code === 'EACCES' ? 'denied' : 'failed';

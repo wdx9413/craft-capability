@@ -45,3 +45,7 @@ ctx history ENTRY
 
 note 和 upsert 支持 --draft。手动跨层晋升需 --confirm-share。check 检查一致性，maintain 先预览，--apply 执行。forget --id ENTRY 预览派生范围，确认后加 --apply。遗忘不负责删除仓库外备份。migrate --from DIR 仅处理已知旧数据格式。先在副本验证后再切换。
 迁移前用 craft-ctx migrate --from DIR --dry-run --json 核对候选数量、范围及转换后正文摘要。去掉 --dry-run 才写入。仅接受旧目录内的文件引用，解析失败时整批停止，索引快照保存在目标层的 .snapshots 下。
+
+### 纠正已记录的反馈
+
+当同一任务的同一证据先记录为未知、成功或失败，之后确认存在反例，可用相同的条目、修订、任务与证据标识再次反馈。非空的 `--counter-example` 优先于普通结果，按 `misleading` 记入反馈日志并暂停当前修订的经验，重复提交同一反例不重复计数。旧修订的反馈仅记录在日志中。历史反馈不会被覆盖。

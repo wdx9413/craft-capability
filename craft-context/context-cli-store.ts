@@ -1215,6 +1215,7 @@ export class CraftContextStore {
       const counterExamples: ContextCounterExample[] = [];
       for (const ev of events) {
         if (ev.type !== "feedback" || ev.entryId !== id || revokedIds.has(ev.eventId)) continue;
+        if (ev.revision !== undefined && ev.revision !== revision) continue;
         if (ev.outcome === "hit") {
           hitCount += 1;
           consecutiveFails = 0;
@@ -2586,7 +2587,7 @@ export class CraftContextStore {
    */
   feedback(
     id: string,
-    outcome: ContextFeedbackOutcome,
+    reportedOutcome: ContextFeedbackOutcome,
     nowIso = new Date().toISOString(),
     options: ContextFeedbackOptions = {},
   ): ContextFeedbackResult {
@@ -2599,6 +2600,8 @@ export class CraftContextStore {
     const currentRev = current.revision ?? 1;
     const targetRev = options.revision ?? currentRev;
 
+    // Persist an explicit counterexample as negative evidence even after neutral feedback.
+    const outcome = options.counterExample?.trim() ? 'misleading' : reportedOutcome;
     // Deduplicate by (taskId, entryId, revision, evidenceId)
     if (options.evidenceId) {
       const events = this.readLocalEvents();
@@ -2609,7 +2612,8 @@ export class CraftContextStore {
         && e.entryId === current.id
         && (e.revision ?? 1) === targetRev
         && (e.taskId ?? "") === (options.taskId ?? "")
-        && e.evidenceId === options.evidenceId,
+        && e.evidenceId === options.evidenceId
+        && (outcome !== 'misleading' || e.outcome === 'misleading'),
       );
       const repeatedHit = outcome === 'hit' && !options.counterExample
         && current.evidenceRefs?.some((ref) =>
@@ -2663,7 +2667,7 @@ export class CraftContextStore {
       };
     }
 
-    const hasCounterExample = outcome === "misleading" || Boolean(options.counterExample);
+    const hasCounterExample = outcome === 'misleading';
     const nextEvidenceRefs = [...(current.evidenceRefs ?? [])];
     if (options.evidenceId && options.evidenceId !== options.useId && outcome === 'hit') {
       const dupEv = nextEvidenceRefs.some((e) => e.evidenceId === options.evidenceId && (e.taskId ?? "") === (options.taskId ?? ""));

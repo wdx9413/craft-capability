@@ -97,3 +97,29 @@ test('contract consumers include mapped wire fields and primitive type risks', (
   writeFileSync(schema, JSON.stringify({ properties: { price: { type: 'integer' } } }));
   assert.equal(report().consumers[0].candidates[0].bindings[0].risk, 'shape-match');
 });
+
+test('contracts preserve hyphenated aliases across four consumer languages', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'wire-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const peer = join(root, 'peer');
+  for (const dir of [root, peer]) execFileSync('git', ['init', '-q', dir]);
+  const schema = join(root, 'item.schema.json');
+  writeFileSync(schema, JSON.stringify({ properties: { 'item-id': { type: 'integer' } } }));
+  execFileSync('git', ['-C', root, 'add', 'item.schema.json']);
+  execFileSync('git', ['-C', root, '-c', 'user.name=test', '-c', 'user.email=test@local', 'commit', '-qm', 'base']);
+  writeFileSync(schema, JSON.stringify({ properties: { 'item-id': { type: 'string' } } }));
+  writeFileSync(join(peer, 'item.go'), 'ID int `json:"item-id,omitempty"`');
+  writeFileSync(join(peer, 'item.java'), '@JsonProperty("item-id")\nprivate String id;');
+  writeFileSync(join(peer, 'item.py'), 'id: int = Field(alias="item-id")');
+  writeFileSync(join(peer, 'item.ts'), 'interface Item {\n  "item-id"?: string;\n}');
+  writeFileSync(join(peer, 'other.ts'), 'const diff = item-id; const other = "other-name";');
+  const result = runCraftCb(['contracts', 'item.schema.json', peer], root);
+  assert.equal(result.exitCode, 0, result.output);
+  const { candidates } = JSON.parse(result.output).consumers[0];
+  assert.deepEqual(candidates.map((c: any) => [c.path, c.bindings[0].wire, c.bindings[0].risk]), [
+    ['item.go', 'item-id', 'type-mismatch'],
+    ['item.java', 'item-id', 'shape-match'],
+    ['item.py', 'item-id', 'type-mismatch'],
+    ['item.ts', 'item-id', 'shape-match'],
+  ]);
+});

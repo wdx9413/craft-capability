@@ -167,3 +167,31 @@ test('Go JSON events bind exact package, method, assertion and final runner resu
   assert.equal(replay('go', 'other::TestLookup', old, fixed).previous, 'unknown');
   assert.equal(replay('unknown', item, old, fixed).source, 'unsupported');
 });
+
+test('OTLP parent and metric associations cannot cross deployment environments', (t) => {
+  const { trace } = fixture(t);
+  const attr = (key, stringValue) => ({ key, value: { stringValue } });
+  const env = attr('deployment.environment.name', 'sensitive-example');
+  const legacy = attr('deployment.environment', 'sensitive-example');
+  const other = attr('deployment.environment.name', 'other');
+  const resource = (service, ...tags) => ({ attributes: [attr('service.name', service), ...tags] });
+  const root = { traceId: 't', spanId: 'root', startTimeUnixNano: '1', endTimeUnixNano: '3', status: { code: 1 } };
+  const child = { ...root, spanId: 'child', parentSpanId: 'root' };
+  const group = (name, item, ...tags) => ({
+    resource: resource(name, ...tags),
+    scopeSpans: [{ spans: [item] }],
+  });
+  const report = { resourceSpans: [group('api', root, env), group('db', child, legacy), group('db', child, other)] };
+  const sample = { traceId: 't', spanId: 'child', timeUnixNano: '2', asDouble: 1 };
+  const metric = { name: 'rpc.server.duration', unit: 'ms', gauge: { dataPoints: [{ exemplars: [sample] }] } };
+  const metrics = (...tags) => ({ resourceMetrics: [{ resource: resource('db', ...tags), scopeMetrics: [{ metrics: [metric] }] }] });
+  const result = trace(report, metrics(env));
+  assert.equal(result.spans, 3);
+  assert.equal(result.orphans, 1);
+  assert.equal(result.timeline[1].parent, result.timeline[0].span);
+  assert.equal(result.metrics.links[0].span, result.timeline[1].span);
+  assert.notEqual(result.timeline[2].trace, result.timeline[0].trace);
+  assert.equal(trace(report, metrics()).metrics.unmatched, 1);
+  assert.equal(trace(report, metrics(other, legacy), 3).metrics.status, 'invalid');
+  assert.equal(trace({ resourceSpans: [group('api', root, attr('deployment.environment', ''))] }, metrics(), 3).status, 'invalid');
+});

@@ -292,3 +292,55 @@ test('outcomes group by latest verified UTC month with undated samples kept outs
   assert.equal(report.trend[0].reworkRate, 0.5);
   assert.equal(report.trend[1].tokensPerPass, 15);
 });
+
+test('outcomes separates first pass and rework bills, excluding estimates and partial ledgers', async (t) => {
+  const { runCraftUsage } = await import('../cli.ts');
+  const fs = await import('node:fs');
+  const dir = fs.mkdtempSync(`${(await import('node:os')).tmpdir()}/bills-`);
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const task = `${dir}/.craft/tmp/tasks/private`;
+  fs.mkdirSync(task, { recursive: true });
+  const report = async (rows: unknown[]) => {
+    fs.writeFileSync(`${task}/outcomes.json`, JSON.stringify({ ...rows }));
+    return JSON.parse((await runCraftUsage(['outcomes', dir])).output);
+  };
+  const row = { mode: 'auto', attempts: 1, failures: 0, firstPass: true, passed: true, uses: [], tokens: 15 };
+  const usage = { coverage: 'complete', billing: { actualUsd: 0.125, estimatedUsd: 99 } };
+  const first = { ...row, usage };
+  const retry = { ...first, attempts: 2, failures: 1, firstPass: false, tokens: 35 };
+  const failed = { ...first, failures: 1, firstPass: false, passed: false };
+  const full = await report([first, retry, failed]);
+  assert.equal(full.actualUsdPerPass, 0.1875);
+  assert.equal(full.groups[0].actualUsdPerPass, 0.1875);
+  assert.equal(full.firstPassTokens, 15);
+  assert.equal(full.reworkedPassTokens, 35);
+  assert.equal((await report([failed])).actualUsdPerPass, null);
+  for (const missing of [undefined, { ...usage, coverage: 'partial' }, { ...usage, billing: { estimatedUsd: 1 } },
+    { ...usage, billing: { actualUsd: -1 } }]) {
+    const partial = await report([first, { ...retry, usage: missing }]);
+    assert.equal(partial.actualUsdPerPass, null);
+    assert.equal(partial.billedTasks, 1);
+  }
+  assert.equal((await report([row])).reworkedPassTokens, null);
+  assert.equal((await report([{ ...row, tokens: undefined }])).firstPassTokens, null);
+});
+
+test('invalid failures and unsafe billing totals cannot become measured averages', async (t) => {
+  const { runCraftUsage } = await import('../cli.ts');
+  const fs = await import('node:fs');
+  const dir = fs.mkdtempSync(`${(await import('node:os')).tmpdir()}/invalid-bills-`);
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const task = `${dir}/.craft/tmp/tasks/anonymous`;
+  fs.mkdirSync(task, { recursive: true });
+  const row = { attempts: 1,
+    firstPass: false,
+    passed: true,
+    uses: [],
+    tokens: 12,
+    usage: { coverage: 'complete', billing: { actualUsd: 1e12 } } };
+  fs.writeFileSync(`${task}/outcomes.json`, JSON.stringify({ a: row, b: { ...row, failures: 1 }, c: { ...row, failures: 0 } }));
+  const result = JSON.parse((await runCraftUsage(['outcomes', dir])).output);
+  assert.equal(result.actualUsdPerPass, null);
+  assert.equal(result.reworkedPassTokens, null);
+  assert.equal(result.firstPassTokens, null);
+});

@@ -9,15 +9,36 @@ export function forecast(tokens: number | null, progress?: string, limit?: numbe
 }
 
 function empty() {
-  return { tasks: 0, passed: 0, firstPass: 0, rework: 0, unknownRework: 0, observedTokens: 0, measured: 0 };
+  return {
+    tasks: 0,
+    passed: 0,
+    firstPass: 0,
+    rework: 0,
+    unknownRework: 0,
+    observedTokens: 0,
+    measured: 0,
+    billedTasks: 0,
+    billedMicros: 0,
+    firstPassTotal: 0,
+    reworkedTotal: 0,
+    firstPasses: 0,
+    reworkedPasses: 0,
+  };
 }
 
 function summarize(bucket: ReturnType<typeof empty>, incomplete: boolean) {
   const { tasks, passed, measured, observedTokens } = bucket;
+  const complete = !incomplete && measured === tasks;
   return { ...bucket,
+    actualUsdPerPass: !incomplete && passed && bucket.billedTasks === tasks
+      ? bucket.billedMicros / 1e6 / passed : null,
+    firstPassTokens: complete && bucket.firstPasses
+      ? bucket.firstPassTotal / bucket.firstPasses : null,
+    reworkedPassTokens: complete && bucket.reworkedPasses
+      ? bucket.reworkedTotal / bucket.reworkedPasses : null,
     firstPassRate: tasks ? bucket.firstPass / tasks : null,
     reworkRate: tasks && !bucket.unknownRework ? bucket.rework / tasks : null,
-    tokensPerPass: !incomplete && measured === tasks && passed ? observedTokens / passed : null };
+    tokensPerPass: complete && passed ? observedTokens / passed : null };
 }
 
 // Read only the project directories explicitly selected for aggregation. Never export identifiers.
@@ -69,7 +90,14 @@ export function outcomes(directories: string[]) {
         } else {
           undated++;
         }
+        const usd = row.usage?.billing?.actualUsd;
+        const micros = Math.round(usd * 1e6);
         for (const bucket of buckets) {
+          if (row.usage?.coverage === 'complete' && Number.isFinite(usd) && usd >= 0 &&
+              Number.isSafeInteger(bucket.billedMicros + micros)) {
+            bucket.billedTasks++;
+            bucket.billedMicros += micros;
+          }
           bucket.tasks++;
           bucket.passed += Number(row.passed);
           bucket.firstPass += Number(row.firstPass);
@@ -83,6 +111,14 @@ export function outcomes(directories: string[]) {
           if (Number.isSafeInteger(tokens) && tokens >= 0 && Number.isSafeInteger(bucket.observedTokens + tokens)) {
             bucket.observedTokens += tokens;
             bucket.measured++;
+            if (row.passed && row.failures === 0 && row.firstPass) {
+              bucket.firstPasses++;
+              bucket.firstPassTotal += tokens;
+            } else if (row.passed && Number.isSafeInteger(row.failures)
+                && row.failures > 0 && row.failures < row.attempts) {
+              bucket.reworkedPasses++;
+              bucket.reworkedTotal += tokens;
+            }
           }
         }
         if (row.usage && row.usage.coverage !== 'complete') incomplete = true;

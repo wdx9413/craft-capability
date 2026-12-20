@@ -75,3 +75,7 @@ Set SC_TASK_ID consistently for Slim, Context and Verify in one repository. `cra
 `craft-usage audit FILE --json` 在单次会话中按调用标识关联请求与结果。仅当工具名、输入和失败输出都相同，才把不同调用中后续的失败计入 `repeatedFailures`。失败来自显式错误标记或错误行特征，属于排查线索。无法关联的失败输出计入 `unattributedFailures`。报告不输出用于比对的输入、正文或指纹。
 
 `subagentResults` 按子代理调用计数。只有结果事件中显式的布尔值 `adopted` 才能确认采用或未采用。Codex 用 `call_id` 关联，Claude 用 `id` 和 `tool_use_id`，Antigravity 用 `id` 和 `tool_call_id`。缺少标识、重复标识、缺少布尔值或结论冲突时归入 `unknown`。普通宿主可能没有此字段，不能根据回复、等待或消耗推断采用情况。
+
+### 首次通过、返工与账单
+
+`craft-usage outcomes [DIR ...]` 在总体、月份和执行模式分组中列出首次通过与返工后通过的平均输入输出 Token（firstPassTokens、reworkedPassTokens）。后者统计整次计划消耗，不能直接当作返工增量。缺测时均值为空。仅在每条计划均有完整请求清单及实际金额且有成功计划时，actualUsdPerPass 才显示总账单除以成功数，含失败计划的消耗。billedTasks 记录完整账单数。清单由使用者提供，不能替代供应商核账。

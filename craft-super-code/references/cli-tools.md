@@ -34,21 +34,21 @@ The local Git common directory stores craft/worktrees.json and content-addressed
 
 ## 本地运行诊断
 
-以可信项目目录为 root。设置 `SC_RUNTIME=off` 可关闭以下入口。
+下列诊断命令从插件目录执行，跨目录读取日志时加 --root 指向可信项目目录。输入文件和标准输入须为有效 UTF-8，修订号不可为空或带首尾空白。设置 `SC_RUNTIME=off` 可关闭以下入口。
 
 ```sh
-node scripts/craft-diagnose.mjs runtime local --pid 1234
-node scripts/craft-diagnose.mjs runtime observe --log failures.jsonl --total 28 --revision abc
-node scripts/craft-diagnose.mjs runtime compare --before old.jsonl --log new.jsonl
+node bin/craft-diagnose.mjs runtime local --pid 1234
+node bin/craft-diagnose.mjs runtime observe --log failures.jsonl --total 28 --revision abc
+node bin/craft-diagnose.mjs runtime compare --before old.jsonl --log new.jsonl --before-revision abc --revision def
 ```
 
 local 检查当前 Node、package.json 中常见脚本名称和指定进程是否存在。进程存在不能证明服务健康。observe 省略 --log 时读取标准输入，最长等待 3 秒。每份输入上限 1 MiB、5000 个样本，超限返回 truncated。每行一个对象，例如
 
 ```json
-{"id":"case-a","outcome":"failure","cause":"timeout","service":"api","revision":"abc","file":"src/app.js","line":12}
+{"id":"case-a","outcome":"failure","cause":"timeout","service":"api","environment":"staging","revision":"abc","file":"src/app.js","line":12}
 ```
 
-id 为同一批次内唯一且前后稳定的样本标识。outcome 取 success、failure、unknown。cause 仅识别 timeout、connection、permission、validation、exception。重复样本只计一次，冲突记为未知。服务与修订号输出摘要，源码只显示本仓存在的相对路径及行号。输出频次最高的 30 组，omittedGroups 表示其他组数。--total 表示预期样本总体，missing 必须独立报告。只有 2 个超时样本时，不能据此解释其余 26 个失败。compare 按 id 和 service 配对已知结果，comparable 仅表示两组样本完整且标识一致，仍需人工确认环境与触发条件。
+同一批次按 environment、service 和 id 组合计数，id 必须前后稳定。环境名可省略，提供时须为非空字符串，输出只保留摘要。outcome 取 success、failure、unknown。cause 仅识别 timeout、connection、permission、validation、exception。重复样本只计一次，冲突记为未知。服务与修订号输出摘要，源码只显示本仓存在的相对路径及行号。输出频次最高的 30 组，omittedGroups 表示其他组数。--total 表示预期样本总体，missing 必须独立报告。只有 2 个超时样本时，不能据此解释其余 26 个失败。compare 仅配对相同环境、服务和 id 的已知结果。两边都缺少环境的旧日志仍可计算 recovered，单边缺少则不配对。comparable 表示两组样本完整且配对一致。只有可比、环境与服务齐全、两侧修订号分别匹配指定且不同的构建、至少一条失败恢复且新样本全部成功时，verifiedRecovery 才为 true。这只核对输入报告，无法认证来源、触发条件或证明因果。
 
 ## 联合验收
 
@@ -71,11 +71,11 @@ node scripts/craft-delivery.mjs joint --root /workspace --data '{"repositories":
 只对自己有权诊断的本机服务使用。每次显式选择端口或容器。SC_RUNTIME=off 同样关闭这些入口。
 
 ```sh
-node scripts/craft-diagnose.mjs runtime port --port 8080
-node scripts/craft-diagnose.mjs runtime http --port 8080 --path /ready --revision build-a
-node scripts/craft-diagnose.mjs runtime container --container abc123abc123
-node scripts/craft-diagnose.mjs runtime trace --log traces.json
-node scripts/craft-diagnose.mjs runtime replay --before-port 8080 --before-revision build-a --port 8081 --revision build-b
+node bin/craft-diagnose.mjs runtime port --port 8080
+node bin/craft-diagnose.mjs runtime http --port 8080 --path /ready --revision build-a
+node bin/craft-diagnose.mjs runtime container --container abc123abc123
+node bin/craft-diagnose.mjs runtime trace --log traces.json
+node bin/craft-diagnose.mjs runtime replay --before-port 8080 --before-revision build-a --port 8081 --revision build-b
 ```
 
 port 只建立 TCP 连接。http 只向 127.0.0.1 发 GET，允许 /health、/healthz、/ready、/readyz 和 /livez，默认 /health。不发送凭据、不跟随重定向、不返回响应正文。与预期构建对照时读取 X-Revision，服务没有声明则为 unknown。replay 对两个隔离服务使用同一路径，只有两个版本都匹配且旧服务 5xx、新服务 2xx 才报告 reproduced。仅证明这个端点的变化。每次连接可用 --timeout-ms 设置 100 至 5000 毫秒，默认 2000。
@@ -102,10 +102,10 @@ delivery replay 的两份 JSON 均包含 revision、isolated、trigger、fixture
 ## 关联标准耗时指标
 
 ```sh
-node scripts/craft-diagnose.mjs runtime trace --log spans.json --evidence metrics.json
+node bin/craft-diagnose.mjs runtime trace --log spans.json --evidence metrics.json
 ```
 
-两份输入分别为 OTLP JSON 的 resourceSpans 和 resourceMetrics，各限 1 MiB。读取 histogram、exponentialHistogram 和 gauge 的 exemplars，支持 HTTP 服务端及客户端请求耗时、RPC 客户端及服务端耗时、数据库操作耗时，单位 s 或 ms。只有服务名、traceId 和 spanId 都匹配且时间戳落在对应跨度的纳秒区间内才关联。相同跨度、指标、时间和值只计一次，最多返回 50 条关联明细。metrics.linked 是匹配的样本数，不能代表全量请求。unmatched、invalid、unsupported 分别记录未配对样本、无效样本和不支持的指标。没有样本时报告 no-match，不能推断耗时为零。指标输入无效或被截断时退出码为 3。
+两份输入分别为 OTLP JSON 的 resourceSpans 和 resourceMetrics，各限 1 MiB。读取 histogram、exponentialHistogram 和 gauge 的 exemplars，支持 HTTP 服务端及客户端请求耗时、RPC 客户端及服务端耗时、数据库操作耗时，单位 s 或 ms。父子跨度和指标按资源属性 deployment.environment.name 隔离，兼容 deployment.environment。两者冲突或值无效时报 invalid，缺失只与缺失配对。只有环境、服务名、traceId 和 spanId 都匹配且时间戳落在对应跨度的纳秒区间内才关联。相同跨度、指标、时间和值只计一次，最多返回 50 条关联明细。metrics.linked 是匹配的样本数，不能代表全量请求。unmatched、invalid、unsupported 分别记录未配对样本、无效样本和不支持的指标。没有样本时报告 no-match，不能推断耗时为零。指标输入无效或被截断时退出码为 3。
 
 ## 非 Node 测试报告
 
@@ -128,3 +128,13 @@ node scripts/craft-delivery.mjs replay --before old.json --file new.json --item 
 ## 市场目录的覆盖率
 
 常规验证直接从 dist/plugins 同步到市场 plugins，再运行离线安装、回退和组合测试。无需 ZIP。同步前核对两个源仓的干净提交，在受控环境重新构建并验证源代码覆盖率。在独立干净的源码工作树运行 `node scripts/build-cli-plugins.mjs --print-build-pin`，从构建端直接取得首行摘要，绑定两个源提交与各包内容。禁止从待验市场目录反推摘要。仅在市场仓使用 `craft-coverage --coverage FILE --include-untracked --marketplace-build DIGEST`，DIGEST 为上述构建端摘要。核对同级两个源仓的提交与干净状态、release.json 中的插件文件数和摘要，并逐字节核对改动的 bin 脚本。已验证的副本在 generated.files 单列，其余手写改动继续执行原门槛。来源、摘要或内容不符时无法通过。此检查不执行仓库代码，不能单独证明构建机器或构建过程可信。
+
+### 请求账单与验收结果
+
+在项目根目录运行 `node <plugin_root>/bin/craft-delivery.mjs measure --task-id TASK --host codex --usage session.jsonl --links requests.json --json`。使用单宿主会话日志（上限 8 MiB）和已关闭的项目内请求清单（上限 1 MiB），每个请求只分配给一个计划。清单格式沿用 craft-usage task。
+
+```json
+{"schema":"craft.requests.v1","task":"TASK","closed":true,"requests":[{"host":"codex","id":"REQUEST","task":"TASK","stage":"rework","agent":"main","usdMicros":350}]}
+```
+
+记录中的宿主、请求 ID、任务和归属应与日志一致。缺少账单时可省略 --links，实付金额保持未知。每次重新验证后更新累计用量，切换计量方式以最后一次成功记录为准。可在项目根目录执行 craft-usage outcomes 查看分组汇总。该报告不改变验收结论。

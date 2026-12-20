@@ -114,3 +114,57 @@ test('runtime help advertises local observation and comparison', (t) => {
   assert.equal(run(['analyze'], 'TypeError: failed').groups[0].errorSig, 'js:TypeError');
   run(['joint'], '', 2, 'delivery');
 });
+
+test('compare scopes each case by environment and service and verifies both builds', (t) => {
+  const { run, write } = fixture(t);
+  const args = ['runtime', 'compare', '--before', 'old', '--log', 'new', '--before-revision', 'a', '--revision', 'b'];
+  const row = { id: 'same', environment: 'private-value', service: 'api', revision: 'a', outcome: 'failure' };
+  const fixed = { ...row, revision: 'b', outcome: 'success' };
+  write('old', line(row));
+  write('new', line({ ...fixed, environment: 'other' }));
+  assert.equal(run(args).recovered, 0);
+  write('new', line({ ...fixed, environment: undefined }));
+  assert.equal(run(args).comparable, false);
+  write('old', line(row) + line({ ...row, service: 'db' }));
+  write('new', line(fixed) + line({ ...fixed, service: 'db' }));
+  const result = run(args);
+  assert.equal(result.before.revision, 'match');
+  assert.equal(result.recovered, 2);
+  assert.equal(result.verifiedRecovery, true);
+  assert.equal(run(args.slice(0, 6)).verifiedRecovery, false);
+  assert.equal(run([...args.slice(0, -1), 'stale']).verifiedRecovery, false);
+  write('new', line(fixed) + line({ ...fixed, service: 'db', outcome: 'failure' }));
+  assert.equal(run(args).verifiedRecovery, false);
+  assert.equal(run(['runtime', 'observe'], line({ ...row, environment: ' ' })).invalid, 1);
+  write('old', line(row));
+  write('new', line({ ...fixed, revision: 'a' }));
+  assert.equal(run([...args.slice(0, -1), 'a']).verifiedRecovery, false);
+  for (const field of ['service', 'environment']) {
+    write('old', line({ ...row, [field]: undefined }));
+    write('new', line({ ...fixed, [field]: undefined }));
+    const unscoped = run(args);
+    assert.equal(unscoped.recovered, 1);
+    assert.equal(unscoped.verifiedRecovery, false);
+  }
+});
+
+test('reject padded revisions and malformed UTF-8 before comparing cohorts', (t) => {
+  const { run, write } = fixture(t);
+  const args = ['runtime', 'compare', '--before', 'old', '--log', 'new', '--before-revision', 'a', '--revision'];
+  const row = { id: '#', environment: 'test', service: 'api', revision: 'a', outcome: 'failure' };
+  write('old', line(row));
+  write('new', line({ ...row, revision: 'a ', outcome: 'success' }));
+  run([...args, 'a '], '', 2);
+  assert.equal(run([...args, 'b']).current.invalid, 1);
+  const invalid = (event, byte) => {
+    const buffer = Buffer.from(line(event));
+    buffer[buffer.indexOf('#')] = byte;
+    return buffer;
+  };
+  const old = invalid(row, 0xff);
+  write('old', old);
+  write('new', invalid({ ...row, revision: 'b', outcome: 'success' }, 0xfe));
+  assert.equal(run([...args, 'b'], '', 3).status, 'invalid');
+  assert.equal(run(['runtime', 'observe'], old, 3).status, 'invalid');
+  assert.match(run(['--help']).text, /compare --before FILE --log FILE .*--before-revision OLD --revision NEW/u);
+});

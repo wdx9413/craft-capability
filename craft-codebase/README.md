@@ -82,3 +82,7 @@ craft-cb contracts item.schema.json ../consumer --base HEAD
 `graph.boundaries` 记录停止位置、参数下标、原因及候选声明。遇到多态或重载时列出同名声明并停止该路径，最多列 8 项。缺少声明、跨语言、无法映射参数、已识别的动态派发、路径内重复访问同一声明和参数，会分别标记为 `missing`、`language`、`parameter`、`dynamic`、`cycle`。仍可通过 `graph.unresolved` 读取未解析名称。
 
 每条路径最多 8 跳，超出后报告 `depth`。总调用位置与参数组合受 `--max` 限制，每次展开读取声明行及随后最多 512 行，最多返回 10 个存储或消息候选。预算用尽时检查 `graph.truncated`。复杂嵌套表达式、闭包、重载签名和注入绑定仍需结合语义分析或运行观察复核。
+
+### 跨仓连字符字段
+
+`craft-cb contracts item.schema.json ../consumer` 会查找类似 `item-id` 的扁平 JSON 字段，包括 Go 的 JSON 标签（可带 `omitempty`）、Java 独立行的 `@JsonProperty`、Python 的 `Field(alias=...)` 和 TypeScript 带引号的属性。候选文件中的字符串可能只是示例，需核对 `bindings` 中的成员和类型。嵌套映射、自定义序列化器及运行时读写仍需单独确认。

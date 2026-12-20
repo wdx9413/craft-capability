@@ -514,3 +514,36 @@ test('private reviews bind generic text and scope before independent projects ca
   prove('new-b', revised);
   assert.equal(observer.search(summary).items.length, 1);
 });
+
+test('explicit counterexamples supersede neutral feedback once and survive index repair', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'counterproof-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const globalDir = path.join(root, 'personal');
+  const store = new CraftContextStore(root, { globalDir });
+  const entry = store.upsert({
+    member: 'experience',
+    concept: 'procedure',
+    scopeTier: 'local',
+    scopeTag: store.defaultRepoScope,
+    tags: ['retry'],
+    summary: 'retry transient errors',
+    sections: { conclusion: 'retry', boundary: 'transport', verification: 'checked' },
+    verified: true,
+  }).entry!;
+  const feedback = (...flags: string[]) => JSON.parse(runCraftCtx([
+    'feedback', '--root', root, '--global-dir', globalDir, '--json', '--id', entry.id,
+    '--outcome', 'unknown', '--task', 'test', '--evidence-id', 'proof', ...flags,
+  ]).output);
+  const counter = ['--counter-example', 'duplicate payment'];
+  assert.equal(feedback('--revision', '2', ...counter).skipped, true);
+  fs.writeFileSync(path.join(store.tierDir('local'), 'index.yaml'), 'broken');
+  assert.equal(new CraftContextStore(root, { globalDir }).show(entry.id).entry?.trustState, 'active');
+  assert.equal(feedback().entry.failCount, 0);
+  assert.equal(feedback(...counter).entry.trustState, 'paused');
+  assert.equal(feedback(...counter).skipped, true);
+  fs.writeFileSync(path.join(store.tierDir('local'), 'index.yaml'), 'broken');
+  const repaired = new CraftContextStore(root, { globalDir }).show(entry.id).entry!;
+  assert.equal(repaired.trustState, 'paused');
+  assert.equal(repaired.failCount, 1);
+  assert.equal(repaired.counterExamples?.[0]?.text, 'duplicate payment');
+});

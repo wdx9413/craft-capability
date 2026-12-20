@@ -52,22 +52,57 @@ export function recordAcceptance(root, taskId, rows) {
   save();
 }
 
-export function measureUsage(root, taskId, file, host) {
+function readEvidence(root, file, limit) {
+  const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
+  // eslint-disable-next-line no-bitwise -- combine Node file open flags atomically
+  const fd = fs.openSync(safePath(root, file), O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+  try {
+    const stat = fs.fstatSync(fd);
+    requireInput(stat.isFile() && stat.size <= limit, 'Expected bounded usage evidence');
+    const bytes = Buffer.alloc(stat.size + 1);
+    const size = fs.readSync(fd, bytes);
+    requireInput(size === stat.size, 'Incomplete usage evidence');
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, size));
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+export function measureUsage(root, taskId, file, host, links) {
   const { row, save } = sample(root, taskId);
-  const source = safePath(root, file);
-  const stat = fs.lstatSync(source);
-  requireInput(row.attempts && stat.isFile() && stat.size <= 8388608 &&
-    ['claude', 'codex', 'antigravity'].includes(host), 'Expected a verified task and a bounded host transcript');
-  const content = fs.readFileSync(source, 'utf8');
-  const lines = content.split(/\r?\n/u);
-  let records;
-  if (host === 'claude') records = dedupeClaude(parseClaudeLines(lines).usage);
-  else if (host === 'codex') records = dedupeCodex(parseCodexLines(lines).usage);
-  else records = parseAntigravityLines(lines).usage;
-  const report = reconcileTask(taskId, records, [], loadPricingTable(), process.env.CRAFT_PRICING_HISTORY);
+  requireInput(row.attempts && ['claude', 'codex', 'antigravity'].includes(host), 'Expected verified task and host');
+  let content;
+  let report;
+  try {
+    content = readEvidence(root, file, 8388608);
+    const lines = content.split(/\r?\n/u);
+    const parse = {
+      claude: parseClaudeLines,
+      codex: parseCodexLines,
+      antigravity: parseAntigravityLines,
+    }[host];
+    let records = parse(lines).usage;
+    let ledger = [];
+    if (links) {
+      ledger = JSON.parse(readEvidence(root, links, 1048576));
+      requireInput(ledger?.closed === true, 'Expected closed request list');
+      for (const line of lines) if (line.trim()) JSON.parse(line);
+      // Preserve conflicting records until reconcileTask validates their attribution.
+      records = records.map((record) => ({ ...record, host }));
+    } else if (host === 'claude') records = dedupeClaude(records);
+    else if (host === 'codex') records = dedupeCodex(records);
+    const history = process.env.CRAFT_PRICING_HISTORY;
+    report = reconcileTask(taskId, records, ledger, loadPricingTable(), history);
+  } catch {
+    requireInput(false, 'Invalid usage evidence, request list or pricing history');
+  }
   requireInput(report.matched && Object.values(report.tokens).some(Number.isSafeInteger), 'No attributed usage for this task');
-  // A single host file cannot establish full coverage of the task.
-  row.usage = { host, digest: digest(content), tokens: report.tokens, matched: report.matched, coverage: report.coverage, billing: report.billing, reworkTokens: report.reworkTokens };
+  // Transfer receipts must change when the bill changes, even for identical transcripts.
+  const evidence = links ? JSON.stringify([digest(content), report.billing.billDigest]) : content;
+  const { tokens, matched, coverage, billing, reworkTokens } = report;
+  delete row.tokens;
+  delete row.source;
+  row.usage = { host, digest: digest(evidence), tokens, matched, coverage, billing, reworkTokens };
   save();
   return row;
 }
@@ -76,6 +111,7 @@ export function measure(root, taskId, tokens, source) {
   const { row, save } = sample(root, taskId);
   requireInput(row.attempts && Number.isSafeInteger(tokens) && tokens >= 0 &&
     ['codex', 'claude', 'antigravity'].includes(source), 'Need verification and measured task tokens with host');
+  delete row.usage;
   row.tokens = tokens;
   row.source = source;
   save();
@@ -92,7 +128,7 @@ export function metrics(root, useId) {
       if (useId && !row.uses.includes(digest(useId))) continue;
       let use = row.recalled ? 'recalled' : 'unrecorded';
       if (row.uses.length) use = 'used';
-      const host = row.source || 'unknown';
+      const host = row.usage?.host ?? row.source ?? 'unknown';
       const mode = ['manual', 'auto'].includes(row.mode) ? row.mode : 'unknown';
       const key = [mode, host, use].join('/');
       const bucket = groups.get(key) || { mode, host, use, tasks: 0, passed: 0, firstPass: 0, retries: 0, measured: 0, tokens: 0 };
@@ -104,9 +140,14 @@ export function metrics(root, useId) {
       bucket.passed += Number(row.passed);
       bucket.firstPass += Number(row.firstPass);
       bucket.retries += row.failures - Number(!row.passed);
-      if (row.tokens !== undefined) {
+      let { tokens } = row;
+      if (row.usage) {
+        const { coverage, tokens: usage } = row.usage;
+        tokens = coverage === 'complete' ? usage.input_tokens + usage.output_tokens : undefined;
+      }
+      if (Number.isSafeInteger(tokens)) {
         bucket.measured++;
-        bucket.tokens += row.tokens;
+        bucket.tokens += tokens;
       }
       groups.set(key, bucket);
     }

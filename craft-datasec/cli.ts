@@ -14,7 +14,7 @@ import { recordTrace } from "craft-common-base/trace";
 import { opaqueAttachments, blockedShell, blankResult, FAILURE, handleHook, hidden, MODES, type Event, type HookInput, type Host, type Mode } from './hook.ts';
 import { Sanitizer, enabledBuiltinRules, enabledRuleNames, type Json, type Rule } from './rules.ts';
 import { loadCustomDatasecRules, readPauseState, setPauseState } from "./custom-rules.ts";
-import { protectCommand } from './command-output.ts';
+import { inspectStructured, protectCommand } from './command-output.ts';
 import { localText } from './local-check.ts';
 import { TokenVault } from './vault.ts';
 
@@ -123,18 +123,12 @@ export function runDataSecCli(args: readonly string[], raw: string, env: NodeJS.
     const rules = resolveActiveRules(process.cwd(), env);
     const scan = new Sanitizer(rules, () => '[REDACTED]', () => false);
     const structured = new Sanitizer(rules, () => '[REDACTED]', () => false);
-    // Inspect the wire representation and decoded keys, including JSON embedded in strings.
-    function decode(text: string, depth: number): Json {
-      if (!/^\s*[[{"]/u.test(text)) return text;
-      if (depth > 4) throw Error('Nested encoding limit');
-      return JSON.parse(text, (_, value) => (typeof value === 'string' ? decode(value, depth + 1) : value));
-    }
     try {
       if (args.length > 2) raw = localText(['flow', ...args.slice(2)], BINARY_EXT);
       scan.text(raw);
       if (args[3]?.endsWith('.jsonl')) {
-        for (const line of raw.split('\n')) structured.value(decode(line, 0));
-      } else structured.value(decode(raw, 0));
+        for (const line of raw.split('\n')) inspectStructured(line, structured);
+      } else inspectStructured(raw, structured);
     } catch {
       return { exitCode: 2, stderr: 'Incomplete structured inspection\n' };
     }
