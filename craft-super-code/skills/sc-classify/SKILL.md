@@ -1,6 +1,6 @@
 ---
 name: sc-classify
-description: Assesses the risk of an incoming task and decides the next Super Code stage. Use when: the user gives a feature, refactor, bug fix, or release task without naming a stage; the user asks which step to take; the router must pick the first skill without running the whole chain; the user describes a problem without naming any domain or subsystem; or repo state such as CONTEXT.md, docs/adr/, tests, or CI must be read before deciding. Not for pure questions, lookups, or tasks already assigned to a specific sc-* skill. 中文：评估改动的影响范围，判断任务涉及的风险，检查迁移文件、公开接口和并发变更，选择研发阶段。Use classify for change risk assessment；当用户给出功能、重构、修 bug、发布任务但没说走哪步，或问“该从哪开始”“要不要写 spec”时使用。
+description: Assesses the risk of an incoming task and decides the next Super Code stage. Use when: the user gives a feature, refactor, bug fix, or release task without naming a stage; the user asks which step to take; the router must pick the first skill without running the whole chain; the user describes a problem without naming any domain or subsystem; or repo state such as CONTEXT.md, docs/adr/, tests, or CI must be read before deciding. Not for pure questions, lookups, or tasks already assigned to a specific sc-* skill. 中文：判断任务规模和改动的影响范围，识别跨模块任务、迁移文件、公开接口和并发变更涉及哪些风险。用于判断文案小修是否需要走完整流程，重构任务适合从哪个阶段切入，以及根据仓库现状决定下一步的研发阶段。
 license: MIT
 compatibility: Claude Code, Codex; read-only repo inspection
 metadata:

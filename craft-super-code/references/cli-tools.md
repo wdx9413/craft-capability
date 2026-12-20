@@ -2,6 +2,7 @@
 
 Invoke with node <plugin_root>/bin/<tool>.mjs. Use --root DIR and --json for automation.
 
+- craft-classify 从 --keywords 和 --plan-summary 提取中英文风险线索。公开接口补充接口兼容与安全边界检查，并发更新与状态转换补充状态与并发检查。riskHits 仅列命中的关键词，摘要命中的风险见 reasonCodes 和 checks。按词匹配无法判断否定语义，仍需核对实际变更并显式传入 --public-api-change 或 --state-or-concurrency。两次门禁保持输入一致，新增检查可能要求重新确认方案。
 - craft-git worktree SLUG [--type feat|fix] [--base REF] creates an isolated branch. Inspect the patch from stage --files a,b --preview. Supply the reviewed hash with stage --files a,b --expected-digest HASH. For mixed ownership or partial staging stop for review. Never force a checkout. history FILE[:START-END] reads commit subjects. merge-preview TARGET [--local] tests Git conflicts only. Recheck target, test the merged result and obtain permission before any target push. evidence --task-id ID [--out PATH] validates recorded results.
 - craft-contract --base TARGET [--strict] checks SQL, docs and exported names. Review repository command declarations before authorizing --allow-commands. Exit 0 checks passed, 1 findings, 2 usage, 3 incomplete.
 - craft-diagnose env checks local readiness. analyze --log FILE or stdin groups errors. hypothesis add --text TEXT --task-id TASK, list, confirm/reject --id ID --evidence REF. Use craft-ctx distill --task TASK to review confirmed causes. Keep private data out of hypotheses and logs.

@@ -34,7 +34,9 @@ class UsageError extends Error {}
 
 const SCHEMA = 'super-code.classify.v1';
 const DEFAULT_PROTECTED = ['infra/**', 'schema/**', 'migrations/**', '.github/workflows/**'];
-const DEFAULT_RISK_TOPICS = ['auth', 'permissions', 'tenant-isolation', 'public-api', 'pii', 'untrusted-input'];
+const PUBLIC_API = /\bpublic[- ]api\b|(?:公开|公共|对外)\s*(?:接口|API)/iu;
+const STATE_CHANGE = /并发|状态转换|状态迁移|状态机|\b(?:concurrency|concurrent|state[- ]transition)\b/iu;
+const SECURITY_TOPIC = /鉴权|认证|授权|权限|租户隔离|个人信息|隐私数据|不可信输入|\b(?:auth|oauth2?|authentication|authorization|permissions?|tenant[- ]isolation|pii|untrusted[-_ ]input)\b/iu;
 const CORE_ARTIFACTS = ['CONTEXT.md', 'CONTEXT-MAP.md'];
 const ARTIFACT_KEYS = [
   'CONTEXT.md',
@@ -352,13 +354,6 @@ function hasConfigWithPrefix(root, prefixes) {
     .some((entry) => entry.isFile() && prefixes.some((prefix) => entry.name.startsWith(prefix)));
 }
 
-function topicMatches(keyword, topic) {
-  const k = String(keyword).trim().toLowerCase();
-  const t = String(topic).trim().toLowerCase();
-  if (!k || !t) return false;
-  return t === k || t.includes(k) || k.includes(t);
-}
-
 function suggestStage(keywords) {
   for (const keyword of keywords) {
     for (const signal of STAGE_SIGNALS) {
@@ -409,21 +404,28 @@ export function collectSignals(root, options = {}) {
   const policyTopics = Array.isArray(policy?.riskOverrides?.topics)
     ? policy.riskOverrides.topics.filter((t) => typeof t === 'string' && t.trim())
     : [];
-  const riskTopics = [...new Set([...DEFAULT_RISK_TOPICS, ...policyTopics])];
-  const riskHits = [...new Set(keywords.filter((keyword) => riskTopics.some((topic) => topicMatches(keyword, topic))))];
-
+  const topics = policyTopics.map((topic) => topic.trim().toLowerCase());
+  const words = (text) => text.replaceAll('_', ' ');
+  const hasRisk = (text) => PUBLIC_API.test(words(text)) || SECURITY_TOPIC.test(words(text))
+    || topics.some((topic) => text.toLowerCase().includes(topic));
+  const riskHits = [...new Set(keywords.filter(hasRisk))];
+  const summary = options.planSummary || '';
+  const riskDetected = riskHits.length > 0 || hasRisk(summary);
+  const signals = [...keywords, summary].map(words);
   const callers = Number.isSafeInteger(options.callers) ? options.callers : 0;
-  const publicApiChange = options.publicApiChange === true;
-  const stateOrConcurrency = options.stateOrConcurrency === true;
+  const publicApiChange = options.publicApiChange === true
+    || signals.some((text) => PUBLIC_API.test(text));
+  const stateOrConcurrency = options.stateOrConcurrency === true
+    || signals.some((text) => STATE_CHANGE.test(text));
   const escalationRequired = callers > 5;
   const checks = ['验证', '增量覆盖率', '独立评审', '产品验收'];
   if (publicApiChange) checks.push('接口兼容');
   if (stateOrConcurrency) checks.push('状态与并发');
-  if (protectedHits.length || riskHits.length) checks.push('安全边界');
+  if (protectedHits.length || riskDetected) checks.push('安全边界');
   if (escalationRequired || files.length > 8) checks.push('调用方回归');
   const reasonCodes = [];
   if (protectedHits.length > 0) reasonCodes.push('RISK_PATH');
-  if (riskHits.length > 0) reasonCodes.push('RISK_TOPIC');
+  if (riskDetected) reasonCodes.push('RISK_TOPIC');
   if (escalationRequired) reasonCodes.push('IMPACT_ESCALATION');
   const contractHints = detectContractHints({ files, publicApiChange });
   const ecosystemHints = detectEcosystemHints({

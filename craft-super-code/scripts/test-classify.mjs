@@ -352,3 +352,34 @@ test('only manual and auto are accepted and share the same checks', () => {
   }
   assert.doesNotMatch(JSON.stringify(auto), /recommendedTier|tierFloor/);
 });
+
+test('中文风险与接口、并发检查在两种模式下保持一致', () => {
+  const root = makeRoot();
+  const flags = ['--keywords', '调整鉴权,租户隔离,公开接口,并发更新,个人信息,不可信输入,权限校验'];
+  const report = runJson(root, flags);
+  assert.deepEqual(report.riskHits, ['调整鉴权', '租户隔离', '公开接口', '个人信息', '不可信输入', '权限校验']);
+  assert.deepEqual(report.checks.slice(4), ['接口兼容', '状态与并发', '安全边界']);
+  assert.deepEqual(report.contractHints.map((item) => item.kind), ['public-api']);
+  assert.deepEqual(runJson(root, ['--mode', 'auto', ...flags]).checks, report.checks);
+});
+
+test('英文风险按完整词匹配，项目主题不接受截断词', () => {
+  const root = makeRoot();
+  write(root, '.super-code/policy.json', JSON.stringify({ riskOverrides: { topics: ['billing-cycle'] } }));
+  const clean = runJson(root, ['--keywords', 'author,api,billing,permissionless,rapid,private-api']);
+  assert.deepEqual(clean.riskHits, []);
+  assert.equal(clean.checks.length, 4);
+  const identifiers = ['auth_token', 'pii_mask', 'public_api_change'];
+  assert.deepEqual(runJson(root, ['--keywords', identifiers.join(',')]).riskHits, identifiers);
+  const risks = ['OAuth', 'authorization', 'authentication', 'permissions', 'tenant_isolation', 'public API', 'PII', 'untrusted-input', 'reset billing-cycle'];
+  assert.deepEqual(runJson(root, ['--keywords', risks.join(',')]).riskHits, risks);
+});
+
+test('方案摘要只补充检查，不将原文作为命中词输出', () => {
+  const root = makeRoot();
+  const report = runJson(root, ['--plan-summary', '调整公共 API 的权限与状态转换']);
+  assert.deepEqual(report.checks.slice(4), ['接口兼容', '状态与并发', '安全边界']);
+  assert.deepEqual(report.riskHits, []);
+  assert.ok(report.reasonCodes.includes('RISK_TOPIC'));
+  assert.doesNotMatch(JSON.stringify(report), /调整公共/);
+});
