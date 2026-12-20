@@ -121,6 +121,8 @@ test("3-task A/B/C full self-evolution replay: untracked-file fingerprint Note -
     const parsedFbB = JSON.parse(fbB.output);
     assert.equal(parsedFbB.entry.hitCount, 1);
     assert.equal(parsedFbB.promotionEligible, true);
+    assert.equal(parsedFbB.entry.trustState, 'active');
+    assert.equal(parsedFbB.entry.revision, 2);
 
     // Replaying same evidence in task-B does NOT double-count
     const fbBDup = runCraftCtx([

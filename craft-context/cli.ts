@@ -52,7 +52,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
   if (!cmd || cmd === "--help" || cmd === "-h") {
     return {
       exitCode: 0,
-      output: 'Usage: craft-ctx <search|show|upsert|note|suggest|visibility|use|resolve-use|feedback|distill|promote|history|revoke|forget|check|maintain|migrate|health|conflicts|workflow|rebind|explain|export|backup|import|restore> [options]',
+      output: 'Usage: craft-ctx <search|show|upsert|note|suggest|visibility|use|resolve-use|feedback|distill|promote|history|revoke|forget|check|maintain|migrate|migrate-project|learn|recheck|health|conflicts|workflow|rebind|explain|export|backup|import|restore> [options]',
     };
   }
 
@@ -603,6 +603,15 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
     };
   }
 
+    if (cmd === 'learn') {
+      return { exitCode: 0, output: JSON.stringify({ trial: store.learn(taskId) }) };
+    }
+    if (cmd === 'recheck') {
+      return { exitCode: 0, output: JSON.stringify(store.recheck(id, expectedRevision, apply)) };
+    }
+    if (cmd === 'migrate-project') {
+      return { exitCode: 0, output: JSON.stringify(store.migrateProject(apply)) };
+    }
   if (cmd === "migrate") {
     if (!fromDir) return { exitCode: 2, output: "craft-ctx migrate requires --from <legacy_craft_data_dir>" };
     const res = store.migrateFromLegacy(fromDir, scopeTier ?? "local", dryRun);

@@ -735,7 +735,7 @@ test("craft-ctx fixes same-repo false-positive dedup, supports --from-verify/--i
       assert.equal(JSON.parse(distillJson.output).count, 3);
 
       // maintain() detects migrated README bloat and duplicate active summaries, and demotes them on --apply
-      const localIndexPath = path.join(root, ".craft", "context", "local", "index.yaml");
+      const localIndexPath = path.join(store.tierDir('local'), 'index.yaml');
       const extraLines = [
         {
           id: "mig_readme_01", member: "knowledge", concept: "rule", scopeTier: "local", scopeTag: "project/x",
