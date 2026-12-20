@@ -1,0 +1,21 @@
+craft-super-code/README.md
+  s_722bb1d1e6fd32::t_397c75e46a47d1 12-16
+scripts/test-cli-plugins.mjs
+  s_722bb1d1e6fd32::t_066232ab553f66 23-29
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8-2612172125.163",
+  "base_commit_sha": "131b0e1d7e5692010a32e70dfd520b3a40216ffd",
+  "prompts": {},
+  "sessions": {
+    "s_722bb1d1e6fd32": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a292e5-2a26-7f61-a269-9d585c62b603",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "weidongxuan <weidongxuan@didiglobal.com>"
+    }
+  }
+}
