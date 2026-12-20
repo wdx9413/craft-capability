@@ -135,37 +135,91 @@ export function behaviorIndex(db: DatabaseSync, files: RepositoryFile[],
       symbols: symbols.slice(0, limit) } };
 }
 
+interface Call { path: string; line: number; name: string; position: number }
+interface PendingCall extends Call { parent: number | null; ancestry: string[] }
+
+const dynamicCalls = new Set(['invoke', 'getattr', 'MethodByName', 'eval', 'apply']);
+const sinkNames = /^(save|insert|persist|update|write|send|publish|emit|enqueue)$/iu;
+const localAssignment = /^(?:(?:const|let|var|[\w<>]+)\s+)?([\w$]+)\s*:?=(?!=|>)\s*(.*)$/u;
+const maxDepth = 8;
+
+// Breadth first. Cycle detection belongs to one path and argument position,
+// so a second independent path into the same function retains its own evidence.
 export function parameterHops(files: RepositoryFile[], byName: Map<string, SymbolSite[]>,
-  calls: Array<{ path: string; line: number; name: string; position: number }>, limit: number) {
+  calls: Call[], limit: number) {
   const unresolved = new Set<string>();
   const hops = [];
+  const boundaries = [];
   const lines = new Map<string, string[]>();
+  const queue: PendingCall[] = calls.slice(0, limit)
+    .map((call) => ({ ...call, parent: null, ancestry: [] }));
   let truncated = calls.length > limit;
-  for (const call of calls.slice(0, limit)) {
-    const sites = byName.get(call.name)?.filter((site) =>
-      detectLanguage(site.path) === detectLanguage(call.path));
-    if (sites?.length !== 1 || !sites[0].parameters[call.position]) {
-      unresolved.add(call.name);
+  for (const call of queue) {
+    const { name, position, parent, ancestry } = call;
+    const definitions = byName.get(name) ?? [];
+    const language = detectLanguage(call.path);
+    const sites = definitions.filter((site) => detectLanguage(site.path) === language);
+    const site = sites[0];
+    const parameter = site?.parameters[position];
+    const key = JSON.stringify([site?.path, site?.start, position]);
+    let reason = '';
+    if (ancestry.length >= maxDepth) reason = 'depth';
+    else if (dynamicCalls.has(name)) reason = 'dynamic';
+    else if (!sites.length) reason = definitions.length ? 'language' : 'missing';
+    else if (sites.length > 1) reason = 'ambiguous';
+    else if (!parameter) reason = 'parameter';
+    else if (ancestry.includes(key)) reason = 'cycle';
+    if (reason) {
+      unresolved.add(name);
+      const candidates = sites.slice(0, Math.min(8, limit))
+        .map(({ path, start }) => ({ path, entry: start }));
+      truncated ||= sites.length > candidates.length || reason === 'depth';
+      const { path, line } = call;
+      boundaries.push({ reason, parent, name, position, path, line, candidates });
       continue;
     }
-    const site = sites[0];
-    const parameter = site.parameters[call.position];
     const source = lines.get(site.path) ?? files.find((f) => f.path === site.path)!.content.split('\n');
     lines.set(site.path, source);
+    const aliases = new Set([parameter]);
     const sinks = [];
-    for (let i = site.start; i < Math.min(site.end, site.start + 512); i++) {
-      const match = /\b(save|insert|persist|update|write|send|publish|emit|enqueue)\s*\(([^)]*)\)/iu.exec(source[i]);
-      if (!match || !match[2].split(/[^\w$]+/u).includes(parameter)) continue;
-      const kind = /^(send|publish|emit|enqueue)$/iu.test(match[1]) ? 'message' : 'storage';
-      sinks.push({ line: i + 1, kind });
-      if (sinks.length === 10) {
+    const header = source[site.start - 1];
+    const bodyStart = header.indexOf(')', header.indexOf(`${name}(`)) + 1;
+    for (let i = site.start - 1; i < Math.min(site.end, site.start + 512); i++) {
+      const text = source[i].slice(i === site.start - 1 ? bodyStart : 0).trim();
+      if (/^(?:\/\/|#|\/\*|\*)/u.test(text)) continue;
+      for (const match of text.matchAll(/([\w$]+)\s*\(([^()]*)\)/gu)) {
+        const args = match[2].split(',');
+        for (const [index, arg] of args.entries()) {
+          if (!aliases.has(arg.trim())) continue;
+          if (sinkNames.test(match[1])) {
+            const kind = /^(send|publish|emit|enqueue)$/iu.test(match[1]) ? 'message' : 'storage';
+            sinks.push({ line: i + 1, kind });
+            if (!byName.has(match[1])) continue;
+          }
+          if (queue.length < limit) {
+            queue.push({ path: site.path,
+              line: i + 1,
+              name: match[1],
+              position: index,
+              parent: hops.length,
+              ancestry: [...ancestry, key] });
+          } else truncated = true;
+        }
+      }
+      if (sinks.length >= 10) {
         truncated = true;
         break;
+      }
+      const assign = localAssignment.exec(text);
+      if (assign) {
+        const rhs = assign[2].replace(/;$/u, '').trim();
+        if (aliases.has(rhs)) aliases.add(assign[1]);
+        else aliases.delete(assign[1]);
       }
     }
     truncated ||= site.end > site.start + 512;
     const edge = { from: call.path, line: call.line, to: site.path, entry: site.start };
-    hops.push({ ...edge, parameter, sinks });
+    hops.push({ ...edge, name, parent, position, parameter, sinks: sinks.slice(0, 10) });
   }
-  return { hops, unresolved: [...unresolved], truncated };
+  return { hops, boundaries, unresolved: [...unresolved], truncated };
 }

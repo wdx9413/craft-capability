@@ -18,7 +18,13 @@ const rules = [
   ['dynamic', /\b(?:getattr|invoke|Reflect|MethodByName)\b/u],
 ] as const;
 
-export interface Event { path: string; line: number; kind: string; originLine: number; guardLine?: number }
+export interface Event {
+  path: string;
+  line: number;
+  kind: string;
+  originLine: number;
+  guardLine?: number;
+}
 
 // Bounded line-level candidates. Only follow local assignments in source order.
 // Origin and guard lines are navigation hints, never proof of reachability.
@@ -80,12 +86,12 @@ export function behavior(db: DatabaseSync, root: string, mode: string, target: s
       }
       if (mode === 'dataflow') {
         for (const match of source.matchAll(/([\w$]+)\s*\(([^()]*)\)/gu)) {
-          const position = match[2].split(',').findIndex((arg) => {
+          for (const [position, arg] of match[2].split(',').entries()) {
             const name = arg.trim();
-            return name === target || name.endsWith(`.${target}`) || aliases.has(name);
-          });
-          if (position >= 0 && calls.length <= limit) {
-            calls.push({ path: file.path, line, name: match[1], position });
+            if (name !== target && !name.endsWith(`.${target}`) && !aliases.has(name)) continue;
+            if (calls.length <= limit) {
+              calls.push({ path: file.path, line, name: match[1], position });
+            }
           }
         }
       }

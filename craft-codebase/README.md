@@ -68,9 +68,17 @@ craft-cb contracts item.schema.json ../consumer --base HEAD
 
 ### 用调用、参数和版本证据检查影响
 
-- 在 `dataflow` 的 `graph.hops` 检查实参位置、同语言唯一同名定义的形参和下游存储、发消息位置。例如 `fee = req.amount` 经 `persist(fee)` 到另一文件中的 `db.save(price)`。仅追踪一跳，遇到重载或无唯一目标会用 `unresolved` 标明，实参解构、运行时派发与跨语言调用需另行确认。
+- 在 `dataflow` 的 `graph.hops` 检查实参位置、同语言唯一同名定义的形参和下游存储、发消息位置。例如 `fee = req.amount` 经 `persist(fee)` 到另一文件中的 `db.save(price)`。支持连续传参和简单局部别名。每条边的 `parent` 指向上游边的数组下标，入口为 null，`position` 从 0 开始。
 - `flow Payment` 的 `behavior.graph.links` 标注显式继承、实现、注入和模型关系，也给出反射线索。用 `flow charge` 查看 `symbols` 的声明范围、路由注解和同名实现的重复位置。相同指纹仅说明空白归一后的声明体相同。
 - `state status` 的 `transitions` 将条件比较与赋值对应为本次查询内的状态编号，未识别起点时省略 `from`。分支可达性应结合控制流图与测试确认。
 - `history src/orders.ts --json` 保留提交列表，在 `evolution` 展示最新 11 个文件修订之间的新增、删除及修改符号。遇到无法读取或超预算的文件修订会计入 `skipped`，跳过涉及该修订的比较。
 
 行为索引随本地 CLI 查询按内容摘要刷新，删除失效路径，复用未变更文件的符号和关系。新增的 SQLite 表仅保留位置、标识符、标志和摘要，既有结构索引仍会缓存签名和引用片段。查询仍需枚举并读取范围内的文件以核对摘要。单个结构分析文件限 256 Ki 个字符，单文件声明和关系各限约 256 条，整个查询约 16000 个声明。检查 `graph.truncated` 和顶层 `omitted` 判断覆盖范围。设置 `CRAFT_CB_GRAPH=off` 可关闭新增结构索引分析与符号历史。移除此设置可恢复使用。
+
+### 多跳数据流的边界
+
+例如 `craft-cb dataflow req.value --max 50` 会从调用位置按广度优先追踪参数。`first(req.value)` 到 `second(ctx, local)` 再到 `third(cost)` 的三条边可以分别回查每个文件的声明行和调用行。调用目标按同语言符号名匹配，局部别名只跟踪按行直接赋值，重新赋值会停止原别名传播。结果是静态候选，无法判断运行时选中了哪个实现。
+
+`graph.boundaries` 记录停止位置、参数下标、原因及候选声明。遇到多态或重载时列出同名声明并停止该路径，最多列 8 项。缺少声明、跨语言、无法映射参数、已识别的动态派发、路径内重复访问同一声明和参数，会分别标记为 `missing`、`language`、`parameter`、`dynamic`、`cycle`。仍可通过 `graph.unresolved` 读取未解析名称。
+
+每条路径最多 8 跳，超出后报告 `depth`。总调用位置与参数组合受 `--max` 限制，每次展开读取声明行及随后最多 512 行，最多返回 10 个存储或消息候选。预算用尽时检查 `graph.truncated`。复杂嵌套表达式、闭包、重载签名和注入绑定仍需结合语义分析或运行观察复核。
