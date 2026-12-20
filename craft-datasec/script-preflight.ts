@@ -48,7 +48,7 @@ function printsEnvironment(command: string) {
 }
 
 export function preflight(name: string, args: Json, cwd: string | undefined,
-  rules: readonly Rule[]) {
+  rules: readonly Rule[], strict: boolean) {
   if (!/^(Bash|PowerShell)$/iu.test(name)) return;
   const { command } = args as { command?: unknown };
   if (typeof command !== 'string') return;
@@ -72,7 +72,7 @@ export function preflight(name: string, args: Json, cwd: string | undefined,
       const source = scriptText(cwd, target);
       const scan = new Sanitizer(rules, () => '');
       scan.text(source);
-      if (scan.count || printsEnvironment(source)) return 'sensitive';
+      if (scan.count || (strict && printsEnvironment(source))) return 'sensitive';
     } catch { return 'unknown'; }
   }
 }
@@ -88,10 +88,11 @@ export function nativeShellRisk(name: string, args: Json, cwd: string | undefine
   const command = Array.isArray(raw) && raw.length === 3 && /^-(?:lc|c)$/u.test(String(raw[1])) ? raw[2] : raw;
   const directory = input.workdir ?? input.Cwd ?? cwd;
   if (typeof command !== 'string') return;
-  if (printsEnvironment(command)) {
+  const strict = env.CRAFT_DATASEC_PROFILE === 'strict';
+  if (strict && printsEnvironment(command)) {
     return 'craft-datasec：命令可能输出环境凭据，请在本地检查。';
   }
-  const status = preflight('Bash', { command }, directory === cwd ? cwd : undefined, rules);
+  const status = preflight('Bash', { command }, directory === cwd ? cwd : undefined, rules, strict);
   if (status === 'sensitive') return 'craft-datasec：脚本可能输出敏感内容，请在本地检查。';
   if (status === 'unknown' && mode === 'strict') return 'craft-datasec：严格模式无法安全预检脚本。';
 }

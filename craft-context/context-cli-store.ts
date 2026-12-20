@@ -34,7 +34,7 @@ import {
   type ConceptKind,
   type ThreeSectionNoteInput,
 } from "craft-common-ontology";
-import { Sanitizer, enabledBuiltinRules, TOKEN_PREFIX } from '@craft/capability-datasec/rules';
+import { Sanitizer, EXTENDED_RULES, TOKEN_PREFIX } from '@craft/capability-datasec/rules';
 import { assessDistillCandidate, type DistillActionTier, type DistillConfidence } from "./context-governance.ts";
 
 export type ContextMember = "memory" | "knowledge" | "experience" | "notes";
@@ -425,7 +425,6 @@ interface DistillState {
 }
 
 const VALID_MEMBERS = new Set<ContextMember>(["memory", "knowledge", "experience", "notes"]);
-const DATASEC_RULES = enabledBuiltinRules("phone,email,api_key,password,jwt,private_key");
 const VERIFY_FRESHNESS_MS = 24 * 60 * 60 * 1000;
 
 /**
@@ -475,7 +474,7 @@ const SYNONYM_TERM_TO_GROUPS = (() => {
 })();
 
 function sanitizeNoteText(text: string): string {
-  const sanitizer = new Sanitizer(DATASEC_RULES, (name) => `[REDACTED_${name.toUpperCase()}]`);
+  const sanitizer = new Sanitizer(EXTENDED_RULES, (name) => `[REDACTED_${name.toUpperCase()}]`);
   return sanitizer.text(text);
 }
 

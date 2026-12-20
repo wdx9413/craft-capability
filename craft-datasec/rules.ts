@@ -21,7 +21,7 @@ const PHONE = String.raw`(?<![0-9A-Za-z])(?:\+?86[ .-]?)?1[3-9]\d(?:\d{8}|[ .-]\
 /** Email: bounded local part, anchored on both sides. */
 const EMAIL = String.raw`(?<![A-Z0-9._%+-])[A-Z0-9][A-Z0-9._%+-]{0,${EMAIL_LOCAL_MAX}}@[A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.[A-Z]{2,}(?![A-Z0-9.-])`;
 
-export const DEFAULT_RULES: readonly Rule[] = [
+export const EXTENDED_RULES: readonly Rule[] = [
   { name: "phone", pattern: PHONE },
   { name: "identity", pattern: String.raw`(?<!\d)[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?!\d)` , enabled: false },
   { name: "email", pattern: EMAIL, flags: "i" },
@@ -41,12 +41,17 @@ export const DEFAULT_RULES: readonly Rule[] = [
   { name: "cn_address", pattern: String.raw`(?:[\p{Script=Han}]{2,6}(?:省|市|自治区))[\p{Script=Han}0-9]{2,20}(?:区|县|市)[\p{Script=Han}0-9A-Za-z-]{2,30}(?:路|街|道|巷|弄|号|栋|楼|室)`, flags: "u", enabled: false },
 ];
 
+/** DataSec checks contact details by default. Other plugins can opt into the broader policy. */
+export const DEFAULT_RULES: readonly Rule[] = EXTENDED_RULES.map(rule =>
+  (rule.name === 'phone' || rule.name === 'email' ? rule : { ...rule, enabled: false }));
+
 /** Enable named built-in rules in addition to the default protections. */
-export function enabledBuiltinRules(names: string | undefined): readonly Rule[] {
-  if (names === undefined) return DEFAULT_RULES;
+export function enabledBuiltinRules(names: string | undefined, extended = false): readonly Rule[] {
+  const base = extended ? EXTENDED_RULES : DEFAULT_RULES;
+  if (names === undefined) return base;
   const requested = names.split(",").map(name => name.trim()).filter(Boolean);
   if (!requested.length || requested.some(name => !DEFAULT_RULES.some(rule => rule.name === name))) throw new Error("Unknown or empty built-in rule selection");
-  return DEFAULT_RULES.map(rule => requested.includes(rule.name) ? { ...rule, enabled: true } : rule);
+  return base.map(rule => (requested.includes(rule.name) ? { ...rule, enabled: true } : rule));
 }
 
 /** Rule names currently enabled; used by policy snapshots and diagnostics. */

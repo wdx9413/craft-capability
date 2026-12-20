@@ -34,7 +34,7 @@ test("craft-datasec CLI handles antigravity PreToolUse/Stop and claude/codex hoo
     const agBin = runDataSecCli(
       ["antigravity", "PreToolUse"],
       JSON.stringify({ conversationId: "c1", hookEventName: "PreToolUse", toolCall: { name: "read_file", args: { Path: "/tmp/report.xlsx" } } }),
-      env,
+      { ...env, CRAFT_DATASEC_ATTACHMENTS: 'on' },
     );
     assert.equal(JSON.parse(agBin.stdout!).decision, "deny");
 

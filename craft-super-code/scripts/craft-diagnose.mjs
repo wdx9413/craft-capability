@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { runtime } from './lib/runtime.mjs';
-import { Sanitizer, enabledBuiltinRules } from "@craft/capability-datasec/rules";
+import { Sanitizer, EXTENDED_RULES } from '@craft/capability-datasec/rules';
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -8,7 +8,7 @@ import { loadCraftConfig } from "craft-common-base/craft-config";
 import { getTaskDir, readTaskState } from "./lib/task-state.mjs";
 import { runTool, requireInput, safePath } from "./lib/tool-cli.mjs";
 
-const scrub = new Sanitizer(enabledBuiltinRules("phone,email,api_key,password,jwt,private_key"), () => "[REDACTED]");
+const scrub = new Sanitizer(EXTENDED_RULES, () => '[REDACTED]');
 function analyze(root, text) {
   const events = [];
   let event, pythonFrames = [];

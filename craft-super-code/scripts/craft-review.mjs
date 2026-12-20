@@ -21,7 +21,7 @@ import { fileURLToPath } from "node:url";
 import { loadCraftConfig } from "craft-common-base/craft-config";
 import { recordTrace } from "craft-common-base/trace";
 import { LocalJsonSettingsSource } from "craft-common-settings/settings-source";
-import { Sanitizer, enabledBuiltinRules } from "@craft/capability-datasec/rules";
+import { Sanitizer, EXTENDED_RULES } from '@craft/capability-datasec/rules';
 import { computeTargetFingerprint } from "./lib/diff-fingerprint.mjs";
 import { readTaskState, recordTaskEvidence } from "./lib/task-state.mjs";
 import { loadSecurityGuidance } from "./lib/security-patterns.mjs";
@@ -92,10 +92,8 @@ export function persistReviewOutcome(repoRoot, outcome, taskId = null) {
   return recordTaskEvidence(repoRoot, "review", receipt, { taskId });
 }
 
-const REVIEW_REDACTION_RULES = enabledBuiltinRules("phone,email,api_key,password,jwt,private_key");
-
 function redactOutboundText(input) {
-  const sanitizer = new Sanitizer(REVIEW_REDACTION_RULES, (name) => `[REDACTED_${name.toUpperCase()}]`);
+  const sanitizer = new Sanitizer(EXTENDED_RULES, (name) => `[REDACTED_${name.toUpperCase()}]`);
   return { text: sanitizer.text(input), count: sanitizer.count };
 }
 

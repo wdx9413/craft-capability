@@ -55,7 +55,8 @@ function handleAntigravityEvent(
     }
     return {};
   }
-  if (opaqueAttachments(payload as HookInput)) return { decision: 'deny', reason: FAILURE };
+  const protectMedia = env.CRAFT_DATASEC_ATTACHMENTS === 'on';
+  if (protectMedia && opaqueAttachments(payload as HookInput)) return { decision: 'deny', reason: FAILURE };
   if (event === 'PreInvocation' || event === 'PostToolUse') {
     const scan = new Sanitizer(rules, () => '[REDACTED]', () => false);
     if (event === 'PreInvocation') {
@@ -73,7 +74,7 @@ function handleAntigravityEvent(
     ? payload.toolCall as Record<string, unknown>
     : {};
   const toolName = typeof toolCall.name === "string" ? toolCall.name : "";
-  if (toolName === 'view_image') return { decision: 'deny', reason: FAILURE };
+  if (protectMedia && toolName === 'view_image') return { decision: 'deny', reason: FAILURE };
   if (blockedShell(env, toolName)) return { decision: 'deny', reason: 'craft-datasec：当前会话已禁用命令工具。' };
   const args = (toolCall.args && typeof toolCall.args === "object" ? toolCall.args : {}) as Json;
 
@@ -98,7 +99,7 @@ function handleAntigravityEvent(
   const risk = nativeShellRisk(toolName, args, workspace, rules, env);
   if (risk) return { decision: 'deny', reason: risk };
 
-  if (toolName === "read_file" && args && typeof args === "object" && !Array.isArray(args)) {
+  if (protectMedia && toolName === 'read_file' && args && typeof args === 'object' && !Array.isArray(args)) {
     const p = (args as Record<string, unknown>).Path;
     if (typeof p === "string" && BINARY_EXT.test(extname(p))) {
       return { decision: "deny", reason: "craft-datasec：此文件不是受支持的纯文本，请先在本地导出纯文本并脱敏。" };
@@ -110,7 +111,7 @@ function handleAntigravityEvent(
 export function resolveActiveRules(repoRoot: string | undefined, env: NodeJS.ProcessEnv = process.env): readonly Rule[] {
   const requested = [env.CRAFT_DATASEC_RULES, env.CRAFT_DATASEC_PROFILE === 'strict' ? 'identity,bank' : ''].filter(Boolean);
   const disabled = new Set(env.CRAFT_DATASEC_DISABLED_RULES?.split(',').map(s => s.trim()));
-  const base = enabledBuiltinRules(requested.join(',') || undefined)
+  const base = enabledBuiltinRules(requested.join(',') || undefined, env.CRAFT_DATASEC_PROFILE === 'strict')
     .map(rule => (disabled.has(rule.name) ? { ...rule, enabled: false } : rule));
   const custom = loadCustomDatasecRules(repoRoot);
   return custom.length > 0 ? [...base, ...custom] : base;
@@ -121,6 +122,7 @@ const inspectors = ['--ocr', '--ocr-zh', '--pdf', '--embedded', '--frame', '--su
 export function runDataSecCli(args: readonly string[], raw: string, env: NodeJS.ProcessEnv = process.env): HookCliResult {
   const started = performance.now();
   const cmd = args[0];
+  const protectMedia = env.CRAFT_DATASEC_ATTACHMENTS === 'on';
   const root = env.CRAFT_DATASEC_DIR ?? join(homedir(), ".craft-datasec");
   const mode = resolveMode(env);
 
@@ -138,8 +140,8 @@ export function runDataSecCli(args: readonly string[], raw: string, env: NodeJS.
       if (args.length > 2) raw = localText(['flow', ...args.slice(2)], BINARY_EXT);
       scan.text(raw);
       if (args[3]?.endsWith('.jsonl')) {
-        for (const line of raw.split('\n')) inspectStructured(line, structured);
-      } else inspectStructured(raw, structured);
+        for (const line of raw.split('\n')) inspectStructured(line, structured, protectMedia);
+      } else inspectStructured(raw, structured, protectMedia);
     } catch {
       return { exitCode: 2,
         stdout: `${JSON.stringify({ target, decision: 'uninspectable', recommendation: 'block', enforced: false })}\n`,
@@ -156,7 +158,7 @@ export function runDataSecCli(args: readonly string[], raw: string, env: NodeJS.
   }
   if (cmd === 'rules' || cmd === 'doctor' || cmd === 'check' || cmd === 'explain' || cmd === 'protect' || cmd === 'audit') {
     const rules = resolveActiveRules(process.cwd(), env);
-    if (cmd === 'protect' && args[1] === '--') return protectCommand(args.slice(2), rules);
+    if (cmd === 'protect' && args[1] === '--') return protectCommand(args.slice(2), rules, protectMedia);
     const local = args.length > 1 && (cmd === 'check' || cmd === 'protect');
     if (local) {
       try { raw = localText(args, BINARY_EXT); } catch {

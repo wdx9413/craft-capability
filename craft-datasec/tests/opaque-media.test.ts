@@ -9,7 +9,7 @@ test('media envelopes are withheld before prompts, calls and results on all host
     const prompt = host === 'antigravity' ? 'PreInvocation' : 'UserPromptSubmit';
     const run = (event: string, fields: object) => {
       const payload = { hook_event_name: event, prompt: 'read', lastUserInput: 'read', ...fields };
-      const output = runDataSecCli([host, event], JSON.stringify(payload), {});
+      const output = runDataSecCli([host, event], JSON.stringify(payload), { CRAFT_DATASEC_ATTACHMENTS: 'on' });
       assert.equal(output.exitCode, 0);
       assert.doesNotMatch(output.stdout!, /syntheticMarker/u);
       return JSON.parse(output.stdout!);
@@ -17,7 +17,7 @@ test('media envelopes are withheld before prompts, calls and results on all host
     const decision = host === 'antigravity' ? 'deny' : 'block';
     assert.deepEqual(run(prompt, { content: [{ type: 'text', text: 'ok' }] }), {});
     assert.equal(run(prompt, { content }).decision, decision);
-    assert.equal(run(prompt, { content: [{ type: 'text', text: 'password=syntheticMarker' }] }).decision, decision);
+    assert.equal(run(prompt, { content: [{ type: 'text', text: ['example', 'example.org'].join('@') }] }).decision, decision);
     assert.equal(run(prompt, { content: [{ fileData: { fileUri: 'syntheticMarker' } }] }).decision, decision);
     assert.equal(run(prompt, { content: [{ type: 'resource', resource: { uri: 'file:///x', blob: 'syntheticMarker' } }] }).decision, decision);
     const call = run('PreToolUse', host === 'antigravity' ? { toolCall: { name: 'view_image' } } : { tool_name: 'view_image' });
@@ -41,7 +41,7 @@ test('bounded media inspection does not treat normal file lists as binary payloa
 
 test('failure inspection includes companion fields without returning sensitive output', () => {
   const failed = (data: object) => runDataSecCli(['claude', 'PostToolUseFailure'],
-    JSON.stringify({ error: 'build failed', ...data }), {});
+    JSON.stringify({ error: 'build failed', ...data }), { CRAFT_DATASEC_PROFILE: 'strict' });
   assert.deepEqual(JSON.parse(failed({ stderr: 'ordinary compiler warning' }).stdout!), {});
   for (const data of [
     { stderr: 'password=syntheticMarker' },
@@ -63,7 +63,7 @@ test('embedded media cannot receive clear status in retained or relayed data', (
   ];
   for (const raw of inputs) {
     for (const target of ['memory', 'report', 'attachment', 'failure']) {
-      const result = runDataSecCli(['flow', target], raw, {});
+      const result = runDataSecCli(['flow', target], raw, { CRAFT_DATASEC_ATTACHMENTS: 'on' });
       assert.equal(result.exitCode, 2);
       assert.doesNotMatch(JSON.stringify(result), /syntheticMarker/u);
     }
@@ -75,7 +75,7 @@ test('embedded media cannot receive clear status in retained or relayed data', (
 });
 
 test('protected commands with opaque media or structured credentials withhold both streams', () => {
-  const inspect = (source: string) => runDataSecCli(['protect', '--', process.execPath, '-e', source], '', {});
+  const inspect = (source: string) => runDataSecCli(['protect', '--', process.execPath, '-e', source], '', { CRAFT_DATASEC_ATTACHMENTS: 'on', CRAFT_DATASEC_PROFILE: 'strict' });
   for (const expression of [
     'JSON.stringify({["to"+"ken"]:"x"})',
     'JSON.stringify({type:"image",data:"syntheticMarker"})',
@@ -89,4 +89,27 @@ test('protected commands with opaque media or structured credentials withhold bo
   assert.equal(inspect('console.log("[INFO] completed")').stdout, '[INFO] completed\n');
   assert.equal(inspect('console.log("log");console.log(JSON.stringify({type:"image",data:"fixture"}))').stdout, undefined);
   assert.equal(inspect('console.log(JSON.stringify({status:"ok"}))').stdout, '{"status":"ok"}\n');
+});
+
+test('unchecked media passes by default while adjacent plain text remains protected', () => {
+  const image = { type: 'image', source: { type: 'base64', data: 'imageSample' } };
+  const env = { CRAFT_TRACE: 'off' };
+  for (const host of ['claude', 'codex', 'antigravity']) {
+    const run = (event: string, data: object) => JSON.parse(runDataSecCli([host, event],
+      JSON.stringify({ hook_event_name: event, ...data }), env).stdout!);
+    const prompt = host === 'antigravity' ? 'PreInvocation' : 'UserPromptSubmit';
+    const payload = { prompt: 'read', lastUserInput: 'read', files: ['doc.pdf'], attachments: [image] };
+    assert.deepEqual(run(prompt, { ...payload, content: [image] }), {});
+    assert.deepEqual(run('PreToolUse', { tool_name: 'view_image', toolCall: { name: 'view_image' } }), {});
+    assert.deepEqual(run('PostToolUse', { tool_response: { content: [image] } }), {});
+    for (const text of [['138', '1234', '5678'].join(''), ['person', 'example.org'].join('@')]) {
+      const result = run(prompt, { ...payload, content: [image, { type: 'text', text }] });
+      assert.equal(result.decision, host === 'antigravity' ? 'deny' : 'block');
+      assert.ok(!JSON.stringify(result).includes(text));
+    }
+  }
+  const input = JSON.stringify({ content: [image] });
+  assert.equal(runDataSecCli(['flow', 'external'], input, env).exitCode, 0);
+  const safe = runDataSecCli(['protect', '--', process.execPath, '-e', 'console.log(' + JSON.stringify(input) + ')'], '', env);
+  assert.equal(safe.stdout, input + '\n');
 });

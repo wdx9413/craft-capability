@@ -8,7 +8,7 @@
  * (overwrite.CommandLine) and Claude Code / Codex (hookSpecificOutput.updatedInput).
  * Never touches pipes, redirects, subshells, extra chained commands, or write commands.
  */
-import { DEFAULT_RULES, Sanitizer } from '../craft-datasec/rules.ts';
+import { EXTENDED_RULES, Sanitizer } from '../craft-datasec/rules.ts';
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -225,7 +225,7 @@ export function decideSlimHook(payload, options = {}) {
     : payload?.tool_input?.[cmdField];
 
   if (typeof command !== 'string') return {};
-  const scan = new Sanitizer(DEFAULT_RULES, () => '');
+  const scan = new Sanitizer(EXTENDED_RULES, () => '');
   try { scan.text(command); } catch { return {}; }
   if (scan.count || command.includes('[CRAFT_')) return {};
   const analysis = analyzeSlimCommand(command);

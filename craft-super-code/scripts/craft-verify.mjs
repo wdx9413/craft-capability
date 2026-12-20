@@ -13,7 +13,7 @@
  *   3 — Circuit breaker open (3 consecutive failures of the same error hash)
  */
 import { collectAssertions } from './lib/assertion-evidence.mjs';
-import { Sanitizer, enabledBuiltinRules } from "@craft/capability-datasec/rules";
+import { Sanitizer, EXTENDED_RULES } from '@craft/capability-datasec/rules';
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -307,7 +307,7 @@ function appendRecoveryDraft(repoRoot, failureEntry, commands, nowIso, taskId) {
   const tmpDir = path.join(repoRoot, ".craft", "tmp");
   fs.mkdirSync(tmpDir, { recursive: true });
   const draftsPath = path.join(tmpDir, "ctx-drafts.jsonl");
-  const clean = new Sanitizer(enabledBuiltinRules("phone,email,api_key,password,jwt,private_key"), () => "[REDACTED]");
+  const clean = new Sanitizer(EXTENDED_RULES, () => '[REDACTED]');
   const draft = {
     at: nowIso,
     taskId,

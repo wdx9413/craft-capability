@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { blank, blankResult, FAILURE, handleHook, hidden, MODES, notice, type Event, type HookInput, type Host, type Mode } from "../hook.ts";
-import { DEFAULT_RULES, TOKEN_PREFIX, type Json, type Rule } from "../rules.ts";
+import { DEFAULT_RULES, EXTENDED_RULES, TOKEN_PREFIX, type Json, type Rule } from '../rules.ts';
 import { TokenVault } from "../vault.ts";
 
 const PHONE = ["138", "1234", "5678"].join("");
@@ -125,7 +125,7 @@ test("PreToolUse hands sensitive arguments to the user in notify and ask modes",
   } finally { f.close(); }
 });
 
-test("binary Read targets are refused and every other safe shape passes through", () => {
+test('binary Read targets are passed by default and refused with attachment protection', () => {
   const f = fixture();
   try {
     const payloads: Array<[string, Json | undefined]> = [
@@ -136,9 +136,12 @@ test("binary Read targets are refused and every other safe shape passes through"
     for (const [tool_name, tool_input] of payloads) {
       assert.deepEqual(run("claude", "PreToolUse", { tool_name, tool_input }, f.root), {});
     }
-    for (const path of ["data.XLSX", "archive .ZIP", "clip.mp4", "sound.WAV"]) {
-      assert.equal(run("codex", "PreToolUse", { tool_name: "Read", tool_input: { file_path: path } }, f.root)
-        .hookSpecificOutput.permissionDecision, "deny", path);
+    for (const path of ['data.XLSX', 'archive .ZIP', 'clip.mp4', 'sound.WAV', 'report.pdf', 'draft.docx', 'fixture.png']) {
+      const payload = { hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: { file_path: path } };
+      assert.deepEqual(handleHook('codex', 'PreToolUse', payload, f.root, DEFAULT_RULES, 'silent', {}), {});
+      const result = handleHook('codex', 'PreToolUse', payload, f.root, DEFAULT_RULES, 'silent',
+        { CRAFT_DATASEC_ATTACHMENTS: 'on' }) as Record<string, any>;
+      assert.equal(result.hookSpecificOutput.permissionDecision, 'deny', path);
     }
     for (const path of ["report.pdf.txt", "README.md", "plain"]) {
       assert.deepEqual(run("codex", "PreToolUse", { tool_name: "Read", tool_input: { file_path: path } }, f.root), {}, path);
@@ -165,7 +168,7 @@ test("PostToolUse sanitizes values, flushes once and restores only through local
   const f = fixture();
   try {
     const response: Json = { type: "text", stdout: `call ${PHONE}`, count: 2, nested: [PHONE, { password: "hunter2" }] };
-    const posted = run("codex", "PostToolUse", { tool_name: "Bash", tool_response: response }, f.root);
+    const posted = run('codex', 'PostToolUse', { tool_name: 'Bash', tool_response: response }, f.root, EXTENDED_RULES);
     assert.equal(posted.systemMessage, undefined, "silent mode stays quiet");
     const safe = JSON.parse(posted.reason) as Json;
     const serialized = JSON.stringify(safe);

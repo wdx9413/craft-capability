@@ -18,7 +18,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { Sanitizer, enabledBuiltinRules } from "@craft/capability-datasec/rules";
+import { Sanitizer, EXTENDED_RULES } from '@craft/capability-datasec/rules';
 import { recordTrace } from "craft-common-base/trace";
 import {
   loadSecurityGuidance,
@@ -28,12 +28,11 @@ import {
   toSarif,
 } from "./lib/security-patterns.mjs";
 
-const REPORT_REDACTION_RULES = enabledBuiltinRules("phone,email,api_key,password,jwt,private_key");
 const SKIP_DIRS = new Set([".git", "node_modules", "dist", "build", "vendor", ".craft", ".super-code", ".scratch", "coverage", "target"]);
 const MAX_SCAN_FILE_BYTES = 512 * 1024;
 
 function redactReportText(text) {
-  const sanitizer = new Sanitizer(REPORT_REDACTION_RULES, (name) => `[REDACTED_${name.toUpperCase()}]`);
+  const sanitizer = new Sanitizer(EXTENDED_RULES, (name) => `[REDACTED_${name.toUpperCase()}]`);
   return { text: sanitizer.text(String(text || "")), count: sanitizer.count };
 }
 

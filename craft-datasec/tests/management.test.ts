@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runDataSecCli } from '../cli.ts';
 
+const strict = { CRAFT_DATASEC_PROFILE: 'strict', CRAFT_DATASEC_ATTACHMENTS: 'on' };
+
 test('management output avoids revealing credentials and preserves opt outs', () => {
   const value = 'password=synthetic-private';
   for (const cmd of ['doctor', 'check', 'explain', 'rules', 'audit', 'protect']) {
-    const result = runDataSecCli([cmd], value, {});
+    const result = runDataSecCli([cmd], value, strict);
     assert.equal(result.exitCode, 0);
     assert.doesNotMatch(result.stdout!, /synthetic-private/);
   }
@@ -16,7 +18,7 @@ test('management output avoids revealing credentials and preserves opt outs', ()
 
 test('Antigravity prompt and result checks do not echo secrets', () => {
   for (const event of ['PreInvocation', 'PostToolUse']) {
-    const check = (value: string) => JSON.parse(runDataSecCli(['antigravity', event], value, {}).stdout!);
+    const check = (value: string) => JSON.parse(runDataSecCli(['antigravity', event], value, strict).stdout!);
     assert.deepEqual(check('{}'), {});
     assert.equal(check('{').decision, 'deny');
     const output = check(JSON.stringify({ lastUserInput: 'password=synthetic', error: 'password=synthetic' }));
@@ -30,7 +32,7 @@ test('unknown host event is rejected', () => {
 });
 
 test('Claude tool failures request a stop without echoing the error', () => {
-  const call = (raw: string) => JSON.parse(runDataSecCli(['claude', 'PostToolUseFailure'], raw, {}).stdout!);
+  const call = (raw: string) => JSON.parse(runDataSecCli(['claude', 'PostToolUseFailure'], raw, strict).stdout!);
   assert.deepEqual(call('{"error":"build failed"}'), {});
   for (const raw of ['{', '{}', '{"error":"password=synthetic"}']) {
     const result = call(raw);
@@ -58,14 +60,14 @@ test('local checks inspect index blobs, reject unsafe inputs and never show dete
     fs.rmSync(dir, { recursive: true, force: true });
   });
   process.chdir(dir);
-  const check = (...args: string[]) => runDataSecCli(['check', ...args], '', {});
+  const check = (...args: string[]) => runDataSecCli(['check', ...args], '', strict);
   const file = (name: string) => check('--file', name).exitCode;
   assert.equal(check('--staged').exitCode, 2);
   execFileSync('git', ['init', '-q']);
   assert.equal(check('--staged').exitCode, 0);
   fs.writeFileSync('data.txt', 'password=synthetic-secret');
   assert.equal(file('data.txt'), 1);
-  assert.doesNotMatch(runDataSecCli(['protect', '--file', 'data.txt'], '', {}).stdout!, /synthetic-secret/);
+  assert.doesNotMatch(runDataSecCli(['protect', '--file', 'data.txt'], '', strict).stdout!, /synthetic-secret/);
   const stage = () => execFileSync('git', ['add', '.']);
   stage();
   fs.writeFileSync('data.txt', 'safe');
@@ -107,7 +109,7 @@ test('opt-in shell denial is limited to known command tools on each host', () =>
 });
 
 test('explicit command inspection preserves completed exits and suppresses both streams on detection', () => {
-  const run = (...args: string[]) => runDataSecCli(['protect', '--', ...args], '', {});
+  const run = (...args: string[]) => runDataSecCli(['protect', '--', ...args], '', strict);
   const node = (source: string) => run(process.execPath, '-e', source);
   assert.deepEqual(node('console.log("ok");console.error("warn");process.exit(7)'), { exitCode: 7, stdout: 'ok\n', stderr: 'warn\n' });
   const blocked = node('console.log("safe");console.error("pass"+"word="+"synthetic");process.exit(7)');
@@ -123,7 +125,7 @@ test('explicit command inspection preserves completed exits and suppresses both 
 
 test('opaque prompt attachments fail closed and Claude rejects credential reads before execution', () => {
   const check = (host: string, event: string, data: object) => JSON.parse(runDataSecCli([host, event],
-    JSON.stringify({ hook_event_name: event, ...data }), {}).stdout!);
+    JSON.stringify({ hook_event_name: event, ...data }), strict).stdout!);
   for (const host of ['claude', 'codex']) {
     assert.deepEqual(check(host, 'UserPromptSubmit', { prompt: 'ok', attachments: [] }), {});
     for (const key of ['attachments', 'images', 'files']) {

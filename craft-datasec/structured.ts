@@ -28,7 +28,7 @@ export function opaqueAttachments(payload: HookInput) {
   return payload.tool_name === 'view_image' || inspect(payload, 0);
 }
 
-export function inspectStructured(raw: string, scan: Sanitizer) {
+export function inspectStructured(raw: string, scan: Sanitizer, protectMedia = false) {
   // Inspect the wire representation and decoded keys, including JSON embedded in strings.
   function decode(text: string, depth: number): Json {
     if (!/^\s*[[{"]/u.test(text)) return text;
@@ -36,6 +36,6 @@ export function inspectStructured(raw: string, scan: Sanitizer) {
     return JSON.parse(text, (_, value) => (typeof value === 'string' ? decode(value, depth + 1) : value));
   }
   const content = decode(raw, 0);
-  if (opaqueAttachments({ content })) throw new Error('Opaque content');
+  if (protectMedia && opaqueAttachments({ content })) throw new Error('Opaque content');
   scan.value(content);
 }

@@ -1,6 +1,12 @@
 # Craft DataSec CLI 0.35.0
 
-默认检查手机号、邮箱、凭据字段、提供方密钥、JWT 和私钥。实际拦截和替换取决于宿主事件与模式。源入口 cli.ts，由仓库 scripts/build-cli-plugins.mjs 打包。
+默认只检查文本中的中国大陆手机号和邮箱。图片、音视频、PDF、Word 及压缩包默认不解析，也不会仅因存在附件而拦截。混合输入中的文本仍按当前规则检查。
+
+- 用 CRAFT_DATASEC_RULES 逐项追加内置规则。CRAFT_DATASEC_PROFILE=strict 额外启用凭据、身份证、银行卡及高风险命令检查。显式配置的项目自定义规则仍生效。
+- CRAFT_DATASEC_ATTACHMENTS=on 单独开启未检查附件的拦截。这个开关不会自动执行 OCR 或文档解析。只有显式调用下面的文件检查命令才启动对应解析器。
+- 用 node bin/hook.mjs rules 核对实际规则。未配置其他规则时，不会因密码、密钥或身份证等类别命中而脱敏。请勿依赖默认设置保护此类信息。其他插件自身的日志、存储保护独立生效。
+
+实际拦截和替换取决于宿主事件与模式。源入口 cli.ts，由仓库 scripts/build-cli-plugins.mjs 打包。
 
 ```sh
 npm run build
@@ -28,20 +34,20 @@ npm run coverage
 Claude 的失败输出可能在 PostToolUseFailure 到达前已对模型可见。PreToolUse 会在执行前只读检查 Bash 和 PowerShell 命令中的本地脚本。例如 `bash fixture.sh`、`./task.sh`、`python3 -u debug.py`、`node check.js`、`pwsh -File check.ps1`。预检不执行脚本，不保存脚本文本，也不代替宿主审批。
 
 - 直接脚本文本命中启用的敏感规则时拒绝执行。扫描覆盖脚本全文，因此注释和测试样本也可能命中。
-- 已识别的脚本如不在当前目录内、路径含符号链接、文件有多个硬链接、无法读取 UTF-8 文本、含二进制零字节或超过 256 KiB，会请求人工检查。当前命令已切换目录或需要检查超过 8 个脚本时也会请求检查。
+- Claude 仅在 CRAFT_DATASEC_PROFILE=strict 时对无法核验的脚本请求人工检查。已识别的脚本如不在当前目录内、路径含符号链接、文件有多个硬链接、无法读取 UTF-8 文本、含二进制零字节或超过 256 KiB，将视为无法核验。当前命令已切换目录或需要检查超过 8 个脚本时同样处理。
 - 普通开发命令和通过预检的脚本继续使用原宿主权限。预检只能识别有限的字面量路径与常见选项。复杂 Shell 表达式、包管理器间接调用、动态拼接、导入文件、运行时环境和预检后文件变化仍可能产生敏感输出。高风险会话可显式设置 `CRAFT_DATASEC_BLOCK_SHELL=1` 禁用命令工具。
 
-Codex 和 Antigravity 没有单独的失败事件时，PreToolUse 也会预检 exec_command、shell_command、shell 和 run_command 给出的命令字符串或三元素的 -c、-lc 调用。命令直接打印完整环境、显式输出常见凭据变量，或识别出的本地脚本命中敏感规则时，插件向宿主返回拒绝。默认仅处理已识别风险，普通命令、未识别的语法或无法读取的文件保留原宿主权限。设置 CRAFT_DATASEC_SCRIPT_PREFLIGHT=strict 可进一步拒绝已识别但无法检查的脚本，设为 off 关闭这两端的新增预检。只有命令工作目录与宿主提供的工作目录一致时才读脚本，插件不跟随工作目录覆盖到其他位置。
+Codex 和 Antigravity 没有单独的失败事件时，PreToolUse 也会预检 exec_command、shell_command、shell 和 run_command 给出的命令字符串或三元素的 -c、-lc 调用。严格配置下命令直接打印完整环境、显式输出常见凭据变量，或本地脚本命中当前启用的规则时，插件向宿主返回拒绝。默认仅处理已识别风险，普通命令、未识别的语法或无法读取的文件保留原宿主权限。设置 CRAFT_DATASEC_SCRIPT_PREFLIGHT=strict 可进一步拒绝已识别但无法检查的脚本，设为 off 关闭这两端的新增预检。只有命令工作目录与宿主提供的工作目录一致时才读脚本，插件不跟随工作目录覆盖到其他位置。
 
 ## 失败输出与媒体检查范围
 
 Claude 的 PostToolUseFailure 收到错误文本后，也检查同一事件的 stderr、工具响应和其他结构字段。命中后请求停止，不回显原始数据。宿主此前已保存或发送的副本无法撤回。Claude 和 Codex 若在 PostToolUse 的 tool_response 旁附带 error、stderr、stdout、error_message 或 errorMessage，命中敏感规则也请求停止，响应中不包含这些原文。宿主未发送的结果不可检查，返回停止请求不能证明宿主已经阻断或替换。
 
-三端 Hook、flow 和显式保护命令会检查媒体数据 URI、带媒体 MIME 类型的二进制字段及已识别的附件结构。flow 对无法检查的媒体返回 2，包括本地 JSONL 文件中的记录。protect -- 对命令的两个输出流分别检查，发现媒体、敏感内容或无法解析的疑似结构化输出时一并隐藏，并保留已完成子进程的退出码。普通日志中的独立 JSON 对象行也会检查。混排的任意文本片段、无类型的原始编码、OCR 和宿主未提供的附件仍无法可靠判定。
+设置 CRAFT_DATASEC_ATTACHMENTS=on 后，三端 Hook、flow 和显式保护命令会检查媒体数据 URI、带媒体 MIME 类型的二进制字段及已识别的附件结构。flow 对无法检查的媒体返回 2，包括本地 JSONL 文件中的记录。protect -- 对命令的两个输出流分别检查，发现媒体、敏感内容或无法解析的疑似结构化输出时一并隐藏，并保留已完成子进程的退出码。普通日志中的独立 JSON 对象行也会检查。混排的任意文本片段、无类型的原始编码、OCR 和宿主未提供的附件仍无法可靠判定。
 
 ## 显式图片文字检查
 
-在当前工作目录中执行 `node bin/hook.mjs flow attachment --ocr screenshot.png`。也可把 attachment 替换为其他 flow 目标。此操作只做本地检查，不发送图片，不给工具授权。三端 Hook 仍按原规则阻断未验证的媒体，不自动启动 OCR。
+在当前工作目录中执行 `node bin/hook.mjs flow attachment --ocr screenshot.png`。也可把 attachment 替换为其他 flow 目标。此操作只做本地检查，不发送图片，不给工具授权。三端 Hook 仅在显式启用附件拦截后阻断未验证的媒体，不自动启动 OCR。
 
 - 仅接受工作目录内的普通单硬链接文件。支持静态 PNG 和经本地 FFmpeg 解码为 PNG 的 JPEG。上限 4 MiB、每边 8192 像素、总计 800 万像素，最多处理 4096 个后续数据块。程序拒绝符号链接、动画和越界图片，移除附属元数据后经管道传递图像。
 - 可选依赖为本机已有的 Tesseract 和英文语言包。仅在 `/usr/bin`、`/opt/homebrew/bin`、`/usr/local/bin` 依次查找固定程序，不搜索 PATH 或工作区，不接受自定义启动参数。单次限时 5 秒，输出缓冲上限 64 KiB。检查进程不保存图片副本或识别文本，结果不回显原文、文件名及引擎错误详情。
@@ -49,7 +55,7 @@ Claude 的 PostToolUseFailure 收到错误文本后，也检查同一事件的 s
 
 ## 本地字幕、首帧与压缩附件
 
-在工作目录中显式执行以下命令。每次只传一种模式和一个普通文件。保持 Hook 原有的附件拦截行为，不自动运行解码器。
+在工作目录中显式执行以下命令。每次只传一种模式和一个普通文件。Hook 不自动运行解码器。
 
 ```sh
 node bin/hook.mjs flow external --subtitles sample.mkv

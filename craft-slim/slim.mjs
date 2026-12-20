@@ -7,7 +7,7 @@
  * Full raw output is saved losslessly under `.craft/tmp/slim/` when compressed.
  */
 import { inspectStructured, opaqueAttachments } from '../craft-datasec/structured.ts';
-import { DEFAULT_RULES, MAX_SCAN_CHARS, Sanitizer } from '../craft-datasec/rules.ts';
+import { EXTENDED_RULES, MAX_SCAN_CHARS, Sanitizer } from '../craft-datasec/rules.ts';
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -496,7 +496,7 @@ function safeRecords(input, scan) {
     }
     const prior = scan.count;
     try {
-      inspectStructured(record.slice(start).replace(/,\s*$/u, ''), scan);
+      inspectStructured(record.slice(start).replace(/,\s*$/u, ''), scan, true);
       output.push(scan.count === prior && !opaqueAttachments({ content: record }) ? record : '[REDACTED]');
     } catch {
       output.push('[REDACTED]');
@@ -515,7 +515,7 @@ function readSlimLog(root, ref) {
   if (!stat.isFile() || stat.nlink !== 1 || stat.size > DEFAULT_MAX_RAW_BYTES ||
       Date.now() - stat.mtimeMs > DEFAULT_MAX_RAW_AGE_MS) throw new Error('Unavailable log');
   const value = fs.readFileSync(file, 'utf8');
-  const scan = new Sanitizer(DEFAULT_RULES, () => '');
+  const scan = new Sanitizer(EXTENDED_RULES, () => '');
   scan.text(value);
   if (scan.count || value.includes('[CRAFT_') || safeRecords(value, scan) !== value) throw new Error('Unsafe log');
   return value;
@@ -570,7 +570,7 @@ function failureSummary(lines, redacted) {
 
 export function compressOutput(rawText, options = {}) {
   const started = performance.now();
-  const scan = new Sanitizer(DEFAULT_RULES, () => '[REDACTED]');
+  const scan = new Sanitizer(EXTENDED_RULES, () => '[REDACTED]');
   const input = stripAnsi(rawText);
   let clean;
   let inspected;

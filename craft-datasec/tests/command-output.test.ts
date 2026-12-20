@@ -12,7 +12,7 @@ test('direct DataSec CLI protects failed output and retains the child status', (
   const cwd = mkdtempSync(path.join(tmpdir(), 'local-cli-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const run = (args: string[], input = '') => spawnSync(process.execPath, [cli, ...args], {
-    input, cwd, env: { HOME: cwd, PATH: process.env.PATH }, encoding: 'utf8',
+    input, cwd, env: { CRAFT_DATASEC_RULES: 'password', CRAFT_DATASEC_ATTACHMENTS: 'on', HOME: cwd, PATH: process.env.PATH }, encoding: 'utf8',
   });
   const p = run(['protect', '--', process.execPath, '-e', 'console.error("pass"+"word="+"synthetic");process.exit(7)']);
   assert.equal(p.status, 7);
@@ -35,7 +35,7 @@ test('a partial payload cannot be accepted as complete on deadline', { timeout: 
   const cwd = mkdtempSync(path.join(tmpdir(), 'deadline-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   for (const args of [['protect'], ['claude', 'UserPromptSubmit'], ['antigravity', 'PreToolUse']]) {
-    const child = spawn(process.execPath, [cli, ...args], { cwd, env: { HOME: cwd, CRAFT_DATASEC_STDIN_DEADLINE_MS: '50' } });
+    const child = spawn(process.execPath, [cli, ...args], { cwd, env: { CRAFT_DATASEC_RULES: 'password', CRAFT_DATASEC_ATTACHMENTS: 'on', HOME: cwd, CRAFT_DATASEC_STDIN_DEADLINE_MS: '50' } });
     t.after(() => child.kill());
     let text = '';
     child.stdout.on('data', (chunk) => { text += chunk; });

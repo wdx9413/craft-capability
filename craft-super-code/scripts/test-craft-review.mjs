@@ -8,10 +8,12 @@ import { buildReviewPacket, chunkDiffByFiles, commandExists, extractSignaturesFr
 import { collectSignals } from "./classify.mjs";
 
 test("craft-review builds redacted bounded packet and enforces LGTM / findings verdicts", async () => {
+  const providerKey = 'sk-' + 'x'.repeat(25);
   const sampleDiff = [
     "diff --git a/src/OrderService.java b/src/OrderService.java",
     "@@ -40,5 +40,8 @@ public CreateOrderResp create(CreateOrderReq req)",
     "+public void closeConnection() {",
+    '+  // ' + providerKey,
     "+  String phone = \"13812345678\";",
     "+  String api_key = \"sk_live_abcdefgh12345678\";",
     "+}",
@@ -22,7 +24,8 @@ test("craft-review builds redacted bounded packet and enforces LGTM / findings v
   assert.ok(sigs.some((s) => s.includes("closeConnection")));
 
   const packet = buildReviewPacket({ diff: sampleDiff, requirement: "Fix connection leak\nPreserve API" });
-  assert.ok(packet.redactionCount >= 2);
+  assert.ok(packet.redactionCount >= 3);
+  assert.equal(packet.userPrompt.includes(providerKey), false);
   assert.equal(packet.userPrompt.includes("13812345678"), false);
   assert.equal(packet.userPrompt.includes("sk_live_abcdefgh12345678"), false);
   assert.match(packet.systemPrompt, /STRICT NEGATIVE LIST/);

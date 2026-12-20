@@ -639,6 +639,11 @@ test("craft-slim preserves JSON array outliers, contiguous stack frames, and ada
 test('credentials are masked before short output and never cached for long output', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'slim-private-'));
   try {
+    const providerKey = 'sk-' + 'x'.repeat(25);
+    assert.deepEqual(decideSlimHook({ tool_input: { command: 'git log --grep=' + providerKey } }), {});
+    const masked = compressOutput((providerKey + '\n').repeat(300), { root });
+    assert.equal(masked.text.includes(providerKey), false);
+    assert.equal(masked.rawPath, null);
     for (const repeats of [1, 120]) {
       const result = compressOutput('password=synthetic-secret\n'.repeat(repeats), { root });
       assert.doesNotMatch(result.text, /synthetic-secret/);

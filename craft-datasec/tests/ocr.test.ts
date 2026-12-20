@@ -11,7 +11,7 @@ test('explicit image inspection blocks on hits, uncertainty and unsupported inpu
   const png = path.join(dir, 'private.png');
   const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
   const run = (file = png, target = 'attachment', code = 2) => {
-    const result = runDataSecCli(['flow', target, '--ocr', file], '', {});
+    const result = runDataSecCli(['flow', target, '--ocr', file], '', { CRAFT_DATASEC_RULES: 'password' });
     assert.equal(result.exitCode, code);
     assert.doesNotMatch(JSON.stringify(result), /private|fixtureMarker/u);
     const report = JSON.parse(result.stdout!);
@@ -83,7 +83,7 @@ test('media and archive checks never approve uninspected bytes or echo decoded t
   const text = ['password', 'markerLocal'].join('=');
   const check = (mode: string, expected: string, content: Buffer) => {
     fs.writeFileSync(file, content);
-    const result = runDataSecCli(['flow', 'external', mode, file], '', {});
+    const result = runDataSecCli(['flow', 'external', mode, file], '', { CRAFT_DATASEC_RULES: 'password' });
     assert.equal(result.exitCode, expected === 'detected' ? 1 : 2);
     assert.doesNotMatch(JSON.stringify(result), /markerLocal|private/u);
     const report = JSON.parse(result.stdout!);
@@ -150,7 +150,7 @@ test('nested archives bound expansion and never extract entries onto disk', asyn
   const file = path.join(dir, 'attachment');
   const check = (data: Buffer, expected = 'unavailable') => {
     fs.writeFileSync(file, data);
-    const result = runDataSecCli(['flow', 'memory', '--archive', file], '', {});
+    const result = runDataSecCli(['flow', 'memory', '--archive', file], '', { CRAFT_DATASEC_RULES: 'password' });
     assert.equal(JSON.parse(result.stdout!).inspection, expected);
     assert.equal(JSON.parse(result.stdout!).decision, 'block');
     assert.doesNotMatch(JSON.stringify(result), /localMarker/u);
@@ -168,7 +168,7 @@ test('nested archives bound expansion and never extract entries onto disk', asyn
   check(zip(gzipSync(secret), 8), 'detected');
   const embedded = (data: Buffer) => {
     fs.writeFileSync(file, data);
-    return runDataSecCli(['flow', 'attachment', '--embedded', file], '', {});
+    return runDataSecCli(['flow', 'attachment', '--embedded', file], '', { CRAFT_DATASEC_RULES: 'password' });
   };
   assert.equal(embedded(zip(secret)).exitCode, 2);
   const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');

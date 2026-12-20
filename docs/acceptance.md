@@ -153,3 +153,11 @@ taskSignals 延续按工作目录和任务标识关联的本地观察，增加 e
 - 评测仓的 collaboration-replay 从临时目录运行真实插件。覆盖缺装与外部替代文件、重复展开和展示、旧快照、运行提交不符、标准输入超时，以及失败后修复形成试用、第二任务采用和复验。Codebase 与 Context 由测试依次调用，DataSec 的检查建议由调用方读取。尚无九条链路全部异常组合自动通过的证据。
 - 配对记录可计入非零退出与编号重试，缺失计量时拒绝比较。120 道工程题各补一条公开小样本和严格 JSON 判题，日常 80 题用四批独立 Codex 只读会话作答，76 道匹配。未向模型提供预留 40 题。仅验证局部判断，不能代替完整项目实作、首次独立验收或盲测。
 - Common 全包构建、类型检查、pnpm test 通过，412 通过、3 跳过。Capability 的 pnpm build、pnpm typecheck、pnpm test:slim、pnpm build:plugins、pnpm test:plugins 通过。Context 91 项、DataSec 96 项通过。c8 与 Git 增量交集含测试，Common 行 57/57、分支 29/29，Capability 行 365/365、分支 178/178。真实对照见评测仓 docs/paired-observations。
+
+## 当前 DataSec 默认范围与全量复测
+
+本节按用户最新范围更新此前的默认策略。DataSec 仅默认限制文本中的中国大陆手机号和邮箱，不默认检查或阻止图片、PDF、Office、压缩包及音视频附件。附带文本仍检查。CRAFT_DATASEC_ATTACHMENTS=on 开启未验证附件阻止，实际解析仍需手动指定文件检查参数。扩展文本规则由 CRAFT_DATASEC_RULES、严格配置或项目自定义规则显式启用。详见 [DataSec 说明](../craft-datasec/README.md)。Context、Slim 和 Super Code 自身的落盘、报告和日志保护仍显式保留。
+
+按 4ba1b3a 和评测仓 dd38758 取增量，c8、LCOV 与 Git 交集含测试和构建脚本，Capability 行 160/160、分支 115/115，评测仓行 68/68、分支 13/13。ali-eslint 增量无误。pnpm build、pnpm typecheck、pnpm test:slim、pnpm build:plugins、pnpm test:plugins 通过。领域与选定脚本共 629 通过、1 跳过。评测仓 npm test 分组 291、1、13、30 通过。Common 未修改，类型检查及 412 项测试通过，3 项跳过。
+
+评测仓三端打包 Hook 验证手机号和邮箱命中、默认放行扩展类别与附件，以及显式开启后的行为。120 道公开小样本实际作答 113 道匹配，其中日常 76/80、预留 37/40。预留题已经使用，不能继续当作未暴露盲测。本轮未改变日常插件或信任配置，协议验证不代表实际加载。

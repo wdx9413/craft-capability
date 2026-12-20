@@ -4,7 +4,7 @@ import test from 'node:test';
 import { runDataSecCli } from '../cli.ts';
 
 test('inspect each boundary without persisting matched data', () => {
-  const inspect = (target: string, raw: string) => runDataSecCli(['flow', target], raw, {});
+  const inspect = (target: string, raw: string) => runDataSecCli(['flow', target], raw, { CRAFT_DATASEC_RULES: 'password', CRAFT_DATASEC_ATTACHMENTS: 'on' });
   for (const target of ['input', 'arguments', 'success', 'failure', 'timeout', 'attachment', 'temporary', 'memory', 'report']) {
     const marker = 'synthetic-private';
     const result = inspect(target, JSON.stringify({ password: marker }));
@@ -21,7 +21,7 @@ test('inspect each boundary without persisting matched data', () => {
 });
 
 test('inspect encoded structured fields and reject uninspectable payloads', () => {
-  const flow = (raw: string) => runDataSecCli(['flow', 'report'], raw);
+  const flow = (raw: string) => runDataSecCli(['flow', 'report'], raw, { CRAFT_DATASEC_RULES: 'password' });
   const encoded = JSON.stringify({ password: 'synthetic-private' }).replace('p', '\\u0070');
   for (const input of [encoded, JSON.stringify(encoded), JSON.stringify({ body: [encoded] })]) {
     const result = flow(input);
@@ -43,7 +43,7 @@ test('inspect encoded structured fields and reject uninspectable payloads', () =
 
 test('inspect retained text and JSON lines, refuse inaccessible files', () => {
   const file = 'flow-inspection-' + process.pid + '.jsonl';
-  const check = () => runDataSecCli(['flow', 'memory', '--file', file], '', {});
+  const check = () => runDataSecCli(['flow', 'memory', '--file', file], '', { CRAFT_DATASEC_RULES: 'password' });
   assert.equal(check().exitCode, 2);
   fs.writeFileSync(file, ['{}', JSON.stringify({ password: 'fixture-only' })].join('\n'), { flag: 'wx' });
   try {
@@ -73,7 +73,7 @@ test('a retained file is inspected without waiting for piped input', async (t) =
 
 test('external and persistent targets fail closed without reflecting input', () => {
   for (const target of ['external', 'cache', 'subagent', 'context', 'evaluation', 'handoff']) {
-    const inspect = (raw: string) => runDataSecCli(['flow', target], raw, {});
+    const inspect = (raw: string) => runDataSecCli(['flow', target], raw, { CRAFT_DATASEC_RULES: 'password', CRAFT_DATASEC_ATTACHMENTS: 'on' });
     assert.equal(JSON.parse(inspect(['user', 'example.org'].join('@')).stdout!).decision, 'block');
     const opaque = inspect('{"mimeType":"application/zip","bytes":"private"}');
     assert.equal(opaque.exitCode, 2);

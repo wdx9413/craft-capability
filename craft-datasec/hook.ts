@@ -129,9 +129,11 @@ function scopedApproval(input: HookInput, root: string, host: Host, env: NodeJS.
 
 export function handleHook(host: Host, event: Event, input: HookInput, root: string,
   rules: readonly Rule[] = DEFAULT_RULES, mode: Mode = 'silent', env: NodeJS.ProcessEnv = process.env): object {
+  const protectMedia = env.CRAFT_DATASEC_ATTACHMENTS === 'on';
+  const strict = env.CRAFT_DATASEC_PROFILE === 'strict';
   if (event === 'PostToolUseFailure') {
     // Claude allows stopping but has no replacement field for failed tool results.
-    if (typeof input.error === 'string' && !opaqueAttachments(input)) {
+    if (typeof input.error === 'string' && !(protectMedia && opaqueAttachments(input))) {
       const scan = new Sanitizer(rules, () => '');
       scan.value(input as Json);
       if (!scan.count) return {};
@@ -143,7 +145,7 @@ export function handleHook(host: Host, event: Event, input: HookInput, root: str
     try {
       const scan = new Sanitizer(rules, () => '');
       if (typeof input.prompt !== 'string' || (input.hook_event_name && input.hook_event_name !== event)) return block;
-      if (opaqueAttachments(input)) return { decision: 'block', reason: 'craft-datasec：请先在本地检查附件并移除未验证内容。' };
+      if (protectMedia && opaqueAttachments(input)) return { decision: 'block', reason: 'craft-datasec：请先在本地检查附件并移除未验证内容。' };
       scan.text(input.prompt);
       if (input.content !== undefined) scan.value(input.content);
       return scan.count ? { decision: 'block', reason: 'craft-datasec：请先在本地脱敏后再提交。' } : {};
@@ -160,8 +162,8 @@ export function handleHook(host: Host, event: Event, input: HookInput, root: str
     if (event === "PreToolUse") {
       const args = input.tool_input ?? {};
       const name = input.tool_name ?? "";
-      if (opaqueAttachments(input)) return denied(FAILURE);
-      if (host === 'claude' && riskyShell(name, args)) return denied('craft-datasec：命令可能输出凭据，请在本地检查。');
+      if (protectMedia && opaqueAttachments(input)) return denied(FAILURE);
+      if (strict && host === 'claude' && riskyShell(name, args)) return denied('craft-datasec：命令可能输出凭据，请在本地检查。');
       if (blockedShell(env, name)) return denied('craft-datasec：当前会话已禁用命令工具，请在本地检查输出。');
       // Approvals are session-scoped and only exist in the interactive modes; silent mode
       // stays a strict deny and never creates a vault. The lookup is read-only so a
@@ -175,7 +177,7 @@ export function handleHook(host: Host, event: Event, input: HookInput, root: str
         record(root, input, mode, detector.count, detector.names, undefined, [], host);
         return askOrDeny(host, argumentNotice(mode, detector.count, detector.names));
       }
-      if (name === "Read" && typeof args === "object" && args !== null && !Array.isArray(args) && typeof args.file_path === "string" && BINARY.test(extname(args.file_path))) {
+      if (protectMedia && name === 'Read' && typeof args === 'object' && args !== null && !Array.isArray(args) && typeof args.file_path === 'string' && BINARY.test(extname(args.file_path))) {
         return denied("craft-datasec：此文件不是受支持的纯文本，请先在本地导出纯文本并脱敏。");
       }
       if (host === 'codex') {
@@ -184,9 +186,9 @@ export function handleHook(host: Host, event: Event, input: HookInput, root: str
       }
       const containsToken = JSON.stringify(args).includes(TOKEN_MARK);
       if (host === 'claude' && !containsToken) {
-        const status = preflight(name, args, input.cwd, rules);
+        const status = preflight(name, args, input.cwd, rules, strict);
         if (status === 'sensitive') return denied('craft-datasec：本地脚本含敏感内容，已阻止执行。请先在本地脱敏。');
-        if (status === 'unknown') return askOrDeny(host, 'craft-datasec：无法安全预检本地脚本，失败输出可能暴露敏感内容。请先在本地检查。');
+        if (strict && status === 'unknown') return askOrDeny(host, 'craft-datasec：无法安全预检本地脚本，失败输出可能暴露敏感内容。请先在本地检查。');
       }
       if (!containsToken) return {};
       // A literal prefix in documentation or source is not a placeholder. Read-only tools
@@ -200,7 +202,7 @@ export function handleHook(host: Host, event: Event, input: HookInput, root: str
       // permission flow instead of treating the hook as the approval.
       return { hookSpecificOutput: { hookEventName: event, updatedInput: restore(args, getVault()) } };
     }
-    if (opaqueAttachments(input)) return { ...hidden(host, FAILURE, null), continue: false, stopReason: FAILURE };
+    if (protectMedia && opaqueAttachments(input)) return { ...hidden(host, FAILURE, null), continue: false, stopReason: FAILURE };
     // A result replacement cannot remove sibling fields in the host envelope.
     const companions = new Sanitizer(rules, () => '');
     for (const field of ['error', 'stderr', 'stdout', 'error_message', 'errorMessage']) {

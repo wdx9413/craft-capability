@@ -4,7 +4,7 @@ export { inspectStructured };
 import { Sanitizer, type Rule } from './rules.ts';
 
 // Explicit local CLI only. Never invoke a command supplied by a host event.
-export function protectCommand(argv: readonly string[], rules: readonly Rule[]) {
+export function protectCommand(argv: readonly string[], rules: readonly Rule[], protectMedia = false) {
   let exitCode = 2;
   try {
     const scan = new Sanitizer(rules, () => '', () => false);
@@ -23,11 +23,11 @@ export function protectCommand(argv: readonly string[], rules: readonly Rule[]) 
       const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
       scan.text(text);
       // Preserve ordinary prefixed logs. Inspect JSON lines embedded in mixed output.
-      if (/^\s*(?:\{|\[\s*(?:[{"[]|$)|")/u.test(text)) inspectStructured(text, scan);
+      if (/^\s*(?:\{|\[\s*(?:[{"[]|$)|")/u.test(text)) inspectStructured(text, scan, protectMedia);
       else {
-        if (opaqueAttachments({ content: text })) throw new Error('Opaque output');
+        if (protectMedia && opaqueAttachments({ content: text })) throw new Error('Opaque output');
         for (const line of text.split('\n')) {
-          if (/^\s*\{/u.test(line)) inspectStructured(line, scan);
+          if (/^\s*\{/u.test(line)) inspectStructured(line, scan, protectMedia);
         }
       }
       return text;

@@ -42,6 +42,7 @@ test("craft-ctx enforces 4 redlines, datasec redaction, Top-2 Upsert dedup, weig
     assert.equal(flakeRej.ok, false);
 
     // Valid create across members (notes + experience + knowledge) with datasec redaction on phone
+    const providerKey = 'sk-' + 'x'.repeat(25);
     const created1 = store.upsert({
       member: "notes",
       concept: "rule",
@@ -52,7 +53,7 @@ test("craft-ctx enforces 4 redlines, datasec redaction, Top-2 Upsert dedup, weig
       sections: {
         conclusion: "运行容器集成测试前设置 DOCKER_DEFAULT_PLATFORM=linux/amd64（联系人 13812345678）",
         boundary: "仅本机 ARM64 运行 x86 镜像时",
-        verification: "craft-verify 集成测试 12/12 PASS",
+        verification: 'craft-verify 集成测试 12/12 PASS ' + providerKey,
       },
       verified: true,
     });
@@ -123,6 +124,8 @@ test("craft-ctx enforces 4 redlines, datasec redaction, Top-2 Upsert dedup, weig
     assert.equal(recall.items.some((i) => i.entry.id === superseded.entry!.id), true);
     const armNote = recall.items.find((i) => i.entry.id === created1.entry!.id);
     assert.ok(armNote);
+    assert.equal(armNote.body.includes(providerKey), false);
+    assert.match(armNote.body, /REDACTED_PROVIDER_KEY/u);
     assert.equal(armNote.body.includes("13812345678"), false);
     assert.equal(fs.existsSync(path.join(root, ".craft", "tmp", "ctx-session.json")), true);
 

@@ -16,12 +16,18 @@ test('Claude PreToolUse inspects local scripts without executing them or retaini
   const check = (command: string | undefined, tool = 'Bash', dir = cwd, host = 'claude') => {
     const payload = { cwd: dir, hook_event_name: 'PreToolUse', tool_name: tool, tool_input: { command } };
     const result = runDataSecCli([host, 'PreToolUse'], JSON.stringify(payload), {
-      CRAFT_DATASEC_DIR: path.join(base, 'private'), CRAFT_TRACE: 'off',
+      CRAFT_DATASEC_DIR: path.join(base, 'private'), CRAFT_TRACE: 'off', CRAFT_DATASEC_PROFILE: 'strict',
     });
     assert.equal(result.exitCode, 0);
     assert.ok(!JSON.stringify(result).includes(marker));
     return JSON.parse(result.stdout!).hookSpecificOutput;
   };
+  const direct = (command: string) => JSON.parse(runDataSecCli(['claude', 'PreToolUse'], JSON.stringify({
+    cwd, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command },
+  }), { CRAFT_TRACE: 'off' }).stdout!);
+  assert.deepEqual(direct('bash not-present.sh'), {});
+  write('contact.sh', 'echo ' + ['fixture', 'example.invalid'].join('@'));
+  assert.equal(direct('bash contact.sh').hookSpecificOutput.permissionDecision, 'deny');
   write('fixture.sh');
   write('a file.sh');
   write('environment.sh', 'set -e\nprintenv >&2\nexit 3');
@@ -68,16 +74,17 @@ test('Claude PreToolUse inspects local scripts without executing them or retaini
 test('native shells preflight failing scripts locally and preserve host-specific controls', t => {
   const cwd = fs.mkdtempSync(path.join(tmpdir(), 'native-script-'));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
-  const marker = 'local-failure-sample';
+  const marker = ['138', '1234', '5678'].join('');
+  fs.writeFileSync(path.join(cwd, 'contact.sh'), ['echo person', 'example.org'].join('@'));
   fs.writeFileSync(path.join(cwd, 'fail.sh'), ['echo password', marker + ' >&2; exit 2'].join('='));
   fs.writeFileSync(path.join(cwd, 'safe.sh'), 'echo failed >&2; exit 1');
   for (const host of ['antigravity', 'codex']) {
-    const check = (command: unknown, mode = '', dir = cwd, name = 'exec_command') => {
+    const check = (command: unknown, mode = '', dir = cwd, name = 'exec_command', profile = '') => {
       const tool = host === 'codex'
         ? { cwd, tool_name: name, tool_input: { cmd: command, workdir: dir } }
         : { workspacePaths: [cwd], toolCall: { name: 'run_command', args: { CommandLine: command, Cwd: dir } } };
       const result = runDataSecCli([host, 'PreToolUse'], JSON.stringify({ hook_event_name: 'PreToolUse', ...tool }), {
-        CRAFT_DATASEC_DIR: cwd, CRAFT_TRACE: 'off', CRAFT_DATASEC_SCRIPT_PREFLIGHT: mode,
+        CRAFT_DATASEC_DIR: cwd, CRAFT_TRACE: 'off', CRAFT_DATASEC_SCRIPT_PREFLIGHT: mode, CRAFT_DATASEC_PROFILE: profile,
       });
       assert.equal(result.exitCode, 0);
       assert.ok(!JSON.stringify(result).includes(marker));
@@ -91,11 +98,13 @@ test('native shells preflight failing scripts locally and preserve host-specific
     assert.equal(check('sh missing.sh', 'strict'), 'deny');
     assert.equal(check('sh fail.sh', 'strict', '/other'), 'deny');
     assert.equal(check('git status', 'strict'), undefined);
-    assert.equal(check('printenv'), 'deny');
+    assert.equal(check('sh contact.sh'), 'deny');
+    assert.equal(check('printenv'), undefined);
+    assert.equal(check('printenv', '', cwd, 'exec_command', 'strict'), 'deny');
     assert.equal(check(['sh', '-c', 'sh fail.sh']), 'deny');
-    assert.equal(check('node -e "console.error(process.env)"'), 'deny');
-    assert.equal(check('python -c "print(os.environ)"'), 'deny');
-    assert.equal(check('echo $SERVICE_TOKEN'), 'deny');
+    assert.equal(check('node -e "console.error(process.env)"'), undefined);
+    assert.equal(check('python -c "print(os.environ)"'), undefined);
+    assert.equal(check('echo $SERVICE_TOKEN'), undefined);
     assert.equal(check('echo $PATH'), undefined);
     assert.equal(check('echo process.env.NODE_ENV'), undefined);
     assert.equal(check('git ls-files .env.example'), undefined);
@@ -113,7 +122,7 @@ test('failure details outside tool_response request a stop without copying compa
       JSON.stringify({ hook_event_name: 'PostToolUse', tool_response: { exit: 1 }, stderr }),
       { CRAFT_TRACE: 'off' }).stdout!);
     assert.deepEqual(check('test failed'), {});
-    const result = check(['password', 'companion-sample'].join('='));
+    const result = check(['companion-sample', 'example.org'].join('@'));
     assert.equal(result.continue, false);
     assert.ok(!JSON.stringify(result).includes('companion-sample'));
   }
