@@ -33,7 +33,7 @@ test("git topology loads craft-ctx zero-config fallback, .craft/config.yaml team
   const home = path.join(base, "home");
   fs.mkdirSync(repo, { recursive: true });
   fs.mkdirSync(home, { recursive: true });
-  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 4 }));
 
   initGitRepo(repo, "master");
 
@@ -113,7 +113,7 @@ test("worktree resolver reuses current feature branch, recognizes cross-session 
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "craft-wt-"));
   const repo = path.join(base, "app");
   fs.mkdirSync(repo, { recursive: true });
-  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 4 }));
 
   initGitRepo(repo, "main");
   // Create env branch `pre`
@@ -187,7 +187,7 @@ test("Core + Overlay standards load conditionally by stage/globs, reject symlink
   const home = path.join(base, "home");
   fs.mkdirSync(path.join(repo, ".craft", "overlays"), { recursive: true });
   fs.mkdirSync(path.join(home, ".craft_data", "overlays"), { recursive: true });
-  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 4 }));
 
   // User global SQL overlay
   fs.writeFileSync(

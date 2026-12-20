@@ -42,8 +42,10 @@
  *   2  用法错误（如 --root 缺值、未知参数）
  */
 
+import { loadGitTopologyConfig, protectedBranch } from '../scripts/lib/git-topology.mjs';
 import { existsSync, readFileSync, writeSync } from "node:fs";
 import { spawnSync } from "node:child_process";
+import path from 'node:path';
 import process from "node:process";
 import { recordTrace } from "craft-common-base/trace";
 
@@ -484,14 +486,18 @@ function checkDd(tokens, start) {
   return [];
 }
 
-function isMainRef(ref) {
-  const value = String(ref || "")
-    .trim()
-    .toLowerCase()
-    .replace(/^\+/, "");
-  if (!value) return false;
-  const dest = value.includes(":") ? value.split(":").pop() : value;
-  return dest === "main" || dest === "master" || dest === "refs/heads/main" || dest === "refs/heads/master";
+function protectedRef(ctx, ref) {
+  const dest = ref.trim().replace(/^refs\/heads\//iu, '');
+  if (/^(main|master)$/iu.test(dest)) return true;
+  try {
+    const result = spawnSync('git', ['rev-parse', '--show-toplevel'], {
+      cwd: ctx.cwd, encoding: 'utf8', timeout: 3000,
+    });
+    const root = result.stdout.trim() || ctx.cwd;
+    return protectedBranch(loadGitTopologyConfig(root), dest);
+  } catch {
+    return true;
+  }
 }
 
 function refDestination(arg) {
@@ -499,13 +505,20 @@ function refDestination(arg) {
   return value.includes(":") ? value.split(":").pop() : value;
 }
 
-function checkGit(tokens, start, ctx) {
+function checkGit(tokens, start, context) {
+  let ctx = context;
   const verdicts = [];
   let index = start;
   while (index < tokens.length && tokens[index].startsWith("-")) {
     const flag = tokens[index];
     index++;
-    if (/^(-C|-c|--git-dir|--work-tree|--namespace|--exec-path|--config-env)$/.test(flag) && index < tokens.length) {
+    if (flag.startsWith('-C')) {
+      const dir = flag.slice(2) || tokens[index++];
+      const cwd = dir ? path.resolve(ctx.cwd, dir) : ctx.cwd;
+      ctx = { cwd, branchOf: () => currentBranch(cwd) };
+      continue;
+    }
+    if (/^(-c|--git-dir|--work-tree|--namespace|--exec-path|--config-env)$/.test(flag) && index < tokens.length) {
       index++;
     }
   }
@@ -515,7 +528,7 @@ function checkGit(tokens, start, ctx) {
   if (sub === "push") {
     const forceFlag = args.some(
       (arg) =>
-        /^(?:-f|--force|--force-with-lease|--force-if-includes)$/i.test(arg) ||
+        /^(?:-f|--force|--force-with-lease(?:=.*)?|--force-if-includes)$/i.test(arg) ||
         (/^-[a-z]+$/i.test(arg) && !arg.startsWith("--") && /f/i.test(arg)),
     );
     const forceRefspec = args.some((arg) => /^\+/.test(arg));
@@ -523,13 +536,14 @@ function checkGit(tokens, start, ctx) {
       const refspecs = args.filter((arg) => !arg.startsWith("-"));
       // 第一个非选项参数通常是远端名；没有第二个参数时只能看当前分支。
       const explicit = refspecs.length >= 2 ? refspecs.slice(1) : [];
-      if (explicit.some((arg) => isMainRef(refDestination(arg)))) {
-        verdicts.push(makeVerdict("deny", "git push --force 覆盖 main/master"));
+      const destination = (arg) => (/^\+?HEAD$/u.test(arg) ? ctx.branchOf() : refDestination(arg));
+      if (explicit.some((arg) => protectedRef(ctx, destination(arg)))) {
+        verdicts.push(makeVerdict('deny', 'git push --force 覆盖受保护分支'));
       } else if (explicit.length > 0) {
         verdicts.push(makeVerdict("ask", "git push --force 会改写远端历史"));
       } else {
         const branch = ctx.branchOf();
-        if (branch === "main" || branch === "master") {
+        if (protectedRef(ctx, branch)) {
           verdicts.push(makeVerdict("deny", `在 ${branch} 上 git push --force`));
         } else {
           verdicts.push(makeVerdict("ask", "git push --force 会改写远端历史"));
@@ -543,7 +557,7 @@ function checkGit(tokens, start, ctx) {
   } else if (sub === "reset") {
     if (args.includes("--hard")) {
       const branch = ctx.branchOf();
-      if (branch === "main" || branch === "master") {
+      if (protectedRef(ctx, branch)) {
         verdicts.push(makeVerdict("deny", `在 ${branch} 上 git reset --hard`));
       } else {
         verdicts.push(makeVerdict("ask", "git reset --hard 会丢弃未提交改动"));

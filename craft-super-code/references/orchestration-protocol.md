@@ -10,7 +10,7 @@
 {
   "schema": 2,
   "goal": "<用户目标原文>",
-  "baseBranch": "main",
+  "baseBranch": "<configured-trunk>",
   "integrationBranch": "feature/<effort>",
   "maxConcurrency": 3,
   "eligibility": {

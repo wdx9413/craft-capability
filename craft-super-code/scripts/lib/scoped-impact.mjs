@@ -1,3 +1,6 @@
+import { execFileSync } from 'node:child_process';
+import { readEvidence } from './report.mjs';
+import { findContracts } from '../../../craft-codebase/business.mjs';
 import { lineage } from '../../../craft-codebase/lineage.mjs';
 import fs from 'node:fs';
 import { detectLanguage, defaultStructuralBackend, stripCCommentsPreservingLines } from '../../../craft-codebase/structural-parser.ts';
@@ -57,5 +60,64 @@ export function proposeTests(root, scope, changed) {
     else if (references(parsed, callers)) indirect.push(file);
   }
   const fields = lineage(sources);
-  return { advisory: true, fields, status: partial || fields.truncated ? 'partial' : 'scoped', candidates: [...candidates, ...indirect].sort(), indirect: indirect.sort() };
+  const business = businessImpact([{ root, scope, changed }]);
+  return { advisory: true,
+    business,
+    fields,
+    status: partial || fields.truncated ? 'partial' : 'scoped',
+    candidates: [...candidates, ...indirect].sort(),
+    indirect: indirect.sort() };
+}
+
+// Repositories are indexed in input order, never by wave or discovery order.
+export function businessImpact(repos) {
+  if (process.env.SC_TEST_IMPACT === 'off') return { status: 'disabled' };
+  const files = [];
+  const history = [];
+  let partial = false;
+  let remaining = 2 * 1024 * 1024;
+  let attempts = 0;
+  let scanned = 0;
+  for (const [repo, slice] of repos.entries()) {
+    if (!Array.isArray(slice?.scope)) {
+      partial = true;
+      continue;
+    }
+    const { root, scope, changed } = slice;
+    for (const [index, file] of scope.entries()) {
+      if (++scanned > 100) {
+        partial = true;
+        break;
+      }
+      try {
+        if (!detectLanguage(file) && !/\.sql$/iu.test(file)) {
+          partial = true;
+          continue;
+        }
+        const source = readEvidence(root, file, Math.min(262144, remaining));
+        remaining -= Buffer.byteLength(source);
+        const edited = changed.includes(file);
+        files.push({ repo, index, source, changed: edited, test: testFile.test(file) });
+        if (!edited) continue;
+        if (++attempts > 8) {
+          partial = true;
+          continue;
+        }
+        const commits = execFileSync('git', ['--literal-pathspecs', 'log', '--no-show-signature',
+          '--format=%H', '-2', '--', file], {
+          cwd: root,
+          env: { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' },
+          encoding: 'utf8',
+          timeout: 350,
+          maxBuffer: 1024,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        }).split('\n').filter((sha) => /^[a-f0-9]{40,64}$/u.test(sha));
+        history.push({ repo, index, commits });
+      } catch {
+        partial = true;
+      }
+    }
+  }
+  const evidence = findContracts(files);
+  return { advisory: true, confidence: 'candidate', partial: partial || evidence.partial, links: evidence.links, history };
 }

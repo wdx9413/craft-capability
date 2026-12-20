@@ -1,3 +1,6 @@
+import { discover } from './discovery.mjs';
+import { artifacts } from './artifacts.mjs';
+import { continuation } from './continuation.mjs';
 import { steer } from './steering.mjs';
 import { report } from './report.mjs';
 import { advise, recovery } from '../../advice.mjs';
@@ -47,11 +50,25 @@ function nextAction(root, taskId, evidence = evaluateDeliveryEvidence(root, { ta
   return step(status.ready ? 'acceptance_gate' : 'qa');
 }
 
-export function advance(root, taskId, expected, ctxUseId, beforePersist) {
+function unplanned(root, taskId) {
+  requireInput(!readTaskEvidence(root, 'drive', { taskId })?.fileRequired,
+    'Use drive or manual run with the current planning file');
+}
+
+export function advance(root, taskId, expected, ctxUseId, checkPlan) {
   const next = nextAction(root, taskId);
   if (expected === undefined) return next;
   requireInput(next.action === 'verify' && expected === next.binding, 'Expected current verification binding');
+  if (!checkPlan) unplanned(root, taskId);
+  const validate = deliveryGuard(root, taskId);
+  requireInput(!tokenBudget()?.stop, 'Insufficient budget');
+  const state = evaluateDeliveryEvidence(root, { taskId });
+  const { files } = state.fingerprint;
+  const protection = artifacts(root, state.taskState.task.scopeFiles, files);
+  requireInput(!protection.blocked, 'Inspect task artifacts');
   for (const file of next.tests) safePath(root, file);
+  validate();
+  checkPlan?.();
   const result = runVerify({
     root,
     taskId,
@@ -59,7 +76,10 @@ export function advance(root, taskId, expected, ctxUseId, beforePersist) {
     mode: 'test',
     antiGaming: true,
     command: `node --test ${next.tests.join(' ')}`,
-  }, { beforePersist });
+  }, { beforePersist: () => {
+    validate();
+    checkPlan?.();
+  } });
   return { ...nextAction(root, taskId), verificationExit: result.exitCode };
 }
 
@@ -103,12 +123,20 @@ export function prepareMapped(root, taskId) {
   const validateOwner = deliveryGuard(root, taskId);
   const next = nextAction(root, taskId);
   if (next.action === 'verify') {
+    unplanned(root, taskId);
     for (const file of next.tests) safePath(root, file);
   }
   return { ...next, validateOwner };
 }
 
-export function runDelivery(root, taskId, expected, ctxUseId, file, checkPlan) {
+export function runDelivery(root, taskId, expected, ctxUseId, file) {
+  if (file !== undefined && report(root, file).flows !== undefined) {
+    return planned(root, taskId, expected, ctxUseId, file, 'manual');
+  }
+  return runStep(root, taskId, expected, ctxUseId, file);
+}
+
+function runStep(root, taskId, expected, ctxUseId, file, checkPlan) {
   const validateOwner = deliveryGuard(root, taskId);
   let state = evaluateDeliveryEvidence(root, { taskId });
   validateOwner();
@@ -126,14 +154,12 @@ export function runDelivery(root, taskId, expected, ctxUseId, file, checkPlan) {
   if (file !== undefined) requireInput(expected === undefined, 'Planning cannot execute mapped tests');
   let verificationExit;
   if (expected !== undefined) {
-    ({ verificationExit } = advance(root, taskId, expected, ctxUseId, () => {
-      validateOwner();
-      checkPlan?.();
-    }));
+    ({ verificationExit } = advance(root, taskId, expected, ctxUseId, checkPlan));
     state = evaluateDeliveryEvidence(root, { taskId });
     validateOwner();
   }
   let planning;
+  let flows;
   const revision = digest(JSON.stringify([
     state.fingerprint.headSha, state.fingerprint.digest, state.taskState.task?.planHash,
   ]));
@@ -141,6 +167,7 @@ export function runDelivery(root, taskId, expected, ctxUseId, file, checkPlan) {
     const evidence = report(root, file);
     requireInput(state.fingerprint.ok && evidence.task === taskId && evidence.revision === revision,
       'Refresh task evidence');
+    flows = evidence.flows;
     planning = { ...advise(evidence), evidenceDigest: digest(JSON.stringify(evidence)) };
   }
   const next = nextAction(root, taskId, state);
@@ -150,8 +177,10 @@ export function runDelivery(root, taskId, expected, ctxUseId, file, checkPlan) {
   const result = { ...next, gaps, verificationExit, revision, planning, stop: 'host' };
   if (!state.taskState.effectiveApproved || !fp.ok || !taskId) return result;
 
+  const { task } = state.taskState;
+  const protection = artifacts(root, task.scopeFiles, fp.files, flows);
   const previous = readTaskEvidence(root, 'run', { taskId });
-  const key = digest(JSON.stringify([fp.headSha, fp.digest, state.taskState.task.planVersion, next, gaps,
+  const key = digest(JSON.stringify([fp.headSha, fp.digest, task.planVersion, next, gaps,
     Object.values(state.checks).map(check => check.receipt)]));
   const unchanged = previous?.key === key;
   let failure = previous?.failure;
@@ -179,7 +208,12 @@ export function runDelivery(root, taskId, expected, ctxUseId, file, checkPlan) {
     ? undefined : expansionAdvice(counts?.expansions, counts?.expandedChars);
   const impact = next.action === 'map'
     ? proposeTests(root, state.taskState.task.scopeFiles, fp.files) : undefined;
+  const cursor = continuation(root, state, next, budget, failures, protection, validateOwner);
+  const guidance = discover(task.planSummary, collaboration.signals);
   return { ...result,
+    protection,
+    guidance,
+    continuation: cursor,
     failures,
     budget,
     collaboration,
@@ -192,9 +226,13 @@ export function runDelivery(root, taskId, expected, ctxUseId, file, checkPlan) {
 // Re-evaluate the requested scope before consuming a reviewed verification binding.
 // No command, test name or permission is accepted from the optional planning file.
 export function driveDelivery(root, taskId, expected, ctxUseId, file) {
+  return planned(root, taskId, expected, ctxUseId, file, 'auto');
+}
+
+function planned(root, taskId, expected, ctxUseId, file, mode) {
   const current = evaluateDeliveryEvidence(root, { taskId });
-  requireInput(current.taskState.effectiveApproved && current.taskState.task.mode === 'auto',
-    'Expected an approved auto task');
+  requireInput(current.taskState.effectiveApproved && current.taskState.task.mode === mode,
+    `Expected an approved ${mode} task`);
   const prior = readTaskEvidence(root, 'drive', { taskId });
   if (prior?.fileRequired && file === undefined) {
     requireInput(false, 'Refresh drive binding with the current planning file');
@@ -204,9 +242,16 @@ export function driveDelivery(root, taskId, expected, ctxUseId, file) {
     recordTaskEvidence(root, 'drive', { fileRequired: true }, { taskId });
     requireInput(readTaskEvidence(root, 'drive', { taskId })?.fileRequired, 'Drive checkpoint unavailable');
   }
-  const step = runDelivery(root, taskId, undefined, ctxUseId, file);
+  const step = runStep(root, taskId, undefined, ctxUseId, file);
   if (step.action === 'pause') return step;
-  const { planning } = step;
+  const { planning, protection } = step;
+  if (protection?.blocked) {
+    return { ...step, action: 'inspect_artifacts', pending: step.action, binding: undefined, code: 3 };
+  }
+  const retention = planning?.analysis.slim;
+  if (retention && (retention.missing.length || retention.changed.length)) {
+    return { ...step, action: 'restore_context', pending: step.action, binding: undefined, code: 3 };
+  }
   if (planning && (planning.steps.length || planning.unavailable.length)) {
     return { ...step, action: 'resolve_plan', pending: step.action, binding: undefined, code: 3 };
   }
@@ -214,17 +259,23 @@ export function driveDelivery(root, taskId, expected, ctxUseId, file) {
     requireInput(expected === undefined, 'No current verification binding');
     return step;
   }
-  const binding = digest(JSON.stringify(['drive', step.binding, step.revision, planning]));
+  const binding = digest(JSON.stringify([
+    'drive', mode, step.binding, step.revision, planning, protection.binding,
+  ]));
   if (expected === undefined) return { ...step, binding };
   requireInput(expected === binding, 'Refresh drive binding');
   const checkPlan = () => {
     if (planning) {
-      const currentDigest = digest(JSON.stringify(report(root, file)));
+      const evidence = report(root, file);
+      const currentDigest = digest(JSON.stringify(evidence));
+      const { scopeFiles } = current.taskState.task;
+      const inspected = artifacts(root, scopeFiles, current.fingerprint.files, evidence.flows);
+      requireInput(inspected.binding === protection.binding && !inspected.blocked, 'Refresh artifact binding');
       requireInput(currentDigest === planning.evidenceDigest, 'Refresh drive binding');
     }
   };
   checkPlan();
-  const after = runDelivery(root, taskId, step.binding, ctxUseId, undefined, checkPlan);
+  const after = runStep(root, taskId, step.binding, ctxUseId, undefined, checkPlan);
   checkPlan();
   return { ...after, previousAction: step.action };
 }

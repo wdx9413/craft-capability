@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { learn } from '../../../craft-context/learning.mjs';
+import { learn, lessons } from '../../../craft-context/learning.mjs';
 import { allocate } from '../../../craft-slim/allocation.mjs';
-import { select } from '../../../craft-usage/selection.mjs';
+import { select, pressure, summarize } from '../../../craft-usage/selection.mjs';
 import { readEvidence } from './report.mjs';
 import { safePath } from './tool-cli.mjs';
 import { digest } from './worktree-snapshot.mjs';
@@ -26,22 +26,51 @@ export function priorTasks(root, task) {
       const file = safePath(root, path.join(directory, id, 'outcomes.json'));
       if (!fs.existsSync(file)) continue;
       const data = JSON.parse(readEvidence(root, file, 32768));
-      const matching = Object.values(data).filter((row) => row.cohort === group &&
-        typeof row.latestAcceptance === 'boolean' && typeof row.firstAcceptance === 'boolean');
-      if (matching.length) {
-        const rejected = matching.find((row) => !row.latestAcceptance || !row.firstAcceptance);
-        history.push(rejected ?? matching[0]);
+      const state = path.join(directory, id, 'state.json');
+      if (!fs.existsSync(state)) continue;
+      const plan = JSON.parse(readEvidence(root, state, 65536));
+      if (!plan.approved || plan.planHash !== plan.approvedPlanHash || plan.taskId !== id) continue;
+      if (plan.mode !== task.mode || cohort(plan) !== group) continue;
+      const row = data[digest(JSON.stringify([plan.planHash, plan.planVersion]))];
+      if (row?.cohort === group && row.mode === task.mode && typeof row.passed === 'boolean' &&
+        typeof row.latestAcceptance === 'boolean' && typeof row.firstAcceptance === 'boolean') {
+        history.push(row);
       }
     }
+    const keys = task.acceptanceItems.map((item) => digest(item));
+    return { ...learn(history), lessons: lessons(history, keys), attribution: summarize(history) };
   } catch {
     return { policy: 'unavailable' };
   }
-  return learn(history);
+}
+
+function feedback({ lessons: items = [], attribution = [], rejected }, signals) {
+  const proposals = [];
+  const propose = (reason, trial, regression) => proposals.push({ reason, trial, regression });
+  const cost = pressure(signals.usage.counts);
+  if (rejected) propose('qa_regression', 'replay_rejected', 'verify_first_acceptance');
+  if (cost.reworkShare > 0.5) propose('rework', 'narrow_scope', 'compare_tokens_per_success');
+  if (signals.compression.counts?.expansions >= 2) {
+    propose('repeat_expansion', 'targeted_source', 'preserve_failure_lines');
+  }
+  const recall = signals.recall?.counts;
+  if (recall?.displayed && recall.adoptions === 0) {
+    propose('unused_recall', 'inspect_relevance', 'compare_adoption');
+  }
+  if (signals.protection.counts?.denials >= 2) {
+    propose('repeat_denial', 'review_policy', 'replay_controls_and_contacts');
+  }
+  return { causal: false,
+    transfer: 'review_required',
+    lessons: items,
+    attribution,
+    pressure: cost,
+    proposals };
 }
 
 export function steer(root, task, collaboration, failures, budget) {
   const { signals } = collaboration;
-  const history = priorTasks(root, task);
+  const { lessons: items, attribution, ...history } = priorTasks(root, task);
   const allocation = allocate(signals.compression.counts ?? {}, budget);
   const strategy = select(signals.protection.counts ?? {}, failures, budget, signals.usage.counts);
   const tools = [];
@@ -51,5 +80,6 @@ export function steer(root, task, collaboration, failures, budget) {
   if (history.policy === 'challenge' || history.policy === 'reproduce') tools.push('craft-delivery replay');
   if (allocation.view === 'targeted_source') tools.push('craft-slim --expand');
   if (strategy.route === 'focus') tools.push('craft-usage audit');
-  return { history, allocation, strategy, tools, advisory: true };
+  const report = feedback({ lessons: items, attribution, rejected: history.rejected }, signals);
+  return { history, allocation, strategy, tools, feedback: report, advisory: true };
 }

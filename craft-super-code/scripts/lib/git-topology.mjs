@@ -3,11 +3,12 @@
  * routing, cross-session worktree discovery, and post-merge cleanup guard.
  *
  * Configuration precedence (lowest -> highest):
- *   1) Auto-detected defaults (main/master + envBranches [test, pre] + ask cleanup)
+ *   1) Auto-detected defaults (remote HEAD or known local defaults + ask cleanup)
  *   2) `craft-ctx` zero-config repo notes (`.craft-context/` or `~/.craft-context/`
  *      matching `repo/<name>` with tag `git-topology` / `workflow` / `branch`)
- *   3) Team-shared `<repo>/.craft/config.yaml` (`git:` section)
- *   4) Personal local override `<repo>/.craft/config.local.yaml` (`git:` section)
+ *   3) Tracked craft-branches.yaml (roles and promotion targets only)
+ *   4) Team-shared `<repo>/.craft/config.yaml` (`git:` section)
+ *   5) Personal local override `<repo>/.craft/config.local.yaml` (`git:` section)
  *
  * Git itself (`git worktree list`, `git branch --merged`) is always the source of
  * truth for live worktrees; `.craft/tmp/worktrees.json` stores legacy topic
@@ -21,11 +22,11 @@ import path from "node:path";
 import { parseSimpleYaml } from "craft-common-base/craft-config";
 
 export const DEFAULT_WORKFLOWS = {
-  feature: { prefix: 'feat/csc-', base: null, promote: ['test', 'pre', 'main'] },
-  bugfix: { prefix: 'fix/csc-', base: null, promote: ['test', 'pre', 'main'] },
-  hotfix: { prefix: 'hotfix/csc-', base: null, promote: ['main', 'pre'] },
-  refactor: { prefix: 'refactor/csc-', base: null, promote: ['test', 'pre', 'main'] },
-  docs: { prefix: 'docs/csc-', base: null, promote: ['main'] },
+  feature: { prefix: 'feat/csc-', base: null, promote: ['test', 'staging', 'trunk'] },
+  bugfix: { prefix: 'fix/csc-', base: null, promote: ['test', 'staging', 'trunk'] },
+  hotfix: { prefix: 'hotfix/csc-', base: null, promote: ['trunk', 'staging'] },
+  refactor: { prefix: 'refactor/csc-', base: null, promote: ['test', 'staging', 'trunk'] },
+  docs: { prefix: 'docs/csc-', base: null, promote: ['trunk'] },
 };
 
 const VALID_CLEANUP_MODES = new Set(["ask", "auto", "keep"]);
@@ -68,7 +69,7 @@ export function detectMainBranch(repoRoot) {
       return candidate;
     }
   }
-  return "main";
+  return null;
 }
 
 function normalizeStringList(val) {
@@ -77,13 +78,13 @@ function normalizeStringList(val) {
   return undefined;
 }
 
-function mergeWorkflows(baseFlows, overrideFlows, mainBranch) {
+function mergeWorkflows(baseFlows, overrideFlows, mainBranch, roles) {
   const merged = {};
   for (const [k, v] of Object.entries(baseFlows)) {
     merged[k] = {
       prefix: v.prefix,
       base: v.base || mainBranch,
-      promote: v.promote.map((b) => (b === "main" ? mainBranch : b)),
+      promote: v.promote.map((b) => roles[b]).filter(Boolean),
     };
   }
   if (overrideFlows && typeof overrideFlows === "object" && !Array.isArray(overrideFlows)) {
@@ -172,7 +173,7 @@ function readGitConfigLayer(filePath) {
       return parsed.git;
     }
   } catch {
-    // ignore malformed YAML layer; fail open to defaults
+    throw Error('Cannot read Git topology config');
   }
   return null;
 }
@@ -184,8 +185,26 @@ function readGitConfigLayer(filePath) {
 export function loadGitTopologyConfig(repoRoot, options = {}) {
   const absRoot = path.resolve(repoRoot);
   const sources = [];
-  let mainBranch = detectMainBranch(absRoot);
-  let envBranches = ["test", "pre"];
+  const detected = detectMainBranch(absRoot);
+  const protectedSet = new Set(['main', 'master', 'test', 'pre', 'release']);
+  const branchRoles = Object.create(null);
+  const record = (role, row, source) => {
+    const branch = row?.branch;
+    if (!/^[a-z][a-z0-9_-]*$/u.test(role) || typeof branch !== 'string' ||
+      !branch || branch.startsWith('refs/') || branch.startsWith('-') ||
+      !runGit(absRoot, ['check-ref-format', `refs/heads/${branch}`]).ok) {
+      throw Error('Invalid git.branchRoles entry');
+    }
+    for (const note of [row.purpose, row.evidence]) {
+      if (note !== undefined && (typeof note !== 'string' || note.length > 256)) {
+        throw Error('Invalid branch role metadata');
+      }
+    }
+    protectedSet.add(branch);
+    branchRoles[role] = { branch, purpose: row.purpose, evidence: row.evidence, source };
+  };
+  if (detected) record('trunk', { branch: detected }, 'git');
+  let envBranches;
   let worktreeRoot = "../.worktrees";
   let cleanupOnMainMerge = "ask";
   let reuseCurrentFeatureBranch = true;
@@ -195,9 +214,19 @@ export function loadGitTopologyConfig(repoRoot, options = {}) {
   const applyLayer = (label, layer) => {
     if (!layer || Object.keys(layer).length === 0) return;
     sources.push(label);
-    if (typeof layer.mainBranch === "string" && layer.mainBranch.trim()) mainBranch = layer.mainBranch.trim();
+    if (typeof layer.mainBranch === 'string') record('trunk', { branch: layer.mainBranch.trim() }, label);
+    const mapping = layer.branchRoles;
+    if (mapping !== undefined && (!mapping || typeof mapping !== 'object' || Array.isArray(mapping))) {
+      throw Error('Expected git.branchRoles mapping');
+    }
+    const roles = Object.entries(mapping ?? {});
+    if (roles.length > 32) throw Error('Too many git.branchRoles entries');
+    for (const [role, row] of roles) record(role, row, label);
     const envList = normalizeStringList(layer.envBranches);
-    if (envList) envBranches = envList;
+    if (envList) {
+      envBranches = envList;
+      for (const name of envList) protectedSet.add(name);
+    }
     if (typeof layer.worktreeRoot === "string" && layer.worktreeRoot.trim()) worktreeRoot = layer.worktreeRoot.trim();
     if (typeof layer.cleanupOnMainMerge === "string" && VALID_CLEANUP_MODES.has(layer.cleanupOnMainMerge.trim().toLowerCase())) {
       cleanupOnMainMerge = layer.cleanupOnMainMerge.trim().toLowerCase();
@@ -209,18 +238,54 @@ export function loadGitTopologyConfig(repoRoot, options = {}) {
       reuseCurrentFeatureBranch = layer.reuseCurrentFeatureBranch;
     }
     if (layer.workflows && typeof layer.workflows === "object" && !Array.isArray(layer.workflows)) {
+      for (const flow of Object.values(layer.workflows)) {
+        for (const target of normalizeStringList(flow?.promote) ?? []) protectedSet.add(target);
+      }
       workflowOverrides = { ...workflowOverrides, ...layer.workflows };
     }
   };
 
   applyLayer("craft-ctx", loadTopologyFromCraftContext(absRoot, options));
+  // An untracked team file can live in the primary checkout. Never inherit
+  // another worktree's personal settings, cleanup policy or worktree paths.
+  const shared = (dir, file, label) => {
+    const config = readGitConfigLayer(path.join(dir, file));
+    if (!config) return;
+    const layer = { branchRoles: config.branchRoles, workflows: Object.create(null) };
+    for (const [name, flow] of Object.entries(config.workflows ?? {})) {
+      if (!/^[a-z][a-z0-9_-]*$/u.test(name)) throw Error('Invalid workflow name');
+      if (flow?.promote) layer.workflows[name] = { promote: flow.promote };
+    }
+    if (file === '.craft/config.yaml') {
+      layer.mainBranch = config.mainBranch;
+      layer.envBranches = config.envBranches;
+    }
+    applyLayer(label, layer);
+  };
+  const trees = runGit(absRoot, ['worktree', 'list', '--porcelain', '-z']);
+  const primary = trees.stdout.split('\0')[0].replace(/^worktree /u, '');
+  if (primary && primary !== fs.realpathSync(absRoot)) {
+    shared(primary, 'craft-branches.yaml', 'primary/craft-branches.yaml');
+    shared(primary, '.craft/config.yaml', 'primary/.craft/config.yaml');
+  }
+  shared(absRoot, 'craft-branches.yaml', 'craft-branches.yaml');
   applyLayer(".craft/config.yaml", readGitConfigLayer(path.join(absRoot, ".craft", "config.yaml")));
   applyLayer(".craft/config.local.yaml", readGitConfigLayer(path.join(absRoot, ".craft", "config.local.yaml")));
 
-  const workflows = mergeWorkflows(DEFAULT_WORKFLOWS, workflowOverrides, mainBranch);
+  const mainBranch = branchRoles.trunk?.branch ?? null;
+  const named = Object.entries(branchRoles).filter(([role]) => role !== 'trunk');
+  const environments = named.map(([, row]) => row.branch);
+  const legacy = envBranches ?? (named.length ? [] : ['test', 'pre']);
+  const workflows = mergeWorkflows(DEFAULT_WORKFLOWS, workflowOverrides, mainBranch, {
+    trunk: mainBranch,
+    staging: branchRoles.staging?.branch ?? envBranches?.find((name) => name === 'pre'),
+    test: branchRoles.test?.branch ?? envBranches?.find((name) => name === 'test'),
+  });
   return {
     mainBranch,
-    envBranches: [...new Set(envBranches.filter((b) => b !== mainBranch))],
+    branchRoles,
+    protectedBranches: [...protectedSet],
+    envBranches: [...new Set([...legacy, ...environments].filter((b) => b !== mainBranch))],
     worktreeRoot,
     cleanupOnMainMerge,
     reuseCurrentFeatureBranch,
@@ -247,6 +312,7 @@ export function registerWorktreeTopic(repoRoot, { branch, worktreePath, topic, d
 
 function getMergedBranches(repoRoot, mainBranch) {
   const merged = new Set();
+  if (!mainBranch) return merged;
   for (const ref of [mainBranch, `origin/${mainBranch}`]) {
     const res = runGit(repoRoot, ["branch", "--merged", ref, "--format=%(refname:short)"]);
     if (!res.ok || !res.stdout) continue;
@@ -275,7 +341,7 @@ export function listActiveWorktrees(repoRoot, options = {}) {
   const mergedSet = getMergedBranches(absRoot, config.mainBranch);
   const meta = Object.assign(Object.create(null),readWorktreeMetadata(absRoot));
   for (const task of registry(absRoot)) if (!task.archivedAt) meta[task.branch]=task;
-  const envSet = new Set(config.envBranches);
+
   const absRootReal = fs.existsSync(absRoot) ? fs.realpathSync(absRoot) : absRoot;
 
   const blocks = wtRes.stdout.split(/\0\0+/u).filter((b) => b.trim());
@@ -297,7 +363,7 @@ export function listActiveWorktrees(repoRoot, options = {}) {
     const wtReal = fs.existsSync(wtPath) ? fs.realpathSync(wtPath) : wtPath;
     const isMainWorktree = block === blocks[0];
     const isMainBranch = branch === config.mainBranch;
-    const isEnvBranch = Boolean(branch && envSet.has(branch));
+    const isEnvBranch = !isMainBranch && protectedBranch(config, branch);
     const isCscBranch = Boolean(branch && CSC_BRANCH_RE.test(branch));
 
     const stRes = fs.existsSync(wtPath) ? runGit(wtPath, ["status", "--porcelain"]) : { ok: false, stdout: "" };
@@ -395,8 +461,10 @@ export function resolveBranchDecision(repoRoot, options = {}) {
     };
   }
 
-  const envSet = new Set(config.envBranches);
-  const onFeatureBranch = Boolean(currentBranch && currentBranch !== config.mainBranch && !envSet.has(currentBranch));
+  if (!config.mainBranch && !CSC_BRANCH_RE.test(currentBranch)) {
+    return { action: 'choose', candidates: [], reason: 'Configure git.branchRoles.trunk.branch' };
+  }
+  const onFeatureBranch = currentBranch && !protectedBranch(config, currentBranch);
   if (onFeatureBranch && config.reuseCurrentFeatureBranch) {
     const curWt = worktrees.find((w) => w.branch === currentBranch);
     return {
@@ -502,7 +570,7 @@ export function cleanupMergedWorktree(repoRoot, targetBranch, options = {}) {
     };
   }
 
-  if (targetBranch === config.mainBranch || config.envBranches.includes(targetBranch)) {
+  if (protectedBranch(config, targetBranch)) {
     return { ok: false, action: "refused", message: `CLEANUP_REFUSED | protected main/env branch: ${targetBranch}` };
   }
   const wt = worktrees.find((w) => w.branch === targetBranch);
@@ -587,4 +655,9 @@ export function summarizeActiveWorktrees(repoRoot, options = {}) {
     lines.push(`Merged into ${state.config.mainBranch} (ask user to cleanup): ${cleanupReady.map((w) => w.branch).join(", ")}`);
   }
   return lines.join("\n");
+}
+
+export function protectedBranch(config, branch) {
+  return Boolean(branch && (branch.startsWith('release/') ||
+    config.protectedBranches.includes(branch)));
 }

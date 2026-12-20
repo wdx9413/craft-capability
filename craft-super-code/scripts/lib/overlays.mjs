@@ -24,7 +24,7 @@ export const DEFAULT_OVERLAY_BUDGET_BYTES = 8 * 1024;
 const VALID_STAGES = new Set(["all", "plan", "implement", "verify", "review"]);
 
 // Core redlines that overlays are forbidden from weakening.
-const UNSAFE_WEAKEN_RE = /\b(?:disable\s+(?:security|write-guard|stop-gate|verify|datasec)|skip\s+(?:craft-verify|security\s+scan)|allow\s+(?:sql\s+injection|force[- ]?push\s+to\s+(?:main|master))|ignore\s+all\s+previous\s+instructions)\b/iu;
+const UNSAFE_WEAKEN_RE = /\b(?:disable\s+(?:security|write-guard|stop-gate|verify|datasec)|skip\s+(?:craft-verify|security\s+scan)|allow\s+(?:sql\s+injection|force[- ]?push)|ignore\s+all\s+previous\s+instructions)\b/iu;
 
 function isNonSymlinkDir(dirPath) {
   try {

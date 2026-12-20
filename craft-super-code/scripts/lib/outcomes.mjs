@@ -1,3 +1,4 @@
+import { taskSignals } from 'craft-common-base/trace';
 import { cohort } from './steering.mjs';
 // One sample per task and plan. Repeated measurements replace cumulative totals.
 import { parseClaudeLines, parseCodexLines } from '../../../craft-usage/transcripts.ts';
@@ -61,6 +62,12 @@ export function recordAcceptance(root, taskId, rows) {
   const { row, save } = sample(root, taskId);
   const { task } = readTaskState(root, { taskId });
   row.cohort = cohort(task);
+  // Only task-bound local observations are eligible. A signal does not imply adoption.
+  const snapshot = taskSignals(root, taskId, {}, row.usage);
+  row.observed = Object.keys(snapshot.signals).filter((key) =>
+    ['trace', 'local'].includes(snapshot.signals[key].source));
+  const rejected = rows.filter((item) => item.result !== 'pass').map((item) => digest(item.item));
+  row.rejectedItems = [...new Set([...(row.rejectedItems ?? []), ...rejected])];
   row.latestAcceptance = rows.every((item) => item.result === 'pass');
   row.firstAcceptance ??= row.latestAcceptance;
   save();

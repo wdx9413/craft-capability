@@ -1,3 +1,5 @@
+import { withResources } from './resource-lock.mjs';
+import { businessImpact } from './scoped-impact.mjs';
 import { prepareMapped, runDelivery } from './advance.mjs';
 import { report } from './report.mjs';
 import { checkRun } from './replay.mjs';
@@ -8,7 +10,7 @@ import { productStatus } from './delivery.mjs';
 import { requireInput, safePath } from './tool-cli.mjs';
 import { readTaskEvidence, readTaskState } from './task-state.mjs';
 
-function inspect(root, repo) {
+function inspect(root, repo, scopes) {
   const dir = safePath(root, repo.name);
   if (!fs.existsSync(`${dir}/.git`)) return { state: 'missing' };
   const snapshot = {};
@@ -18,8 +20,11 @@ function inspect(root, repo) {
     snapshot.head = fp.headSha;
     snapshot.diff = fp.digest;
     snapshot.commit = fp.clean ? 'clean_tree' : 'uncommitted';
-    const status = productStatus(dir, repo.task, fp);
     const state = readTaskState(dir, { taskId: repo.task });
+    if (state.effectiveApproved && state.task.taskId === repo.task) {
+      scopes.set(repo.name, { root: dir, scope: state.task.scopeFiles, changed: fp.files });
+    }
+    const status = productStatus(dir, repo.task, fp);
     const review = readTaskEvidence(dir, 'review', state);
     const verifiedAt = Date.parse(status.verification?.at);
     const ready = Number.isFinite(verifiedAt) && status.ready
@@ -136,6 +141,7 @@ function inspectJoint(root, plan, file) {
   const graph = pending.map((repo) => (repo.name === terminal
     ? { ...repo, needs: [...repo.needs, ...extra] } : repo));
   const execution = [];
+  const scopes = new Map();
   const results = new Map();
   const waves = [];
   while (results.size < pending.length) {
@@ -158,7 +164,7 @@ function inspectJoint(root, plan, file) {
       for (const key of keys) batch.held.add(key);
     }
     waves.push(...batches.map((batch) => batch.names));
-    for (const repo of wave) schedule(results, repo, inspect(root, repo), execution);
+    for (const repo of wave) schedule(results, repo, inspect(root, repo, scopes), execution);
   }
   const owner = results.get(plan.contract.repository);
   const repositories = [...results].map(([name, info]) => ({
@@ -184,7 +190,15 @@ function inspectJoint(root, plan, file) {
   if (!ready && !execution.length) {
     execution.push({ name: terminal, task: owner.task, action: 'joint' });
   }
-  return { ready, binding, waves, execution, repositories, contract, code: ready ? 0 : 3 };
+  const business = businessImpact(pending.map((repo) => scopes.get(repo.name)));
+  return { ready,
+    binding,
+    waves,
+    execution,
+    repositories,
+    contract,
+    business,
+    code: ready ? 0 : 3 };
 }
 
 const verifiedSteps = new Set(['coverage', 'review', 'qa', 'acceptance_gate']);
@@ -231,7 +245,9 @@ export function joint(root, plan, file, expected) {
   for (const { name, task, dir, binding, validateOwner } of pending) {
     safePath(root, name);
     validateOwner();
-    const { action, verificationExit, stop } = runDelivery(dir, task, binding);
+    const { resources = [] } = plan.repositories.find((repo) => repo.name === name);
+    const result = withResources(dir, resources, () => runDelivery(dir, task, binding));
+    const { action, verificationExit, stop } = result;
     if (action === 'pause') return { ...current, runs, stop };
     runs.push({ name, action, verificationExit });
     const after = inspectJoint(root, plan, file);

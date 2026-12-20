@@ -8,7 +8,8 @@ export function advise({ host, doctor, probe, now, copies = [] }) {
   const results = probe?.results;
   const age = count(now) - count(probe?.at ?? 0);
   const guarded = host === 'codex' && probe?.scope === 'isolated-guard';
-  const recent = probe?.host === host && (guarded || probe.scope === 'isolated-default') &&
+  const reviewed = host === 'codex' && probe?.scope === 'isolated-reviewed' && probe.trust === 'trusted';
+  const recent = probe?.host === host && (guarded || reviewed || probe.scope === 'isolated-default') &&
     age >= 0 && age <= 86400000 && results;
   let prompt = 'unknown';
   if (recent) {
@@ -25,7 +26,8 @@ export function advise({ host, doctor, probe, now, copies = [] }) {
   });
   return { configured,
     hookRecord: Boolean(observed),
-    isolatedPrompt: guarded ? 'unknown' : prompt,
+    isolatedPrompt: guarded || reviewed ? 'unknown' : prompt,
+    reviewedPrompt: reviewed ? prompt : 'unknown',
     guardedPrompt: guarded ? prompt : 'unknown',
     trust: 'unknown',
     dailyEnforcement: 'unknown',

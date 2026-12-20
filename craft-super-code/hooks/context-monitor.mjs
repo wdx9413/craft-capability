@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // Count completed compactions and normal turns. Never read transcript bytes or
 // feed a context warning back into a Stop decision.
+import { discover } from '../scripts/lib/discovery.mjs';
+import { taskSignals } from 'craft-common-base/trace';
 import fs from "node:fs";
 import path from "node:path";
 import { rolloverDir } from '../scripts/lib/rollover.mjs';
@@ -58,7 +60,15 @@ export function handleContextMonitor(input, options = {}) {
           '建议核对最新差异和用户约束，收尾后可输入「准备交接」在新会话继续。';
         return preview ? inject(message) : { systemMessage: message };
       }
-      if (submit && !counts.pending) return {};
+      if (submit && !counts.pending) {
+        const route = discover(intent, {}, env);
+        if (!route) return {};
+        const taskId = task?.taskId || env.SC_TASK_ID;
+        const signals = taskId ? taskSignals(root, taskId, { env }).signals :
+          taskSignals(root, '', { env: { ...env, CRAFT_TRACE: 'off' }, recentExpansionsOnly: true }).signals;
+        const additionalContext = discover(intent, signals, env);
+        return { hookSpecificOutput: { hookEventName: input.hook_event_name, additionalContext } };
+      }
     }
     if (finished) return {};
     if (counts.shown && !compact) return {};

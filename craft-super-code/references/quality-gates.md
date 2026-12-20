@@ -1,5 +1,7 @@
 # 可执行质量门
 
+示例中的 TRUNK 取本仓已核对的主干短名，见[仓库分支角色](branch-roles.md)。
+
 配套 [`gates.md`](gates.md) 与设计 §8。本文件把“声明了但没人执行”的门变成脚本。所有脚本零依赖、只读或只写 `.super-code/`，命令来自项目自己的 policy，不打包 linter。
 
 ## 脚本一览
@@ -65,7 +67,7 @@ node scripts/quality-gates.mjs --mode all --check --report .super-code/quality-r
 ## 3. Changed-line 覆盖率
 
 ```bash
-node scripts/coverage-gate.mjs --coverage coverage/lcov.info --base origin/main --threshold 100
+node scripts/coverage-gate.mjs --coverage coverage/lcov.info --base "origin/${TRUNK:?先核对仓库主干}" --threshold 100
 ```
 
 - 支持 lcov、Cobertura XML、JaCoCo XML。
@@ -87,7 +89,7 @@ node scripts/flaky-quarantine.mjs --check
 ## 5. 测试有效性
 
 ```bash
-node scripts/test-quality-check.mjs --base origin/main --strict
+node scripts/test-quality-check.mjs --base "origin/${TRUNK:?先核对仓库主干}" --strict
 node scripts/mutation-gate.mjs --report reports/stryker.json --threshold 80
 ```
 

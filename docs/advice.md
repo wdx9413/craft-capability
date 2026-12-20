@@ -59,3 +59,5 @@
 ```json
 {"task":"demo","revision":"head","host":"codex","now":10000,"copies":[{"store":"log","expires":9000}]}
 ```
+
+Codex 的 reviewedPrompt 仅表示同宿主、24 小时内、scope 为 isolated-reviewed 且 trust 为 trusted 的隔离探针结果。调用方须先核对真实信任流程与探针来源。默认隔离、托管入口和人工确认信任的隔离结果分别展示，均不能证明日常会话已启用保护。

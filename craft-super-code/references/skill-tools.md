@@ -1,5 +1,7 @@
 # Skill → 工具登记表
 
+示例中的 TRUNK 取本仓已核对的主干短名，见[仓库分支角色](branch-roles.md)。
+
 单一登记入口：每个确定性步骤该调哪个脚本、失败退出码是什么、什么时候必须人来判断。skill 正文引用本表，不把工具清单复制进每个 SKILL.md（复制会成为陈旧规则源）。
 
 > 强度说明：`hard` = 脚本非零退出即阻断当前流程；`advisory` = 只输出建议；`human` = 人决定，工具只提供信号。任何 `hard` 门都必须有明确退出方式（见 `gates.md`「门的退出与例外」）。
@@ -30,7 +32,7 @@
 
 ## DDL / 数据库规范（MySQL）
 
-- 有新增或修改的 SQL/DDL 时：`node scripts/ddl-check.mjs --staged --root . --json`（暂存）或 `--files a.sql` / `--base origin/main` / `--all`。规则覆盖一表一条 DDL、InnoDB + utf8mb4、表/列 COMMENT、显式 NOT NULL（JSON/TEXT/BLOB 例外必须 NULL 且无 DEFAULT）、主键 BIGINT UNSIGNED AUTO_INCREMENT、禁物理外键/触发器/存储过程/视图、索引命名 idx_/uniq_、类型约定（cfrnid/uid/duid 等）。失败 exit 1 列出 file:line 与规则 id。
+- 有新增或修改的 SQL/DDL 时：`node scripts/ddl-check.mjs --staged --root . --json`（暂存）或 `--files a.sql` / `--base "origin/${TRUNK:?先核对仓库主干}"` / `--all`。规则覆盖一表一条 DDL、InnoDB + utf8mb4、表/列 COMMENT、显式 NOT NULL（JSON/TEXT/BLOB 例外必须 NULL 且无 DEFAULT）、主键 BIGINT UNSIGNED AUTO_INCREMENT、禁物理外键/触发器/存储过程/视图、索引命名 idx_/uniq_、类型约定（cfrnid/uid/duid 等）。失败 exit 1 列出 file:line 与规则 id。
 - pre-commit 由 `install-quality-ci.mjs` 生成的 hook 自动对暂存 SQL 跑该项（硬拦截）；`git commit` 属于 Bash 命令，也被 `hooks/bash-guard.mjs` 覆盖（force-push 主干等会 deny）。
 - 规则来源：`~/.agents/references/engineering-standards/sql.md` 与 `references/engineering-checks.md` §6。设计或评审 schema 时用 `database-schema-designer` skill。
 
@@ -49,7 +51,7 @@
 - 证据门：`node scripts/review-evidence-check.mjs --root . --input findings.json --json` 在 review-report 之外校验每条发现都有可复现证据锚点（file:line、命令+输出、或 digest），`disposition=fixed` 必须有 recurrence_guard。
 - 发现汇总：`node scripts/review-report.mjs --input findings.json --fail-on blocker --output review.json`。没有 `--fail-on` 时 blocker 仍 exit 0，**硬门必须显式带 `--fail-on`**。
 - 放宽门检测：`node scripts/gate-edit-check.mjs --root . --base <ref> --strict` 检出本次 diff 是否新增 skip/only、注释断言、eslint-disable、降低阈值、continue-on-error 等"为了让门变绿而放宽门"的行为。
-- PR 证据：`node scripts/pr-evidence.mjs --root . --base origin/main --command "node --test" --out .super-code/pr-evidence.json` 生成 commit/tree 绑定的证据回执；`--verify` 复核。
+- PR 证据：`node scripts/pr-evidence.mjs --root . --base "origin/${TRUNK:?先核对仓库主干}" --command "node --test" --out .super-code/pr-evidence.json` 生成 commit/tree 绑定的证据回执；`--verify` 复核。
 - 人工门：两轴独立上下文、最终 QA/合并仍是人，工具不代替。
 
 ## spec 生命周期（交付后）

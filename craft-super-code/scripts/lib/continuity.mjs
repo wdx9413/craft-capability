@@ -1,3 +1,4 @@
+import { loadGitTopologyConfig, protectedBranch } from './git-topology.mjs';
 import path from 'node:path';
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -176,10 +177,11 @@ export function checkOwner(root, owner, renew = false) {
   }
 }
 
-export function hookTask(root, input, kind, env = process.env, protectedBranches = ['main', 'master', 'pre', 'test', 'release']) {
+export function hookTask(root, input, kind, env = process.env, protectedBranches = []) {
   if (env.SC_CONTINUITY === 'off' || !fs.existsSync(path.join(root, '.git'))) return;
   const branch = branchOf(root);
-  if (!branch || protectedBranches.includes(branch) || branch.startsWith('release/')) return;
+  if (!branch || protectedBranches.includes(branch)) return;
+  if (protectedBranch(loadGitTopologyConfig(root), branch)) return;
   const owner = ownerFor(input, env);
   return transaction(root, (tasks, dir) => {
     const task = active(tasks, branch) ?? fresh(root, branch, fs.realpathSync(root), {});
