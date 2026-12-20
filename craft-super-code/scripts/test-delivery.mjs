@@ -537,6 +537,17 @@ test('joint schedules independent work and invalidates dependent checks across f
   }
   const start = check();
   assert.deepEqual(start.waves, [[a, c], [b], [d]]);
+  plan.repositories[1].resources = ['db'];
+  plan.repositories[3].resources = ['DB'];
+  const serial = check();
+  assert.deepEqual(serial.waves, [[a], [c], [b], [d]]);
+  assert.notEqual(start.binding, serial.binding);
+  plan.repositories[3].resources = ['other'];
+  assert.deepEqual(check().waves, start.waves);
+  plan.repositories[3].resources = ['bad key'];
+  check(2);
+  delete plan.repositories[1].resources;
+  delete plan.repositories[3].resources;
   assert.deepEqual(start.execution.map((step) => step.name), [a, c]);
   assert.equal(start.execution[0].action, 'advance');
   function accept(repo) {

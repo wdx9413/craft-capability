@@ -1,3 +1,5 @@
+import { report } from './report.mjs';
+import { advise, recovery } from '../../advice.mjs';
 import { proposeTests } from './scoped-impact.mjs';
 import { expansionAdvice } from '../../../craft-usage/trace-report.ts';
 import { taskSignals } from 'craft-common-base/trace';
@@ -105,7 +107,7 @@ export function prepareMapped(root, taskId) {
   return { ...next, validateOwner };
 }
 
-export function runDelivery(root, taskId, expected, ctxUseId) {
+export function runDelivery(root, taskId, expected, ctxUseId, file) {
   const validateOwner = deliveryGuard(root, taskId);
   let state = evaluateDeliveryEvidence(root, { taskId });
   validateOwner();
@@ -120,17 +122,28 @@ export function runDelivery(root, taskId, expected, ctxUseId) {
     }
     return { code: 3, action: 'pause', pending, ...budget };
   }
+  if (file !== undefined) requireInput(expected === undefined, 'Planning cannot execute mapped tests');
   let verificationExit;
   if (expected !== undefined) {
     ({ verificationExit } = advance(root, taskId, expected, ctxUseId, validateOwner));
     state = evaluateDeliveryEvidence(root, { taskId });
     validateOwner();
   }
+  let planning;
+  const revision = digest(JSON.stringify([
+    state.fingerprint.headSha, state.fingerprint.digest, state.taskState.task?.planHash,
+  ]));
+  if (file !== undefined) {
+    const evidence = report(root, file);
+    requireInput(state.fingerprint.ok && evidence.task === taskId && evidence.revision === revision,
+      'Refresh task evidence');
+    planning = advise(evidence);
+  }
   const next = nextAction(root, taskId, state);
   const fp = state.fingerprint;
   const gaps = Object.entries(state.checks)
     .filter(([, check]) => ['fail', 'unverified'].includes(check.status)).map(([key]) => key);
-  const result = { ...next, gaps, verificationExit, stop: 'host' };
+  const result = { ...next, gaps, verificationExit, revision, planning, stop: 'host' };
   if (!state.taskState.effectiveApproved || !fp.ok || !taskId) return result;
 
   const previous = readTaskEvidence(root, 'run', { taskId });
@@ -162,5 +175,11 @@ export function runDelivery(root, taskId, expected, ctxUseId) {
     ? undefined : expansionAdvice(counts?.expansions, counts?.expandedChars);
   const impact = next.action === 'map'
     ? proposeTests(root, state.taskState.task.scopeFiles, fp.files) : undefined;
-  return { ...result, failures, budget, collaboration, impact, optimization };
+  return { ...result,
+    failures,
+    budget,
+    collaboration,
+    impact,
+    optimization,
+    recommendation: recovery({ ...result, failures }) };
 }

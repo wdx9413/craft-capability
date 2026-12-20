@@ -24,8 +24,8 @@ test('run proposes scoped tests without executing them and surfaces measured rer
   const scopeFiles = ['calc.ts', 'order.ts', 'order.test.ts', 'other.test.ts', 'calc.test.ts', 'notes.md', 'test_notes.py'];
   writeTaskState(root, { taskId: 'demo', mode: 'manual', scopeFiles, acceptanceItems: ['price'] }, { approvePlan: true });
   const env = { PATH: process.env.PATH, HOME: root, SC_TASK_ID: 'demo', CRAFT_TRACE_DIR: path.join(root, '.craft', 'trace') };
-  const run = () => JSON.parse(execFileSync(process.execPath,
-    [path.join(import.meta.dirname, 'craft-delivery.mjs'), 'run', '--json'], { cwd: root, env }));
+  const run = (...args) => JSON.parse(execFileSync(process.execPath,
+    [path.join(import.meta.dirname, 'craft-delivery.mjs'), 'run', '--json', ...args], { cwd: root, env }));
   assert.equal(run().action, 'implement');
   write('calc.ts', 'export function price() { return 2; }');
   write('calc.test.ts', 'price(); throw Error("never run");');
@@ -34,6 +34,12 @@ test('run proposes scoped tests without executing them and surfaces measured rer
   assert.deepEqual(first.impact.candidates, ['calc.test.ts', 'order.test.ts']);
   assert.deepEqual(first.impact.indirect, ['order.test.ts']);
   assert.equal(first.impact.advisory, true);
+  const plan = { task: 'demo', revision: first.revision, nodes: [] };
+  write('.craft/plan.json', JSON.stringify(plan));
+  assert.deepEqual(run('--file', '.craft/plan.json').planning.steps, []);
+  write('.craft/plan.json', JSON.stringify({ ...plan, revision: 'old' }));
+  assert.throws(() => run('--file', '.craft/plan.json'));
+  assert.throws(() => run('--file', '.craft/plan.json', '--run-mapped', 'old'));
   assert.equal(readTaskEvidence(root, 'verify'), null);
   assert.equal(first.optimization, undefined);
   for (let i = 0; i < 2; i++) {
@@ -46,6 +52,7 @@ test('run proposes scoped tests without executing them and surfaces measured rer
   }
   const second = run();
   assert.equal(second.stop, 'no_progress');
+  assert.equal(second.recommendation, 'inspect_blocker');
   assert.equal(second.optimization.expansions, 2);
   assert.equal(second.optimization.expandedChars, 400);
   assert.equal(second.optimization.advisory, true);

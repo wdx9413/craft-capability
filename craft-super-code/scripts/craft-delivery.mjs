@@ -38,7 +38,8 @@ runTool('delivery', ['run-mapped', 'impact', 'file', 'before', 'item', 'usage', 
   if (opts.help) return { text: 'Usage: craft-delivery advance|run|replay|requirements|joint|map|qa|retire|observe|status|measure|metrics|checkpoint|export|import [--file PATH] [--impact REPORT] [--run-mapped BINDING] [--actor SESSION --data JSON] [--ctx-use-id ID] [--tokens N | --usage FILE [--links FILE]] [--host HOST] [--root DIR --task-id ID --json]' };
   if (cmd === 'advance' || cmd === 'run') {
     const selected = opts['task-id'] || process.env.SC_TASK_ID || readTaskState(root).taskId;
-    return (cmd === 'run' ? runDelivery : advance)(root, selected, opts['run-mapped'], opts['ctx-use-id']);
+    const params = [root, selected, opts['run-mapped'], opts['ctx-use-id']];
+    return cmd === 'run' ? runDelivery(...params, opts.file) : advance(...params);
   }
   requireInput(cmd === 'joint' || opts['run-mapped'] === undefined, 'Expected advance, run or joint');
   if (opts.links !== undefined) requireInput(cmd === 'measure' && opts.usage && opts.links, 'Expected measure --usage FILE --links FILE');

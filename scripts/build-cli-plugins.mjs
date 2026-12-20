@@ -52,13 +52,14 @@ function resolveEsbuildBin() {
 
 const ESBUILD = resolveEsbuildBin();
 
-function bundleCli(entryFile, outFile) {
+function bundleCli(entryFile, outFile, flags = []) {
   fs.mkdirSync(path.dirname(outFile), { recursive: true });
   const res = spawnSync(
     ESBUILD,
     [
       entryFile,
       "--bundle",
+      ...flags,
       "--platform=node",
       "--format=esm",
       "--target=node24",
@@ -677,6 +678,9 @@ export function buildAllCliPlugins(outRoot = OUT_ROOT) {
     if (plugin.name !== 'craft-super-code') {
       bundleCli(DOCTOR_ENTRY, path.join(dir, 'bin/craft-doctor.mjs'));
     }
+    const assistant = `${plugin.name}-advice`;
+    bundleCli(path.join(CAP_ROOT, 'scripts/advice-cli.mjs'), path.join(dir, 'bin', `${assistant}.mjs`),
+      [`--alias:advice-provider=./${plugin.name}/advice.mjs`]);
     for (const cmd of plugin.commands) {
       bundleCli(cmd.entry, path.join(dir, "bin", cmd.file));
     }
@@ -692,12 +696,13 @@ export function buildAllCliPlugins(outRoot = OUT_ROOT) {
     writeTriHostManifests(dir, {
       name: plugin.name,
       description: plugin.description,
-      commands: plugin.commands.map(({ name, file }) => ({ name, file })),
+      commands: [...plugin.commands.map(({ name, file }) => ({ name, file })), { name: assistant, file: `${assistant}.mjs` }],
       hasHooks,
       hasCodexHooks,
       codexInterface: plugin.codexInterface,
     });
-    writeSkill(dir, plugin.name, plugin.skillDesc, plugin.skillBody + '\n\n检查插件健康时运行 node ../../bin/craft-doctor.mjs all。配置检查不能证明宿主实际执行。设置 SC_TASK_ID 后从工作区运行同一命令查看任务联动摘要。外部统计仅用于参考，不能批准操作或替代验证。', plugin.references);
+    writeSkill(dir, plugin.name, plugin.skillDesc, `${plugin.skillBody}\n\n检查插件健康时运行 node ../../bin/craft-doctor.mjs all。配置检查不能证明宿主实际执行。设置 SC_TASK_ID 后从工作区运行同一命令查看任务联动摘要。外部统计仅用于参考，不能批准操作或替代验证。\n任务有相关证据时按 references/advice.md 使用 node ../../bin/${assistant}.mjs，仅读取标准输入，不替代授权与验收。`,
+      { ...plugin.references, 'advice.md': fs.readFileSync(path.join(CAP_ROOT, 'docs/advice.md'), 'utf8') });
     for (const extraSkill of plugin.extraSkills ?? []) {
       writeSkill(dir, extraSkill.name, extraSkill.description, extraSkill.body, extraSkill.references ?? {});
     }

@@ -50,3 +50,5 @@ node --test craft-context/tests/*.test.ts craft-codebase/tests/*.test.ts craft-u
 ### Worktree 任务接续
 
 跨会话先用 craft-worktree recent 查看任务，再按任务 ID 恢复。新分支默认使用本地日期和任务名，例如 `feat/csc-20261219-context-evolution`。重名时依次追加 `-2`、`-3`。`--ticket` 仅用于关联任务。要在分支名中包含需求编号，可在 `.craft/config.local.yaml` 的 `git` 下设置 `includeTicketInBranch: true`。共享台账、租约、私有快照、恢复边界和清理规则见 [任务接续说明](craft-super-code/references/cli-tools.md#task-continuity)。
+
+[任务建议与自主协作](docs/advice.md)提供六个独立包的标准输入示例。Super Code 可通过 craft-delivery run --file 串联诊断、经验、重验和成本建议。

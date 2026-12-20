@@ -142,7 +142,22 @@ function inspectJoint(root, plan, file) {
     const wave = graph.filter((r) => !results.has(r.name)
       && r.needs.every((name) => results.has(name)));
     requireInput(wave.length, 'Dependency cycle or missing dependency');
-    waves.push(wave.map((r) => r.name));
+    // Keep independent repositories using the same environment or exclusive resource apart.
+    const batches = [];
+    for (const repo of wave) {
+      const resources = repo.resources ?? [];
+      requireInput(Array.isArray(resources) && resources.length <= 64 &&
+        resources.every((key) => typeof key === 'string' && /^[a-z0-9_-]{1,80}$/iu.test(key)), 'Invalid shared resources');
+      const keys = resources.map((key) => key.toLowerCase());
+      let batch = batches.find((group) => keys.every((key) => !group.held.has(key)));
+      if (!batch) {
+        batch = { names: [], held: new Set() };
+        batches.push(batch);
+      }
+      batch.names.push(repo.name);
+      for (const key of keys) batch.held.add(key);
+    }
+    waves.push(...batches.map((batch) => batch.names));
     for (const repo of wave) schedule(results, repo, inspect(root, repo), execution);
   }
   const owner = results.get(plan.contract.repository);
@@ -156,6 +171,9 @@ function inspectJoint(root, plan, file) {
   const identity = [plan.contract.repository, plan.contract.item,
     pending.map(({ name, task, needs }) => [name, task, needs]),
     repositories.map(({ name, head, diff, verifiedAt }) => [name, head, diff, verifiedAt])];
+  if (pending.some((repo) => repo.resources !== undefined)) {
+    identity.push(pending.map((repo) => repo.resources));
+  }
   if (tests) identity.push(tests.map(({ runner, item }) => [runner, item]));
   identity.push(repositories.map((r) => r.plan));
   const binding = digest(JSON.stringify(identity));
