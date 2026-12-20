@@ -201,7 +201,7 @@ test("craft-ctx maintain auto-detects and expires deleted git branch and removed
   const wtDir = path.join(base, "wt-old");
   fs.mkdirSync(repo, { recursive: true });
   fs.mkdirSync(globalDir, { recursive: true });
-  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 5 }));
 
   execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo });
   execFileSync("git", ["config", "user.name", "tester-local"], { cwd: repo });

@@ -18,7 +18,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { portableRules, portableSource, recordProof, reopenProof, reviewedBoundaries } from './portable-experience.ts';
+import { portableRule, portableSource, recordProof, reopenProof, reviewRule } from './portable-experience.ts';
 import { projectIdentity } from 'craft-common-base';
 import { Bm25Index } from "craft-common-base/bm25";
 import { loadCraftConfig } from "craft-common-base/craft-config";
@@ -2489,19 +2489,26 @@ export class CraftContextStore {
     return { ok, skipped: skippedAll, results, message: results.map((r) => r.message).join("\n") };
   }
 
+  reviewPortable(summary: string, boundary: string, revised: string, confirmation: string, apply: boolean) {
+    if (!this.projectDir || path.dirname(path.dirname(this.projectDir)) !== this.globalDir) throw Error('Use a private Git context');
+    return reviewRule(this.globalDir, summary, boundary, revised, confirmation, apply);
+  }
+
   recheck(id: string, expectedRevision: number | undefined, apply: boolean) {
     const found = this.findEntryAcrossTiers(id);
     if (!found || found.entry.revision !== expectedRevision) throw Error('Expected current suspended template');
     const { entry, tier } = found;
-    const boundary = reviewedBoundaries.get(entry.summary);
-    if (!boundary) throw Error('Unsupported template');
+    const rule = portableRule(this.globalDir, entry.summary);
+    if (!rule || (tier === 'global' && entry.scenarioKey !== rule.id)) throw Error('Unsupported template');
+    const boundary = rule.revised;
+    const proofKey = rule.id ?? entry.summary;
     // The first counterexample can precede the creation of any global entry.
     if (tier === 'local') {
       const global = this.readTierEntries('global');
       if (!this.projectDir || path.dirname(path.dirname(this.projectDir)) !== this.globalDir
           || entry.member !== 'experience' || entry.concept !== 'procedure' || entry.targetPath
           || !global.accessible || global.entries.some((e) => e.summary === entry.summary)) throw Error('Use suspended global template');
-      reopenProof(this.globalDir, entry.summary, apply, () => {
+      reopenProof(this.globalDir, proofKey, apply, () => {
         const result = this.upsert({ scopeTier: 'global',
           member: 'experience',
           concept: 'procedure',
@@ -2511,6 +2518,7 @@ export class CraftContextStore {
           trustState: 'paused',
           scopeTag: 'personal',
           tags: ['通用经验'],
+          scenarioKey: rule.id,
           sourceSummary: portableSource,
           sections: { conclusion: entry.summary, boundary, verification: '待两个独立项目复验' } });
         if (!result.ok) throw Error('Cannot stage reviewed template');
@@ -2518,7 +2526,7 @@ export class CraftContextStore {
     } else {
       if (tier !== 'global' || entry.sourceSummary !== portableSource || entry.trustState !== 'paused') throw Error('Expected suspended template');
       const next = { ...entry, revision: expectedRevision! + 1, updatedAt: new Date().toISOString() };
-      reopenProof(this.globalDir, next.summary, apply, () => {
+      reopenProof(this.globalDir, proofKey, apply, () => {
         const body = this.readBody(entry).replace(/^触发边界[：:].*$/mu, `触发边界：${boundary}`);
         this.writeNoteFile(next, body);
         found.entries[found.index] = next;
@@ -2529,8 +2537,7 @@ export class CraftContextStore {
   }
 
   private recordPortableExperience(entry: ContextIndexEntry, blocked: boolean, task = '', evidence = '') {
-    let boundary = portableRules.get(entry.summary);
-    if (!boundary || !this.projectDir
+    if (!this.projectDir
         || path.dirname(path.dirname(this.projectDir)) !== this.globalDir
         || !this.repositoryId || entry.scopeTier !== 'local'
         || entry.member !== 'experience' || entry.concept !== 'procedure' || entry.targetPath) return;
@@ -2538,12 +2545,16 @@ export class CraftContextStore {
     const existing = global.entries.findIndex((e) => e.summary === entry.summary
       && e.sourceSummary === portableSource);
     const prior = global.entries[existing];
-    const revised = reviewedBoundaries.get(entry.summary)!;
+    // A revoked local approval must never suppress a counterexample to an already shared rule.
+    const rule = blocked && prior ? { id: prior.scenarioKey, summary: prior.summary, boundary: '', revised: '' } : portableRule(this.globalDir, entry.summary);
+    if (!rule || (prior && prior.scenarioKey !== rule.id)) return;
+    let { boundary } = rule;
+    const { revised, summary } = rule;
     if (prior && this.readBody(prior).includes(`触发边界：${revised}`)) boundary = revised;
     const body = this.readBody(entry);
     if (!blocked && (extractConclusionLine(body) !== entry.summary
         || /^触发边界[：:]\s*(.+)$/mu.exec(body)?.[1]?.trim() !== boundary)) return;
-    const ready = recordProof(this.globalDir, entry.summary, path.basename(this.projectDir),
+    const ready = recordProof(this.globalDir, rule.id ?? summary, path.basename(this.projectDir),
       this.repositoryId, task, evidence, blocked);
     if (!global.accessible) return;
     if (prior && (blocked || (ready && prior.trustState === 'paused' && boundary === revised))) {
@@ -2552,15 +2563,16 @@ export class CraftContextStore {
       this.writeNoteFile(paused, this.readBody(paused));
       this.writeTierEntries('global', global.entries);
     }
-    if (!ready || existing >= 0 || this.isTombstoned(this.readTierTombstones('global'), undefined, entry.summary)) return;
-    const { summary } = entry; // Exact allowlisted key.
+    if (!ready || global.entries.some((item) => item.summary === summary) || this.isTombstoned(this.readTierTombstones('global'), undefined, entry.summary)) return;
     this.upsert({ scopeTier: 'global',
       member: 'experience',
       concept: 'procedure',
       summary,
+      forceNew: true,
       verified: true,
       scopeTag: 'personal',
       tags: ['通用经验'],
+      scenarioKey: rule.id,
       sourceSummary: portableSource,
       sections: { conclusion: summary, boundary, verification: portableSource } });
   }

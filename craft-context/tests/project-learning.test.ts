@@ -423,3 +423,94 @@ test('merging legacy stores rejects conflicts and excludes forgotten entries', (
   assert.ok(!store().show(hidden.id).ok);
   assert.ok(store().show(retained.id).ok);
 });
+
+test('private reviews bind generic text and scope before independent projects can promote it', async (t) => {
+  const { portableRule } = await import('../portable-experience.ts');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'review-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  const globalDir = path.join(root, 'home');
+  const project = (name: string) => {
+    const dir = path.join(root, name);
+    fs.mkdirSync(dir);
+    execFileSync('git', ['init', '-q', dir]);
+    return new CraftContextStore(dir, { globalDir });
+  };
+  const observer = project('observer');
+  const summary = '接口测试应检查异常分支';
+  const boundary = '隔离接口测试';
+  const revised = '隔离接口测试且输入条件一致';
+  const review = (...args: string[]) => runCraftCtx(['review-rule', '--global-dir', globalDir,
+    '--summary', summary, '--boundary', boundary, '--narrow-boundary', revised, ...args], path.join(root, 'observer'));
+  assert.throws(() => new CraftContextStore(root, { globalDir }).reviewPortable(summary, boundary, revised, '', false), /private Git/);
+  assert.equal(runCraftCtx(['review-rule', '--global-dir', globalDir], path.join(root, 'observer')).exitCode, 1);
+  for (const text of ['内部审批应检查异常分支', summary + '/secret', summary + '\n', '执行命令', '文'.repeat(41)]) {
+    assert.equal(review('--summary', text).exitCode, 1);
+  }
+  assert.equal(review('--boundary', '业务接口测试').exitCode, 1);
+  assert.equal(review('--narrow-boundary', boundary).exitCode, 1);
+  assert.equal(review('--narrow-boundary', '本地接口测试且有失败样本').exitCode, 1);
+  const { id } = JSON.parse(review().output);
+  assert.equal(review('--apply', '--id', id).exitCode, 1);
+  const apply = (...args: string[]) => review('--apply', '--id', id, '--confirm-share', ...args);
+  assert.equal(apply('--narrow-boundary', boundary + '且有失败样本').exitCode, 1);
+  assert.equal(portableRule(globalDir, summary), undefined);
+  assert.equal(apply().exitCode, 0);
+  assert.equal(apply().exitCode, 1);
+  const file = path.join(globalDir, fs.readdirSync(globalDir).find((name) => name.startsWith('review-'))!);
+  const raw = fs.readFileSync(file, 'utf8');
+  fs.chmodSync(file, 0o644);
+  assert.throws(() => portableRule(globalDir, summary), /Unsafe/);
+  fs.chmodSync(file, 0o600);
+  fs.writeFileSync(file, raw.replace('输入条件一致', '有失败样本'));
+  assert.throws(() => portableRule(globalDir, summary), /changed/);
+  fs.writeFileSync(file, raw);
+  const prove = (name: string, scope: string) => {
+    const store = project(name);
+    const entry = store.upsert({ member: 'experience',
+      concept: 'procedure',
+      trustState: 'trial',
+      scopeTier: 'local',
+      scopeTag: store.defaultRepoScope,
+      tags: ['private'],
+      summary,
+      sections: { conclusion: summary, boundary: scope, verification: 'private details' },
+      taskId: 'first-' + name,
+      evidenceId: 'private-first-' + name,
+      verified: true }).entry!;
+    const use = store.use({ id: entry.id, taskId: 'second-' + name, actionId: 'private' });
+    assert.equal(store.feedbackFromUse(use.useId!, 'hit', undefined, { evidenceId: 'private-second-' + name }).entry?.trustState, 'active');
+    return { store, entry };
+  };
+  const replaceReview = (scope = boundary) => {
+    fs.unlinkSync(file);
+    const args = ['--boundary', scope, '--narrow-boundary', scope + '且有失败样本'];
+    const next = JSON.parse(review(...args).output);
+    assert.equal(apply(...args, '--id', next.id).exitCode, 0);
+  };
+  replaceReview('本地接口测试');
+  prove('different-scope', '本地接口测试');
+  replaceReview();
+  prove('earlier-approval', boundary);
+  assert.equal(observer.search(summary).items.length, 0);
+  fs.writeFileSync(file, raw);
+  prove('wrong-scope', revised);
+  const first = prove('private-a', boundary);
+  assert.equal(observer.search(summary).items.length, 0);
+  prove('private-b', boundary);
+  const [hit] = observer.search(summary).items;
+  assert.equal(hit.entry.scopeTier, 'global');
+  assert.doesNotMatch(JSON.stringify(observer.show(hit.entry.id)), /private/);
+  fs.chmodSync(file, 0o644);
+  first.store.feedback(first.entry.id, 'misleading');
+  assert.equal(observer.search(summary).items.length, 0);
+  replaceReview();
+  prove('different-approval', boundary);
+  assert.throws(() => observer.recheck(hit.entry.id, hit.entry.revision, true), /Unsupported template/);
+  fs.writeFileSync(file, raw);
+  observer.recheck(hit.entry.id, hit.entry.revision, true);
+  prove('stale', boundary);
+  prove('new-a', revised);
+  assert.equal(observer.search(summary).items.length, 0);
+  prove('new-b', revised);
+  assert.equal(observer.search(summary).items.length, 1);
+});

@@ -52,7 +52,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
   if (!cmd || cmd === "--help" || cmd === "-h") {
     return {
       exitCode: 0,
-      output: 'Usage: craft-ctx <search|show|upsert|note|suggest|visibility|use|resolve-use|feedback|distill|promote|history|revoke|forget|check|maintain|migrate|migrate-project|learn|recheck|health|conflicts|workflow|rebind|explain|export|backup|import|restore> [options]',
+      output: 'Usage: craft-ctx <search|show|upsert|note|suggest|visibility|use|resolve-use|feedback|distill|promote|history|revoke|forget|check|maintain|migrate|migrate-project|learn|review-rule|recheck|health|conflicts|workflow|rebind|explain|export|backup|import|restore> [options]',
     };
   }
 
@@ -605,6 +605,10 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
 
     if (cmd === 'learn') {
       return { exitCode: 0, output: JSON.stringify({ trial: store.learn(taskId) }) };
+    }
+    if (cmd === 'review-rule') {
+      const rule = store.reviewPortable(summary, boundary, narrowBoundary ?? '', confirmShare ? id : '', apply && !dryRun);
+      return { exitCode: 0, output: JSON.stringify(rule) };
     }
     if (cmd === 'recheck') {
       return { exitCode: 0, output: JSON.stringify(store.recheck(id, expectedRevision, apply)) };
