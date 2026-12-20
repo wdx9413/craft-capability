@@ -4,7 +4,7 @@ import { continuation } from './continuation.mjs';
 import { steer } from './steering.mjs';
 import { report } from './report.mjs';
 import { advise, recovery } from '../../advice.mjs';
-import { proposeTests } from './scoped-impact.mjs';
+import { dispatch } from './dispatch.mjs';
 import { expansionAdvice } from '../../../craft-usage/trace-report.ts';
 import { taskSignals } from 'craft-common-base/trace';
 import { usageObservation } from './outcomes.mjs';
@@ -206,8 +206,19 @@ function runStep(root, taskId, expected, ctxUseId, file, checkPlan) {
   const counts = collaboration.signals.compression.counts;
   const optimization = process.env.SC_USAGE_ADVICE === 'off'
     ? undefined : expansionAdvice(counts?.expansions, counts?.expandedChars);
-  const impact = next.action === 'map'
-    ? proposeTests(root, state.taskState.task.scopeFiles, fp.files) : undefined;
+  const steering = steer(root, task, collaboration, failures, budget);
+  const { impact, ...analysis } = dispatch(root, task, {
+    signals: collaboration.signals,
+    files: fp.files,
+    action: next.action,
+    reason: next.reason,
+    signature: state.checks.verify.receipt?.diffHash === fp.digest
+      ? state.checks.verify.receipt.signature : undefined,
+    strategy: steering.strategy.route,
+    failures,
+    blocked: protection.blocked,
+    budget,
+  });
   const cursor = continuation(root, state, next, budget, failures, protection, validateOwner);
   const guidance = discover(task.planSummary, collaboration.signals);
   return { ...result,
@@ -219,7 +230,8 @@ function runStep(root, taskId, expected, ctxUseId, file, checkPlan) {
     collaboration,
     impact,
     optimization,
-    steering: steer(root, state.taskState.task, collaboration, failures, budget),
+    analysis,
+    steering,
     recommendation: recovery({ ...result, failures }) };
 }
 

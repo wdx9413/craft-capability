@@ -28,7 +28,12 @@ export async function runTool(name, strings, flags, handler) {
     process.stderr.write(name + ": " + error.message + "\n");
   }
   recordTrace({ plugin: "craft-super-code", cmd: name, outcome: process.exitCode ? "error" : "ok",
-    repoRoot: root, durationMs: performance.now() - start, metrics: { exit_code: process.exitCode } });
+    repoRoot: root,
+    durationMs: performance.now() - start,
+    metrics: {
+      exit_code: process.exitCode,
+      ...(result?.analysis?.performed ? { local_analyses: result.analysis.performed } : {}),
+    } });
 }
 
 export function safePath(root, file) {

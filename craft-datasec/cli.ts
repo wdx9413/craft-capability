@@ -7,10 +7,11 @@
  *   node bin/hook.mjs codex <PreToolUse|PostToolUse|UserPromptSubmit|SessionEnd>
  *   node bin/hook.mjs antigravity <PreToolUse|PreInvocation|PostToolUse|Stop>
  */
+import { realpathSync } from 'node:fs';
 import { homedir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { recordTrace } from "craft-common-base/trace";
+import { recordTrace, taskHash } from 'craft-common-base/trace';
 import { opaqueAttachments, blockedShell, blankResult, FAILURE, handleHook, hidden, MODES, type Event, type HookInput, type Host, type Mode } from './hook.ts';
 import { Sanitizer, enabledBuiltinRules, enabledRuleNames, type Json, type Rule } from './rules.ts';
 import { loadCustomDatasecRules, readPauseState, setPauseState } from "./custom-rules.ts";
@@ -19,6 +20,16 @@ import { nativeShellRisk } from './script-preflight.ts';
 import { inspectAttachment } from './ocr.ts';
 import { localText } from './local-check.ts';
 import { TokenVault } from './vault.ts';
+
+// Host paths may use a symlink (for example, the macOS temporary directory).
+function sessionMetric(cwd: string | undefined, session: string | undefined): string {
+  if (typeof session !== 'string' || !session) return '';
+  try {
+    return taskHash(realpathSync(cwd || process.cwd()), session);
+  } catch {
+    return '';
+  }
+}
 
 export type CliHost = Host | "antigravity";
 export type CliEvent = Event | 'Stop' | 'PreInvocation';
@@ -277,7 +288,12 @@ export function runDataSecCli(args: readonly string[], raw: string, env: NodeJS.
       outcome,
       repoRoot: process.cwd(),
       durationMs: performance.now() - started,
-      metrics: { mode: effectiveMode, decision: stopRequested ? 'stop_requested' : perm || (hso?.updatedToolOutput !== undefined ? 'redacted' : 'allow') },
+      metrics: {
+        session_hash: sessionMetric(repoRoot, input.session_id),
+        mode: effectiveMode,
+        decision: stopRequested ? 'stop_requested' : perm ||
+          (hso?.updatedToolOutput !== undefined ? 'redacted' : 'allow'),
+      },
     }, { env });
     return { exitCode: 0, stdout: `${JSON.stringify(output)}\n` };
   } catch {

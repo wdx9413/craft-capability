@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { sessionHealth } from './lib/session-health.mjs';
 import { advance, runDelivery, driveDelivery } from './lib/advance.mjs';
 import { replay } from './lib/replay.mjs';
 import { report } from './lib/report.mjs';
@@ -35,7 +36,7 @@ function suggestedTests(root, file) {
 }
 
 runTool('delivery', ['run-mapped', 'impact', 'file', 'before', 'item', 'usage', 'links', 'actor', 'data', 'tokens', 'host', 'ctx-use-id'], [], ({ root, opts, args: [cmd] }) => {
-  if (opts.help) return { text: 'Usage: craft-delivery advance|run|drive|replay|requirements|joint|map|qa|retire|observe|status|measure|metrics|checkpoint|export|import [--file PATH] [--impact REPORT] [--run-mapped BINDING] [--actor SESSION --data JSON] [--ctx-use-id ID] [--tokens N | --usage FILE [--links FILE]] [--host HOST] [--root DIR --task-id ID --json]' };
+  if (opts.help) return { text: 'Usage: craft-delivery session|advance|run|drive|replay|requirements|joint|map|qa|retire|observe|status|measure|metrics|checkpoint|export|import [--file PATH] [--impact REPORT] [--run-mapped BINDING] [--actor SESSION --data JSON] [--ctx-use-id ID] [--tokens N | --usage FILE [--links FILE]] [--host HOST] [--root DIR --task-id ID --json]' };
   if (cmd === 'advance' || cmd === 'run' || cmd === 'drive') {
     const selected = opts['task-id'] || process.env.SC_TASK_ID || readTaskState(root).taskId;
     const params = [root, selected, opts['run-mapped'], opts['ctx-use-id']];
@@ -49,6 +50,7 @@ runTool('delivery', ['run-mapped', 'impact', 'file', 'before', 'item', 'usage', 
   if (cmd === 'joint') {
     return joint(root, JSON.parse(opts.data || 'null'), opts.file, opts['run-mapped']);
   }
+  if (cmd === 'session') return sessionHealth(root);
   if (cmd === 'metrics') return { groups: metrics(root, opts['ctx-use-id']) };
   const taskId = opts['task-id'] || process.env.SC_TASK_ID || readTaskState(root).taskId;
   if (cmd === 'checkpoint') return checkpoint(root, taskId, opts);

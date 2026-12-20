@@ -1,3 +1,4 @@
+import { govern } from './knowledge.mjs';
 import { check, rows, token, resolveClaims } from '../../craft-common/craft-common-base/advice.mjs';
 
 export function advise(input) {
@@ -54,5 +55,11 @@ export function advise(input) {
       independent: tasks.size,
       value: ['preference', 'trial', 'review_transfer'].includes(action) ? value : undefined });
   }
-  return { claims, suggestions };
+  const result = { claims, suggestions };
+  if (input.knowledge) {
+    const { layers, now, scopeFiles = [], acceptanceItems = [], planSummary } = input.knowledge;
+    const task = { taskId: input.task, scopeFiles, acceptanceItems, planSummary };
+    result.knowledge = govern(layers, task, now);
+  }
+  return result;
 }

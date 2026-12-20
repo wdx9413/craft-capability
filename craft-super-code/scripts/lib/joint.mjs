@@ -1,3 +1,4 @@
+import { canVerify, coordinate } from './coordination.mjs';
 import { withResources } from './resource-lock.mjs';
 import { businessImpact } from './scoped-impact.mjs';
 import { prepareMapped, runDelivery } from './advance.mjs';
@@ -9,6 +10,20 @@ import { computeTargetFingerprint } from './diff-fingerprint.mjs';
 import { productStatus } from './delivery.mjs';
 import { requireInput, safePath } from './tool-cli.mjs';
 import { readTaskEvidence, readTaskState } from './task-state.mjs';
+
+function jointBusiness(pending, scopes) {
+  let providers;
+  try {
+    providers = JSON.parse(process.env.CRAFT_TASK_PROVIDERS ?? '{}');
+    requireInput(providers && typeof providers === 'object' && !Array.isArray(providers),
+      'Expected provider settings');
+  } catch {
+    return { status: 'disabled' };
+  }
+  if (Object.hasOwn(providers, 'impact')) return { status: 'disabled' };
+  const focus = process.env.CRAFT_SLIM !== 'off' && !Object.hasOwn(providers, 'compression');
+  return businessImpact(pending.map((repo) => scopes.get(repo.name)), { focus });
+}
 
 function inspect(root, repo, scopes) {
   const dir = safePath(root, repo.name);
@@ -105,7 +120,7 @@ function schedule(results, repo, info, execution) {
 }
 
 // Explicit, direct child repositories only. No commands from the project description.
-function inspectJoint(root, plan, file) {
+function inspectJoint(root, plan, file, advisory) {
   const pending = plan?.repositories;
   requireInput(Array.isArray(pending) && pending.length >= 2 && pending.length <= 32, 'Expected 2–32 repositories');
   const names = new Set();
@@ -190,8 +205,8 @@ function inspectJoint(root, plan, file) {
   if (!ready && !execution.length) {
     execution.push({ name: terminal, task: owner.task, action: 'joint' });
   }
-  const business = businessImpact(pending.map((repo) => scopes.get(repo.name)));
-  return { ready,
+  const business = advisory ?? jointBusiness(pending, scopes);
+  const result = { ready,
     binding,
     waves,
     execution,
@@ -199,6 +214,11 @@ function inspectJoint(root, plan, file) {
     contract,
     business,
     code: ready ? 0 : 3 };
+  if (plan.workers !== undefined || plan.sharedFacts !== undefined ||
+    plan.agentResults !== undefined) {
+    result.coordination = coordinate(plan, binding, waves, execution, scopes);
+  }
+  return result;
 }
 
 const verifiedSteps = new Set(['coverage', 'review', 'qa', 'acceptance_gate']);
@@ -209,6 +229,7 @@ function prepareWave(root, current, mapped) {
   requireInput(wave && Array.isArray(mapped) && mapped.length, 'Expected mapped wave');
   const pending = [];
   const steps = current.execution.filter((step) => wave.includes(step.name));
+  requireInput(canVerify(current.coordination, steps), 'Resolve coordination before mapped verification');
   for (const { name, task, action } of steps) {
     requireInput(action === 'advance', 'Resolve blocked repositories first');
     const dir = safePath(root, name);
@@ -239,7 +260,10 @@ export function joint(root, plan, file, expected) {
   if (expected === undefined) return current;
   requireInput(expected === current.binding, 'Expected current joint binding');
   const pending = prepareWave(root, current, plan.mapped);
-  requireInput(JSON.stringify(current) === JSON.stringify(inspectJoint(root, plan, file)),
+  // Recheck ownership, bindings and coordination. A slow optional Git history lookup
+  // must not invalidate unchanged verification targets or expand the approved wave.
+  const preflight = inspectJoint(root, plan, file, current.business);
+  requireInput(JSON.stringify(current) === JSON.stringify(preflight),
     'Joint state changed during preflight');
   const runs = [];
   for (const { name, task, dir, binding, validateOwner } of pending) {
@@ -254,6 +278,10 @@ export function joint(root, plan, file, expected) {
     if (drifted(current, after, name)) return { ...after, runs, stop: 'drift' };
     if (verificationExit !== 0 || !verifiedSteps.has(action)) {
       return { ...after, runs, stop: action };
+    }
+    if (runs.length < pending.length &&
+      !canVerify(after.coordination, pending.slice(runs.length))) {
+      return { ...after, runs, stop: 'coordination' };
     }
     current = after;
   }

@@ -39,7 +39,7 @@ const HIGH_SIGNAL_PATTERNS = [
   /(?:error TS\d+:|\[ERROR\]|Cannot find|cannot find symbol|incompatible types)/u,
   /(?:Expected|Actual|expected|received|AssertionError|assert\s|E\s+assert|---\s*FAIL:|^\s*[-+]\s)/u,
   /(?:Caused by:)/u,
-  /(?:\.(?:java|ts|tsx|js|mjs|cjs|py|go):\d+)/u,
+  /(?:\.(?:java|tsx?|jsx?|mjs|cjs|py|go):\d+)/u,
 ];
 
 export function stripAnsi(raw) {
@@ -59,13 +59,17 @@ export function extractErrorSignature(rawLog) {
   const clean = stripAnsi(rawLog);
   const lines = clean.split("\n").filter((l) => !isNoiseLine(l)).map((l) => l.trim()).filter(Boolean);
   let file = "unknown";
+  let location;
   let errorType = "unknown_error";
   let headline = "";
 
   for (const line of lines) {
     if (file === "unknown") {
-      const fileMatch = line.match(/([A-Za-z0-9_./-]+\.(?:java|ts|tsx|js|mjs|cjs|py|go))(?::(\d+))?/u);
-      if (fileMatch) file = fileMatch[1];
+      const fileMatch = line.match(/([A-Za-z0-9_./-]+\.(?:java|tsx?|jsx?|mjs|cjs|py|go))(?::(\d+))?/u);
+      if (fileMatch) {
+        file = fileMatch[1];
+        if (fileMatch[2]) location = Number(fileMatch[2]);
+      }
     }
     if (errorType === "unknown_error") {
       const typeMatch = line.match(/(error TS\d+|AssertionError|TypeError|ReferenceError|SyntaxError|[A-Z][A-Za-z0-9]+Exception|panic|FAIL\s+\S+|compilation failed|cannot find symbol)/u);
@@ -82,7 +86,7 @@ export function extractErrorSignature(rawLog) {
   }
   const normalizedHeadline = headline.replace(/\d+/gu, "#").replace(/\s+/gu, " ").trim();
   const hash = createHash("sha256").update(`${file}|${errorType}|${normalizedHeadline}`).digest("hex").slice(0, 16);
-  return { file, errorType, headline, hash };
+  return { file, errorType, headline, hash, line: location };
 }
 
 /**

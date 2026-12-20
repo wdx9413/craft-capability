@@ -1,7 +1,12 @@
+import { compare } from './experiment.mjs';
 import { check, count, rows, token } from '../../craft-common/craft-common-base/advice.mjs';
 
 // Compare only matched workloads. Include failed attempts in every numerator.
-export function advise({ attempts, budget, workload }) {
+export function advise({ attempts, budget, workload, paired }) {
+  if (paired !== undefined) {
+    check(attempts === undefined);
+    return { paired: compare(paired), reconsider: [], trial: null };
+  }
   const groups = new Map();
   const failures = new Map();
   const seen = new Set();

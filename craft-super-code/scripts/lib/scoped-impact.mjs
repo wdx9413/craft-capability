@@ -1,3 +1,5 @@
+import { semanticImpact } from '../../../craft-codebase/semantic.mjs';
+import { focusContext } from '../../../craft-slim/focus.mjs';
 import { execFileSync } from 'node:child_process';
 import { readEvidence } from './report.mjs';
 import { findContracts } from '../../../craft-codebase/business.mjs';
@@ -9,7 +11,7 @@ import { safePath } from './tool-cli.mjs';
 const testFile = /(?:Test\.java$|\.(?:test|spec)\.[cm]?[jt]sx?$|_test\.(?:go|py)$|(?:^|\/)(?:test[_-]|(?:tests?|__tests__)\/))/iu;
 
 // Keep automatic planning local to the approved files. Never load the user's modules.
-export function proposeTests(root, scope, changed) {
+export function proposeTests(root, scope, changed, options = {}) {
   if (process.env.SC_TEST_IMPACT === 'off') return { status: 'disabled' };
   const names = new Set();
   const sources = [];
@@ -60,7 +62,7 @@ export function proposeTests(root, scope, changed) {
     else if (references(parsed, callers)) indirect.push(file);
   }
   const fields = lineage(sources);
-  const business = businessImpact([{ root, scope, changed }]);
+  const business = businessImpact([{ root, scope, changed }], options);
   return { advisory: true,
     business,
     fields,
@@ -70,10 +72,11 @@ export function proposeTests(root, scope, changed) {
 }
 
 // Repositories are indexed in input order, never by wave or discovery order.
-export function businessImpact(repos) {
+export function businessImpact(repos, options = {}) {
   if (process.env.SC_TEST_IMPACT === 'off') return { status: 'disabled' };
   const files = [];
   const history = [];
+  let historyPartial = false;
   let partial = false;
   let remaining = 2 * 1024 * 1024;
   let attempts = 0;
@@ -90,19 +93,25 @@ export function businessImpact(repos) {
         break;
       }
       try {
-        if (!detectLanguage(file) && !/\.sql$/iu.test(file)) {
+        const language = detectLanguage(file);
+        if (!language && !/\.sql$/iu.test(file)) {
           partial = true;
           continue;
         }
         const source = readEvidence(root, file, Math.min(262144, remaining));
         remaining -= Buffer.byteLength(source);
         const edited = changed.includes(file);
-        files.push({ repo, index, source, changed: edited, test: testFile.test(file) });
+        files.push({ repo, index, source, language, changed: edited, test: testFile.test(file) });
         if (!edited) continue;
-        if (++attempts > 8) {
-          partial = true;
-          continue;
-        }
+      } catch {
+        partial = true;
+        continue;
+      }
+      if (++attempts > 8) {
+        historyPartial = true;
+        continue;
+      }
+      try {
         const commits = execFileSync('git', ['--literal-pathspecs', 'log', '--no-show-signature',
           '--format=%H', '-2', '--', file], {
           cwd: root,
@@ -114,10 +123,21 @@ export function businessImpact(repos) {
         }).split('\n').filter((sha) => /^[a-f0-9]{40,64}$/u.test(sha));
         history.push({ repo, index, commits });
       } catch {
-        partial = true;
+        historyPartial = true;
       }
     }
   }
-  const evidence = findContracts(files);
-  return { advisory: true, confidence: 'candidate', partial: partial || evidence.partial, links: evidence.links, history };
+  const evidence = findContracts(files.map(({ repo, index, source, changed, test }) =>
+    ({ repo, index, source, changed, test })));
+  const semantic = semanticImpact(files, options.seeds);
+  semantic.partial ||= partial;
+  const focus = options.focus === false ? undefined : focusContext(files, semantic, options, repos.length === 1 ? 'map' : 'joint');
+  return { semantic,
+    focus,
+    advisory: true,
+    confidence: 'candidate',
+    partial: semantic.partial || evidence.partial || historyPartial,
+    historyPartial,
+    links: evidence.links,
+    history };
 }

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Count completed compactions and normal turns. Never read transcript bytes or
 // feed a context warning back into a Stop decision.
+import { promptAnalysis } from '../scripts/lib/dispatch.mjs';
 import { discover } from '../scripts/lib/discovery.mjs';
 import { taskSignals } from 'craft-common-base/trace';
 import fs from "node:fs";
@@ -66,7 +67,8 @@ export function handleContextMonitor(input, options = {}) {
         const taskId = task?.taskId || env.SC_TASK_ID;
         const signals = taskId ? taskSignals(root, taskId, { env }).signals :
           taskSignals(root, '', { env: { ...env, CRAFT_TRACE: 'off' }, recentExpansionsOnly: true }).signals;
-        const additionalContext = discover(intent, signals, env);
+        const additionalContext = discover(intent, signals, env) +
+          (finished ? '' : promptAnalysis(root, state, signals, env, intent));
         return { hookSpecificOutput: { hookEventName: input.hook_event_name, additionalContext } };
       }
     }
