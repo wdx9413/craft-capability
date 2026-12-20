@@ -67,3 +67,11 @@ Set SC_TASK_ID consistently for Slim, Context and Verify in one repository. `cra
 运行 `CRAFT_TASK_TOKEN_LIMIT=50000 craft-usage task TASK --links links.json` 可查看按宿主和请求去重后的模型用量及预算。预算只计算输入和输出，达到上限返回 reached，仅作提示。缺测且尚未达到上限时返回 unknown。within 仅说明已闭合的请求清单未超过上限。协作结果中的 expandedChars 为 Slim 展开内容的字符数，不能直接折算实际账单。
 
 使用 `craft-usage outcomes [DIR ...]` 汇总指定工作目录的本地交付历史，未指定时只查当前目录。输出按任务等级和有无采用记录分组，未记录不能证明未采用。首次通过率和返工率以有效计划记录为分母，缺少完整消耗时每次通过的成本为空。分组差异仅供复核，不能证明因果。可在 task 命令中设置 CRAFT_TASK_TOKEN_LIMIT 和 CRAFT_TASK_PROGRESS_PCT（大于 0 且不超过 100）查看按进度线性外推的预警。trace 的净节省扣除展开字符，负值代表回读超过压缩收益。audit 只显示提示长度，重复搜索、读取和失败输出提示人工核对。
+
+### 交付趋势与会话归因
+
+`craft-usage outcomes [DIR ...]` 的 `trend` 按计划最后一次有效验证记录的 UTC 月份升序汇总任务量、通过量、首次通过率、返工率和每次通过消耗的令牌数。同一计划复验后随最新记录移动，不累计旧月份的快照。时间取自 `verifiedAt`，没有标准 UTC 时间戳的计划计入总量和 `undated`，不按文件修改时间归月。
+
+`craft-usage audit FILE --json` 在单次会话中按调用标识关联请求与结果。仅当工具名、输入和失败输出都相同，才把不同调用中后续的失败计入 `repeatedFailures`。失败来自显式错误标记或错误行特征，属于排查线索。无法关联的失败输出计入 `unattributedFailures`。报告不输出用于比对的输入、正文或指纹。
+
+`subagentResults` 按子代理调用计数。只有结果事件中显式的布尔值 `adopted` 才能确认采用或未采用。Codex 用 `call_id` 关联，Claude 用 `id` 和 `tool_use_id`，Antigravity 用 `id` 和 `tool_call_id`。缺少标识、重复标识、缺少布尔值或结论冲突时归入 `unknown`。普通宿主可能没有此字段，不能根据回复、等待或消耗推断采用情况。

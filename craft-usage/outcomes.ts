@@ -24,6 +24,8 @@ function summarize(bucket: ReturnType<typeof empty>, incomplete: boolean) {
 export function outcomes(directories: string[]) {
   const roots = new Set(directories.map((dir) => fs.realpathSync(dir)));
   const total = empty();
+  const months = new Map<string, ReturnType<typeof empty>>();
+  let undated = 0;
   const groups = new Map<string, ReturnType<typeof empty>>();
   let remainingBytes = 16 * 1024 * 1024;
   let remainingFiles = 4096;
@@ -56,7 +58,17 @@ export function outcomes(directories: string[]) {
         const usage = row.usage?.tokens;
         const parts = [usage?.input_tokens, usage?.output_tokens];
         const tokens = row.tokens ?? (parts.every((n) => Number.isSafeInteger(n) && n >= 0) ? parts[0] + parts[1] : null);
-        for (const bucket of [total, group]) {
+        const buckets = [total, group];
+        const at = row.verifiedAt;
+        if (typeof at === 'string' && Number.isFinite(Date.parse(at)) && new Date(at).toISOString() === at) {
+          const month = at.slice(0, 7);
+          const period = months.get(month) ?? empty();
+          months.set(month, period);
+          buckets.push(period);
+        } else {
+          undated++;
+        }
+        for (const bucket of buckets) {
           bucket.tasks++;
           bucket.passed += Number(row.passed);
           bucket.firstPass += Number(row.firstPass);
@@ -79,5 +91,7 @@ export function outcomes(directories: string[]) {
   return { advisory: true,
     incomplete,
     ...summarize(total, incomplete),
+    undated,
+    trend: [...months.keys()].sort().map((month) => ({ month, ...summarize(months.get(month)!, incomplete) })),
     groups: [...groups].map(([cohort, values]) => ({ cohort, ...summarize(values, incomplete) })) };
 }

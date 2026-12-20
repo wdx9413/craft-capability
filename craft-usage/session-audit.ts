@@ -36,6 +36,9 @@ export interface SessionAuditReport {
   readonly repeatedOutputs: number;
   readonly repeatedChars: number;
   readonly failedOutputs: number;
+  readonly repeatedFailures: number;
+  readonly unattributedFailures: number;
+  readonly subagentResults: { adopted: number; unused: number; unknown: number };
   readonly subagentCalls: number;
   readonly compactions: number;
   readonly truncatedOutputs: number;
@@ -82,19 +85,39 @@ export function auditSessionContent(raw: string, fileLabel = "(memory)"): Sessio
     fingerprints.add(key);
     return false;
   };
-  const track = (name: string, input: unknown) => {
+  const calls = new Map<string, { fingerprint: string; agent: boolean; decision?: boolean | null; failure?: string; matchedFailures: number } | null>();
+  let repeatedFailures = 0;
+  let unattributedFailures = 0;
+  const track = (name: string, input: unknown, id: string, agent: boolean) => {
+    if (id) {
+      const fingerprint = name && input ? createHash('sha256').update(JSON.stringify([name, input])).digest('hex') : '';
+      unattributedFailures += calls.get(id)?.matchedFailures ?? 0;
+      calls.set(id, calls.has(id) ? null : { fingerprint, agent, matchedFailures: 0 });
+    }
     if (name && input && repeated('call', [name, input])) {
       repeatedCalls++;
       if (/^(read|read_file|readfile)$/i.test(name)) repeatedReads++;
       if (/^(grep|search|glob|web_search|search_file)$/i.test(name)) repeatedSearches++;
     }
   };
-  const output = (value: string) => {
+  const output = (value: string, id: string, result: Record<string, unknown>) => {
+    const call = calls.get(id);
+    if (call?.agent && typeof result.adopted === 'boolean') {
+      if (call.decision === undefined) call.decision = result.adopted;
+      else if (call.decision !== result.adopted) call.decision = null;
+    }
     if (value.length > 2000 && repeated('output', value)) {
       repeatedOutputs++;
       repeatedChars += value.length;
     }
-    if (/^(?:error:|exit code [1-9]|fatal:)/im.test(value)) failedOutputs++;
+    if (result.is_error === true || /^(?:error:|exit code [1-9]|fatal:)/im.test(value)) {
+      failedOutputs++;
+      if (!call?.fingerprint || !value) unattributedFailures++;
+      else {
+        call.matchedFailures++;
+        if (!call.failure) call.failure = createHash('sha256').update(value).digest('hex');
+      }
+    }
   };
   let subagentCalls = 0;
   let compactions = 0;
@@ -220,8 +243,9 @@ export function auditSessionContent(raw: string, fileLabel = "(memory)"): Sessio
       toolCalls += 1;
       const toolName = toStr(payload?.name);
       const bodyStr = toStr(payload?.input) || toStr(payload?.arguments);
-      track(toolName, bodyStr);
-      if (SUBAGENT_TOOL_RE.test(toolName) || /spawn_agent\(/u.test(bodyStr)) {
+      const agent = SUBAGENT_TOOL_RE.test(toolName) || /spawn_agent\(/u.test(bodyStr);
+      track(toolName, bodyStr, toStr(payload!.call_id), agent);
+      if (agent) {
         subagentCalls += 1;
         trackSubagentType(toolName);
       }
@@ -229,7 +253,7 @@ export function auditSessionContent(raw: string, fileLabel = "(memory)"): Sessio
       for (const tc of obj.tool_calls as Array<Record<string, unknown>>) {
         toolCalls += 1;
         const name = toStr(tc?.name);
-        track(name, tc?.args);
+        track(name, tc?.args, toStr(tc?.id), SUBAGENT_TOOL_RE.test(name));
         if (SUBAGENT_TOOL_RE.test(name)) {
           subagentCalls += 1;
           const args = tc?.args && typeof tc.args === "object" ? (tc.args as Record<string, unknown>) : null;
@@ -240,11 +264,11 @@ export function auditSessionContent(raw: string, fileLabel = "(memory)"): Sessio
       const content = (obj.message as Record<string, unknown>).content;
       if (Array.isArray(content)) {
         for (const block of content as Array<Record<string, unknown>>) {
-          if (block?.type === 'tool_result') output(toStr(block.content));
+          if (block?.type === 'tool_result') output(toStr(block.content), toStr(block.tool_use_id), block);
           if (block?.type === "tool_use") {
             toolCalls += 1;
             const name = toStr(block.name);
-            track(name, block.input);
+            track(name, block.input, toStr(block.id), SUBAGENT_TOOL_RE.test(name));
             if (SUBAGENT_TOOL_RE.test(name)) {
               subagentCalls += 1;
               const inp = block.input && typeof block.input === "object" ? (block.input as Record<string, unknown>) : null;
@@ -256,7 +280,8 @@ export function auditSessionContent(raw: string, fileLabel = "(memory)"): Sessio
     }
 
     const rawText = toStr(obj.content) || (payloadType.endsWith("_output") ? toStr(payload?.output) : "");
-    if (payloadType.endsWith('_output') || type === 'TOOL_RESULT') output(rawText);
+    if (payloadType.endsWith('_output')) output(rawText, toStr(payload!.call_id), payload!);
+    else if (type === 'TOOL_RESULT') output(rawText, toStr(obj.tool_call_id), obj);
     if (rawText) {
       if (TRUNCATED_RE.test(rawText)) { truncatedOutputs++; if (!rawText.includes("[craft-slim]")) unmarked++; }
       if (HOOK_SIGNAL_RE.test(rawText)) hookEvents += 1;
@@ -285,7 +310,17 @@ export function auditSessionContent(raw: string, fileLabel = "(memory)"): Sessio
     .sort((a, b) => b.totalTokens - a.totalTokens)
     .slice(0, 10);
 
+  const subagentResults = { adopted: 0, unused: 0, unknown: subagentCalls };
+  for (const call of calls.values()) {
+    if (call?.failure && repeated('failure', [call.fingerprint, call.failure])) repeatedFailures++;
+    if (typeof call?.decision === 'boolean') {
+      subagentResults[call.decision ? 'adopted' : 'unused']++;
+      subagentResults.unknown--;
+    }
+  }
   const recommendations: string[] = [];
+  if (repeatedFailures) recommendations.push(repeatedFailures + ' identical failed retries. Check prerequisites before retrying.');
+  if (subagentResults.unused) recommendations.push(subagentResults.unused + ' explicitly unused agent results. Review delegation scope.');
   if (repeatedInjections) recommendations.push(repeatedInjections + ' repeated context injections. Check duplicate hooks.');
   if (repeatedCalls) recommendations.push(repeatedCalls + ' identical requests including ' + repeatedReads + ' reads and ' + repeatedSearches + ' searches. Check changes before repeating.');
   if (repeatedOutputs) recommendations.push(repeatedChars + ' repeated output characters. Reuse the earlier evidence or expand only changed lines.');
@@ -327,6 +362,9 @@ export function auditSessionContent(raw: string, fileLabel = "(memory)"): Sessio
     repeatedOutputs,
     repeatedChars,
     failedOutputs,
+    repeatedFailures,
+    unattributedFailures,
+    subagentResults,
     subagentCalls,
     compactions,
     truncatedOutputs,
@@ -352,6 +390,7 @@ export function auditSessionFile(filePath: string): SessionAuditReport {
 export function formatSessionAudit(report: SessionAuditReport): string {
   const out = [
     `SESSION AUDIT | host=${report.host} | lines=${report.lines} | tools=${report.toolCalls} | subagents=${report.subagentCalls} (${report.subagentVerdict})`,
+    `RESULTS | repeated_failures=${report.repeatedFailures} unattributed_failures=${report.unattributedFailures} agents_adopted=${report.subagentResults.adopted} agents_unused=${report.subagentResults.unused} agents_unknown=${report.subagentResults.unknown}`,
     `CONTEXT | peak=${report.peakTokens}/${report.contextWindow} (${report.peakUsagePct}%) | compactions=${report.compactions} | cache_hit=${report.cacheHitRatePct}% | cache_breaks=${report.cacheBreaks.length} | truncated=${report.truncatedOutputs} | hooks=${report.hookEvents}`,
   ];
   if (report.topPrompts.length > 0) {

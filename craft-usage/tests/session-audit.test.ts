@@ -131,3 +131,35 @@ test('diagnoses repeated reads and results without storing tool text', () => {
   assert.equal(audit.repeatedChars, 2407);
   assert.doesNotMatch(JSON.stringify(audit), /fixture-private/);
 });
+
+test('audit counts repeated failures and requires explicit unique agent decisions', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'observed-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+  const file = path.join(dir, 'session.jsonl');
+  const rows: object[] = [];
+  for (const id of ['first', 'second', 'second', 'other', 'third']) {
+    rows.push({ payload: { type: 'function_call', call_id: id, name: 'Read', arguments: id === 'other' ? 'different' : 'private' } });
+    rows.push({ payload: { type: 'function_call_output', call_id: id, output: 'error: private' } });
+    rows.push({ payload: { type: 'function_call_output', call_id: id, output: 'error: private' } });
+  }
+  rows.push({ message: { content: [
+    { type: 'tool_use', name: 'Agent', id: 'agent1', input: {} },
+    { type: 'tool_result', tool_use_id: 'agent1', adopted: true },
+    { type: 'tool_result', tool_use_id: 'agent1', adopted: true },
+    { type: 'tool_use', name: 'Agent', id: 'agent2', input: {} },
+    { type: 'tool_result', tool_use_id: 'agent2', is_error: true },
+  ] } });
+  rows.push({ tool_calls: [{ name: 'Task', id: 'agent3' }, { name: 'Task', id: 'agent4' }] });
+  rows.push({ type: 'TOOL_RESULT', tool_call_id: 'agent3', adopted: false });
+  rows.push({ type: 'TOOL_RESULT', tool_call_id: 'agent4', adopted: false });
+  rows.push({ type: 'TOOL_RESULT', tool_call_id: 'agent4', adopted: true });
+  rows.push({ payload: { type: 'function_call', call_id: 'agent5', name: 'spawn_agent', arguments: '{}' } });
+  rows.push({ payload: { type: 'function_call_output', call_id: 'agent5', adopted: 'false', output: 'unused' } });
+  fs.writeFileSync(file, rows.map((row) => JSON.stringify(row)).join('\n'));
+  const report = JSON.parse((await runCraftUsage(['audit', file, '--json'])).output);
+  assert.equal(report.repeatedFailures, 1);
+  assert.equal(report.unattributedFailures, 5);
+  assert.deepEqual(report.subagentResults, { adopted: 1, unused: 1, unknown: 3 });
+  assert.doesNotMatch(JSON.stringify(report), /private/);
+  assert.match(formatSessionAudit(report), /agents_unknown=3/);
+});

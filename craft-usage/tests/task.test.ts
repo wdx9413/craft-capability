@@ -267,3 +267,28 @@ test('delivery reports refuse linked and oversized histories', async (t) => {
   fs.truncateSync(file, 17 * 1024 * 1024);
   await check();
 });
+
+test('outcomes group by latest verified UTC month with undated samples kept outside trends', async (t) => {
+  const { runCraftUsage } = await import('../cli.ts');
+  const fs = await import('node:fs');
+  const dir = fs.mkdtempSync((await import('node:os')).tmpdir() + '/trend-');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+  const task = dir + '/.craft/tmp/tasks/private';
+  fs.mkdirSync(task, { recursive: true });
+  const row = { tier: 'L2', attempts: 1, failures: 0, firstPass: true, passed: true, uses: [], tokens: 15 };
+  fs.writeFileSync(task + '/outcomes.json', JSON.stringify({
+    later: { ...row, verifiedAt: '2026-03-01T00:00:00.000Z' },
+    earlier: { ...row, verifiedAt: '2026-02-28T23:59:59.999Z' },
+    again: { ...row, verifiedAt: '2026-02-26T00:00:00.000Z', firstPass: false, attempts: 2, failures: 1 },
+    unknown: { ...row, verifiedAt: 'not valid' },
+    malformed: { ...row, verifiedAt: '2026-02-30T00:00:00.000Z' },
+  }));
+  const report = JSON.parse((await runCraftUsage(['outcomes', dir])).output);
+  assert.equal(report.tasks, 5);
+  assert.equal(report.undated, 2);
+  assert.equal(report.trend.length, 2);
+  assert.equal(report.trend[0].month, '2026-02');
+  assert.equal(report.trend[0].firstPassRate, 0.5);
+  assert.equal(report.trend[0].reworkRate, 0.5);
+  assert.equal(report.trend[1].tokensPerPass, 15);
+});
