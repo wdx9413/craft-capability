@@ -3,6 +3,8 @@
 Invoke with node <plugin_root>/bin/<tool>.mjs. Use --root DIR and --json for automation.
 
 - craft-classify 从 --keywords 和 --plan-summary 提取中英文风险线索。公开接口补充接口兼容与安全边界检查，并发更新与状态转换补充状态与并发检查。riskHits 仅列命中的关键词，摘要命中的风险见 reasonCodes 和 checks。按词匹配无法判断否定语义，仍需核对实际变更并显式传入 --public-api-change 或 --state-or-concurrency。两次门禁保持输入一致，新增检查可能要求重新确认方案。
+- On approval, resume and after each step, run craft-delivery advance --task-id ID --json. Follow action within approved scope. Define acceptance, write failing tests, implement, then map criteria to tests. For verify, inspect every listed test and its dependencies first. Only for trusted authorized tests repeat advance with --run-mapped BINDING from this result. For verify_external use the reviewed project command through craft-verify with anti-gaming. Recheck the new action and verificationExit.
+- Repair the failure and verify again. Stop on repeated unchanged evidence, three failed repairs, a blocker or hand_off. Revisit the plan for scope changes. Collect coverage, independent review and independent QA as requested. At acceptance_gate rerun the original craft-classify acceptance checks before claiming READY. Never self-approve.
 - craft-git worktree SLUG [--type feat|fix] [--base REF] creates an isolated branch. Inspect the patch from stage --files a,b --preview. Supply the reviewed hash with stage --files a,b --expected-digest HASH. For mixed ownership or partial staging stop for review. Never force a checkout. history FILE[:START-END] reads commit subjects. merge-preview TARGET [--local] tests Git conflicts only. Recheck target, test the merged result and obtain permission before any target push. evidence --task-id ID [--out PATH] validates recorded results.
 - craft-contract --base TARGET [--strict] checks SQL, docs and exported names. Review repository command declarations before authorizing --allow-commands. Exit 0 checks passed, 1 findings, 2 usage, 3 incomplete.
 - craft-diagnose env checks local readiness. analyze --log FILE or stdin groups errors. hypothesis add --text TEXT --task-id TASK, list, confirm/reject --id ID --evidence REF. Use craft-ctx distill --task TASK to review confirmed causes. Keep private data out of hypotheses and logs.
@@ -147,3 +149,16 @@ node scripts/craft-delivery.mjs replay --before old.json --file new.json --item 
 ```
 
 记录中的宿主、请求 ID、任务和归属应与日志一致。缺少账单时可省略 --links，实付金额保持未知。每次重新验证后更新累计用量，切换计量方式以最后一次成功记录为准。可在项目根目录执行 craft-usage outcomes 查看分组汇总。该报告不改变验收结论。
+
+## 联合核对请求日志、指标与源码
+
+从已安装的 Super Code 插件目录运行，输入文件放在可信项目目录中。将输出保存到同一项目目录，再用 Codebase 插件的 runtime-path 映射到本地仓库。
+
+```sh
+node bin/craft-diagnose.mjs runtime trace --root "$PROJECT" --log spans.json --logs logs.json --evidence metrics.json --json > "$PROJECT/trace.json"
+node "$CODEBASE/bin/craft-cb.mjs" runtime-path trace.json --root "$PROJECT"
+```
+
+--logs 接受 OTLP JSON resourceLogs，可与 --evidence 单独或同时使用，各输入限 1 MiB。日志与指标仅在环境、service.name、service.version、traceId、spanId 和纳秒时间窗都匹配时关联。环境或版本缺失只能匹配同样缺失的数据。相同 service.version 必须逐字一致。日志按记录计数，最多保留 50 条关联引用和 severityNumber，未提供有效级别则为 null，不输出正文。
+
+跨服务父子关系以同环境、同一 trace 的 parentSpanId 为依据。请在资源中上报 deployment.environment.name 和 service.version（完整 Git 提交号），在跨度属性中提供 code.file.path（仓库相对路径）与 code.line.number（OTLP intValue 十进制字符串，从 1 开始）。报告只记录环境、服务、版本和文件路径的指纹。日志和指标可以不带源码属性。该入口消费已有导出，不连接采集平台，不认证埋点来源。

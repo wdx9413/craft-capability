@@ -489,6 +489,18 @@ function sourceDigest(root: string, target: string): string | undefined {
   } catch { return undefined; }
 }
 
+// Keep only matching keys in trial notes. Never run a command from a receipt.
+function recurrenceKey(file: string, errorType: string, headline: string) {
+  const title = sanitizeNoteText(headline).replace(/"/gu, "'").trim().slice(0, 100);
+  return makeShortId('failure', JSON.stringify([file, errorType, title]));
+}
+
+function checkKey(commands: unknown) {
+  if (!Array.isArray(commands) || commands.length !== 1 || typeof commands[0] !== 'string'
+      || !commands[0].trim()) return;
+  return makeShortId('check', commands[0]);
+}
+
 function hashNormalizedText(text: string): string {
   return createHash("sha256").update(text.trim().toLowerCase().replace(/\s+/gu, " ")).digest("hex");
 }
@@ -2396,6 +2408,8 @@ export class CraftContextStore {
       evidenceId?: unknown;
       ctxSessionIds?: unknown;
       ctxUseId?: string;
+      exitCode?: number;
+      signature?: { file?: string; errorType?: string; headline?: string };
       status?: string;
       commands?: unknown;
       antiGaming?: boolean;
@@ -2486,11 +2500,34 @@ export class CraftContextStore {
     // Only a check explicitly linked to a prior action may score that revision.
     const use = taskUses.find(e => e.useId && e.useId === verifyData.ctxUseId);
     if (!verifyTaskId || !use?.entryId || !use.actionId || !use.revision || !Number.isFinite(Date.parse(use.at))
-        || Date.parse(use.at) > verifyMs || (verifyData.status && verifyData.status !== "pass")) {
+        || Date.parse(use.at) > verifyMs) {
       return { ok: true, skipped: true, results: [], message: "FEEDBACK | no verified action binding; skipped scoring" };
     }
-    const evidenceId = typeof verifyData.evidenceId === 'string' && verifyData.evidenceId.trim()
+    const bound = this.findEntryAcrossTiers(use.entryId)?.entry;
+    const scenario = bound?.scenarioKey;
+    let evidenceId = typeof verifyData.evidenceId === 'string' && verifyData.evidenceId.trim()
       ? verifyData.evidenceId.trim() : (verifiedRunId(verifyData) ?? use.useId!);
+    const skip = { ok: true, skipped: true, results: [], message: 'FEEDBACK | check outside recovery scope' };
+    if (bound && scenario?.startsWith('recovery:')) {
+      if (bound.scopeTier !== 'local' || bound.repoId !== this.repoId || bound.revision !== use.revision
+          || bound.status !== 'active' || process.env.CRAFT_CTX_AUTO_PROMOTE === 'off') return skip;
+      const [, check, failure] = scenario.split(':');
+      if (verifyData.ok) {
+        const verified = verifiedRunId(verifyData);
+        if (!verified || checkKey(verifyData.testCommands) !== check) return skip;
+        evidenceId = verified;
+      } else {
+        const { signature } = verifyData;
+        if (verifyData.status !== 'fail' || verifyData.exitCode !== 1 || verifyData.mutatedDuringRun !== false
+            || !verifyData.diffHash || checkKey(verifyData.commands) !== check
+            || !signature?.file || !signature.errorType || typeof signature.headline !== 'string'
+            || recurrenceKey(signature.file, signature.errorType, signature.headline) !== failure) {
+          return skip;
+        }
+        // Retries and multiple use IDs in one task represent one adverse observation.
+        evidenceId = makeShortId('recurrence', JSON.stringify([verifyTaskId, scenario]));
+      }
+    } else if (verifyData.status && verifyData.status !== 'pass') return skip;
     const outcome: ContextFeedbackOutcome = verifyData.ok ? "hit" : "fail";
     let candidateIds = [use.entryId];
     const revById = new Map([[use.entryId, use.revision]]);
@@ -3534,15 +3571,29 @@ export class CraftContextStore {
     const stat = fs.lstatSync(receipt, { throwIfNoEntry: false });
     if (!stat?.isFile() || stat.size > 256 * 1024) return;
     const check = JSON.parse(fs.readFileSync(receipt, 'utf8'));
+    if (check.taskId !== taskId) return;
+    if (check.ctxUseId && check.status === 'fail') {
+      this.feedbackFromVerify(undefined, undefined, { taskId });
+      return;
+    }
     const evidenceId = verifiedRunId(check);
-    if (!evidenceId || check.taskId !== taskId) return;
+    if (!evidenceId) return;
     if (check.ctxUseId) this.feedbackFromVerify(undefined, undefined, { taskId });
-    if (!check.recoveredFromFailure || !this.projectDir) return;
+    const command = checkKey(check.testCommands);
+    if (!command || !check.recoveredFromFailure || !this.projectDir) return;
     const matches = candidates.filter((c) => c.source === 'verify_draft' && c.trustState === 'trial'
       && c.conflictIds.length === 0 && c.evidenceRefs.length === 1
       && c.evidenceRefs[0].taskId === taskId && c.evidenceRefs[0].recordedAt === check.at);
     if (matches.length !== 1) return;
     const [candidate] = matches;
+    if (candidate.verification !== check.testCommands[0]) return;
+    const failure = candidate.targetPath && candidate.scenarioKey !== 'unknown_error'
+      ? recurrenceKey(candidate.targetPath, candidate.tags[0], candidate.summary) : 'unattributed';
+    const guidance = new Map([
+      ['AssertionError', '断言失败时保留实际值与预期值，修复后重跑原断言并检查边界输入'],
+      ['TypeError', '类型错误时保留触发输入，修复后用同一入口验证类型和空值边界'],
+      ['ReferenceError', '引用错误时保留原加载顺序，再从干净进程验证依赖初始化'],
+    ]).get(candidate.tags[0]);
     const summary = `回归验证已从失败恢复，复用前请核对触发条件（${candidate.candidateId}）`;
     if (this.isTombstoned(this.readAllTombstones(), undefined, summary)) return;
     const result = this.upsert({
@@ -3556,8 +3607,9 @@ export class CraftContextStore {
       evidenceId,
       summary,
       tags: ['回归验证'],
+      scenarioKey: `recovery:${command}:${failure}`,
       sourceSummary: candidate.candidateId,
-      sections: { conclusion: '保留失败样本，使用相同测试入口复核修复',
+      sections: { conclusion: guidance ?? '保留失败样本，使用相同测试入口复核修复',
         boundary: '本项目同一回归场景',
         verification: '独立任务采用后复验' },
     });

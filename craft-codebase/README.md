@@ -92,3 +92,11 @@ craft-cb contracts item.schema.json ../consumer --base HEAD
 使用 `craft-cb contracts openapi.json ../consumer --base HEAD` 比较命名对象的嵌套字段。例如 `Order.billing.status` 变化时，若消费仓有 `interface Order { billing: Bill; shipping: Address }`，会沿 `Bill` 查找 `status`，排除 `Address.status`。在 `consumers[].candidates[].bindings[]` 查看完整 `field`、基础类型风险和逐跳 `sources`。每一跳给出消费仓相对路径、行号及文件内容摘要。核实后可在消费仓中用 Context 的 `upsert --path` 分别绑定来源文件，再用 `--derives-from` 组合结论。Codebase 本身不写入知识。
 
 命名链路目前只识别 TypeScript 唯一声明的简单顶层 interface 和对象 type。重复声明或找不到成员时看 `unresolvedNamedFields`。它不解析模块导入、泛型、数组、继承、复杂序列化或运行时调用。匿名根对象与数组仍保留原有文本候选。结果均为静态线索，检查 `omitted` 和 `truncated` 后再判断影响范围。
+
+## 从运行跨度回查跨语言调用
+
+使用 `craft-cb runtime-path trace.json --root /path/to/web /path/to/backend`。第一仓库目录作为相对报告路径的基准，额外仓库用显式路径指定，共限 8 个。输入为 Super Code 的 `runtime trace --json` 报告，普通文件最大 1 MiB。命令不依赖 Super Code 安装。
+
+每个跨度需要环境、服务和版本指纹，以及仓库相对路径指纹和行号。用各仓库 HEAD 的完整提交号匹配 service.version，从提交树读取对应 Git blob。脏工作区的同名文件不参与解析。对 Java、TypeScript、JavaScript、Python、Go 输出覆盖该行的候选声明，不输出源代码。仅在同一环境、同一 trace 且父子两端都定位成功时显示边。crossService 表示服务不同，不能据此推断字段传递或失败原因。
+
+最多检查时间线前 50 个跨度，缺失环境、版本不匹配、找不到声明、父级缺失或原始报告不完整时返回 partial。重复或循环跨度、无效报告、Git 读取失败时命令失败。单仓提交树输出上限 4 MiB，单个源码文件 128 KiB，超过 4096 字符的源码行不参与定位。指纹相同仅说明提交与申报标识一致，需另行核实真实部署。

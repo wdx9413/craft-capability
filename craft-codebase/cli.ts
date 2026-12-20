@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { runtimePath } from './runtime-path.ts';
 import { symbolHistory } from './history.ts';
 import { compareContract } from './contracts.ts';
 /**
@@ -59,13 +60,18 @@ export function runCraftCb(argv: readonly string[], defaultRoot = process.cwd())
   if (opts.help) {
     return {
       exitCode: 0,
-      output: 'Usage: craft-cb <outline|symbol|read|impact|deps|diff-impact|hotspots|profile|onboard|field|map|history|contracts|tests|flow|dataflow|state|config-impact|architecture> [target] [scope] [--root DIR] [--max N] [--lsp] [--json]',
+      output: 'Usage: craft-cb <outline|symbol|read|impact|deps|diff-impact|hotspots|profile|onboard|field|map|history|contracts|tests|flow|dataflow|state|config-impact|architecture|runtime-path> [target] [scope] [--root DIR] [--max N] [--lsp] [--json]',
     };
   }
   const cmd = opts.positional[0];
   const target = opts.positional[1] ?? (cmd === "diff-impact" ? opts.baseRef : "");
-  if (['profile', 'map', 'onboard', 'field', 'history', 'contracts'].includes(cmd) || (cmd === 'architecture' && target)) {
+  if (['profile', 'map', 'onboard', 'field', 'history', 'contracts', 'runtime-path'].includes(cmd) || (cmd === 'architecture' && target)) {
     try {
+      if (cmd === 'runtime-path') {
+        const roots = [opts.root, ...opts.positional.slice(2)];
+        const result = runtimePath(path.resolve(opts.root, target), roots);
+        return { exitCode: 0, output: JSON.stringify(result) };
+      }
       if (cmd === 'architecture') {
         const result = boundary(opts.root, target, opts.positional[2], opts.maxItems);
         return { exitCode: 0, output: JSON.stringify(result) };
@@ -82,6 +88,7 @@ export function runCraftCb(argv: readonly string[], defaultRoot = process.cwd())
       });
       return { exitCode: 0, output: JSON.stringify(reports, null, 2) };
     } catch (error) {
+      if (cmd === 'runtime-path') return { exitCode: 1, output: 'Invalid trace or unavailable Git source' };
       return { exitCode: 1, output: (error as Error).message };
     }
   }
@@ -100,7 +107,7 @@ export function runCraftCb(argv: readonly string[], defaultRoot = process.cwd())
     return { exitCode: 0, output };
   }
   if (!cmd || !target) {
-    return { exitCode: 2, output: 'craft-cb: requires <outline|symbol|read|impact|deps|diff-impact|hotspots|profile|onboard|field|map|history|contracts|tests|flow|dataflow|state|config-impact|architecture> and <target>' };
+    return { exitCode: 2, output: 'craft-cb: requires <outline|symbol|read|impact|deps|diff-impact|hotspots|profile|onboard|field|map|history|contracts|tests|flow|dataflow|state|config-impact|architecture|runtime-path> and <target>' };
   }
 
   const started = performance.now();

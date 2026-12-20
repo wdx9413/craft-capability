@@ -1,4 +1,4 @@
-import { deployment, metricLinks } from './metric-links.mjs';
+import { logLinks, metricLinks, resourceIdentity } from './metric-links.mjs';
 import { createHash } from 'node:crypto';
 
 function reference(...values) {
@@ -9,7 +9,17 @@ function scopedTrace(traceId, environment) {
   return environment === undefined ? traceId : [environment, traceId];
 }
 
-function span(service, raw, environment) {
+function sourceLocation(attributes = []) {
+  const paths = attributes.filter((attr) => attr.key === 'code.file.path');
+  const lines = attributes.filter((attr) => attr.key === 'code.line.number');
+  const file = paths[0]?.value.stringValue;
+  const line = lines[0]?.value.intValue;
+  if (paths.length !== 1 || lines.length !== 1 || typeof file !== 'string' ||
+      typeof line !== 'string' || !/^[1-9]\d{0,6}$/u.test(line)) return null;
+  return { path: reference(file), line: Number(line) };
+}
+
+function span({ service, revision, environment }, raw) {
   const { traceId, spanId, parentSpanId, startTimeUnixNano, endTimeUnixNano } = raw;
   if (![traceId, spanId].every((id) => typeof id === 'string' && id.trim()) ||
       ![startTimeUnixNano, endTimeUnixNano].every((n) => typeof n === 'string' && /^\d{1,20}$/u.test(n))) return null;
@@ -22,6 +32,9 @@ function span(service, raw, environment) {
     span: reference(scope, spanId),
     parent: parentSpanId ? reference(scope, parentSpanId) : null,
     service: reference(service),
+    environment: environment && reference(environment),
+    revision: revision && reference(revision),
+    source: sourceLocation(raw.attributes),
     startMs: Number(BigInt(startTimeUnixNano) / 1000000n),
     durationMs: Number(duration) / 1e6,
     outcome: status.get(raw.status?.code) ?? 'unknown',
@@ -29,7 +42,7 @@ function span(service, raw, environment) {
 }
 
 // OTLP JSON, supplied by file or stdin. Drop bodies, attributes, exception texts and raw identifiers.
-export function spans(input, evidence) {
+export function spans(input, evidence, records) {
   if (input.status) return { status: input.status, code: 3 };
   const index = new Map();
   const windows = new Map();
@@ -40,12 +53,11 @@ export function spans(input, evidence) {
   let seen = 0;
   try {
     for (const resource of JSON.parse(input.text).resourceSpans) {
-      const service = resource.resource.attributes.find((a) => a.key === 'service.name').value.stringValue;
-      const environment = deployment(resource.resource.attributes);
+      const identity = resourceIdentity(resource.resource);
       for (const scope of resource.scopeSpans) {
         for (const raw of scope.spans) {
           if (++seen > 5000) return { status: 'truncated', code: 3 };
-          const item = span(service, raw, environment);
+          const item = span(identity, raw);
           if (!item) { invalid++; continue; }
           const start = BigInt(raw.startTimeUnixNano);
           const end = BigInt(raw.endTimeUnixNano);
@@ -73,21 +85,25 @@ export function spans(input, evidence) {
   const unknown = ordered.filter((s) => s.outcome === 'unknown').length;
   let status = seen ? 'observed' : 'no-match';
   if (conflicts || invalid || orphans || unknown) status = 'partial';
-  let metrics;
+  function lookup(traceId, spanId, { service, revision, environment }, time) {
+    if (typeof traceId !== 'string' || typeof spanId !== 'string') return null;
+    const entry = index.get(reference(scopedTrace(traceId, environment), spanId));
+    const build = revision && reference(revision);
+    if (!entry || entry.service !== reference(service) || entry.revision !== build) return null;
+    const [start, end] = windows.get(entry.span);
+    if (time < start || time > end) return null;
+    return { trace: entry.trace, span: entry.span, service: entry.service };
+  }
+  const metrics = evidence && metricLinks(evidence, lookup);
+  const logs = records && logLinks(records, lookup);
   let code;
-  if (evidence) {
-    metrics = metricLinks(evidence, (traceId, spanId, service, time, environment) => {
-      const entry = index.get(reference(scopedTrace(traceId, environment), spanId));
-      if (!service || !entry || entry.service !== reference(service)) return null;
-      const [start, end] = windows.get(entry.span);
-      if (time < start || time > end) return null;
-      return { trace: entry.trace, span: entry.span, service: entry.service };
-    });
-    if (metrics.status !== 'observed') status = 'partial';
-    if (['invalid', 'truncated'].includes(metrics.status)) code = 3;
+  for (const signal of [metrics, logs].filter(Boolean)) {
+    if (signal.status !== 'observed') status = 'partial';
+    if (['invalid', 'truncated'].includes(signal.status)) code = 3;
   }
   return { status,
     metrics,
+    logs,
     code,
     spans: ordered.length,
     failures,

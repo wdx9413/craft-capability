@@ -126,7 +126,10 @@ export function runtime(root, action, opts, scrub) {
   if (['http', 'container', 'port'].includes(action)) return probe(action, opts);
   requireInput(action === 'trace' || action === 'local' || action === 'observe' || (action === 'compare' && opts.before && opts.log), 'Expected local, observe or compare --before FILE --log FILE');
   try {
-    if (action === 'trace') return spans(read(root, opts.log), opts.evidence && read(root, opts.evidence));
+    if (action === 'trace') {
+      const evidence = opts.evidence && read(root, opts.evidence);
+      return spans(read(root, opts.log), evidence, opts.logs && read(root, opts.logs));
+    }
     if (action === 'local') return local(root, opts);
     const { rows, ...current } = sample(root, opts.log, opts, scrub);
     if (!rows) return { ...current, code: 3 };

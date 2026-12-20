@@ -15,6 +15,7 @@ import { opaqueAttachments, blockedShell, blankResult, FAILURE, handleHook, hidd
 import { Sanitizer, enabledBuiltinRules, enabledRuleNames, type Json, type Rule } from './rules.ts';
 import { loadCustomDatasecRules, readPauseState, setPauseState } from "./custom-rules.ts";
 import { inspectStructured, protectCommand } from './command-output.ts';
+import { inspectImage } from './ocr.ts';
 import { localText } from './local-check.ts';
 import { TokenVault } from './vault.ts';
 
@@ -122,6 +123,7 @@ export function runDataSecCli(args: readonly string[], raw: string, env: NodeJS.
     if (!targets.includes(target) || raw.includes('\0')) return { exitCode: 2, stderr: 'Unsupported target or input\n' };
     const rules = resolveActiveRules(process.cwd(), env);
     const scan = new Sanitizer(rules, () => '[REDACTED]', () => false);
+    if (args[2] === '--ocr' && args.length === 4) return inspectImage(target, args[3], rules);
     const structured = new Sanitizer(rules, () => '[REDACTED]', () => false);
     try {
       if (args.length > 2) raw = localText(['flow', ...args.slice(2)], BINARY_EXT);
@@ -319,7 +321,7 @@ if (invokedDirectly) {
   const configured = Number(process.env.CRAFT_DATASEC_STDIN_DEADLINE_MS);
   const deadline = Number.isFinite(configured) && configured >= 0 && configured <= 10_000 ? configured : 2_000;
   const noInput = (process.argv[2] === 'protect' && process.argv[3] === '--') ||
-    (process.argv[2] === 'flow' && process.argv[4] === '--file');
+    (process.argv[2] === 'flow' && ['--file', '--ocr'].includes(process.argv[4]));
   const raw = noInput ? '' : await readStdinBounded(deadline);
   const hook = ['claude', 'codex', 'antigravity'].includes(process.argv[2]);
   const res: HookCliResult = raw === null && !hook

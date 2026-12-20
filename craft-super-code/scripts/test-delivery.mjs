@@ -608,3 +608,79 @@ test('measure binds a closed request bill to a complete transcript and rejects c
   assert.equal(replaced.tokens, undefined);
   assert.equal(replaced.source, undefined);
 });
+
+test('advance selects one action, checks mapped tests and never grants final approval', (t) => {
+  const { root, plan, cli, row, observation, review, write } = fixture(t);
+  const next = (binding, code = 0) => cli('advance', null, 'dev', code,
+    binding === undefined ? [] : ['--run-mapped', binding]);
+  const evidence = (kind, receipt) => recordTaskEvidence(root, kind, {
+    diffHash: computeTargetFingerprint(root).digest, ...receipt,
+  });
+  assert.equal(next().action, 'map');
+  writeTaskState(root, { ...plan, approved: false });
+  assert.equal(next().action, 'plan');
+  writeTaskState(root, { ...plan, acceptanceItems: [] });
+  assert.equal(next().action, 'define_acceptance');
+  writeTaskState(root, plan);
+  cli('map', [row]);
+  const pending = next();
+  assert.equal(pending.action, 'verify');
+  assert.deepEqual(pending.tests, row.tests);
+  assert.equal(next('wrong', 2).includes('binding'), true);
+  assert.equal(readTaskEvidence(root, 'verify', { taskId: 'task' }), null);
+  write('app.mjs', 'export default 0;');
+  next(pending.binding, 2);
+  cli('map', [row]);
+  assert.equal(next(next().binding).action, 'repair');
+  assert.equal(next().reason, 'verify_failed');
+  write('app.mjs', 'export default true; // repaired');
+  assert.equal(next().action, 'map');
+  cli('map', [row]);
+  const checked = cli('advance', null, 'dev', 0, ['--task-id', 'task', '--run-mapped', next().binding,
+    '--ctx-use-id', 'adopted']);
+  assert.equal(readTaskEvidence(root, 'verify', { taskId: 'task' }).ctxUseId, 'adopted');
+  assert.equal(checked.action, 'coverage');
+  assert.equal(checked.verificationExit, 0);
+  next(checked.binding, 2);
+  evidence('coverage', { ok: true, lines: { total: 1, covered: 1 }, branches: { total: 0, covered: 0 } });
+  assert.equal(next().action, 'review');
+  evidence('review', { status: 'fail', verdict: 'FINDINGS' });
+  assert.equal(next().action, 'repair');
+  review();
+  assert.equal(next().action, 'qa');
+  cli('qa', [{ ...observation, result: 'blocked' }], 'qa');
+  assert.equal(next().action, 'resolve_blocker');
+  cli('qa', [{ ...observation, result: 'fail' }], 'qa');
+  assert.equal(next().reason, 'qa_failed');
+  cli('qa', [observation], 'qa');
+  assert.equal(next().action, 'acceptance_gate');
+  assert.equal(next().mode, 'manual');
+  assert.equal(readTaskState(root).task.approved, true);
+  evidence('verify', { exitCode: 3 });
+  assert.equal(next().action, 'hand_off');
+});
+
+test('advance never executes unsafe paths or adopts unapproved changes', (t) => {
+  const { root, write, row, cli, plan } = fixture(t);
+  const advance = () => cli('advance');
+  writeTaskState(root, { ...plan, mode: 'auto', scopeFiles: ['app.mjs'] });
+  assert.equal(advance().action, 'revise_scope');
+  const odd = 'test-danger;echo.mjs';
+  write(odd, 'throw Error("not run")');
+  writeTaskState(root, { ...plan, mode: 'auto', scopeFiles: [...plan.scopeFiles, odd] });
+  cli('map', [{ ...row, tests: [odd] }]);
+  const step = advance();
+  assert.equal(step.action, 'verify_external');
+  assert.equal(step.mode, 'auto');
+  cli('advance', null, 'dev', 2, ['--run-mapped', step.binding]);
+  cli('status', null, 'dev', 2, ['--run-mapped', step.binding]);
+  assert.equal(readTaskEvidence(root, 'verify', { taskId: 'task' }), null);
+  write('app.mjs', 'export default false;');
+  fs.unlinkSync(path.join(root, odd));
+  fs.unlinkSync(path.join(root, 'test-app.mjs'));
+  assert.equal(advance().action, 'implement');
+  write('app.mjs', 'export default 12;');
+  execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=test-local', 'commit', '-am', 'first'], { cwd: root });
+  write('app.mjs', 'export default 13;');
+  assert.equal(advance().reason, 'unknown_target');
+});

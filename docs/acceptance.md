@@ -84,3 +84,15 @@ taskSignals 延续按工作目录和任务标识关联的本地观察，增加 e
 |同任务评测|paired-host 可用显式清单核对任务、模型和环境，错模型拒绝。allTotals 包含未通过验收的任务，totals 仅比较共同通过的任务|旧样例身份未核实，双方各 7/8 通过。全量输入 96104→98851，耗时 98100→120879 毫秒。只说明该历史样本，不能推断当前收益|
 
 本轮 pnpm typecheck、pnpm build、pnpm build:plugins、pnpm test:plugins 通过。五个插件领域集 342 项，Super Code 的 delivery、runtime、signal-evidence、observation 共 42 项，评测仓 npm test 共 321 项。c8 对 Git 增量含测试计数，Capability 行 825/825、分支 408/408，评测仓行 107/107、分支 63/63。Markdown 不计，市场生成文件单独核对来源和文件一致性。增量 lint 无错误，整文件仍有存量问题。
+
+## 从任务推进到真实调用复核
+
+|入口|已验证行为|边界|
+|---|---|---|
+|craft-delivery advance|按计划、范围、测试映射和证据返回下一步。打包入口复验失败后修复、修改后旧绑定失效、独立 QA 阻塞与最终门禁|仅显式指定当前绑定才运行已审阅的范围内 Node 测试。代码修复由宿主代理执行，其他技术栈使用项目命令。不能代替独立验收|
+|craft-ctx learn|同入口恢复形成试用记录，独立任务采用并验证后生效。两次不同任务同类复发后变为 stale|必须绑定采用 ID 和验证回执。同一任务重试只计一次|
+|craft-diagnose runtime trace 与 craft-cb runtime-path|本机 Node 请求 Python 返回 200。将请求转成 OTLP 样本后，关联两个跨度、两条日志、两个指标样本，定位 charge 和 lookup 及跨服务调用|日志、指标和跨度由本地脚本整理，未连接外部采集器。映射依赖提交、文件及行号，无法推断没有记录的动态调用|
+|DataSec flow memory --ocr|本地 Tesseract 对三张合成 PNG 分别返回 detected、no-match、unavailable，均建议阻止，不回传识别文字|显式启用，限英文 PNG。调用方负责执行阻止，未覆盖任意图片或音视频|
+|paired-host|四项合成工程任务在隔离 Codex 中执行，两侧均通过。评测仓 docs/paired-observations 记录输入身份、工具摘要和实测用量|仅比较命令输出对答题的影响。未验证长期返工、跨宿主或团队提效|
+
+复核命令包括 pnpm build、pnpm typecheck、pnpm build:plugins、pnpm test:plugins 和 node --test。五个插件领域集 345 项，Super Code 相关集 89 项，打包后另复验 advance 两个场景。评测仓 npm test 共 322 项。按相对 9a753b7 和 0c73d78 的 Git 增量与 c8 交集统计，含测试的行分别为 821/821 和 140/140，分支分别为 351/351 和 90/90。配置和 Markdown 不计，市场产物独立核对。增量 lint 无错误，整文件仍有存量错误。
