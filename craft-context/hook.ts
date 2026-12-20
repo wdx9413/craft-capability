@@ -14,7 +14,7 @@ import { CraftContextStore, formatSearchResults, type ContextSearchResult } from
 
 export const MAX_INJECT_CHARS = 1_200;
 
-function fitRecall(store: CraftContextStore, res: ReturnType<CraftContextStore['search']>, sessionId: string, budget: number, visible: unknown[]) {
+function fitRecall(store: CraftContextStore, res: ReturnType<CraftContextStore['search']>, sessionId: string, budget: number, visible: unknown[], taskId?: string) {
   const seen = new Set(sessionId ? store.readLocalEvents()
     .filter(event => event.type === 'display' && event.sessionId === sessionId)
     .flatMap(event => (event.entries ?? []).map(row => row.id + '@' + row.revision)) : []);
@@ -28,7 +28,12 @@ function fitRecall(store: CraftContextStore, res: ReturnType<CraftContextStore['
     items.push(item);
     text = next;
   }
-  return { text, displayed: items.map(({ entry }) => ({ id: entry.id, revision: entry.revision ?? 1 })) };
+  const trial = store.usageTrial(taskId, true);
+  const hint = trial ? `试用建议：本任务近一天展开 ${trial.expansions} 次，共 ${trial.expandedChars} 字符。可扩大首次读取范围，核对回读量与正确性后再决定是否保留。` : '';
+  const combined = [text, hint].filter(Boolean).join('\n');
+  const advised = Boolean(hint) && combined.length <= budget;
+  if (advised) text = combined;
+  return { text, advised, displayed: items.map(({ entry }) => ({ id: entry.id, revision: entry.revision ?? 1 })) };
 }
 
 function captureForRecall(store: CraftContextStore, taskId?: string) {
@@ -64,7 +69,7 @@ export function handleContextHookPayload(
     const res = store.search(prompt, { currentPath: cwd, limit: 3, recordRecall: false, reconciled: true, taskId });
     const fullText = res.items.length > 0 ? formatSearchResults(res) : "";
     const sessionId = String(payload.session_id ?? payload.conversationId ?? '');
-    const { text, displayed } = fitRecall(store, res, sessionId, maxInjectChars, [payload.nativeMemory, payload.projectRules]);
+    const { text, advised, displayed } = fitRecall(store, res, sessionId, maxInjectChars, [payload.nativeMemory, payload.projectRules], taskId);
     if (displayed.length > 0) {
       store.recordDisplayEvent({
         query: prompt,
@@ -79,10 +84,11 @@ export function handleContextHookPayload(
       plugin: "craft-context",
       cmd: "hook-recall",
       host: "antigravity",
-      outcome: displayed.length > 0 ? "ok" : "skipped",
+      outcome: text ? 'ok' : 'skipped',
       durationMs: performance.now() - started,
       repoRoot: cwd,
       metrics: {
+        expansion_advice: advised,
         capture,
         hit_count: res.items.length,
         displayed_count: displayed.length,
@@ -91,7 +97,7 @@ export function handleContextHookPayload(
         output_chars: text.length,
       },
     });
-    if (displayed.length === 0) return {};
+    if (!text) return {};
     return {
       injectSteps: [
         {
@@ -117,7 +123,7 @@ export function handleContextHookPayload(
   const res = store.search(prompt, { currentPath: cwd, limit: 3, recordRecall: false, reconciled: true, taskId });
   const fullText = res.items.length > 0 ? formatSearchResults(res) : "";
   const sessionId = String(payload.session_id ?? payload.conversationId ?? '');
-  const { text, displayed } = fitRecall(store, res, sessionId, maxInjectChars, [payload.nativeMemory, payload.projectRules]);
+  const { text, advised, displayed } = fitRecall(store, res, sessionId, maxInjectChars, [payload.nativeMemory, payload.projectRules], taskId);
   if (displayed.length > 0) {
     store.recordDisplayEvent({
       query: prompt,
@@ -131,10 +137,11 @@ export function handleContextHookPayload(
   recordTrace({
     plugin: "craft-context",
     cmd: "hook-recall",
-    outcome: displayed.length > 0 ? "ok" : "skipped",
+    outcome: text ? 'ok' : 'skipped',
     durationMs: performance.now() - started,
     repoRoot: cwd,
     metrics: {
+      expansion_advice: advised,
       capture,
       hit_count: res.items.length,
       displayed_count: displayed.length,
@@ -143,7 +150,7 @@ export function handleContextHookPayload(
       output_chars: text.length,
     },
   });
-  if (displayed.length === 0) return {};
+  if (!text) return {};
 
   return {
     hookSpecificOutput: {

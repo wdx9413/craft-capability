@@ -143,3 +143,13 @@ taskSignals 延续按工作目录和任务标识关联的本地观察，增加 e
 |9 数据保护|Codex 与 Antigravity 增加工作目录内显式脚本预检，Claude 和 Codex 检查响应旁的错误字段|CRAFT_DATASEC_SCRIPT_PREFLIGHT 支持 off 和 strict。脚本为静态启发式检查，无法撤回宿主副本或补齐缺失失败事件|
 
 工程检查采用 pnpm build、pnpm typecheck、pnpm test:slim、pnpm build:plugins、pnpm test:plugins。Common 运行 pnpm -r run build、pnpm -r run typecheck、pnpm test，411 通过、3 跳过。Capability 的领域测试与指定 Runtime 和协作测试共 579 通过、1 跳过，另有 observation 10 项、runtime-links 1 项通过。评测仓打包入口 engineering-replay 5 项通过。按本节起点用 c8、LCOV 与 craft-coverage 交集计入测试，Common 行 33/33、分支 11/11，Capability 行 550/550、分支 208/208，评测仓行 90/90、分支 12/12。ali-eslint 增量无错误，整文件仍有历史项。文档、类型检查配置与生成包单独核对。上述结果不证明全部链路在缺装、第三方替换、超时、重复及过期场景均已通过，也不证明真实三宿主和长期成本指标达标。
+
+## 近期成本反馈、附件抽查与配对重试
+
+本节从 Common a604f99、Capability 2a1de9a、评测仓 62aa17d 和市场 ff8f21d 继续。当前实现保留上一节的开关与审批边界。
+
+- Context 的 reconcile 和召回可读取同任务近 24 小时内成功、有唯一标识且有正整数展开量的 Slim 记录。达到两次后，返回扩大首次读取范围的试用建议。普通串行召回按展示记录去重，并发召回仍可能同时展示。缺证据、外部替换、异常记录和超限时不自动采信。CRAFT_CTX_USAGE_ADVICE=off 或 CRAFT_CTX_AUTO_LEARN=off 可关闭。不会执行命令或晋升长期规则。
+- DataSec 的[附件入口](../craft-datasec/README.md)新增 JPEG、可选中文识别、PDF 首页、首张嵌图、压缩文本、视频首帧和字幕。合成 JPEG、嵌图、字幕、视频首帧、嵌套压缩文本实测命中。本机缺 chi_sim 和 pdftoppm，中文与 PDF 只验证了真实降级和模拟成功。未覆盖整段转写、所有页帧与完整 Office 格式。检查只建议阻止，三端的失败输出缺口仍在。
+- 评测仓的 collaboration-replay 从临时目录运行真实插件。覆盖缺装与外部替代文件、重复展开和展示、旧快照、运行提交不符、标准输入超时，以及失败后修复形成试用、第二任务采用和复验。Codebase 与 Context 由测试依次调用，DataSec 的检查建议由调用方读取。尚无九条链路全部异常组合自动通过的证据。
+- 配对记录可计入非零退出与编号重试，缺失计量时拒绝比较。120 道工程题各补一条公开小样本和严格 JSON 判题，日常 80 题用四批独立 Codex 只读会话作答，76 道匹配。未向模型提供预留 40 题。仅验证局部判断，不能代替完整项目实作、首次独立验收或盲测。
+- Common 全包构建、类型检查、pnpm test 通过，412 通过、3 跳过。Capability 的 pnpm build、pnpm typecheck、pnpm test:slim、pnpm build:plugins、pnpm test:plugins 通过。Context 91 项、DataSec 96 项通过。c8 与 Git 增量交集含测试，Common 行 57/57、分支 29/29，Capability 行 365/365、分支 178/178。真实对照见评测仓 docs/paired-observations。

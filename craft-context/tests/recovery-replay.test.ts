@@ -1,3 +1,4 @@
+import { recordTrace } from 'craft-common-base/trace';
 import { handleContextHookPayload } from '../hook.ts';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -202,4 +203,58 @@ test('host reconciles each task independently, skips unchanged inputs and expose
   const alias = path.join(root, 'context.ts');
   fs.symlinkSync(path.resolve(import.meta.dirname, '../cli.ts'), alias);
   assert.match(execFileSync(process.execPath, [alias, '--help'], { encoding: 'utf8' }), /reconcile/u);
+});
+
+test('repeated measured expansions generate one bounded trial suggestion per task', t => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'advice-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  const globalDir = path.join(root, 'home');
+  const traceDir = path.join(root, 'traces');
+  const env = process.env;
+  t.after(() => { process.env = env; });
+  process.env = { ...env,
+    SC_TASK_ID: 'A',
+    CRAFT_TRACE: 'on',
+    CRAFT_TASK_PROVIDERS: '{}',
+    CRAFT_TRACE_DIR: traceDir };
+  const expand = () => recordTrace({ plugin: 'craft-slim',
+    cmd: 'expand',
+    repoRoot: root,
+    outcome: 'ok',
+    durationMs: 10,
+    metrics: { expanded_chars: 20 } });
+  const read = () => JSON.parse(runCraftCtx(['reconcile', '--global-dir', globalDir], root).output).optimization;
+  const hook = (budget = 1200) => handleContextHookPayload({ prompt: 'help', cwd: root }, globalDir, 'codex', budget);
+  assert.equal(read(), undefined);
+  const first = expand();
+  fs.appendFileSync(first.path!, JSON.stringify(first.event) + '\n');
+  assert.deepEqual(hook(), {});
+  expand();
+  assert.deepEqual(read(), {
+    advisory: true,
+    strategy: 'retain_more_context',
+    expansions: 2,
+    expandedChars: 40,
+    stage: 'trial',
+  });
+  process.env.SC_TASK_ID = 'B';
+  assert.deepEqual(hook(), {});
+  process.env.SC_TASK_ID = 'A';
+  process.env.CRAFT_CTX_USAGE_ADVICE = 'off';
+  assert.deepEqual(hook(), {});
+  delete process.env.CRAFT_CTX_USAGE_ADVICE;
+  process.env.CRAFT_TASK_PROVIDERS = '{"compression":false}';
+  assert.equal(read(), undefined);
+  process.env.CRAFT_TASK_PROVIDERS = '{}';
+  assert.deepEqual(hook(1), {});
+  assert.match(JSON.stringify(hook()), /试用建议/u);
+  assert.deepEqual(hook(), {});
+  process.env.SC_TASK_ID = 'B';
+  expand();
+  expand();
+  const ag = () => handleContextHookPayload({ lastUserInput: 'question', cwd: root }, globalDir, 'antigravity');
+  assert.match(JSON.stringify(ag()), /试用建议/u);
+  assert.deepEqual(ag(), {});
+  fs.appendFileSync(first.path!, '{\n');
+  assert.equal(read(), undefined);
 });

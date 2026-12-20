@@ -16,7 +16,7 @@ import { Sanitizer, enabledBuiltinRules, enabledRuleNames, type Json, type Rule 
 import { loadCustomDatasecRules, readPauseState, setPauseState } from "./custom-rules.ts";
 import { inspectStructured, protectCommand } from './command-output.ts';
 import { nativeShellRisk } from './script-preflight.ts';
-import { inspectImage } from './ocr.ts';
+import { inspectAttachment } from './ocr.ts';
 import { localText } from './local-check.ts';
 import { TokenVault } from './vault.ts';
 
@@ -116,6 +116,8 @@ export function resolveActiveRules(repoRoot: string | undefined, env: NodeJS.Pro
   return custom.length > 0 ? [...base, ...custom] : base;
 }
 
+const inspectors = ['--ocr', '--ocr-zh', '--pdf', '--embedded', '--frame', '--subtitles', '--archive'];
+
 export function runDataSecCli(args: readonly string[], raw: string, env: NodeJS.ProcessEnv = process.env): HookCliResult {
   const started = performance.now();
   const cmd = args[0];
@@ -129,7 +131,7 @@ export function runDataSecCli(args: readonly string[], raw: string, env: NodeJS.
     if (!targets.includes(target)) return { exitCode: 2, stderr: 'Unsupported target or input\n' };
     const rules = resolveActiveRules(process.cwd(), env);
     const scan = new Sanitizer(rules, () => '[REDACTED]', () => false);
-    if (args[2] === '--ocr' && args.length === 4) return inspectImage(target, args[3], rules);
+    if (inspectors.includes(args[2]) && args.length === 4) return inspectAttachment(target, args[2], args[3], rules);
     const structured = new Sanitizer(rules, () => '[REDACTED]', () => false);
     try {
       if (raw.includes('\0')) throw new Error('Binary input');
@@ -330,7 +332,7 @@ if (invokedDirectly) {
   const configured = Number(process.env.CRAFT_DATASEC_STDIN_DEADLINE_MS);
   const deadline = Number.isFinite(configured) && configured >= 0 && configured <= 10_000 ? configured : 2_000;
   const noInput = (process.argv[2] === 'protect' && process.argv[3] === '--') ||
-    (process.argv[2] === 'flow' && ['--file', '--ocr'].includes(process.argv[4]));
+    (process.argv[2] === 'flow' && ['--file', ...inspectors].includes(process.argv[4]));
   const raw = noInput ? '' : await readStdinBounded(deadline);
   const hook = ['claude', 'codex', 'antigravity'].includes(process.argv[2]);
   const res: HookCliResult = raw === null && !hook

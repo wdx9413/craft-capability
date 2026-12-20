@@ -43,6 +43,27 @@ Claude 的 PostToolUseFailure 收到错误文本后，也检查同一事件的 s
 
 在当前工作目录中执行 `node bin/hook.mjs flow attachment --ocr screenshot.png`。也可把 attachment 替换为其他 flow 目标。此操作只做本地检查，不发送图片，不给工具授权。三端 Hook 仍按原规则阻断未验证的媒体，不自动启动 OCR。
 
-- 仅支持工作目录中的普通、单硬链接静态 PNG。上限 4 MiB、每边 8192 像素、总计 800 万像素，最多处理 4096 个后续数据块。程序拒绝符号链接、动画和越界图片，移除附属元数据后经管道传递图像。
+- 仅接受工作目录内的普通单硬链接文件。支持静态 PNG 和经本地 FFmpeg 解码为 PNG 的 JPEG。上限 4 MiB、每边 8192 像素、总计 800 万像素，最多处理 4096 个后续数据块。程序拒绝符号链接、动画和越界图片，移除附属元数据后经管道传递图像。
 - 可选依赖为本机已有的 Tesseract 和英文语言包。仅在 `/usr/bin`、`/opt/homebrew/bin`、`/usr/local/bin` 依次查找固定程序，不搜索 PATH 或工作区，不接受自定义启动参数。单次限时 5 秒，输出缓冲上限 64 KiB。检查进程不保存图片副本或识别文本，结果不回显原文、文件名及引擎错误详情。
 - 命中规则返回 `ocr=detected`、命中总数和类别，退出码 1。识别到文本但没有命中返回 `no-match`，缺依赖、超时、空白或无法处理返回 `unavailable`，两者退出码均为 2。各状态均建议 block，`enforced=false` 表示传输方仍需主动停止传播。英文 OCR 可能误读或遗漏，无法可靠覆盖中文、手写字、图形和被遮挡内容。
+
+## 本地字幕、首帧与压缩附件
+
+在工作目录中显式执行以下命令。每次只传一种模式和一个普通文件。保持 Hook 原有的附件拦截行为，不自动运行解码器。
+
+```sh
+node bin/hook.mjs flow external --subtitles sample.mkv
+node bin/hook.mjs flow external --frame sample.mp4
+node bin/hook.mjs flow attachment --archive sample.zip
+```
+
+- MP4/MOV 文件需含 ftyp 标识，Matroska/WebM 需含 EBML 标识。FFmpeg 只从固定系统路径选择，通过管道读取不超过 4 MiB 的本地文件，限制为 5 秒。字幕检查只取第一条能映射为文本的首字幕流，最多 64 KiB。首帧只取第一视频流首帧，输出 PNG 最多 4 MiB，并复用上面的英文 OCR 限制。没有音频转写，也不检查其余帧。
+- 压缩包仅抽查 GZIP 和 ZIP 的本地记录。支持存储或 Deflate 的普通条目，递归深度至多 3，累计解压至多 4 MiB，共享 64 次条目与递归检查预算。--archive 仅扫描可读取的 UTF-8 文本，文件名不会用于创建文件。未核验 ZIP 目录和完整性，不支持加密、数据描述符、完整 Office 结构或压缩包内全部图片识别。
+- inspection 为 detected 时退出 1。no-match 或 unavailable 时退出 2。命令仅报告抽查结果，三者均建议 block 且 enforced=false。不得把无命中当作通过检查或证明宿主已停止外发。
+
+## 其他显式抽查
+
+- 将 --ocr 替换为 --ocr-zh 可使用本地 Tesseract 简体中文语言包 chi_sim 检查 PNG 或 JPEG。缺少语言包时报告 unavailable，不会自动下载语言包或改用英文。
+- 用 --pdf FILE 检查扫描件。仅在上述固定程序目录中已有 pdftoppm 时，才用标准输入、输出渲染首页，最长边 1600 像素，输出限 4 MiB，限时 5 秒。随后检查 PNG 并执行英文 OCR。未检查其他页、完整文本层及嵌入附件。
+- 用 --embedded FILE 在 ZIP 或 Office Open XML 中按本地记录顺序抽查首张 PNG 或 JPEG。使用相同解压限制，不按条目名称在磁盘创建文件，仅对一张图片做英文 OCR。文本需单独用 --archive 抽查。
+- 上述抽查仍返回 decision=block 和 enforced=false。压缩包、PDF 或媒体解析需要可信且已更新的本机解码器，超时与输出限制不能替代进程隔离。

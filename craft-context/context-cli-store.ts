@@ -12,6 +12,7 @@
  *   - Deterministic 4-redline gate + `craft-datasec` redaction + anti-replay bodyless forget tombstones
  *   - Full self-evolution loop: `distill` (`## Decided` & `## Decisions`, verify drafts, diagnose ledger, corrections) -> `promote` (stable candidateId, independent-task evidence, `--confirm-share`) -> `use` -> `feedback` (per-entry settlement, counter-example pause & narrow/split) -> `revoke`
  */
+import { taskSignals } from 'craft-common-base/trace';
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -3597,6 +3598,22 @@ export class CraftContextStore {
     } catch { return []; }
   }
 
+  // Mirror Usage's expansion threshold. Never adopt an external suggestion or persist it as knowledge.
+  usageTrial(taskId: string | undefined, forDisplay = false) {
+    if (!taskId || process.env.CRAFT_CTX_AUTO_LEARN === 'off' || process.env.CRAFT_CTX_USAGE_ADVICE === 'off') return;
+    const report = taskSignals(this.repoRoot, taskId, { recentExpansionsOnly: true });
+    const { counts, source } = report.signals.compression;
+    if (report.incomplete || source !== 'trace' || !counts || !(counts.expansions >= 2)
+        || (forDisplay && counts.advised)) return;
+    return {
+      advisory: true,
+      strategy: 'retain_more_context',
+      expansions: counts.expansions,
+      expandedChars: counts.expandedChars,
+      stage: 'trial',
+    };
+  }
+
   reconcile(taskId: string) {
     const capture = this.capturePending(taskId);
     const { entries } = this.loadAllActive();
@@ -3608,7 +3625,7 @@ export class CraftContextStore {
       if (issue === entry.id) direct++;
       else if (issue) derived++;
     }
-    return { capture, direct, derived };
+    return { capture, direct, derived, optimization: this.usageTrial(taskId) };
   }
 
   capturePending(taskId?: string) {
