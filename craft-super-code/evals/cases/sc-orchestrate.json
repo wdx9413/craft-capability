@@ -11,7 +11,7 @@
     "negative": [
       { "prompt": "把 spec 拆成垂直 tracer ticket", "owner": "sc-tickets" },
       { "prompt": "在确认的 seam 上做红绿循环", "owner": "sc-tdd" },
-      { "prompt": "判断一下这个任务是什么档位", "owner": "sc-classify" }
+      { "prompt": "帮我评估改动的风险和影响范围", "owner": "sc-classify" }
     ]
   },
   "evals": [

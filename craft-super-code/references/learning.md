@@ -38,7 +38,6 @@ status: candidate
 trust: unreviewed                 # 只有人能提升
 ttl_days: 30
 created_at: "<ISO8601>"
-tier_min: L2
 counter_example: "<不触发的反例>"
 supersedes: null
 superseded_by: null

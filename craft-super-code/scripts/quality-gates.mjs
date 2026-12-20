@@ -112,7 +112,7 @@ function main() {
   const policy = fs.existsSync(policyPath) ? readJson(policyPath) : readPolicy(root);
   if (!policy || !policy.checks) {
     console.error(`quality-gates: no checks found in ${policyPath}`);
-    console.error("Run: node scripts/init-policy.mjs --dir . --detect --tier L1");
+    console.error('Run: node scripts/init-policy.mjs --dir . --detect');
     process.exit(2);
   }
 

@@ -56,7 +56,7 @@ const BUILTIN_REGISTRY = [
     confirmer: 'domain expert (human)',
     stalenessRule:
       'update on any term change; never delete, mark Deprecated; a term change is a model change and goes through review',
-    scope: 'L1+',
+    scope: 'when affected',
   },
   {
     no: 2,
@@ -67,7 +67,7 @@ const BUILTIN_REGISTRY = [
     generator: 'AI drafts',
     confirmer: 'architecture owner (human)',
     stalenessRule: 'on boundary change; quarterly review',
-    scope: 'L2+',
+    scope: 'domain boundary changes',
   },
   {
     no: 3,
@@ -78,7 +78,7 @@ const BUILTIN_REGISTRY = [
     generator: 'AI drafts',
     confirmer: 'architecture owner (human)',
     stalenessRule: 'on new context; quarterly review',
-    scope: 'L2+',
+    scope: 'domain boundary changes',
   },
   {
     no: 4,
@@ -89,7 +89,7 @@ const BUILTIN_REGISTRY = [
     generator: 'AI extracts from grill and code',
     confirmer: 'domain expert (human)',
     stalenessRule: 'changes with ADRs; verify invariants on entity changes',
-    scope: 'L2+',
+    scope: 'domain boundary changes',
   },
   {
     no: 5,
@@ -100,7 +100,7 @@ const BUILTIN_REGISTRY = [
     generator: 'AI distills from code and conversation',
     confirmer: 'domain expert (human)',
     stalenessRule: 'on event contract change',
-    scope: 'L2+',
+    scope: 'domain boundary changes',
   },
   {
     no: 6,
@@ -111,7 +111,7 @@ const BUILTIN_REGISTRY = [
     generator: 'AI drafts',
     confirmer: 'data owner (human)',
     stalenessRule: 'on model change; requires Last verified',
-    scope: 'L1+',
+    scope: 'when affected',
   },
   {
     no: 7,
@@ -122,7 +122,7 @@ const BUILTIN_REGISTRY = [
     generator: 'script from DDL/migrations (docs:generate)',
     confirmer: 'none — review the schema; CI diffs the output',
     stalenessRule: 'CI regenerates; a non-empty diff fails',
-    scope: 'L1+',
+    scope: 'when affected',
   },
   {
     no: 8,
@@ -134,7 +134,7 @@ const BUILTIN_REGISTRY = [
     confirmer: 'data owner (human)',
     stalenessRule:
       'structural columns are checked in CI; semantic columns carry Last verified',
-    scope: 'L1+',
+    scope: 'when affected',
   },
   {
     no: 9,
@@ -145,7 +145,7 @@ const BUILTIN_REGISTRY = [
     generator: 'AI',
     confirmer: 'domain expert (human)',
     stalenessRule: 'on code enum change',
-    scope: 'L1+',
+    scope: 'when affected',
   },
   {
     no: 10,
@@ -156,7 +156,7 @@ const BUILTIN_REGISTRY = [
     generator: 'AI generates',
     confirmer: 'architecture owner (human)',
     stalenessRule: 'quarterly or on a major change',
-    scope: 'L2+',
+    scope: 'domain boundary changes',
   },
   {
     no: 11,
@@ -200,7 +200,7 @@ const BUILTIN_REGISTRY = [
     generator: 'AI',
     confirmer: 'human confirms seams',
     stalenessRule: 'archived with the PR',
-    scope: 'L1+',
+    scope: 'when affected',
   },
   {
     no: 15,
@@ -211,7 +211,7 @@ const BUILTIN_REGISTRY = [
     generator: 'AI',
     confirmer: 'human confirms granularity',
     stalenessRule: 'archived when done',
-    scope: 'L1+',
+    scope: 'when affected',
   },
   {
     no: 16,
@@ -255,7 +255,7 @@ const BUILTIN_REGISTRY = [
     generator: 'AI drafts',
     confirmer: 'operations owner (human)',
     stalenessRule: 'review before every release',
-    scope: 'L2+ or risky change',
+    scope: 'cross-module or risky change',
   },
   {
     no: 20,

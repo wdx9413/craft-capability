@@ -49,7 +49,7 @@
         "owner": "sc-tickets"
       },
       {
-        "prompt": "这个任务算 L1 还是 L2，下一步该进哪个阶段",
+        "prompt": "这个任务涉及哪些风险，下一步该进哪个阶段",
         "owner": "sc-classify"
       },
       {

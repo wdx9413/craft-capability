@@ -1,6 +1,6 @@
 ---
 name: sc-classify
-description: Assesses the risk of an incoming task and decides the next Super Code stage. Use when: the user gives a feature, refactor, bug fix, or release task without naming a stage; the user asks which step to take; the router must pick the first skill without running the whole chain; the user describes a problem without naming any domain or subsystem; or repo state such as CONTEXT.md, docs/adr/, tests, or CI must be read before deciding. Not for pure questions, lookups, or tasks already assigned to a specific sc-* skill. 中文：判定任务档位 L0/L1/L2/L3 并决定下一个阶段；当用户给出功能、重构、修 bug、发布任务但没说走哪步，或问“该从哪开始”“要不要写 spec”时使用。
+description: Assesses the risk of an incoming task and decides the next Super Code stage. Use when: the user gives a feature, refactor, bug fix, or release task without naming a stage; the user asks which step to take; the router must pick the first skill without running the whole chain; the user describes a problem without naming any domain or subsystem; or repo state such as CONTEXT.md, docs/adr/, tests, or CI must be read before deciding. Not for pure questions, lookups, or tasks already assigned to a specific sc-* skill. 中文：评估改动的影响范围，判断任务涉及的风险，检查迁移文件、公开接口和并发变更，选择研发阶段。Use classify for change risk assessment；当用户给出功能、重构、修 bug、发布任务但没说走哪步，或问“该从哪开始”“要不要写 spec”时使用。
 license: MIT
 compatibility: Claude Code, Codex; read-only repo inspection
 metadata:
@@ -9,7 +9,7 @@ metadata:
 allowed-tools: Read Grep Glob Bash
 ---
 
-# sc-classify: 档位判定与下一阶段
+# sc-classify: 风险识别与下一阶段
 
 ## Overview
 
@@ -36,7 +36,7 @@ allowed-tools: Read Grep Glob Bash
 
 ### Step 1: 读仓库状态，不要问能查到的东西
 
-**先跑工具，不要肉眼扫描**：调用 `classify.mjs`（完整命令与参数见 `references/skill-tools.md`，不在本文件复制）。它一次性给出 `artifacts` / `ci` / `tests` / `protectedHits` / `riskHits` / `tierFloor` / `reasonCodes` 与粗粒度 `nextStageSuggestion`，这些是本步的事实源；工具不替人拍板（`human_confirmation_required: true`）。
+**先跑工具，不要肉眼扫描**：调用 `classify.mjs`（完整命令与参数见 `references/skill-tools.md`，不在本文件复制）。它一次性给出 `artifacts` / `ci` / `tests` / `protectedHits` / `riskHits` / `checks` / `reasonCodes` 与粗粒度 `nextStageSuggestion`，这些是本步的事实源；工具不替人拍板（`human_confirmation_required 取决于本次模式`）。
 
 下表只是人工核对用的说明，不再逐项目手扫：
 
@@ -67,9 +67,9 @@ allowed-tools: Read Grep Glob Bash
 | 手动确认（默认） | “先给方案，等我确认” | 方案和验收时确认，已确认的决定不重复询问 |
 | 自动完成 | “自动完成并验证，遇到问题继续修复” | 在授权范围内执行、复测、独立评审并报告，缺权限或关键决策时停下 |
 
-明确指令“使用 L5 自动完成”对应 `--mode L5`，等价于 `--mode auto --min-tier L3`。兼容写法只对当前任务有效。单独指定检查强度或询问 L5 含义均不授权自动执行。两种模式均不授予合并、发布或其他额外权限。检查强度由命令自动判断，向用户说明具体会查什么。
+两种模式共用验证和评审标准，按实际变更补充检查。合并和发布须有明确授权。
 
-运行 classify 读取仓库、影响范围、调用方及风险信号，按推荐强度执行。保留用户要求的额外评审和建模步骤。
+运行 classify 读取仓库、影响范围、调用方及风险信号，按 checks 执行。保留用户要求的额外评审和建模步骤。
 
 ### Step 3: 选阶段并说明理由
 
@@ -106,7 +106,7 @@ Skipped: sc-tickets（单 ticket，无需拆）, sc-model（无实体变更）
 
 | 借口 | 事实 |
 |---|---|
-| “这个任务很明显，不用判档位” | 判档位只花一句话；判错的代价是多写或少写一整轮文档 |
+| “这个任务很明显，不用评估风险” | 评估风险只花一句话；判错的代价是多写或少写一整轮文档 |
 | “顺手把整条链跑完吧” | 自动跑完整链就是重型流程；本包的存在理由就是不做这件事 |
 | “跳过 model 阶段，代码里能看出来” | 代码只显示“现在是什么”，不显示“应该是什么”；agent 会把现状当规范 |
 | “只改一个文件，可以省略风险检查” | 只要触碰 schema/迁移/auth/权限/外部契约/infra/PII，必须根据风险增加检查 |
@@ -137,7 +137,7 @@ Skipped: sc-tickets（单 ticket，无需拆）, sc-model（无实体变更）
 
 ## See Also
 
-- `super-code` — 唯一 router，本 skill 可由其内联完成 tier 判定
+- `super-code` — 唯一 router，本 skill 可由其内联完成风险识别
 - `sc-grill` — 澄清阶段，产出的决策是下一步的输入
 - `sc-model` — 按需生成模型产物（术语、逻辑 ER、物理 ERD、状态机）
 - `sc-spec`、`sc-tickets`、`sc-tdd`、`sc-review`、`sc-retro`、`sc-learn` — 后续阶段

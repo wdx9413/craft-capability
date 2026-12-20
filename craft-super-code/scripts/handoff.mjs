@@ -45,7 +45,7 @@ const SECTION_HEADINGS = {
 };
 const SECTION_ORDER = ["goal", "done", "next", "decided", "open", "watch_out"];
 const REQUIRED_SECTIONS = ["Goal", "Done", "Next", "Decided", "Open", "Watch out", "Context snapshot"];
-const FRONTMATTER_FIELDS = ["schema", "reason", "status", "generated_at", "tier", "branch", "head"];
+const FRONTMATTER_FIELDS = ['schema', 'reason', 'status', 'generated_at', 'branch', 'head'];
 
 class UsageError extends Error {}
 
@@ -185,8 +185,8 @@ export function collectSnapshot(root) {
       }
     : { status: "unavailable", iteration: "unavailable", promise: "unavailable" };
 
-  const policy = readJsonFile(path.join(root, ".super-code", "policy.json"));
-  const tier = policy && policy.tier ? String(policy.tier) : "unavailable";
+  const task = readJsonFile(path.join(root, '.craft', 'tmp', 'task-gate.json'));
+  const mode = task?.mode === 'auto' ? 'auto' : 'manual';
 
   const presentPaths = [];
   for (const candidate of ["spec.md", "SPEC.md", "issues", "docs/spec", "spec"]) {
@@ -198,7 +198,7 @@ export function collectSnapshot(root) {
     head,
     uncommitted,
     loop,
-    tier,
+    mode,
     spec_issues_paths: presentPaths.length > 0 ? presentPaths.join(", ") : "unavailable",
   };
 }
@@ -239,7 +239,7 @@ function renderSnapshot(snapshot) {
     `- Git HEAD: ${snapshot.head}`,
     `- 未提交文件 (git status --porcelain): ${snapshot.uncommitted}`,
     `- Loop 状态: ${snapshot.loop.status}; 迭代: ${snapshot.loop.iteration}; promise: ${snapshot.loop.promise}`,
-    `- Tier: ${snapshot.tier}`,
+    `- Mode: ${snapshot.mode}`,
     `- spec/issues 路径: ${snapshot.spec_issues_paths}`,
   ];
   return `## Context snapshot\n\n${lines.join("\n")}`;
@@ -255,7 +255,7 @@ export function renderHandoff({ root, reason, data = {}, now = () => new Date().
     `reason: ${yamlScalar(reason)}`,
     `status: ${yamlScalar("active")}`,
     `generated_at: ${yamlScalar(generatedAt)}`,
-    `tier: ${yamlScalar(data.tier ?? snapshot.tier)}`,
+    `mode: ${yamlScalar(snapshot.mode)}`,
     `branch: ${yamlScalar(data.branch ?? snapshot.branch)}`,
     `head: ${yamlScalar(data.head ?? snapshot.head)}`,
     "---",

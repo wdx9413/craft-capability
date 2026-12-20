@@ -209,11 +209,11 @@ test('delivery cohorts count only actual evidence in explicitly selected workspa
     fs.mkdirSync(root + '/' + id, { recursive: true });
     fs.writeFileSync(root + '/' + id + '/outcomes.json', JSON.stringify({ privatePlan: row }));
   };
-  const base = { tier: 'L3', attempts: 1, failures: 0, firstPass: true, passed: true, uses: [], tokens: 20 };
+  const base = { mode: 'auto', attempts: 1, failures: 0, firstPass: true, passed: true, uses: [], tokens: 20 };
   add('privateA', base);
   add('privateB', { ...base, attempts: 2, failures: 1, firstPass: false, uses: ['private'], tokens: 30 });
-  add('privateC', { ...base, tier: 'L1', tokens: undefined, passed: false });
-  add('privateD', { ...base, tier: 'L2', tokens: undefined, usage: { tokens: { input_tokens: 5, output_tokens: 7 } } });
+  add('privateC', { ...base, mode: undefined, tokens: undefined, passed: false });
+  add('privateD', { ...base, mode: 'manual', tokens: undefined, usage: { tokens: { input_tokens: 5, output_tokens: 7 } } });
   add('invalid', { ...base, attempts: -1 });
   fs.mkdirSync(root + '/empty');
   fs.symlinkSync(root + '/privateB', root + '/link');
@@ -275,7 +275,7 @@ test('outcomes group by latest verified UTC month with undated samples kept outs
   t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
   const task = dir + '/.craft/tmp/tasks/private';
   fs.mkdirSync(task, { recursive: true });
-  const row = { tier: 'L2', attempts: 1, failures: 0, firstPass: true, passed: true, uses: [], tokens: 15 };
+  const row = { mode: 'manual', attempts: 1, failures: 0, firstPass: true, passed: true, uses: [], tokens: 15 };
   fs.writeFileSync(task + '/outcomes.json', JSON.stringify({
     later: { ...row, verifiedAt: '2026-03-01T00:00:00.000Z' },
     earlier: { ...row, verifiedAt: '2026-02-28T23:59:59.999Z' },

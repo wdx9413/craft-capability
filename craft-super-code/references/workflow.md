@@ -19,10 +19,10 @@
 
 | 阶段 | 技能 | 人的门 | 产物 |
 | --- | --- | --- | --- |
-| classify | `sc-classify` | 确认档位或纠正 | tier + 理由 |
+| classify | `sc-classify` | 核对影响范围 | 检查项和理由 |
 | guard | policy | 确认受保护路径与 hard gate | `.super-code/policy.json` |
 | grill | `sc-grill` | 回答决策、确认共识 | 术语增量、模型草案 |
-| model | `sc-model` | 确认模型语义（L2+ 硬门） | 聚合目录、逻辑 ER、状态机、物理 ERD |
+| model | `sc-model` | 确认模型语义（跨模块变更硬门） | 聚合目录、逻辑 ER、状态机、物理 ERD |
 | spec | `sc-spec` | 确认 seam；命中风险面时确认 Stability / Threat 结论 | `spec.md` |
 | tickets | `sc-tickets` | 确认粒度与依赖 | `issues/NN-*.md` |
 | tdd | `sc-tdd` | 过程中可纠偏 | 代码、测试、commit |

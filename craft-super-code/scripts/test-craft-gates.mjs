@@ -175,8 +175,15 @@ test("write-guard blocks generated/lock files and unapproved WAIT_PLAN edits acr
     assert.deepEqual(decideWriteGuard({ hookEventName: "PreToolUse", toolCall: { name: "write_file", args: {} } }, { host: "antigravity" }), {});
     assert.deepEqual(decideWriteGuard({ hookEventName: "PreToolUse", toolCall: { name: "write_file", args: null } }, { host: "antigravity" }), {});
     assert.deepEqual(decideWriteGuard({ hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { Path: "pnpm-lock.yaml" } } }, { host: "antigravity", env: { SC_WRITE_GUARD: "off" } }), {});
-    // Missing cwd/workspacePaths falls back to process.cwd()
-    assert.deepEqual(decideWriteGuard({ hookEventName: "PreToolUse", toolCall: { name: "write_file", args: { Path: "src/ok.ts" } } }, { host: "antigravity" }), {});
+    // Exercise cwd fallback without inheriting a developer's live worktree lease.
+    const previous = process.cwd();
+    process.chdir(root);
+    try {
+      const toolCall = { name: 'write_file', args: { Path: 'src/ok.ts' } };
+      assert.deepEqual(decideWriteGuard({ hookEventName: 'PreToolUse', toolCall }, { host: 'antigravity' }), {});
+    } finally {
+      process.chdir(previous);
+    }
 
     // Blocks lockfile & dist/ on Antigravity and Claude
     const lockDeny = decideWriteGuard({ hookEventName: "PreToolUse", workspacePaths: [root], toolCall: { name: "write_file", args: { Path: path.join(root, "pnpm-lock.yaml") } } }, { host: "antigravity" });
@@ -213,7 +220,7 @@ test("write-guard blocks generated/lock files and unapproved WAIT_PLAN edits acr
     fs.writeFileSync(path.join(root, ".craft", "tmp", "task-gate.json"), "{bad", "utf8");
     assert.deepEqual(decideWriteGuard({ hookEventName: "PreToolUse", cwd: root, toolCall: { name: "edit_file", args: { Path: "src/app.ts" } } }, { host: "antigravity" }), {});
 
-    fs.writeFileSync(path.join(root, ".craft", "tmp", "task-gate.json"), JSON.stringify({ gate: "plan", approved: false, recommendedTier: "L2" }), "utf8");
+    fs.writeFileSync(path.join(root, '.craft', 'tmp', 'task-gate.json'), JSON.stringify({ gate: 'plan', approved: false }), 'utf8');
     const planDeny = decideWriteGuard({ hookEventName: "PreToolUse", cwd: root, toolCall: { name: "edit_file", args: { Path: "src/app.ts" } } }, { host: "antigravity" });
     assert.equal(planDeny.decision, "deny");
     assert.match(planDeny.reason, /WAIT_PLAN/);
@@ -221,7 +228,7 @@ test("write-guard blocks generated/lock files and unapproved WAIT_PLAN edits acr
     assert.deepEqual(decideWriteGuard({ hookEventName: "PreToolUse", cwd: root, toolCall: { name: "write_file", args: { Path: ".craft/tmp/note.txt" } } }, { host: "antigravity" }), {});
 
     // Approved plan allows source edits
-    fs.writeFileSync(path.join(root, ".craft", "tmp", "task-gate.json"), JSON.stringify({ gate: "plan", approved: true, recommendedTier: "L2" }), "utf8");
+    fs.writeFileSync(path.join(root, '.craft', 'tmp', 'task-gate.json'), JSON.stringify({ gate: 'plan', approved: true }), 'utf8');
     assert.deepEqual(decideWriteGuard({ hookEventName: "PreToolUse", cwd: root, toolCall: { name: "edit_file", args: { Path: "src/app.ts" } } }, { host: "antigravity" }), {});
 
     // Raw + CLI helpers
@@ -328,14 +335,11 @@ test('stop-gate allows high context and enforces loop/quality, loop tick, verify
     // SC_AUTO_REVIEW=off bypasses review gate
     assert.deepEqual(decideStopGate({ hookEventName: "Stop", terminationReason: "NO_TOOL_CALL", cwd: root }, { host: "antigravity", env: { SC_AUTO_REVIEW: "off" } }), {});
 
-    // L1 task bypasses auto-review by default ("auto"), while SC_AUTO_REVIEW=always enforces it
-    fs.writeFileSync(path.join(tmpDir, "task-gate.json"), JSON.stringify({ gate: "plan", approved: true, recommendedTier: "L1" }), "utf8");
-    assert.deepEqual(decideStopGate({ hookEventName: "Stop", terminationReason: "NO_TOOL_CALL", cwd: root }, { host: "antigravity" }), {});
-    const l1Always = decideStopGate({ hookEventName: "Stop", terminationReason: "NO_TOOL_CALL", cwd: root }, { host: "antigravity", env: { SC_AUTO_REVIEW: "always" } });
-    assert.equal(l1Always.decision, "continue");
-    fs.writeFileSync(path.join(tmpDir, "task-gate.json"), JSON.stringify({ gate: "plan", approved: true, recommendedTier: "L2" }), "utf8");
-
-    fs.writeFileSync(path.join(tmpDir, 'task-gate.json'), JSON.stringify({ gate: 'plan', approved: true, recommendedTier: 'L2', mode: 'manual' }), 'utf8');
+    for (const mode of ['manual', 'auto']) {
+      fs.writeFileSync(path.join(tmpDir, 'task-gate.json'), JSON.stringify({ gate: 'plan', approved: true, mode }));
+      assert.equal(decideStopGate({ hookEventName: 'Stop', terminationReason: 'NO_TOOL_CALL', cwd: root }, { host: 'antigravity', env: { SC_MAX_REWORK_ROUNDS: '12' } }).decision, 'continue');
+    }
+    fs.writeFileSync(path.join(tmpDir, 'task-gate.json'), JSON.stringify({ gate: 'plan', approved: true, mode: 'manual' }), 'utf8');
     // Matching LGTM review receipt -> clean allow!
     fs.writeFileSync(path.join(tmpDir, "review-last.json"), JSON.stringify({ verdict: "LGTM", diffHash: fp }), "utf8");
     assert.deepEqual(decideStopGate({ hookEventName: "Stop", terminationReason: "NO_TOOL_CALL", cwd: root }, { host: "antigravity" }), {});

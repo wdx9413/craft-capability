@@ -11,7 +11,7 @@
     "negative": [
       { "prompt": "帮我审一下这个 PR 有没有偏离 spec", "owner": "sc-review" },
       { "prompt": "把 Order 退款的测试先写出来，再改实现", "owner": "sc-tdd" },
-      { "prompt": "这个任务算 L1 还是 L2", "owner": "sc-classify" }
+      { "prompt": "这个任务涉及哪些风险", "owner": "sc-classify" }
     ]
   },
   "evals": [

@@ -3,11 +3,11 @@
  * brief.mjs — 开工必读生成与校验。
  *
  * 用途：从项目自身的 CONSTRAINTS.md 与 .super-code/policy.json 生成
- * .super-code/BRIEF.md，把红线、不可取消人工门、当前策略固定在一份可校验的
+ * .super-code/BRIEF.md，把红线、确认与授权、当前策略固定在一份可校验的
  * 开工清单里。脚本不编造内容：提取不到机器可读红线块时明确写明缺失。
  *
  * 用法：
- *   node scripts/brief.mjs generate --root DIR [--tier L0|L1|L2|L3]
+ *   node scripts/brief.mjs generate --root DIR [--mode manual|auto]
  *                                   [--output PATH] [--data FILE|--data 'JSON'] [--json]
  *   node scripts/brief.mjs check --root DIR [--output PATH] [--json]
  *   node scripts/brief.mjs --help
@@ -20,25 +20,20 @@ import { fileURLToPath } from 'node:url';
 
 const DEFAULT_OUTPUT = ['.super-code', 'BRIEF.md'];
 const SCHEMA = 'super-code.brief.v1';
-const TIERS = new Set(['L0', 'L1', 'L2', 'L3']);
-const SECTIONS = ['红线', '不可取消人工门', '当前策略', '开工确认'];
+const MODES = new Set(['manual', 'auto']);
+const SECTIONS = ['红线', '确认与授权', '当前策略', '开工确认'];
 const NO_REDLINES = '未在 CONSTRAINTS.md 找到机器可读红线块';
 
-// 固定六条人工门，内容取自 references/gates.md「不可取消的人工门」表。
-// 这些门不可取消，因此不读 policy 覆盖。
 const HUMAN_GATES = [
-  '决策确认：grill 结束前，由人确认共识后退出',
-  'seam 确认：写测试前，由人确认 seam 后退出',
-  'ticket 拆分确认：发布 ticket 前，由人确认粒度与依赖后退出',
-  '合并确认：合并前，由人 review 并批准后退出',
-  '流程改进确认：retro 候选晋升前，由人批准后退出',
-  '外部副作用：发布/付款/删除/权限/生产操作前，单独确认后退出',
+  '手动确认在方案和验收时等待用户决定。',
+  '全自动由独立评审和验收检查结果，不扩大权限。',
+  '合并、发布、付款、删除、权限及生产操作需核对授权。',
 ];
 
 const CHECK_ITEMS = [
   '已读红线',
-  '已知 human gate（不可取消人工门）',
-  '已知当前 tier',
+  '已知 human gate（确认与授权）',
+  '已知当前 mode',
   '已知受保护路径（protectedPaths）',
 ];
 
@@ -49,14 +44,14 @@ function usage() {
   return `brief.mjs — 开工必读生成/校验
 
 Usage:
-  node scripts/brief.mjs generate --root DIR [--tier L0|L1|L2|L3]
+  node scripts/brief.mjs generate --root DIR [--mode manual|auto]
                                   [--output PATH] [--data FILE|JSON] [--json]
   node scripts/brief.mjs check --root DIR [--output PATH] [--json]
   node scripts/brief.mjs --help
 
 Options:
   --root DIR    项目根目录（默认当前目录）
-  --tier LEVEL  L0 | L1 | L2 | L3（仅 generate；未指定时取 policy.tier）
+  --mode manual|auto  仅描述本次任务，不授予权限。
   --output PATH BRIEF.md 路径（默认 <root>/.super-code/BRIEF.md）
   --data VALUE  注入生成信息（JSON 字符串或文件路径，含 generated_at 等），便于测试
   --json        stdout 输出单行 JSON
@@ -69,7 +64,7 @@ function parseArgs(argv) {
   const args = {
     command: null,
     root: process.cwd(),
-    tier: null,
+    mode: null,
     output: null,
     data: null,
     json: false,
@@ -86,10 +81,10 @@ function parseArgs(argv) {
         args.root = argv[++i];
         if (!args.root) throw new UsageError('--root 需要一个值');
         break;
-      case '--tier':
-        args.tier = argv[++i];
-        if (!args.tier) throw new UsageError('--tier 需要一个值');
-        if (!TIERS.has(args.tier)) throw new UsageError(`--tier 必须是 L0|L1|L2|L3，收到 "${args.tier}"`);
+      case '--mode':
+        args.mode = argv[++i];
+        if (!args.mode) throw new UsageError('--mode 需要一个值');
+        if (!MODES.has(args.mode)) throw new UsageError('invalid mode');
         break;
       case '--output':
         args.output = argv[++i];
@@ -182,7 +177,7 @@ function formatValue(value) {
 }
 
 /** 当前策略段落：只呈现 policy 里实际存在的值，缺失不编造。 */
-function policySection(root, tierOption) {
+function policySection(root, modeOption) {
   const file = path.join(root, '.super-code', 'policy.json');
   if (!fs.existsSync(file)) {
     return ['policy 未初始化，先运行 init-policy.mjs'];
@@ -199,11 +194,11 @@ function policySection(root, tierOption) {
   const gates = policy.gates && typeof policy.gates === 'object' && !Array.isArray(policy.gates)
     ? policy.gates
     : {};
-  const tier = tierOption ?? policy.tier ?? '(未设置)';
+  const mode = modeOption ?? 'manual';
   const protectedPaths = Array.isArray(policy.protectedPaths) ? policy.protectedPaths : [];
   const lines = [
     `policy 文件：.super-code/policy.json`,
-    `tier: ${formatValue(tier)}`,
+    `mode: ${formatValue(mode)}`,
     'gates:',
   ];
   const gateKeys = Object.keys(gates);
@@ -236,11 +231,11 @@ function renderBrief(root, options, data) {
     '## 红线',
     ...redlineLines,
     '',
-    '## 不可取消人工门',
+    '## 确认与授权',
     ...HUMAN_GATES.map((gate) => `- ${gate}`),
     '',
     '## 当前策略',
-    ...policySection(root, options.tier),
+    ...policySection(root, options.mode),
     '',
     '## 开工确认',
     ...CHECK_ITEMS.map((item) => `- [ ] ${item}`),

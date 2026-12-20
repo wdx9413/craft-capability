@@ -4,13 +4,13 @@
 
 > 强度说明：`hard` = 脚本非零退出即阻断当前流程；`advisory` = 只输出建议；`human` = 人决定，工具只提供信号。任何 `hard` 门都必须有明确退出方式（见 `gates.md`「门的退出与例外」）。
 
-## 开工前（所有 tier）
+## 开工前（所有模式）
 
 | Step | 确定性判据 | 工具命令 | 失败 | 人工兜底 |
 | --- | --- | --- | --- | --- |
 | 开工必读 | BRIEF.md 存在、四节齐全、红线非空 | `node scripts/brief.mjs check --root . --json` | 默认 advisory；项目开启 `SC_REQUIRE_BRIEF=true` 或 `policy.gates.requireBrief=true` 后，guard 在写受保护路径前执行并按退出码 block（exit 1 → 先 `brief.mjs generate --root .`） | 人确认红线内容 |
 | 红线不弱化 | 红线 id 不删、例外有 owner/到期、无 secret | `node scripts/redlines-check.mjs --root . --json` | exit 1 → 修复 CONSTRAINTS.md 或申请例外 | 人批准例外 |
-| 判档信号 | 仓库产物/CI/测试/风险路径机械可判 | `node scripts/classify.mjs --root . --json --files <list> --keywords <list>` | advisory | **人确认档位**，工具不拍板 |
+| 评估风险信号 | 仓库产物/CI/测试/风险路径机械可判 | `node scripts/classify.mjs --root . --json --files <list> --keywords <list>` | advisory | **人确认档位**，工具不拍板 |
 | 长会话提示 | 3 次压缩或无事件时 40 轮 | `hooks/context-monitor.mjs` | 可忽略 | `SC_CONTEXT_MONITOR=off` 关闭 |
 
 ## sc-classify / super-code（入口）
@@ -18,8 +18,7 @@
 两个入口 skill 只引用本节，不复制命令行与字段清单（避免陈旧副本）：
 
 - Step 1 仓库状态：调用 `classify.mjs`（命令见上表），把输出中的 `artifacts` / `protectedHits` / `riskHits` 作为事实源，不要肉眼重复扫描。
-- Step 2 判档：引用 `tierFloor`，但**最终档位由人确认**（`human_confirmation_required: true`）。
-- 重复规则治理：tier 表只在 `sc-classify/SKILL.md` 保留人可读摘要；`super-code/SKILL.md` 的 tier 表写"走哪些阶段"，sc-classify 的写"产物集合"，二者口径不同且**各自只服务本 skill 的路由说明**，不是同一张表的两份副本。这份差异是刻意保留的，不得再复制第三份。
+- 使用 checks 和 reasonCodes 说明检查项及原因。手动模式等待方案与验收确认，自动模式独立验证。
 
 ## sc-grill / sc-model / sc-spec
 

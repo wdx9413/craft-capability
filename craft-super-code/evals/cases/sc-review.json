@@ -77,7 +77,7 @@
     {
       "id": 2,
       "kind": "execution",
-      "prompt": "L2 任务，policy 里 gates.requireModelConfirmation 为 true，审这个 diff",
+      "prompt": "跨模块 任务，policy 里 gates.requireModelConfirmation 为 true，审这个 diff",
       "expected_output": "在双轴之外启动独立的 Model drift 轴，检查聚合目录、逻辑 ER、状态机是否被 diff 弄失效",
       "files": [
         "docs/reviews/export-orders-model-drift.md"

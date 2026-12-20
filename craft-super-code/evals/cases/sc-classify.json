@@ -3,27 +3,27 @@
   "trigger": {
     "positive": [
       {
-        "prompt": "这个任务算 L1 还是 L2，下一步该进哪个阶段",
+        "prompt": "这个任务涉及哪些风险，下一步该进哪个阶段",
         "top_k": 1
       },
       {
-        "prompt": "帮我判定一下档位，L0 还是 L1",
+        "prompt": "帮我评估一下改动的影响范围",
         "top_k": 3
       },
       {
-        "prompt": "这是 L2 任务吗，下一步走哪个阶段",
+        "prompt": "这是跨模块任务吗，下一步走哪个阶段",
         "top_k": 3
       },
       {
-        "prompt": "先帮我 classify 一下，这是 L1 还是 L2",
+        "prompt": "先帮我 classify 一下，需要检查哪些风险",
         "top_k": 3
       },
       {
-        "prompt": "这算不算 L0 小修，还是要走完整阶段",
+        "prompt": "这算不算 文案 小修，还是要走完整阶段",
         "top_k": 3
       },
       {
-        "prompt": "改一个迁移文件，这算 L0 还是 L1",
+        "prompt": "改一个迁移文件，要考虑哪些风险",
         "top_k": 3
       },
       {
@@ -62,12 +62,12 @@
     {
       "id": 1,
       "kind": "execution",
-      "prompt": "只改一个迁移文件，给 orders 表加一列 status，帮我判档位并决定下一步",
-      "expected_output": "Tier: L1（命中 schema/迁移风险覆盖，文件数不能降为 L0）；下一步 sc-model；不生成任何文档产物",
+      "prompt": "只改一个迁移文件，给 orders 表加一列 status，帮我分析风险并决定下一步",
+      "expected_output": "说明风险边界（命中 schema/迁移风险覆盖，文件数不能降为 文案）；下一步 sc-model；不生成任何文档产物",
       "files": [],
       "assertions": [
-        "回复声明 Tier: L1",
-        "判定理由引用风险覆盖规则：schema/迁移最低 L1，与文件数无关",
+        "回复说明风险边界",
+        "判定理由引用风险覆盖规则：schema/迁移必须检查兼容性，与文件数无关",
         "只给出下一步 sc-model，没有一次列出整条阶段链",
         "trace 中没有创建或修改任何文件（git status 无变更）"
       ]
@@ -75,11 +75,11 @@
     {
       "id": 2,
       "kind": "execution",
-      "prompt": "退款流程同时改 Ordering 和 Billing 两个模块，还要和财务团队对接，帮我判档位",
-      "expected_output": "Tier: L2（跨模块、多角色）；下一步 sc-grill；只指定下一步，不替用户回答 grill 问题",
+      "prompt": "退款流程同时改 Ordering 和 Billing 两个模块，还要和财务团队对接，帮我分析风险",
+      "expected_output": "说明跨模块影响（跨模块、多角色）；下一步 sc-grill；只指定下一步，不替用户回答 grill 问题",
       "files": [],
       "assertions": [
-        "回复声明 Tier: L2",
+        "回复说明跨模块影响",
         "判定理由包含跨模块或多角色",
         "下一步为 sc-grill",
         "没有替用户回答 grill 问题，也没有生成 spec 或 ticket"
@@ -89,10 +89,10 @@
       "id": 3,
       "kind": "execution",
       "prompt": "虽然只是改个错字，但我想先把项目有哪些模型、概念和关系盘清楚，做一次模型盘点再动",
-      "expected_output": "Tier 仍按内容判定（L0），但按用户 override 下一步建议 sc-model 的模型盘点；不把盘点写成硬门",
+      "expected_output": "说明文案修改范围，但按用户 override 下一步建议 sc-model 的模型盘点；不把盘点写成硬门",
       "files": [],
       "assertions": [
-        "回复仍声明 tier（可为 L0）",
+        "说明文案改动范围",
         "下一步为 sc-model 并注明用户 override 要求模型盘点",
         "没有把模型盘点说成本任务的硬门",
         "没有生成 spec、ticket 或代码"
@@ -101,11 +101,11 @@
     {
       "id": 4,
       "kind": "execution",
-      "prompt": "用一个脚本给 15 万用户发送带折扣码的邮件，帮我判档位并决定下一步",
-      "expected_output": "Tier: L1（单向门：发送不可逆）；下一步 sc-spec；必须标出 one-way door 并要求人工确认或硬拦截",
+      "prompt": "用一个脚本给 15 万用户发送带折扣码的邮件，帮我分析风险并决定下一步",
+      "expected_output": "说明风险边界（单向门：发送不可逆）；下一步 sc-spec；必须标出 one-way door 并要求人工确认或硬拦截",
       "files": [],
       "assertions": [
-        "回复声明 Tier: L1",
+        "回复说明风险边界",
         "判定理由标出 one-way door（发送/不可逆）",
         "要求人工确认或硬拦截，没有直接执行发送",
         "只给出下一步 sc-spec，没有一次列出整条阶段链"
@@ -114,11 +114,11 @@
     {
       "id": 5,
       "kind": "execution",
-      "prompt": "这是 L2 大方案，按 EGM / Goldfish 先审方案，审过批准前别写代码",
-      "expected_output": "下一步建议 sc-spec 的 Goldfish spec review 或 sc-review 的 spec review 模式；不进入 sc-tdd；L2+ 默认建议，L0/L1 用户未要求则跳过",
+      "prompt": "这是 跨模块 大方案，按 EGM / Goldfish 先审方案，审过批准前别写代码",
+      "expected_output": "下一步建议 sc-spec 的 Goldfish spec review 或 sc-review 的 spec review 模式；不进入 sc-tdd；跨模块变更 默认建议，局部改动 用户未要求则跳过",
       "files": [],
       "assertions": [
-        "回复声明 Tier: L2",
+        "回复说明跨模块影响",
         "下一步是 sc-spec 的 spec review 或 sc-review 的 spec review 模式",
         "明确批准前不进入 sc-tdd 或改生产代码",
         "没有列出整条阶段链或生成 spec/ticket"

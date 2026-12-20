@@ -336,7 +336,7 @@ export function auditSessionContent(raw: string, fileLabel = "(memory)"): Sessio
   if (subagentVerdict === "UNDERUSED") {
     recommendations.push("Subagents UNDERUSED (0 calls on heavy session): delegate noisy multi-repo exploration and independent Verifier review to read-only subagents.");
   } else if (subagentVerdict === "OVERUSED") {
-    recommendations.push("Subagents OVERUSED on a small task: keep L1/simple single-repo work in the main loop to save 3-10x tokens.");
+    recommendations.push('Subagents OVERUSED on a small task: keep simple single-repo work in the main loop to save 3-10x tokens.');
   }
   for (const [sType, stats] of Object.entries(subagentTypes)) {
     if (stats.calls > 0 && stats.tokens / stats.calls > 1_000_000) {

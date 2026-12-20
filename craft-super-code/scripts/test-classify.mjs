@@ -74,11 +74,11 @@ test('根目录不存在返回退出码 2', () => {
   assert.equal(result.stdout, '');
 });
 
-test('空项目：无风险命中时 tierFloor 为 null，信号齐全且要求人工确认', () => {
+test('空项目：无风险命中时 信号齐全且要求人工确认', () => {
   const root = makeRoot();
   const report = runJson(root);
   assert.equal(report.ok, true);
-  assert.equal(report.tierFloor, null);
+  assert.deepEqual(report.checks, ['验证', '增量覆盖率', '独立评审', '产品验收']);
   assert.deepEqual(report.protectedHits, []);
   assert.deepEqual(report.riskHits, []);
   assert.equal(report.stack, null);
@@ -90,10 +90,10 @@ test('空项目：无风险命中时 tierFloor 为 null，信号齐全且要求�
   for (const value of Object.values(report.artifacts)) assert.equal(value, false);
 });
 
-test('默认受保护路径命中：tierFloor 为 L1 且带 RISK_PATH', () => {
+test('默认受保护路径命中：带 RISK_PATH', () => {
   const root = makeRoot();
   const report = runJson(root, ['--files', 'src/infra/db.ts,migrations/001_init.sql,src/app.ts']);
-  assert.equal(report.tierFloor, 'L1');
+  assert.ok(report.checks.includes('安全边界'));
   assert.deepEqual(report.protectedHits, ['src/infra/db.ts', 'migrations/001_init.sql']);
   assert.ok(report.reasonCodes.includes('RISK_PATH'));
   assert.equal(report.human_confirmation_required, true);
@@ -106,14 +106,14 @@ test('policy.protectedPaths 与默认清单取并集，不做去重遗漏', () =
   }));
   const report = runJson(root, ['--files', 'payments/gateway.ts,infra/a.ts,migrations/b.sql']);
   assert.deepEqual(report.protectedHits, ['payments/gateway.ts', 'infra/a.ts', 'migrations/b.sql']);
-  assert.equal(report.tierFloor, 'L1');
+  assert.ok(report.checks.includes('安全边界'));
 });
 
-test('默认风险主题命中：tierFloor 为 L1 且带 RISK_TOPIC', () => {
+test('默认风险主题命中：带 RISK_TOPIC', () => {
   const root = makeRoot();
   const report = runJson(root, ['--keywords', 'auth, 普通重构, tenant-isolation']);
   assert.deepEqual(report.riskHits, ['auth', 'tenant-isolation']);
-  assert.equal(report.tierFloor, 'L1');
+  assert.ok(report.checks.includes('安全边界'));
   assert.ok(report.reasonCodes.includes('RISK_TOPIC'));
 });
 
@@ -124,7 +124,7 @@ test('policy.riskOverrides.topics 自定义主题也能命中', () => {
   }));
   const report = runJson(root, ['--keywords', 'billing-cycle,docs']);
   assert.deepEqual(report.riskHits, ['billing-cycle']);
-  assert.equal(report.tierFloor, 'L1');
+  assert.ok(report.checks.includes('安全边界'));
 });
 
 test('policy.stack 读取；policy 缺失或损坏时 stack 为 null 且不报错', () => {
@@ -199,14 +199,14 @@ test('多个命中去重，且 protectedPath 与 riskTopic 同时给两个 reaso
   assert.deepEqual(report.protectedHits, ['infra/a.ts']);
   assert.deepEqual(report.riskHits, ['auth', 'pii']);
   assert.deepEqual(report.reasonCodes, ['RISK_PATH', 'RISK_TOPIC', 'ARTIFACT_GAP']);
-  assert.equal(report.tierFloor, 'L1');
+  assert.ok(report.checks.includes('安全边界'));
 });
 
 test('文本模式同时打印命中与人工确认提示', () => {
   const root = makeRoot();
   const result = run(['--root', root, '--files', 'migrations/x.sql']);
   assert.equal(result.code, 0);
-  assert.match(result.stdout, /手动确认.*严格检查/);
+  assert.match(result.stdout, /手动确认.*安全边界/);
   assert.match(result.stdout, /human_confirmation_required: true/);
   assert.match(result.stdout, /migrations\/x\.sql/);
 });
@@ -221,7 +221,7 @@ test('manual is task-local by default, even with project auto settings or a prev
   const auto = runJson(root, ['--mode', 'auto', '--callers', '6']);
   assert.equal(auto.mode, 'auto');
   assert.equal(auto.human_confirmation_required, false);
-  assert.equal(auto.recommendedTier, 'L2');
+  assert.ok(auto.checks.includes('调用方回归'));
   const manual = runJson(root);
   assert.equal(manual.mode, 'manual');
   assert.equal(manual.human_confirmation_required, true);
@@ -248,16 +248,14 @@ test('plan and acceptance gates distinguish waiting, repair, blocked and ready',
   gate([...auto, '--verify-exit', '3'], 1, 'STOP_BREAKER');
   gate([...auto, '--verify-exit', '0'], 1, 'BLOCKED');
   gate([...auto, '--verify-exit', '0', '--review-verdict', 'FINDINGS'], 1, 'REPAIR');
-  const l3 = [...auto, '--files', 'migrations/a.sql', '--verify-exit', '0'];
-  gate(l3, 1, 'BLOCKED');
-  gate([...l3, '--min-tier', 'L1'], 1, 'BLOCKED');
-  gate([...auto, '--verify-exit', '0', '--min-tier', 'L3'], 1, 'BLOCKED');
+  const migration = [...auto, '--files', 'migrations/a.sql', '--verify-exit', '0'];
+  gate(migration, 1, 'BLOCKED');
   for (const verdict of ['EMPTY', 'DRY_RUN', 'TRUNCATED', 'UNCONFIGURED']) {
-    gate([...l3, '--review-verdict', verdict], 1, 'BLOCKED');
+    gate([...migration, '--review-verdict', verdict], 1, 'BLOCKED');
   }
   gate([...accept, '--verify-exit', '1'], 1, 'REPAIR');
   gate([...accept, '--verify-exit', '0', '--review-verdict', 'DRY_RUN'], 1, 'BLOCKED');
-  gate([...l3, '--review-verdict', 'LGTM'], 1, 'BLOCKED');
+  gate([...migration, '--review-verdict', 'LGTM'], 1, 'BLOCKED');
   assert.match(run(['--root', root, '--gate', 'plan']).stdout, /WAIT_PLAN/);
 });
 
@@ -279,7 +277,8 @@ test('plan gate persists task-gate.json with approval state without leaking auto
   assert.equal(gWait.action, 'WAIT_PLAN');
 
   const rApproved = run(['--root', root, '--gate', 'plan', '--approve-plan', '--files', 'a.ts', '--json']);
-  assert.equal(rApproved.code, 1);
+  assert.equal(rApproved.code, 0);
+  assert.equal(JSON.parse(rApproved.stdout).action, 'IMPLEMENT');
   const gApproved = JSON.parse(fs.readFileSync(path.join(root, '.craft', 'tmp', 'task-gate.json'), 'utf8'));
   assert.equal(gApproved.approved, true);
 
@@ -339,24 +338,17 @@ test('replanning keeps constraints and explicit vetoes, drift reopens approval',
   assert.deepEqual(state().constraints, ['new']);
 });
 
-test('two user modes keep authorization separate from the strongest checks', () => {
+test('only manual and auto are accepted and share the same checks', () => {
   const root = makeRoot();
-  const shortcut = runJson(root, ['--gate', 'plan', '--mode', 'L5']);
-  assert.equal(shortcut.mode, 'auto');
-  assert.equal(shortcut.recommendedTier, 'L3');
-  assert.equal(shortcut.action, 'IMPLEMENT');
-  assert.equal(shortcut.planHash, runJson(root, ['--mode', 'auto', '--min-tier', 'L3']).planHash);
-  const manual = runJson(root, ['--min-tier', 'L5']);
-  assert.equal(manual.mode, 'manual');
-  assert.equal(manual.recommendedTier, 'L3');
-  assert.equal(runJson(root).mode, 'manual');
-  assert.equal(run(['--root', root, '--mode', 'L5', '--mode', 'manual']).code, 2);
-  assert.equal(run(['--root', root, '--mode', 'L4']).code, 2);
-  const blocked = run(['--root', root, '--mode', 'L5', '--gate', 'acceptance', '--verify-exit', '0', '--json']);
-  assert.equal(JSON.parse(blocked.stdout).action, 'BLOCKED');
-  const text = (...flags) => run(['--root', root, ...flags]).stdout;
-  assert.match(text(), /手动确认.*基础检查/);
-  assert.match(text('--mode', 'auto', '--public-api-change'), /自动完成.*常规检查/);
-  assert.match(text('--mode', 'L5'), /自动完成.*严格检查/);
-  assert.doesNotMatch(text('--mode', 'L5'), /L[0-9]|recommendedTier|tierFloor/);
+  const flags = ['--public-api-change', '--state-or-concurrency', '--callers', '8'];
+  const manual = runJson(root, flags);
+  const auto = runJson(root, ['--mode', 'auto', ...flags]);
+  assert.deepEqual(manual.checks, auto.checks);
+  assert.equal(manual.planHash, auto.planHash);
+  assert.match(run(['--root', root, ...flags]).stdout, /手动确认.*接口兼容.*状态与并发.*调用方回归/);
+  for (const value of ['L1', 'L2', 'L3', 'L4', 'L5']) {
+    assert.equal(run(['--root', root, '--mode', value]).code, 2);
+    assert.equal(run(['--root', root, '--min-tier', value]).code, 2);
+  }
+  assert.doesNotMatch(JSON.stringify(auto), /recommendedTier|tierFloor/);
 });

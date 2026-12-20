@@ -66,7 +66,7 @@ test("verify, review and coverage are content and task bound",t=>{
   assert.match(diff,/demo = 2/);
   assert.match(diff,/n = 1/);
   const taskId="dev";
-  writeTaskState(cwd,{taskId,approved:true,recommendedTier:"L3"});
+  writeTaskState(cwd, { taskId, approved: true, mode: 'auto' });
   const diffHash=computeTargetFingerprint(cwd).digest;
   recordTaskEvidence(cwd,"verify",{ok:true,diffHash},{taskId});
   recordTaskEvidence(cwd,"review",{verdict:"LGTM",diffHash},{taskId});
@@ -77,7 +77,7 @@ test("verify, review and coverage are content and task bound",t=>{
   assert.equal(cli("craft-git",["evidence"]).deliveryStatus,"passed");
   write("new.ts","export const n = 2;\n");
   assert.equal(cli("craft-git",["evidence"],3).checks.verify.reason,"stale_diff_hash");
-  writeTaskState(cwd,{taskId:"another",approved:true,recommendedTier:"L3"});
+  writeTaskState(cwd, { taskId: 'another', approved: true, mode: 'auto' });
   assert.equal(evaluateDeliveryEvidence(cwd).blockingCheck.reason,"missing_verify");
   assert.equal(evaluateDeliveryEvidence(cwd,{taskId}).blockingCheck.reason,"stale_diff_hash");
   assert.throws(()=>writeTaskState(cwd,{taskId:".."}));
@@ -85,7 +85,7 @@ test("verify, review and coverage are content and task bound",t=>{
 
 test("committed changes cannot hide behind workspace docs",t=>{
   const {cwd,git,write}=fixture(t);
-  writeTaskState(cwd,{taskId:"mixed",baseSha:git("rev-parse","HEAD"),approved:true,recommendedTier:"L3"});
+  writeTaskState(cwd, { taskId: 'mixed', baseSha: git('rev-parse', 'HEAD'), approved: true, mode: 'auto' });
   write("src.ts","export const demo = 2;\n");
   git("commit","-qam","untested");
   write("README.md","notes");
@@ -128,7 +128,14 @@ test("real plan acceptance preserves authorization and refuses stale evidence",t
   const accept=["--gate","acceptance","--verify-exit","0",...args];
   assert.equal(cli("classify",accept,1).action,"BLOCKED");
   cli("craft-verify",["--cmd","node --version","--task-id","receipt"]);
-  assert.equal(cli("classify",accept).action,"READY");
+  assert.equal(cli('classify', accept, 1).blockingReason, 'missing_coverage');
+  const diffHash = computeTargetFingerprint(cwd).digest;
+  recordTaskEvidence(cwd, 'coverage', { ok: true, diffHash, lines: { total: 1, covered: 1 }, branches: { total: 0, covered: 0 } }, { taskId: 'receipt' });
+  assert.equal(cli('classify', accept, 1).blockingReason, 'missing_review');
+  cli('craft-review', ['--record-verdict', 'LGTM', '--model', 'subagent']);
+  assert.equal(cli('classify', accept, 1).blockingReason, 'missing_acceptance_items');
+  assert.equal(cli('classify', ['--gate', 'acceptance', '--verify-exit', '3', ...args], 1).action, 'STOP_BREAKER');
+  assert.equal(cli('classify', [...accept, '--review-verdict', 'FINDINGS'], 1).action, 'REPAIR');
   write("src.ts","export const n = 2;\n");
   assert.equal(cli("classify",accept,1).action,"BLOCKED");
   assert.equal(evaluateDeliveryEvidence(cwd).taskState.effectiveApproved,true);

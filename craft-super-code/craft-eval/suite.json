@@ -8,7 +8,7 @@
   "approved_by": "desean",
   "claim": {
     "statement": "craft-super-code 的确定性验证脚本、双宿主 manifest/overlay、生成器适配器和 Tier 2.5/3 评测框架在本机可运行通过",
-    "scope": "确定性本机验证；不包含真实 agent 行为触发、真实项目 L1/L2 演练、GraphQL/proto 适配器",
+    "scope": "确定性本机验证；不包含真实 agent 行为触发、真实项目 具体模块 演练、GraphQL/proto 适配器",
     "limitations": [
       "Tier 2 留出集 rank-1 9/14 = 64.3% 是冻结诚实基线，本 suite 只检查结构合法，不要求达到某个准确率",
       "Tier 2.5/3 只验证 framework dry-run 与 fixture；未用真实 agent CLI 采集 gateway 证据",

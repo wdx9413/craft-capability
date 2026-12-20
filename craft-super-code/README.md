@@ -7,7 +7,7 @@
 | 手动确认（默认） | “先给方案，等我确认” | 方案和验收时确认，已确认的决定不重复询问 |
 | 自动完成 | “自动完成并验证，遇到问题继续修复” | 在授权范围内执行、复测、独立评审并报告，缺权限或关键决策时停下 |
 
-明确指令“使用 L5 自动完成”对应 `--mode L5`，等价于 `--mode auto --min-tier L3`。兼容写法只对当前任务有效。单独指定检查强度或询问 L5 含义均不授权自动执行。两种模式均不授予合并、发布或其他额外权限。检查强度由命令自动判断，向用户说明具体会查什么。
+两种模式共用验证和评审标准，按实际变更补充检查。合并和发布须有明确授权。
 
 ## 安装
 
@@ -41,7 +41,7 @@ Go / Rust 目前只做额外探测，不属于承诺范围。
 
 **只记一个入口：`/super-code`。** 不知道怎么开始就输它，不带参数也行——会先问你想做哪一类（改个小东西 / 加改功能 / 排故障 / 复盘 / 不确定），然后只给你下一步，不背菜单。
 
-装好后也可以直接说人话，router 会判定档位并选下一步：
+装好后也可以直接说人话，router 会识别风险并选下一步：
 
 ```text
 /super-code 这个需求该走哪一步
@@ -91,7 +91,7 @@ references/       workflow、artifact-templates、policy、gates、learning、
 scripts/          除下列既有脚本外，新增约束化工具：
                   handoff（交接清单生成/校验/续作/归档）、brief（开工必读）、
                   redlines-check（红线机器校验）、rework（拦截后重修状态机）、
-                  classify（判档确定性信号）、tickets-check（ticket 结构与 DAG）、
+                  classify（评估风险确定性信号）、tickets-check（ticket 结构与 DAG）、
                   rules-gc（陈旧规则扫描与受控归档）、review-evidence-check（证据门）、
                   gate-edit-check（放宽门检测）、contract-check（声明式完成契约）、
                   spec-archive / spec-converge（spec 生命周期）、
@@ -149,7 +149,7 @@ node scripts/run-behavioral-evals.mjs --dry-run   # Tier 2.5/3 评测计划（�
 node scripts/test-behavioral-evals.mjs # 行为评测运行器 fixture 测试
 node scripts/test-quality-tools.mjs   # 可执行质量门 fixture 测试
 
-# 约束化工具 fixture（开工必读/红线/交接/上下文/重修/判档/ticket/GC）
+# 约束化工具 fixture（开工必读/红线/交接/上下文/重修/评估风险/ticket/GC）
 node --test scripts/test-{brief,redlines,handoff,craft-gates,rework,quality-gate,classify,tickets-check,rules-gc}.mjs
 
 # 手动端到端（临时目录，不污染源仓库）
@@ -173,7 +173,7 @@ node scripts/run-behavioral-evals.mjs \
 
 # 新项目接入：先探测项目自己的命令（只读），再生成 policy 和文档骨架
 node scripts/detect-stack.mjs --root .
-node scripts/init-policy.mjs --dir . --detect --tier L1
+node scripts/init-policy.mjs --dir . --detect
 node scripts/init-docs.mjs --root .
 ```
 
@@ -196,8 +196,8 @@ node scripts/init-docs.mjs --root .
 | 可执行质量门 fixture 测试 | 66/66 pass（quality-gates、budget、coverage、flaky、test-quality、mutation、architecture、docs-drift、review-report、calibration、trend、learnings、affected-packages、agent-text-audit、usage-report、spec-review-check、CI 安装） |
 | 真实 Claude Tier 2.5（`--plugin-dir`，3 trials） | 6/6 = 100% 触发（2 条 signature 查询） |
 | 真实 Codex Tier 2.5 | unobserved（Codex 事件流不暴露 Skill 调用，不冒充通过） |
-| L1 端到端演练（玩具仓库） | 跑通 9 个阶段，暴露并修掉 3 个真问题（设计 §15c） |
-| 真实项目 L1 演练（craft-usage 真实代码副本） | 红→绿、双轴 review、retro、learning 6 道门；发现并修掉 import 即执行 `main()` 的 bug |
+| 局部变更端到端演练（玩具仓库） | 跑通 9 个阶段，暴露并修掉 3 个真问题（设计 §15c） |
+| 真实项目局部变更演练（craft-usage 真实代码副本） | 红→绿、双轴 review、retro、learning 6 道门；发现并修掉 import 即执行 `main()` 的 bug |
 | `claude plugin validate` | 通过 |
 | Codex 插件安装验证 | 通过（`codex plugin marketplace add .` + `codex plugin add craft-super-code@craft-super-code`，installed/enabled v0.3.0，验证后已清理） |
 
@@ -252,7 +252,7 @@ node scripts/init-docs.mjs --root .
 ## 设计要点
 
 - 核心做成可移植 Skill，Plugin 只做团队分发、hooks 和宿主适配。
-- 默认按复杂度分级（L0–L3），不强制每次走完整流程；跳过的阶段必须写原因。
+- 默认按改动确定检查项，不强制每次走完整流程；跳过的阶段必须写原因。
 - 文档产物分三类：**派生型**（物理 ERD、渲染文档）由脚本生成，禁止手写；**综合型**（逻辑 ER、数据字典、聚合目录、上下文地图）由 AI 起草、人确认语义；**决策型**（术语、ADR、契约）只能人拍板。
 - 强约束分五层：context、principle、policy、hook、platform。
 - 所有阶段 skill 用 `sc-*` 命名空间（本机 `~/.agents/skills` 的 115 个目录里有 15 个与上游流程同名）。前缀只解决命令名冲突，路由冲突靠「不要同时启用两个 router」。
@@ -261,7 +261,7 @@ node scripts/init-docs.mjs --root .
 
 ## 还没做
 
-- **真实项目演练**：已在 `craft-usage` 的真实代码副本（26 个文件，含真实库与测试）上跑完一次 L1：`--host` 过滤、红→绿、双轴 review、retro、learning record 六道门。演练发现并修掉一个真问题（脚本 import 即执行 `main()`）。尚未在 2–3 个不同项目上验证 retro 不产生垃圾规则。
+- **真实项目演练**：已在 `craft-usage` 的真实代码副本（26 个文件，含真实库与测试）上跑完一次局部变更：`--host` 过滤、红→绿、双轴 review、retro、learning record 六道门。演练发现并修掉一个真问题（脚本 import 即执行 `main()`）。尚未在 2–3 个不同项目上验证 retro 不产生垃圾规则。
 - **Tier 2.5 / Tier 3 真实验收**：Claude Tier 2.5 已完成 3 trials × 2 查询 = 6/6 触发（`--plugin-dir` + `stream-json`）；Codex 因不暴露 Skill 事件记为 unobserved；Tier 3 输出质量与 nightly CI 仍未做。
 - **产品/立项层**：不替代 BRD/PRD 流程。业务立项仍用项目自己的流程，Super Code 从「已有软件任务」进入。
 - **可执行质量门**：脚本与 fixture 测试已就位（见 `references/quality-gates.md`），但尚未在真实大型仓库上跑出 CI 历史/趋势；reviewer gold set、architecture rules、quality budget 需要每个项目自己配置。
@@ -269,7 +269,7 @@ node scripts/init-docs.mjs --root .
 
 已补齐：生成器支持 SQL DDL / Prisma / JSON Schema / GraphQL / proto（后两者为契约视图）；`sc-implement-graph` 作为 `sc-orchestrate` 的别名命令；可执行质量门、CI/git hook 安装器与跨项目学习聚合。
 
-历史记录（2026-12-15，旧上下文门禁已移除）：开工必读（`brief.mjs` + SessionStart 注入）、红线机器校验（`redlines-check.mjs`）、skill 步骤→工具单一登记（`references/skill-tools.md`）、判档信号工具（`classify.mjs`）、ticket 结构/DAG 硬门（`tickets-check.mjs`）、验收量具 Stop 拦截（`hooks/quality-gate.mjs`，默认 all，可 `SC_QUALITY_GATE_ENABLED=false` 关闭；`hooks/stop.mjs` 协调 loop 与质量门只输出一个 block）、拦截后重修状态机（`rework.mjs`）、上下文用量主动监控（`hooks/context-guard.mjs`，从 hook payload 或 transcript 最后一条 usage 折算，阈值 `SC_CONTEXT_THRESHOLD` 默认 0.8，`SC_CONTEXT_WINDOW` 默认 200000）、交接清单生成/校验/续作/归档（`handoff.mjs` + bootstrap 注入续作指针）、陈旧规则受控归档（`rules-gc.mjs`，须人确认 manifest）。新增工具均带 fixture 测试（90/90 通过）；端到端验证覆盖「达阈值→block→生成交接→新会话读取续作」与「质量门失败→rework start/verify/resolve→归档」。
+历史记录（2026-12-15，旧上下文门禁已移除）：开工必读（`brief.mjs` + SessionStart 注入）、红线机器校验（`redlines-check.mjs`）、skill 步骤→工具单一登记（`references/skill-tools.md`）、评估风险信号工具（`classify.mjs`）、ticket 结构/DAG 硬门（`tickets-check.mjs`）、验收量具 Stop 拦截（`hooks/quality-gate.mjs`，默认 all，可 `SC_QUALITY_GATE_ENABLED=false` 关闭；`hooks/stop.mjs` 协调 loop 与质量门只输出一个 block）、拦截后重修状态机（`rework.mjs`）、上下文用量主动监控（`hooks/context-guard.mjs`，从 hook payload 或 transcript 最后一条 usage 折算，阈值 `SC_CONTEXT_THRESHOLD` 默认 0.8，`SC_CONTEXT_WINDOW` 默认 200000）、交接清单生成/校验/续作/归档（`handoff.mjs` + bootstrap 注入续作指针）、陈旧规则受控归档（`rules-gc.mjs`，须人确认 manifest）。新增工具均带 fixture 测试（90/90 通过）；端到端验证覆盖「达阈值→block→生成交接→新会话读取续作」与「质量门失败→rework start/verify/resolve→归档」。
 对照 pstack 一手源后的补强（同日）：`references/principles.md` 收录可验证单元序列、载荷分流、不重做继承状态、结构优先、可证伪等原则；`handoff.mjs resume` 增加 done_inherited / resume_point / 继承声明需再验证的续作契约；`tickets-check.mjs` 增加可选 `unit_bracket`（绿态→单变更→检查→绿态）校验；行为评测增加 `--blind` 模式（去掉 eval 框架、skill 列表与 SKILLS_USED 自报，触发判定只用真实 tool_use）。仍是宿主中立，不照搬 Cursor 专属能力；暂停安全、项目本地 verify skill 生成、跨厂商 review panel 记录在 principles.md「尚未工具化」，待环境/授权齐备再做。
 
 这些是**工具与钩子层**的补齐；真实项目规模与多项目 retro 验证仍见上节「还没做」。

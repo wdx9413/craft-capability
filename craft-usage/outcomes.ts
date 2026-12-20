@@ -47,12 +47,13 @@ export function outcomes(directories: string[]) {
       const plans = JSON.parse(fs.readFileSync(file, 'utf8'));
       for (const row of Object.values<any>(plans)) {
         if (!Number.isSafeInteger(row?.attempts) || row.attempts < 1 ||
-            !['L1', 'L2', 'L3'].includes(row.tier) || !Array.isArray(row.uses) ||
+            !Array.isArray(row.uses) ||
             typeof row.passed !== 'boolean' || typeof row.firstPass !== 'boolean') {
           incomplete = true;
           continue;
         }
-        const key = row.tier + (row.uses.length ? '/used' : '/unrecorded');
+        const mode = ['manual', 'auto'].includes(row.mode) ? row.mode : 'unknown';
+        const key = mode + (row.uses.length ? '/used' : '/unrecorded');
         const group = groups.get(key) ?? empty();
         groups.set(key, group);
         const usage = row.usage?.tokens;

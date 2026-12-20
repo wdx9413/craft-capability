@@ -23,10 +23,10 @@ Super Code 的唯一入口。**不知道这套能力怎么用，就输这个命�
 
 用户说明任务后，按 `super-code` skill 的 Step 1–4 执行：
 
-1. 判定档位（L0 / L1 / L2 / L3），用一行说明理由，允许用户纠正。
+1. 识别风险（文案 / 局部变更 / 跨模块 / 涉及状态或并发），用一行说明理由，允许用户纠正。
 2. 只选**下一步**，不要列出整条链。
 3. 跳过的阶段必须写原因（`spec.md` 的 `Skipped stages` 或 PR body）。
-4. 到了人的门就停下：不替用户回答 grill 的问题、不替用户确认 seam、不替用户批准 ticket 拆分。
+4. 默认手动确认，在方案和验收节点等待。明确要求自动完成时独立审查并复测。缺少权限或关键决策时暂停。
 
 ## 第一次使用
 
@@ -35,15 +35,15 @@ Super Code 的唯一入口。**不知道这套能力怎么用，就输这个命�
 ```bash
 node "${CLAUDE_PLUGIN_ROOT}/scripts/init-docs.mjs" --root .
 node "${CLAUDE_PLUGIN_ROOT}/scripts/detect-stack.mjs" --root .
-node "${CLAUDE_PLUGIN_ROOT}/scripts/init-policy.mjs" --dir . --detect --tier L1
+node "${CLAUDE_PLUGIN_ROOT}/scripts/init-policy.mjs" --dir . --detect
 ```
 
-三个命令都只读或只建缺失文件，不覆盖已有内容。之后 `/super-code` 再判档。
+三个命令都只读或只建缺失文件，不覆盖已有内容。之后 `/super-code` 再评估风险。
 
 ## 什么时候不用它
 
 - 已经明确要某个阶段：直接 `/sc-grill`、`/sc-model`、`/sc-spec`、`/sc-tickets`、`/sc-tdd`、`/sc-review`、`/sc-audit`、`/sc-loop`、`/sc-orchestrate`、`/sc-retro`、`/sc-learn`、`/sc-classify`。
-- L0 小修：直接改，跑 lint 和 focused tests 即可。
+- 文案小修：直接改，跑 lint 和 focused tests 即可。
 - 纯问答、查资料、解释代码：不需要流程。
 
 Skill 正文：`${CLAUDE_PLUGIN_ROOT}/skills/super-code/SKILL.md`。本命令与 skill 共用同一套 Step 1–4，不构成第二个 router。

@@ -1,6 +1,6 @@
 ---
 name: sc-model
-description: Maintains the domain and structural docs a codebase needs before and during implementation — glossary terms in CONTEXT.md, bounded-context canvas and map, aggregate and domain-event catalogs, logical ER model, generated physical ERD and data dictionary, state machines, C4 context/container, and ADRs. Use when a feature changes entities, schema, or lifecycle; when the user says "model this", "write the domain docs", "draw the ER diagram", or "we need a glossary" (CONTEXT.md); when an agent may invent entity or field names that already exist; or when a diff touches persisted state. Part of the Super Code pack; not for one-off scripts or L0 typo fixes. 中文：维护领域与结构文档——术语表、上下文地图、聚合目录、领域事件、逻辑 ER、生成的物理 ERD、数据字典、状态机、C4、ADR；当改动涉及实体、schema 或生命周期，或用户说“画 ER 图”“补个状态机”“写领域文档”时使用。
+description: Maintains the domain and structural docs a codebase needs before and during implementation — glossary terms in CONTEXT.md, bounded-context canvas and map, aggregate and domain-event catalogs, logical ER model, generated physical ERD and data dictionary, state machines, C4 context/container, and ADRs. Use when a feature changes entities, schema, or lifecycle; when the user says "model this", "write the domain docs", "draw the ER diagram", or "we need a glossary" (CONTEXT.md); when an agent may invent entity or field names that already exist; or when a diff touches persisted state. Part of the Super Code pack; not for one-off scripts or 文案 typo fixes. 中文：维护领域与结构文档——术语表、上下文地图、聚合目录、领域事件、逻辑 ER、生成的物理 ERD、数据字典、状态机、C4、ADR；当改动涉及实体、schema 或生命周期，或用户说“画 ER 图”“补个状态机”“写领域文档”时使用。
 license: MIT
 compatibility: Claude Code, Codex; docs/ and CONTEXT.md
 metadata:
@@ -34,11 +34,11 @@ AI 写代码的速度已经超过人逐行阅读的速度。如果结构不写�
 - 用户说"建个模型""写领域文档""画 ER 图""补个术语表"。
 - agent 即将命名一个可能已存在的实体或字段。
 - diff 触及 schema 或持久化状态，需要确认模型文档是否过期。
-- L2+ 任务的 `model` 阶段。
+- 跨模块变更任务的 `model` 阶段。
 
 不用：
 
-- L0 单文件小修、文档错字。
+- 文案单文件小修、文档错字。
 - 纯重构且不改变任何外部可观察结构。
 - 只是读 `CONTEXT.md` 查词——那是一行习惯，不是本 skill。
 
@@ -58,16 +58,12 @@ AI 写代码的速度已经超过人逐行阅读的速度。如果结构不写�
 
 用两行报告你找到了什么，然后只问剩下的。
 
-### Step 2: 判断 tier 与产物集合
+### Step 2: 根据实际变更选择产物
 
-| Tier | 产物 |
-|---|---|
-| L0 | 无（除非改了术语） |
-| L1 | 术语增量；逻辑 ER 增量（若改 schema）；派生物理 ERD；状态机（若有生命周期） |
-| L2 | 上列 + 上下文画布 + 上下文地图 + 聚合目录 + 领域事件目录 + C4-1/2 |
-| L3 | 上列 + 决策地图（交给 `super-code` 路由到 wayfinder 流程） |
-
-**不要给 L1 任务加上下文地图。** 多写的文档不会被读，只会被维护。
+- 修正文案时仅同步变化的术语。
+- 数据结构变更时更新逻辑 ER 和派生物理 ERD。
+- 跨领域时补上下文地图、聚合和事件契约。
+- 涉及多项待定决策时建立决策地图。
 
 ### Step 2.5: 模型盘点（world model，条件触发）
 
@@ -77,9 +73,7 @@ AI 写代码的速度已经超过人逐行阅读的速度。如果结构不写�
 |---|---|---|---|---|---|---|
 | <模型或上下文> | <中文名> | <英文名或代码标识> | <概念列表> | <关系方向/基数> | <不变量> | <@handle> |
 
-- Tier 规则：L0 跳过，写 `N/A: <理由>`；L1 只列被改动的模型（短表）；L2+ 全量盘点。
-- 落盘位置：L2+ 全量盘点写进 `CONTEXT-MAP.md` 的新小节 `## 模型盘点`；单上下文项目（无 `CONTEXT-MAP.md`）写进 `docs/domain/aggregates.md` 的顶部小节 `## 模型盘点`。不新增文件。
-- 用户明确要求（"做模型盘点"/"世界模型"/"先把模型讲清楚"）时，即使 L0/L1 也做全量或短表；用户没要求就按 tier。
+- 只列受影响模型，不涉及模型时写明原因。跨领域的盘点放在 CONTEXT-MAP.md。用户明确要求模型盘点时按要求执行。
 - 数据来源：`CONTEXT.md` 术语、`aggregates.md`、`CONTEXT-MAP.md`、逻辑 ER、代码/schema 交叉取证；不编造。
 
 ### Step 3: 按类型处理
@@ -165,7 +159,7 @@ Model: 新增 Payment 聚合（3 条不变量），Order 状态机加 Refunded �
 
 ## Red Flags
 
-- 一个 L2 任务改了 3 个以上模块，没有任何模型产物。
+- 一个跨模块任务改了 3 个以上模块，没有任何模型产物。
 - `docs/data/physical-er.md` 与 schema 不一致——有人在手改派生件。
 - 逻辑 ER 只写"一对多"，没写可选性。
 - 聚合没有列出不变量。
@@ -190,7 +184,7 @@ Model: 新增 Payment 聚合（3 条不变量），Order 状态机加 Refunded �
 
 ## See Also
 
-- `super-code` — 路由与 tier 判定
+- `super-code` — 路由与风险识别
 - `sc-grill` — 澄清阶段，产出的决策是本 skill 的输入
 - `sc-spec` — spec 的 `Model` 一节引用本 skill 的产物
 - `references/artifact-templates.md` — 全部模板

@@ -1,6 +1,6 @@
 ---
 name: sc-review
-description: 对 diff 或 PR 作双轴审查。Standards 轴查编码标准、命名、分层、错误模式；Spec 轴查是否实现 spec、是否有 scope creep、是否偏离要求。两个轴独立运行，输出不合并排序，每条发现引用具体行；人拥有最终 QA、产品判断与合并权，agent review 不是正确性证明。Use when 代码写完、需审查 PR/diff；不用于 L0 笔误，不替代人工 QA。  中文补充：当用户说 review 一下、审一下这个 PR、每条问题标到具体行、看看有没有偏离要求时使用。
+description: 对 diff 或 PR 作双轴审查。Standards 轴查编码标准、命名、分层、错误模式；Spec 轴查是否实现 spec、是否有 scope creep、是否偏离要求。两个轴独立运行，输出不合并排序，每条发现引用具体行；人拥有最终 QA、产品判断与合并权，agent review 不是正确性证明。Use when 代码写完、需审查 PR/diff；不用于文案笔误，不替代人工 QA。  中文补充：当用户说 review 一下、审一下这个 PR、每条问题标到具体行、看看有没有偏离要求时使用。
 license: MIT
 compatibility: Claude Code, Codex
 metadata:
@@ -24,7 +24,7 @@ allowed-tools: Read Grep Glob Bash
 
 不用：
 
-- L0 单文件笔误或错字（直接 lint + focused tests 即可）。
+- 文案单文件笔误或错字（直接 lint + focused tests 即可）。
 - 替代人工 QA、产品判断或合并决策。
 - 断言“review 过了所以代码一定正确”。
 
@@ -79,7 +79,7 @@ allowed-tools: Read Grep Glob Bash
 - **One-way doors**：diff 是否新增不可逆动作（发送、删除、付款、发布、不可逆迁移）。命中就必须有人确认或硬拦截；测试不能撤销已发生的外部动作。
 - **Recurrence guard**：每条标 `fixed` 的发现，必须写 `recurrence_guard`——加了什么测试/lint/类型/CI 检查，或 `N/A: <为什么无法机械化>`。只修代码不加防复发检查的，不能标 `fixed`，改标 `skipped` 并说明。
 
-### 步骤 2：可选 Model drift 轴（仅 L2+）
+### 步骤 2：可选 Model drift 轴（仅跨模块变更）
 
 仅当 `policy gates.requireModelConfirmation` 为 true 时，启动第三个独立上下文，检查 diff 是否让聚合目录、逻辑 ER、状态机失效。此轴不进默认 review，由 policy 控制。该轴除检查产物是否存在与失效外，还核对：新实体/字段名是否已进术语表并保持一个概念一个名字；关系方向、基数与逻辑 ER 是否一致；聚合边界是否被 diff 改变而未过确认。命名与抽象质量问题记为发现（axis: model-drift），由人裁决。
 
@@ -89,7 +89,7 @@ allowed-tools: Read Grep Glob Bash
 
 ### 步骤 3.5：Goldfish spec review（spec/design 文档，不是代码 diff）
 
-当用户说「EGM / Goldfish / 先审方案 / spec review / 评审设计文档」，或 L2+ 且 spec 尚未批准实现时，按 `references/spec-review-protocol.md` 做三段式评审。三个 fresh-context 评审者只读 spec + 引用产物，不看起草对话：先 comprehension check，再 adversarial gap review，最后 implementation readiness。报告分别写 `spec-comprehension.md`、`spec-gaps.md`、`spec-readiness.md`；readiness 给 `Decision: go|no-go`。此模式不改生产代码，只写 `.scratch` 评审报告。宿主无法提供 fresh context 时写 `unavailable`，不要伪造评审。
+当用户说「EGM / Goldfish / 先审方案 / spec review / 评审设计文档」，或跨模块变更且 spec 尚未批准实现时，按 `references/spec-review-protocol.md` 做三段式评审。三个 fresh-context 评审者只读 spec + 引用产物，不看起草对话：先 comprehension check，再 adversarial gap review，最后 implementation readiness。报告分别写 `spec-comprehension.md`、`spec-gaps.md`、`spec-readiness.md`；readiness 给 `Decision: go|no-go`。此模式不改生产代码，只写 `.scratch` 评审报告。宿主无法提供 fresh context 时写 `unavailable`，不要伪造评审。
 
 ### 步骤 4：复审与人工决策
 
@@ -107,14 +107,14 @@ allowed-tools: Read Grep Glob Bash
 | "review 缺失行号也行，大概位置够用" | 发现必须包含位置、触发条件、可观察后果三要素，否则无法复核 |
 | "改动太大了一次看不完，先过一遍" | 大 diff 的审查深度会崩。超过约 400 行先拆，拆不动就分批给独立结论 |
 | "安全问题交给安全团队" | 本次改动引入的认证/授权/注入风险，review 就要拦；没有安全团队时更要在场 |
-| "模型漂移不用管，CI 会兜底" | 派生型 CI 兜底不代替人对模型语义的确认（L2+ 需 Model drift 轴） |
+| "模型漂移不用管，CI 会兜底" | 派生型 CI 兜底不代替人对模型语义的确认（跨模块变更需 Model drift 轴） |
 
 ## Red Flags
 
 - 只输出一张合并排序后的发现列表（两轴已合并）。
 - 发现不引用具体 diff 行或 spec 行。
 - agent 自称 review 通过，声称代码正确。
-- L2+ 任务 `gates.requireModelConfirmation` 为 true 却未启动 Model drift 轴。
+- 跨模块变更任务 `gates.requireModelConfirmation` 为 true 却未启动 Model drift 轴。
 - 审查中引入新功能建议（应开新 spec，不在 review 内处理）。
 - 用户可见改动只看了 diff，没有 runtime evidence，也没有写 `N/A: <原因>`。
 - 单向门动作没有被标出，或没有人工确认/硬拦截。
@@ -127,7 +127,7 @@ allowed-tools: Read Grep Glob Bash
 - [ ] 每条发现包含位置、触发条件、可观察后果、证据锚点四要素，并标注级别、归属与处置（disposition）。
 - [ ] 命中风险面时已启动 Security 轴（或写明 N/A 的理由）。
 - [ ] Standards 轴未判断 spec 完整性；Spec 轴未重排 Standards 发现。
-- [ ] 可选 Model drift 轴仅在 `gates.requireModelConfirmation` 为 true 时启动（L2+）。
+- [ ] 可选 Model drift 轴仅在 `gates.requireModelConfirmation` 为 true 时启动（跨模块变更）。
 - [ ] 人做最终 QA、产品判断与合并决策；agent 未自批自合并。
 - [ ] 未以“agent review 过了”等同“代码正确”。
 - [ ] 发现写成 `review-report.mjs` 可校验的 JSON（file/line/severity/trigger/consequence/evidence/disposition），并通过去重与 `--fail-on` 检查；再经 `review-evidence-check.mjs` 确认证据锚点与 `fixed` 的 recurrence_guard。
@@ -138,7 +138,7 @@ allowed-tools: Read Grep Glob Bash
 
 ## See Also
 
-- `super-code` — 路由与 tier 判定（review 为 L1/L2 的审查阶段）
+- `super-code` — 路由与风险识别（review 为 功能变更 的审查阶段）
 - `sc-model` — 聚合目录、逻辑 ER、状态机（Model drift 轴的输入）
 - `sc-tdd` — 在确认 seam 上实现，review 的输入即 diff
 - `docs/design/super-code-design.md` 第 6.5 节（双轴 review）

@@ -29,7 +29,7 @@ allowed-tools: Read Grep Glob Edit Bash
 
 不用：
 
-- L0 级小修，没有流程层面的发现。
+- 文案级小修，没有流程层面的发现。
 - 要把候选直接变成规则（那是 `sc-learn` + 人批准，本 skill不做）。
 - 代码缺陷、业务 Bug、安全漏洞（走 defect 记录，不是学习候选）。
 
@@ -96,13 +96,12 @@ status: candidate
 trust: unreviewed
 ttl_days: 30
 created_at: "2026-12-07T00:00:00Z"
-tier_min: L1
 counter_example: "单租户部署下不适用"
 supersedes: null
 superseded_by: null
 ```
 
-`fingerprint` 是 `promote-learnings.mjs` 写入门必填项，格式 `<path>#<symbol>::<topic>`——漏了它，候选会在第一道门就被拒。`category` 只用于本 skill 的六类归类，不是 `learn.v1` 的必填字段，但保留它便于人筛选。`status` 一律写 `candidate`（由 `sc-learn` 的验证门推进）；`trust` 一律写 `unreviewed`（只有人能提升）；`ttl_days` 默认 30；`tier_min` 从哪个档位起适用，默认 `L1`。
+`fingerprint` 是 `promote-learnings.mjs` 写入门必填项，格式 `<path>#<symbol>::<topic>`——漏了它，候选会在第一道门就被拒。`category` 只用于本 skill 的六类归类，不是 `learn.v1` 的必填字段，但保留它便于人筛选。`status` 一律写 `candidate`（由 `sc-learn` 的验证门推进）；`trust` 一律写 `unreviewed`（只有人能提升）；`ttl_days` 默认 30；`tier_min` 从哪个档位起适用，默认 `局部变更`。
 
 每个会议最多输出 3 条候选，按严重性降序排列。没有候选时写一行"无学习候选"并结束，不要凑数。
 

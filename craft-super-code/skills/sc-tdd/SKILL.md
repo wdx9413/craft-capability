@@ -113,7 +113,7 @@ description: Discipline skill for test-driven development on confirmed public se
 
 ## See Also
 
-- `super-code` — 路由与档位判定，决定是否进入 sc-tdd
+- `super-code` — 路由与风险识别，决定是否进入 sc-tdd
 - `sc-spec` — 提供已确认的 seam 与 spec，sc-tdd 的输入
 - `sc-review` — 重构与两轴 review，在 sc-tdd 之后进行
 - `sc-retro` — 将 TDD 过程中的问题沉淀为学习记录

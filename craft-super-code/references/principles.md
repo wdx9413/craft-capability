@@ -80,7 +80,7 @@
 
 **动作**：写实现决策前列出 2 个候选形状（类型/签名/模块边界），用三判据打分，写明被否形状及原因。有争议的设计走对抗评审，不要一个人拍板。
 
-**落地**：`sc-model`/`sc-spec` 的模型语义确认门（L2+ 硬门）、Goldfish 三段式 fresh-context spec review、可选的对抗审查 agent。
+**落地**：`sc-model`/`sc-spec` 的模型语义确认门（跨模块变更硬门）、Goldfish 三段式 fresh-context spec review、可选的对抗审查 agent。
 
 ### 边界纪律
 

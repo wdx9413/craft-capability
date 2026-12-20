@@ -4,6 +4,6 @@ description: Maintain domain and structural docs: glossary, aggregates, logical 
 
 # /sc-model
 
-Produces model artifacts (terminology, logical ER, physical ERD, state machine) for L1/L2 changes.
+Produces model artifacts (terminology, logical ER, physical ERD, state machine) for 功能变更 changes.
 
 Invoke the `sc-model` skill: see `${CLAUDE_PLUGIN_ROOT}/skills/sc-model/SKILL.md`. This skill is model-invoked and can also be called directly by the user.

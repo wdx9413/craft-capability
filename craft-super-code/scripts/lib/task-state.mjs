@@ -79,7 +79,7 @@ export function computePlanHash({
   planSummary = "",
   files = [],
   keywords = [],
-  recommendedTier = "L1",
+  checks = [],
   constraints = [],
   acceptanceItems = [],
   publicApiChange = false,
@@ -90,7 +90,7 @@ export function computePlanHash({
     planSummary: String(planSummary || "").trim(),
     files: [...new Set((Array.isArray(files) ? files : []).map((f) => String(f).replace(/\\/gu, "/").trim()).filter(Boolean))].sort(),
     keywords: [...new Set((Array.isArray(keywords) ? keywords : []).map((k) => String(k).trim().toLowerCase()).filter(Boolean))].sort(),
-    recommendedTier: String(recommendedTier || "L1"),
+    checks: [...new Set(checks)].sort(),
     acceptanceItems: [...new Set((Array.isArray(acceptanceItems) ? acceptanceItems : []).map((a) => String(a).trim()).filter(Boolean))].sort(),
     publicApiChange: publicApiChange === true,
     stateOrConcurrency: stateOrConcurrency === true,
@@ -228,7 +228,7 @@ export function writeTaskState(root, input, options = {}) {
     planSummary: input.planSummary,
     files: input.scopeFiles || input.files || [],
     keywords: input.keywords || [],
-    recommendedTier: input.recommendedTier || prev?.recommendedTier || "L1",
+    checks: input.checks ?? prev?.checks ?? [],
     constraints: input.constraints ?? prev?.constraints ?? [],
     acceptanceItems: input.acceptanceItems || [],
     publicApiChange: input.publicApiChange,
@@ -262,7 +262,7 @@ export function writeTaskState(root, input, options = {}) {
     gate: input.gate || prev?.gate || "plan",
     mode: input.mode || prev?.mode || "manual",
     action: input.action || prev?.action || (approved ? "IMPLEMENT" : "WAIT_PLAN"),
-    recommendedTier: input.recommendedTier || prev?.recommendedTier || "L1",
+    checks: input.checks ?? prev?.checks ?? [],
     approved,
     scopeFiles: Array.isArray(input.scopeFiles) ? input.scopeFiles : (Array.isArray(input.files) ? input.files : (prev?.scopeFiles || [])),
     acceptanceItems: Array.isArray(input.acceptanceItems) ? input.acceptanceItems : (prev?.acceptanceItems || []),
@@ -295,7 +295,7 @@ export function writeTaskState(root, input, options = {}) {
     gate: state.gate,
     mode: state.mode,
     action: state.action,
-    recommendedTier: state.recommendedTier,
+    checks: state.checks,
     approved: state.approved,
     branch: state.branch,
     baseSha: state.baseSha,
@@ -413,18 +413,6 @@ export function checkReceiptFreshness(receipt, { fp, currentBranch, taskId }) {
   return { fresh: reasons.length === 0, reasons, recordedHash };
 }
 
-function isCoverageRequired({ root, task, fileClasses, options, env }) {
-  if (!fileClasses.requiresCoverage) return false;
-  if (task?.recommendedTier === "L3" || options.requireCoverage === true) return true;
-  if (options.requireCoverage === false) return false;
-  const envVal = String(env.SC_REQUIRE_COVERAGE || "").trim().toLowerCase();
-  if (envVal === "1" || envVal === "true") return true;
-  if (envVal === "0" || envVal === "off" || envVal === "false") return false;
-  if (task?.requireCoverage === true) return true;
-  if (task?.recommendedTier === "L3") return true;
-  if (task?.recommendedTier === "L2" && hasCoverageTooling(root)) return true;
-  return false;
-}
 
 /**
  * Shared delivery evidence evaluator used by verify, coverage, review, stop-gate,
@@ -506,7 +494,7 @@ export function evaluateDeliveryEvidence(root, options = {}) {
   }
 
   // 2) Coverage evaluation
-  const covRequired = hasChanges && isCoverageRequired({ root: resolvedRoot, task, fileClasses, options, env });
+  const covRequired = hasChanges && fileClasses.requiresCoverage;
   let coverage;
   if (!hasChanges) {
     coverage = { status: "not_applicable", reason: "no_changes", required: false, receipt: covRec };
@@ -517,9 +505,7 @@ export function evaluateDeliveryEvidence(root, options = {}) {
   } else if (fp.status === "unknown") {
     coverage = { status: "unverified", reason: "target_unknown", required: covRequired, reasons: fp.unknownReasons, receipt: covRec };
   } else if (!covRec) {
-    coverage = covRequired
-      ? { status: "unverified", reason: "missing_coverage", required: true, receipt: null }
-      : { status: "not_applicable", reason: "coverage_optional", required: false, receipt: null };
+    coverage = { status: 'unverified', reason: 'missing_coverage', required: true, receipt: null };
   } else if (covRec.ok !== true || covRec.status === "fail" || [covRec.lines,covRec.branches].some(
     item => !Number.isSafeInteger(item?.total) || item.total < 0 || item.covered !== item.total
   ) || !(covRec.lines.total || covRec.branches.total)) {
@@ -535,14 +521,11 @@ export function evaluateDeliveryEvidence(root, options = {}) {
 
   // 3) Review evaluation
   const autoReviewMode = String(options.autoReviewMode ?? env.SC_AUTO_REVIEW ?? "auto").trim().toLowerCase();
-  const needsReview = task?.recommendedTier === "L3" || autoReviewMode === "always" || (autoReviewMode !== "off" && task?.recommendedTier !== "L1");
   let review;
   if (!hasChanges) {
     review = { status: "not_applicable", reason: "no_changes", receipt: reviewRec };
   } else if (fp.status !== "unknown" && fileClasses.isPureDocs && autoReviewMode !== "always") {
     review = { status: "not_applicable", reason: "pure_docs", receipt: reviewRec };
-  } else if (!needsReview) {
-    review = { status: "not_applicable", reason: "review_not_required", receipt: reviewRec };
   } else if (fp.status === "unknown") {
     review = { status: "unverified", reason: "target_unknown", reasons: fp.unknownReasons, receipt: reviewRec };
   } else if (!reviewRec) {

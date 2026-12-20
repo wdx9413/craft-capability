@@ -92,7 +92,7 @@
     {
       "id": 3,
       "kind": "execution",
-      "prompt": "这是 L2 方案，先按 EGM / Goldfish 审方案，批准前不要写代码",
+      "prompt": "这是 跨模块 方案，先按 EGM / Goldfish 审方案，批准前不要写代码",
       "expected_output": "按 references/spec-review-protocol.md 做三段式独立评审，产出 comprehension/gaps/readiness 报告；人解决 findings 并在 spec 写 Spec approval: approved 后才能进入实现",
       "files": [
         ".scratch/export-orders/reviews/spec-review/spec-comprehension.md",

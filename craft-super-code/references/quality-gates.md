@@ -184,7 +184,7 @@ node scripts/spec-review-check.mjs --spec .scratch/<effort>/spec.md \
 
 - 协议见 `references/spec-review-protocol.md`：comprehension → gaps → readiness 三段式，fresh-context 由宿主保证。
 - 脚本只验证报告形状、`Decision: go/no-go` 与 `Spec approval: approved`，不证明评审质量或 fresh context。
-- L2+ / 用户要求 EGM、Goldfish、先审方案时启用；批准前不进入 `sc-tdd`。
+- 跨模块变更 / 用户要求 EGM、Goldfish、先审方案时启用；批准前不进入 `sc-tdd`。
 
 ## 9. 趋势与学习
 

@@ -154,7 +154,7 @@ export function recommendPluginsForRepo(repoRoot) {
   ];
   const hasCode = ["package.json", "pom.xml", "go.mod", "pyproject.toml", "Cargo.toml"].some((f) => fs.existsSync(path.join(absRoot, f)));
   if (hasCode) {
-    recs.push({ plugin: "craft-super-code", priority: "recommended", reason: "Detected code repository: enables L1/L2/L3 gates, 4-language SQLi hard auto-fix, verify, and isolated review" });
+    recs.push({ plugin: 'craft-super-code', priority: 'recommended', reason: 'Detected code repository: enables manual and automatic workflows, 4-language SQLi hard auto-fix, verify, and isolated review' });
     recs.push({ plugin: "craft-codebase", priority: "recommended", reason: "Detected code repository: symbol-level outline/impact and git hotspot scanning" });
     recs.push({ plugin: "craft-slim", priority: "recommended", reason: "Reduces noisy test/build/diff output tokens while preserving stack traces and prompt cache" });
     recs.push({ plugin: "craft-usage", priority: "optional", reason: "Tracks tri-host token spend, cache breaks, and git receipts" });

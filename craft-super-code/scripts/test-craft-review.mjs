@@ -70,27 +70,17 @@ test("craft-review builds redacted bounded packet and enforces LGTM / findings v
   }
 });
 
-test("classify supports quantified L1/L2/L3 routing and >5 caller dynamic escalation", () => {
+test('impact analysis follows the actual caller and file count', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "craft-classify-"));
   try {
-    const l1 = collectSignals(root, { files: ["src/a.ts"], callers: 2 });
-    assert.equal(l1.recommendedTier, "L1");
-    assert.equal(l1.escalationRequired, false);
-
-    // L1 escalates to L2 when callers > 5
-    const escL2 = collectSignals(root, { files: ["src/a.ts"], callers: 7 });
-    assert.equal(escL2.recommendedTier, "L2");
-    assert.equal(escL2.escalationRequired, true);
-    assert.ok(escL2.reasonCodes.includes("IMPACT_ESCALATION"));
-
-    // L2 (3-8 files) escalates to L3 when callers > 5
-    const escL3 = collectSignals(root, { files: ["a.ts", "b.ts", "c.ts"], callers: 10 });
-    assert.equal(escL3.recommendedTier, "L3");
-    assert.equal(escL3.escalationRequired, true);
-
-    // >8 files is already L3
-    const bigL3 = collectSignals(root, { files: Array.from({ length: 9 }, (_, i) => `f${i}.ts`) });
-    assert.equal(bigL3.recommendedTier, "L3");
+    assert.ok(!collectSignals(root, { callers: 5 }).checks.includes('调用方回归'));
+    assert.equal(collectSignals(root, { callers: 5 }).escalationRequired, false);
+    const impact = collectSignals(root, { callers: 6 });
+    assert.equal(impact.escalationRequired, true);
+    assert.ok(impact.reasonCodes.includes('IMPACT_ESCALATION'));
+    assert.ok(impact.checks.includes('调用方回归'));
+    const files = Array.from({ length: 9 }, (_, i) => `f${i}.ts`);
+    assert.ok(collectSignals(root, { files }).checks.includes('调用方回归'));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -149,7 +139,9 @@ test("partial, mixed and ambiguous review results cannot pass", async t => {
   fs.writeFileSync(path.join(root, ".craft/config.yaml"), "review:\n  max_diff_bytes: 5\n");
   const preview = await runReview({ root, dryRun: true }, { diff });
   assert.match(preview.text, /\+测\n\.\.\. \[diff truncated/);
-  const partial = await runReview({ root }, { diff, endpoint: {}, transport: () => assert.fail("partial review sent") });
+  const transport = t.mock.fn();
+  const partial = await runReview({ root }, { diff, endpoint: {}, transport });
+  assert.equal(transport.mock.callCount(), 0);
   assert.equal(partial.verdict, "TRUNCATED");
   assert.equal(partial.exitCode, 2);
 
@@ -174,7 +166,7 @@ test("partial, mixed and ambiguous review results cannot pass", async t => {
 
 test("craft-review falls back to isolated host CLI (codex/claude) with heterogeneous preference", async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "craft-cli-rev-"));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
   const diff = "+export const x = 1;";
 
   assert.equal(parseReviewArgs(["--backend", "codex"]).backend, "codex");

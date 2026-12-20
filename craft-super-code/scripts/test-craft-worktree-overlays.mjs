@@ -86,11 +86,12 @@ test("git topology loads craft-ctx zero-config fallback, .craft/config.yaml team
       "  envBranches: [test, pre]",
       "  cleanupOnMainMerge: ask",
       "  workflows:",
+      '    custom:',
+      '      prefix: feature/team-',
       "    hotfix:",
       "      prefix: hotfix/team-",
       "      base: master",
       "      promote: [master, pre]",
-      "      minTier: L3",
     ].join("\n") + "\n",
     "utf8",
   );
@@ -104,7 +105,8 @@ test("git topology loads craft-ctx zero-config fallback, .craft/config.yaml team
   assert.equal(d2.worktreeRoot, "../.my-wt");
   assert.equal(d2.cleanupOnMainMerge, "auto");
   assert.equal(d2.workflows.hotfix.prefix, "hotfix/team-");
-  assert.equal(d2.workflows.hotfix.minTier, "L3");
+  assert.equal(d2.workflows.hotfix.minTier, undefined);
+  assert.equal(d2.workflows.custom.base, 'master');
 });
 
 test("worktree resolver reuses current feature branch, recognizes cross-session worktree, protects pre/test, and cleans up merged main branches", (t) => {

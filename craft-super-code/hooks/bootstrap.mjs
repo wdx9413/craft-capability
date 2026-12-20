@@ -21,7 +21,7 @@ import { resolve } from "node:path";
 const BASE_MESSAGE =
   "Super Code is installed. Route with /super-code; stages: sc-classify, sc-grill, " +
   "sc-model, sc-spec, sc-tickets, sc-tdd, sc-review, sc-retro, sc-learn. " +
-  "Human gates: model confirmation (L2+), seam confirmation, ticket approval, merge. " +
+  'Manual waits for plan and acceptance. Auto requires explicit consent. Both respect authorization. ' +
   "Do not skip a stage without recording it in spec.md -> Skipped stages.";
 
 function emit(payload) {

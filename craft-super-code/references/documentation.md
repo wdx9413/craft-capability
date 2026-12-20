@@ -62,7 +62,7 @@ project/
 │   ├── architecture/
 │   │   ├── c4-context.md
 │   │   ├── c4-container.md
-│   │   └── <context>/CONTEXT.md   # Bounded Context Canvas（L2+）
+│   │   └── <context>/CONTEXT.md   # Bounded Context Canvas（跨模块变更）
 │   ├── adr/NNNN-<slug>.md
 │   └── runbooks/<feature>.md
 ├── .scratch/<effort>/          # 单次需求，不提交

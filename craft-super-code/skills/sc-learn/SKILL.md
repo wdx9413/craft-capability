@@ -92,7 +92,7 @@ schema_version: "learn.v1"
 id: "lr_20261207_a1b2c3"
 fingerprint: "docs/domain/aggregates.md::aggregate-before-schema"
 title: "改 schema 前必须先确认聚合边界"
-trigger: "L2 任务改动 ≥ 2 个聚合"
+trigger: "跨模块任务改动 ≥ 2 个聚合"
 action: "先更新 docs/domain/aggregates.md，再动 schema"
 domain: "domain-modeling"
 scope: project
@@ -115,7 +115,6 @@ status: candidate
 trust: unreviewed
 ttl_days: 30
 created_at: "2026-12-07T00:00:00Z"
-tier_min: L2
 counter_example: "单聚合改动不触发；已验证 #390 未出现该问题"
 supersedes: null
 superseded_by: null

@@ -1,13 +1,13 @@
 ---
 name: super-code
-description: Routes a software task to the right Super Code stage (classify, grill, model, spec, tickets, tdd, review, audit, loop, orchestrate, retro, learn) and picks only the next step. This is the pack's only router; stage skills use the sc- prefix to avoid name collisions. Use when the user invokes Super Code, asks how to start or which stage/order to use, or wants the lightweight-but-guarded development flow for a feature, refactor, bug fix, test, or release. Not for a request that already names a stage, nor for post-merge retro or lesson capture (use sc-retro / sc-learn). 中文：把研发任务路由到合适的 Super Code 阶段（判档、澄清、建模、写 spec、拆票、TDD、审查、收尾）；当用户调用 Super Code、不知道怎么开始、问这套能力或流程怎么用、从哪开始用、该走哪一步、先做什么、按什么顺序、要不要写 spec、还是直接改、该从哪一步开始，或想要整套轻量但有约束的研发流程时使用。当用户纠结某个阶段要不要做、能不能跳过、还是直接动手，或说按 Super Code 的流程跑一遍、用这套流程做这个重构时使用。
+description: Routes a software task to the right Super Code stage (classify, grill, model, spec, tickets, tdd, review, audit, loop, orchestrate, retro, learn) and picks only the next step. This is the pack's only router; stage skills use the sc- prefix to avoid name collisions. Use when the user invokes Super Code, asks how to start or which stage/order to use, or wants the lightweight-but-guarded development flow for a feature, refactor, bug fix, test, or release. Not for a request that already names a stage, nor for post-merge retro or lesson capture (use sc-retro / sc-learn). 中文：把研发任务路由到合适的 Super Code 阶段（评估风险、澄清、建模、写 spec、拆票、TDD、审查、收尾）；当用户调用 Super Code、不知道怎么开始、问这套能力或流程怎么用、从哪开始用、该走哪一步、先做什么、按什么顺序、要不要写 spec、还是直接改、该从哪一步开始，或想要整套轻量但有约束的研发流程时使用。当用户纠结某个阶段要不要做、能不能跳过、还是直接动手，或说按 Super Code 的流程跑一遍、用这套流程做这个重构时使用。
 ---
 
 # super-code: 路由
 
 ## Overview
 
-本 skill 是 Super Code 的唯一入口。它只做三件事：判定档位、选阶段、把控制权交回人。它**不**替用户做决策，也**不**自动跑完整链。
+本 skill 是 Super Code 的唯一入口。它只做三件事：识别风险、选阶段、按本次模式核对方案和验收。它**不**替用户做决策，也**不**自动跑完整链。
 
 每个阶段是一个独立 skill，可以单独调用。router 的价值在于让 agent 在"用户没说清要哪一步"时选对第一步，而不是把九个 skill 串成一条不可跳过的流水线。
 
@@ -49,9 +49,9 @@ description: Routes a software task to the right Super Code stage (classify, gri
 | 手动确认（默认） | “先给方案，等我确认” | 方案和验收时确认，已确认的决定不重复询问 |
 | 自动完成 | “自动完成并验证，遇到问题继续修复” | 在授权范围内执行、复测、独立评审并报告，缺权限或关键决策时停下 |
 
-明确指令“使用 L5 自动完成”对应 `--mode L5`，等价于 `--mode auto --min-tier L3`。兼容写法只对当前任务有效。单独指定检查强度或询问 L5 含义均不授权自动执行。两种模式均不授予合并、发布或其他额外权限。检查强度由命令自动判断，向用户说明具体会查什么。
+两种模式共用验证和评审标准，按实际变更补充检查。合并和发布须有明确授权。
 
-运行 classify 读取仓库、影响范围、调用方及风险信号，按推荐强度执行。保留用户要求的额外评审和建模步骤。
+运行 classify 读取仓库、影响范围、调用方及风险信号，按 checks 执行。保留用户要求的额外评审和建模步骤。
 
 ### Step 2: 选阶段并说明理由
 
@@ -88,14 +88,14 @@ Skipped: sc-tickets（单 ticket，无需拆）, sc-model（无实体变更）
 
 理由：沉默跳过会让下一次 agent 以为流程本来就没这一步。
 
-### Step 4: 把控制权交回人
+### Step 4: 按本次模式核对方案和验收
 
 router 不替用户回答 grill 的问题、不替用户确认 seam、不替用户批准 ticket 拆分。按当前模式处理方案和验收，其余授权边界保持不变。
 
 ## 阶段地图
 
 ```text
-sc-classify   判定 tier（也可由本 router 内联完成）
+sc-classify   识别变更风险（也可由本 router 内联完成）
 sc-grill      澄清 + 术语增量
 sc-model      聚合目录 / 逻辑 ER / 状态机 / 派生 ERD
 sc-spec       短 spec + seam 建议
@@ -113,7 +113,7 @@ sc-learn      写 defect / learning record，按门槛晋升
 
 | 借口 | 事实 |
 | --- | --- |
-| "这个任务很明显，不用判档位" | 判档位只花一句话；判错的代价是多写或少写一整轮文档 |
+| "这个任务很明显，不用评估风险" | 评估风险只花一句话；判错的代价是多写或少写一整轮文档 |
 | "顺手把整条链跑完吧" | 自动跑完整链就是 Superpowers 的重，本包的存在理由就是不做这件事 |
 | "跳过 model 阶段，代码里能看出来" | 代码只显示"现在是什么"，不显示"应该是什么"；agent 会把现状当规范 |
 | "用户没说清楚，我猜一个" | 猜错的成本由用户承担。问一个最关键的问题更便宜 |

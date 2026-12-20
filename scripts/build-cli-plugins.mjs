@@ -6,7 +6,7 @@
  *
  * Outputs into `dist/plugins/<name>/`:
  *   - craft-codebase   (bin/craft-cb.mjs)
- *   - craft-super-code (bin/craft-verify.mjs, bin/craft-review.mjs, bin/craft-classify.mjs, optional bash-guard/pre-compact hooks, on-demand references/tiers.md)
+ *   - craft-super-code (bin/craft-verify.mjs, bin/craft-review.mjs, bin/craft-classify.mjs, optional bash-guard/pre-compact hooks, on-demand references/checks.md)
  *   - craft-context    (bin/craft-ctx.mjs, optional zero-LLM UserPromptSubmit bin/craft-ctx-hook.mjs)
  *   - craft-datasec    (bin/hook.mjs + restored Claude/Codex hooks/hooks.json & codex-hooks.json)
  *   - craft-usage      (bin/craft-usage.mjs covering Claude Code + Codex + Antigravity)
@@ -171,19 +171,19 @@ const SUPER_CODE_STANDARDS_REF = `# 开工必读：工程红线、编码与验�
 - 宿主负责压缩。按提醒自动准备交接，用户选择换会话后才启动。
 
 ## 4. Subagent 决策边界（Context-Centric，拒绝机械按角色拆分）
-- **禁止过度拆分**：单仓 L1 / 简单 L2 改动由主循环直接完成，不按前端/后端/测试机械拆角色（避免 3–10× 无谓 Token 开销）。
+- **禁止过度拆分**：单仓 简单 改动由主循环直接完成，不按前端/后端/测试机械拆角色（避免 3–10× 无谓 Token 开销）。
 - **必须/优先派发只读 Subagent（按 Tool-call 模式返回精炼结论+文件行号，主循环掌控全局状态）的 4 个条件**：
   1. **高噪音数据污染主上下文**：跨 >=2 仓代码审计、海量构建/测试日志排查，把原始噪音隔离在 Subagent 独立窗口内。
   2. **无强依赖的并行探索**：多仓基线盘点、DB/API/前端独立方向排查，并发换取探索覆盖面与速度。
   3. **工具选择退化或指令强冲突**：先用延迟加载/裁剪治理，仍冲突时再隔离指令空间。
-  4. **独立审查与对抗性验证（Verifier）**：L2/L3 改动或高风险链路开发完成后，由不继承完整生成历史、仅看需求+验收标准+diff 的只读 Verifier Subagent 独立核查，降低自我确认偏差。
+  4. **独立审查与对抗性验证（Verifier）**：行为变更或高风险链路开发完成后，由不继承完整生成历史、仅看需求+验收标准+diff 的只读 Verifier Subagent 独立核查，降低自我确认偏差。
 - 仅当子任务必须与用户直接进行多轮独立交互时，才执行控制权 Handoff。
 
 ## 5. 两层分支拓扑、跨会话认领与 Worktree 生命周期（\`craft-worktree.mjs\`）
 - **仓库分支拓扑与需求映射**：优先读取 \`.craft/config.yaml\`（团队共享）+ \`.craft/config.local.yaml\`（个人覆盖）的 \`git:\` 配置（含 \`mainBranch\`、\`envBranches: [test, pre]\`、\`cleanupOnMainMerge: ask\`、\`workflows.{feature,bugfix,hotfix,docs}\`）；若仓库不便提交 \`.craft/\`，自动降级读取 \`craft-ctx\` 中带 \`git-topology\` / \`workflow\` 标签的仓库记忆（零配置）。
 - **第 1 层：复用优先 + 隔离开发分支（\`feat/csc-*\` / \`fix/csc-*\` / \`hotfix/csc-*\`）**：
   - 开工前运行 \`craft-worktree.mjs resolve --type <feature|bugfix|hotfix|docs> --topic "<需求>"\`：若用户指定分支或当前已在非主干/非环境开发分支上，直接复用，**不再嵌套切新分支**；若跨新会话聊同一任务，命中已有活跃 worktree 时直接续接；否则按需求类型从对应基线创建隔离 worktree 并 \`register\` 主题。
-  - 改动完成并通过 \`craft-verify\`（及 L2/L3 子代理增量 Review）后，**精确 \`git add\` 本次任务改动文件**（禁止 \`git add -A\`），提交并推送至远端隔离分支（禁止 \`--force\`）。
+  - 用户限定本地时不推送。仅本插件创建且已有授权的 feat/csc-* 或 fix/csc-* 隔离分支，在验证、独立评审和验收通过后精确暂存任务文件，提交并非强制推送。复用其他分支、hotfix 及合并后推送须另核对明确授权。
 - **第 2 层：环境推进与合并后回收**：
   1. 合并任意目标分支 \`<target>\`（\`test\` / \`pre\` / \`main\`）均先 \`git fetch origin <target>\`，在临时 \`--detach\` worktree 执行 \`git merge --no-ff\`，绝不污染主工作树；
   2. 解决文本冲突严禁顺手加功能或无关重构；语义互斥冲突须列点请用户拍板；合并后在合并树重跑 \`craft-verify\`；
@@ -192,26 +192,16 @@ const SUPER_CODE_STANDARDS_REF = `# 开工必读：工程红线、编码与验�
 
 ## 6. 可扩展增强规范插槽（Core + Overlay，不写死、不撑爆上下文）
 - **Core 不可削弱**：内置安全红线（SQLi/PII/禁强推主干/验证门禁）不可被任何增强规范关闭。
-- **L1 程序化扩展槽（0 Prompt Token）**：\`.craft/security-rules*.md\`、\`.craft/datasec-rules*.md\`、\`.craft/ddl-rules.yaml\`（+ \`.local.yaml\`，可追加保留字、表前缀、PII 列与自定义 SQL 正则）。
-- **L2 条件按需增强槽（\`globs\` + \`stage\` 触发，8KB 预算，拒软链）**：\`~/.craft_data/overlays/*.md\` -> \`.craft/overlays/*.md\` -> \`.craft/overlays/*.local.md\`，仅在任务/diff 命中对应路径与阶段时由 \`craft-worktree.mjs overlays\` 或 \`craft-review.mjs\` 按需加载。`;
+- **程序化扩展槽（0 Prompt Token）**：\`.craft/security-rules*.md\`、\`.craft/datasec-rules*.md\`、\`.craft/ddl-rules.yaml\`（+ \`.local.yaml\`，可追加保留字、表前缀、PII 列与自定义 SQL 正则）。
+- **条件按需增强槽（\`globs\` + \`stage\` 触发，8KB 预算，拒软链）**：\`~/.craft_data/overlays/*.md\` -> \`.craft/overlays/*.md\` -> \`.craft/overlays/*.local.md\`，仅在任务/diff 命中对应路径与阶段时由 \`craft-worktree.mjs overlays\` 或 \`craft-review.mjs\` 按需加载。`;
 
-const SUPER_CODE_TIERS_REF = `# L1 / L2 / L3 Detailed Engineering Protocol (On-Demand)
+const SUPER_CODE_CHECKS_REF = `# Checks for both modes
 
-## L1 Fast Lane (<=2 files, no public signature/state/concurrency change)
-1. Locate via \`craft-cb.mjs\` (symbols/slices) or native \`rg\` (literals).
-2. After the plan gate, reproduce/establish baseline and apply a clean root-cause fix (no hacky workarounds).
-3. Run \`node "<plugin_root>/bin/craft-verify.mjs"\` -> pass the empirical result to the acceptance gate.
-
-## L2 Standard Lane (3-8 files or new independent API)
-1. In \`WAIT_PLAN\`, restate user goal/constraints in your own words and output a decision-only <=15-line plan: changed files, key boundaries, verification command (and offer a throwaway prototype if design/perf trade-offs are uncertain).
-2. Check caller blast radius via the separate craft-codebase plugin (\`craft-cb.mjs impact <symbol>\`) or native search; if callers > 5, pause and escalate to L3.
-3. Implement cleanly (reproduce -> fix -> measure) and run \`craft-verify.mjs\` (plus \`craft-ddl-check.mjs\` on any \`.sql\` change).
-
-## L3 Heavy Lane (>8 files or core state machine / concurrency / schema change)
-1. Output concise decision-first design memo: restated goal, boundary conditions, backward compatibility, rollback plan, and optional throwaway prototype evidence for uncertain trade-offs.
-2. Implement incrementally and run full \`craft-verify.mjs --anti-gaming\` (and \`craft-ddl-check.mjs\` for schema/migration changes).
-3. Confirm the review endpoint is authorized for the diff. Select a model with \`--model ID\` when multiple local models exist. Default diff covers unstaged tracked edits only. Use \`--staged\` for staged changes and \`--base REF\` for commits. Account separately for untracked files. Never count empty, truncated or unavailable reviews as complete.
-4. Mandatory isolated diff review: \`node "<plugin_root>/bin/craft-review.mjs" --req "<3-5 sentence requirement>"\`. Fix any of the 8 high-risk defect categories (including Security & Database/RDS/DBProxy) until LGTM.
+1. Establish a baseline and state acceptance criteria. Manual waits for plan approval. Auto requires an explicit request for this task.
+2. For changed contracts inspect callers, compatibility and tests. For shared state, schema or concurrency include rollback, failure and race scenarios. Review protected paths and sensitive data boundaries.
+3. Reproduce, implement, run project checks and craft-verify --anti-gaming, measure executable diff line and branch coverage. Check DDL when applicable.
+4. Confirm the review endpoint is authorized for the diff. Select a model with \`--model ID\` when multiple local models exist. Default diff covers unstaged tracked edits only. Use \`--staged\` for staged changes and \`--base REF\` for commits. Account separately for untracked files. Never count empty, truncated or unavailable reviews as complete.
+5. Mandatory isolated diff review: \`node "<plugin_root>/bin/craft-review.mjs" --req "<3-5 sentence requirement>"\`. Fix any of the 8 high-risk defect categories (including Security & Database/RDS/DBProxy) until LGTM.
 
 ## 3-Strike Circuit Breaker
 For partial task usage after verification, run node "<plugin_root>/bin/craft-delivery.mjs" measure --task-id ID --host HOST --usage FILE on a local transcript containing explicit task IDs.
@@ -253,7 +243,7 @@ node "<plugin_root>/bin/craft-cb.mjs" <command> ...
 - \`outline <file>\` — class/method signatures & line ranges (no bodies).
 - \`symbol <name> [scope]\` — locate symbol declarations.
 - \`read <file:start-end>\` — read slice with contiguous Javadoc/JSDoc & annotations (\`@Transactional\`, \`@Async\`).
-- \`impact <symbol> [--lsp]\` — direct callers & related tests (capped at 15–20 with directory summary; >5 callers triggers tier escalation; optional \`--lsp\` uses lazy LSP with \`[syntactic]\` fallback).
+- \`impact <symbol> [--lsp]\` — direct callers & related tests (capped at 15–20 with directory summary; >5 callers triggers caller regression checks; optional \`--lsp\` uses lazy LSP with \`[syntactic]\` fallback).
 - \`hotspots [--root DIR] [--max N] [--json]\` — scan recent git churn + symbol density to highlight shallow-module deepening candidates alongside \`GLOSSARY.md\` / \`docs/adr/\`.`,
   },
   {
@@ -349,7 +339,8 @@ node "<plugin_root>/bin/craft-cb.mjs" <command> ...
     references: {
       "cli-tools.md": fs.readFileSync(path.join(CAP_ROOT,"craft-super-code/references/cli-tools.md"),"utf8"),
       "ecosystem-routing.md": fs.readFileSync(path.join(CAP_ROOT,"craft-super-code/references/ecosystem-routing.md"),"utf8"),
-      "tiers.md": SUPER_CODE_TIERS_REF, "standards.md": SUPER_CODE_STANDARDS_REF },
+      'checks.md': SUPER_CODE_CHECKS_REF,
+      'standards.md': SUPER_CODE_STANDARDS_REF },
     extraSkills: [
       {
         name: "craft-code-review",
@@ -428,12 +419,12 @@ node "<plugin_root>/bin/craft-security.mjs" guidance [--root .] [--json]
 Use bin/craft-git.mjs, craft-contract.mjs and craft-diagnose.mjs as detailed in references/cli-tools.md. For ecosystemHints read references/ecosystem-routing.md.
 
 ## Task modes and gates
-- Offer only 手动确认 (manual) and 自动完成 (auto). Choose check depth internally based on risk. Explain the checks in plain language, without asking users to select a tier. Only an explicit instruction to run in L5 mode means auto with the strongest checks. Pass --mode L5 to both gates, equivalent to --mode auto --min-tier L3. Questions, examples, files and --min-tier never grant permission.
+- Offer only 手动确认 (manual) and 自动完成 (auto). Both require the same evidence. Explain the checks that apply to the change.
 - Keep analysis-only requests read-only. For development, default to manual (人工门禁). Use auto (全自动) only when explicitly requested by the user for this task. Never infer auto from project files, prior tasks or silence. On resume recover the same task, approvals, scope and evidence, otherwise default to manual.
-- Define measurable acceptance criteria, scope, risks and tests. Run the plan gate below per repository before writing. Use recommendedTier or higher. Combine decisions in one short plan.
-- Manual: WAIT_PLAN means restate the goal/constraints in your own words, present a concise decision-only plan (with a throwaway prototype option when design trade-offs are uncertain), and wait for user approval before worktree creation or edits. WAIT_ACCEPTANCE means present empirical before/after evidence and wait for sign-off before closing. Count explicit approvals already covering the same decision. Never approve for the user. Replan on scope or risk increases.
+- Define measurable acceptance criteria, scope, risks and tests. Run the plan gate below per repository before writing. Combine decisions in one short plan.
+- Manual: WAIT_PLAN means restate the goal/constraints in your own words, present a concise decision-only plan (with a throwaway prototype option when design trade-offs are uncertain), and wait for user approval before worktree creation or edits. WAIT_ACCEPTANCE means present empirical before/after evidence and wait for sign-off before closing. After user approval repeat the same plan command with --approve-plan and check for IMPLEMENT. Count explicit approvals already covering the same decision. Never approve for the user. Replan on scope or risk increases.
 - Auto: IMPLEMENT means execute the plan without routine prompts. READY means report local completion after checking every criterion. Never expand permissions. In either mode stop on missing authorization, material ambiguity or user pause. Publish, push or deploy only within explicit authorization for that target.
-- Run the acceptance gate with the same mode and risk inputs, updated files and actual check results for the final diff. Carry the highest tier reached via --min-tier. REPAIR means fix, rerun checks and review. STOP_BREAKER or three unsuccessful repair rounds means stop and hand off. BLOCKED or invalid input means resolve the missing evidence or report the blocker. Never count a preview as review.
+- Run the acceptance gate with the same mode and risk inputs, updated files and actual check results for the final diff. REPAIR means fix, rerun checks and review. STOP_BREAKER or three unsuccessful repair rounds means stop and hand off. BLOCKED or invalid input means resolve the missing evidence or report the blocker. Never count a preview as review.
 - Report acceptance evidence, residual risk, pending decisions and delivery status per repository. Keep mode and approvals task-local. The CLI evaluates decisions, the host Agent enforces pauses and carries out work. This plugin manages local development gates only and does not depend on external ticket/platform CLIs.
 
 ## Task boundaries and recovery
@@ -446,10 +437,10 @@ Use bin/craft-git.mjs, craft-contract.mjs and craft-diagnose.mjs as detailed in 
 - Check craft-worktree recent across Git worktrees. For a match run resume --task ID --owner SESSION with the host session ID. Resolve ambiguity before writing. For new work use start --topic TEXT --owner SESSION. Keep ticket IDs separate from the topic. Use --ticket for tracking and let the CLI generate the branch name. Use the returned worktreePath and pass the same task ID to classification. Keep SC_SESSION_ID consistent across hooks and commands.
 - Before switching use checkpoint --progress TEXT --next TEXT --decision TEXT. Keep the lease during preparation. Release it only when the user actually transfers the task. Check history and skipped files before recovery. Restore only to a new directory. See references/cli-tools.md for local storage and limits.
 - Before edits, run \`craft-worktree.mjs resolve --type <feature|bugfix|hotfix|docs> --topic "<task>"\` (reads \`.craft/config.yaml\` -> \`.craft/config.local.yaml\` -> \`craft-ctx\` zero-config fallback). Honor a user-specified branch, reuse an active feature branch or matching cross-session Git worktree, or create an isolated \`feat/csc-<YYYYMMDD>-<topic>\` / \`fix/csc-<YYYYMMDD>-<topic>\` / \`hotfix/csc-<YYYYMMDD>-<topic>\` worktree. Check path-matched overlays via \`craft-worktree.mjs overlays --stage plan --files ...\`. Never force a checkout.
-- Run classification, implementation, project checks and tier-required review in each selected worktree. Verify actual commands. Auto-detection may run tests only. Report changed files, actual checks and remaining gaps.
-- **Two-tier Git delivery** Use craft-git worktree and stage only for approved files. Never force-push. Respect explicit local-only scope. Preview target merges first, verify merged content, and ask the user before pushing to remote target branches.
+- Run classification, implementation, project checks and independent review in each selected worktree. Verify actual commands. Auto-detection may run tests only. Report changed files, actual checks and remaining gaps.
+- **Git delivery** Use craft-git worktree and stage only for approved files. Never force-push. Respect explicit local-only scope. Preview target merges first, verify merged content, and ask the user before pushing to remote target branches.
 - Close the self-evolution loop: when \`craft-verify.mjs\` reports \`ctx_session\`, run \`craft-ctx feedback --from-verify\`; when \`draft_captured\` appears after a failure-to-pass recovery, review via \`craft-ctx maintain\` and \`upsert\` verified durable lessons. For multi-iteration tasks, track bounded state via \`craft-loop.mjs\`.
-- **Context-centric subagents (do not split by job role)**: keep L1/simple single-repo work in the main loop; delegate read-only subagents as tool-style helpers (returning distilled findings + file:line while the main loop owns state) ONLY when: (1) high-noise multi-repo exploration/log triage would pollute the main context, (2) independent directions (>=2 repos or backend/frontend/DB) benefit from parallel exploration, (3) tool/instruction conflicts persist after lazy loading, or (4) independent Verifier / incremental diff review (\`craft-code-review\`) needs a fresh context without author confirmation bias.
+- **Context-centric subagents (do not split by job role)**: keep simple single-repo work in the main loop; delegate read-only subagents as tool-style helpers (returning distilled findings + file:line while the main loop owns state) ONLY when: (1) high-noise multi-repo exploration/log triage would pollute the main context, (2) independent directions (>=2 repos or backend/frontend/DB) benefit from parallel exploration, (3) tool/instruction conflicts persist after lazy loading, or (4) independent Verifier / incremental diff review (\`craft-code-review\`) needs a fresh context without author confirmation bias.
 - Read \`references/standards.md\` before writing code for engineering redlines, TDD, and 100% diff line/branch coverage rules. Hardware gates: \`write-guard\` blocks generated/lockfile hand-edits and unapproved \`WAIT_PLAN\` edits; \`stop-gate\` intercepts unverified/failed work and missing/stale incremental code review. Use craft-code-review for manual diff review. Let the host compact. Never force a switch. Use craft-rollover for automatic offers, 准备交接 and 换个会话继续. Only the last starts a new session.
 - Note for **Codex** users: Codex enforces content-hash trust on plugin hooks; run \`/hooks\` inside Codex once after installing or updating plugins to approve hooks.
 
@@ -470,13 +461,10 @@ node "<plugin_root>/bin/craft-handoff.mjs" <generate|validate|resume|clear|brief
 
 Keep the same task ID and acceptance items at both gates. For behavior changes use craft-delivery map, run craft-verify --anti-gaming with explicit test paths, then request independent craft-product-qa before acceptance. See references/cli-tools.md for evidence, test retirement and outcome metrics.
 
-These are separate invocations. Set MODE to manual or auto, or use the explicit L5 shortcut. Replace example files and caller count with actual inputs, including --keywords, --public-api-change or --state-or-concurrency where applicable. Capture VERIFY_EXIT immediately after verification. Append --review-verdict VALUE from review JSON whenever reviewed, mandatory for L3. A gate exit of 1 requires reading action. Exit 2 means invalid input. Never run past a pending gate.
+These are separate invocations. Set MODE to manual or auto. Replace example files and caller count with actual inputs, including --keywords, --public-api-change or --state-or-concurrency where applicable. Capture VERIFY_EXIT immediately after verification. Append --review-verdict VALUE from review JSON whenever reviewed. A gate exit of 1 requires reading action. Exit 2 means invalid input. Never run past a pending gate.
 
-## Complexity Routing (Details in \`references/tiers.md\` when L2/L3)
-- **L1** (<=2 files, no public signature/state/concurrency change): edit -> \`craft-verify.mjs\` -> acceptance gate.
-- **L2** (3-8 files or new independent API): <=15-line plan -> edit -> \`craft-verify.mjs\`.
-- **L3** (>8 files or core state/concurrency/schema): concise design + rollback -> stepped edit -> \`craft-verify.mjs --anti-gaming\` -> mandatory \`craft-review.mjs\`.
-- **Dynamic Escalation**: if \`craft-cb.mjs impact\` reports >5 callers, escalate one tier and reassess the plan gate.`,
+## Checks for both modes
+Follow references/checks.md. Use the checks array to plan targeted regressions, including callers, concurrency and protected paths. Require independent review and product QA for behavior changes in both modes.`,
   },
   {
     name: "craft-context",

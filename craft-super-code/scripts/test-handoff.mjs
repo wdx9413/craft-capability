@@ -69,27 +69,27 @@ function generate(data, extra = []) {
 
 describe("handoff.mjs", () => {
   it("generate 写出全字段 frontmatter、六个固定节与 Context snapshot，并建索引", () => {
-    write(path.join(project, ".super-code", "policy.json"), JSON.stringify({ tier: "L2" }));
+    write(path.join(project, '.super-code', 'policy.json'), JSON.stringify({ mode: 'auto' }));
     const result = generate(null, ["--reason", "compact"]);
     assert.equal(result.code, 0, result.stderr);
     const file = path.join(project, ".scratch", "super-code-handoff", "handoff.md");
     assert.ok(fs.existsSync(file));
     const content = fs.readFileSync(file, "utf8");
-    for (const field of ["schema", "reason", "status", "generated_at", "tier", "branch", "head"]) {
+    for (const field of ['schema', 'reason', 'status', 'generated_at', 'mode', 'branch', 'head']) {
       assert.match(content, new RegExp(`^${field}:`, "m"), `缺少字段 ${field}`);
     }
     assert.match(content, /^schema: "super-code\.handoff\.v1"$/m);
     assert.match(content, /^reason: "compact"$/m);
     assert.match(content, /^status: "active"$/m);
     assert.match(content, /^generated_at: "2024-01-02T03:04:05\.000Z"$/m);
-    assert.match(content, /^tier: "L2"$/m);
+    assert.match(content, /^mode: "manual"$/m);
     assert.match(content, /^head: "(unavailable|[a-f0-9]+)"$/m);
     for (const heading of ["Goal", "Done", "Next", "Decided", "Open", "Watch out", "Context snapshot"]) {
       assert.match(content, new RegExp(`^## ${heading.replace(" ", "\\s+")}$`, "m"), `缺少节 ${heading}`);
     }
     assert.match(content, /- \(待补充\)/);
     assert.match(content, /- Git 分支: /);
-    assert.match(content, /- Tier: L2/);
+    assert.match(content, /- Mode: manual/);
     const index = JSON.parse(fs.readFileSync(path.join(project, ".super-code", "handoff-index.json"), "utf8"));
     assert.equal(index.status, "active");
     assert.equal(index.generated_at, FIXED_AT);
@@ -98,7 +98,7 @@ describe("handoff.mjs", () => {
     assert.equal(validateContent(content).ok, true);
   });
 
-  it("--data 覆盖正文（数组与字符串）与 tier/branch/head，不编造内容", () => {
+  it('--data 覆盖正文（数组与字符串）与 branch/head，不编造内容', () => {
     const data = {
       goal: "完成上下文监控",
       done: ["写完 handoff.mjs", "写完 context-guard.mjs"],
@@ -106,14 +106,15 @@ describe("handoff.mjs", () => {
       decided: "使用零依赖 Node.js",
       open: ["是否需要归档策略"],
       watch_out: "不要提交临时文件",
-      tier: "L1",
+      mode: 'manual',
       branch: "feature/handoff",
       head: "abc123",
     };
+    write(path.join(project, '.craft', 'tmp', 'task-gate.json'), JSON.stringify({ mode: 'auto' }));
     const result = generate(data);
     assert.equal(result.code, 0, result.stderr);
     const content = fs.readFileSync(path.join(project, ".scratch", "super-code-handoff", "handoff.md"), "utf8");
-    assert.match(content, /^tier: "L1"$/m);
+    assert.match(content, /^mode: "auto"$/m);
     assert.match(content, /^branch: "feature\/handoff"$/m);
     assert.match(content, /^head: "abc123"$/m);
     assert.match(content, /## Goal\n\n完成上下文监控/);
@@ -196,7 +197,7 @@ describe("handoff.mjs", () => {
     assert.ok(typeof snapshot.head === "string");
     assert.ok(typeof snapshot.uncommitted === "string");
     assert.ok(snapshot.loop && typeof snapshot.loop.status === "string");
-    assert.ok(typeof snapshot.tier === "string");
+    assert.ok(typeof snapshot.mode === 'string');
     assert.ok(typeof snapshot.spec_issues_paths === "string");
     // renderHandoff 使用可注入的 now，保证确定性。
     const rendered = renderHandoff({ root: project, reason: "manual", data: {}, now: () => FIXED_AT });

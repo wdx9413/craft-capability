@@ -57,7 +57,7 @@ const MARKED_CONSTRAINTS = [
 ].join('\n');
 
 const POLICY = {
-  tier: 'L2',
+  mode: 'manual',
   gates: { requireModelConfirmation: true, requireSeamConfirmation: true },
   protectedPaths: ['infra/**', 'schema/**'],
 };
@@ -74,15 +74,15 @@ test('generate：有 policy 与标记红线时生成完整 BRIEF 并带注入的
     assert.ok(text.startsWith('# Super Code 开工必读'));
     assert.match(text, /schema: super-code\.brief\.v1/);
     assert.match(text, /generated_at: 2026-01-02T00:00:00Z/);
-    for (const section of ['## 红线', '## 不可取消人工门', '## 当前策略', '## 开工确认', '## 生成信息']) {
+    for (const section of ['## 红线', '## 确认与授权', '## 当前策略', '## 开工确认', '## 生成信息']) {
       assert.ok(text.includes(section), `缺少节 ${section}`);
     }
     assert.match(text, /- R1: 不提交 secret/);
     assert.match(text, /- R2: 不放宽本文件/);
     assert.doesNotMatch(text, /这里不应被读取/);
-    assert.match(text, /- 决策确认/);
-    assert.match(text, /- 外部副作用/);
-    assert.match(text, /tier: L2/);
+    assert.match(text, /- 手动确认/);
+    assert.match(text, /- 合并、发布/);
+    assert.match(text, /mode: manual/);
     assert.match(text, /requireModelConfirmation: true/);
     assert.match(text, /- infra\/\*\*/);
     assert.match(text, /- \[ \] 已读红线/);
@@ -113,12 +113,12 @@ test('generate：无红线块与无 policy 时写占位说明，不编造内容'
   }
 });
 
-test('generate：--tier 覆盖 policy.tier，--output 自定义路径，--json 仅单行 JSON', () => {
+test('generate：--mode 覆盖 policy.mode，--output 自定义路径，--json 仅单行 JSON', () => {
   const tmp = tempRoot('options');
   try {
     const root = writeProject(path.join(tmp, 'project'), { constraints: MARKED_CONSTRAINTS, policy: POLICY });
     const jsonResult = cli([
-      'generate', '--root', root, '--tier', 'L3', '--output', path.join(root, '.scratch', 'custom.md'), '--json',
+      'generate', '--root', root, '--mode', 'auto', '--output', path.join(root, '.scratch', 'custom.md'), '--json',
     ]);
     assert.equal(jsonResult.code, 0, jsonResult.stderr);
     const lines = jsonResult.stdout.trim().split(/\r?\n/);
@@ -127,7 +127,7 @@ test('generate：--tier 覆盖 policy.tier，--output 自定义路径，--json �
     assert.equal(parsed.ok, true);
     assert.equal(parsed.path, path.join(root, '.scratch', 'custom.md'));
     const text = fs.readFileSync(parsed.path, 'utf8');
-    assert.match(text, /tier: L3/);
+    assert.match(text, /mode: auto/);
     assert.equal(fs.existsSync(path.join(root, '.super-code', 'BRIEF.md')), false);
     const outside = cli(['generate', '--root', root, '--output', path.join(tmp, 'outside.md')]);
     assert.equal(outside.code, 2);
@@ -173,7 +173,7 @@ test('check：文件缺失、schema 错误、缺节、红线节空均失败 exit
 
     const rightSchema = [
       '# Super Code 开工必读', '', 'schema: super-code.brief.v1', '',
-      '## 红线', '', '## 不可取消人工门', '- 决策确认', '', '## 当前策略', '- tier: L1',
+      '## 红线', '', '## 确认与授权', '- 决策确认', '', '## 当前策略', '- mode: manual',
       '', '## 开工确认', '- [ ] 已读红线', '',
     ].join('\n');
     fs.writeFileSync(briefPath, rightSchema);
@@ -189,7 +189,8 @@ test('边界：非法参数与不存在根目录返回 2，--help 返回 0', () 
   const tmp = tempRoot('boundary');
   try {
     assert.equal(cli(['generate', '--root', path.join(tmp, 'nope')]).code, 2);
-    assert.equal(cli(['generate', '--root', tmp, '--tier', 'L9']).code, 2);
+    assert.equal(cli(['generate', '--root', tmp, '--mode']).code, 2);
+    assert.equal(cli(['generate', '--root', tmp, '--mode', 'bad']).code, 2);
     assert.equal(cli(['frobnicate']).code, 2);
     assert.equal(cli(['--help']).code, 0);
   } finally {

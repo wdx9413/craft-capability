@@ -4,17 +4,11 @@
  *
  * Zero dependencies. Node.js >= 18.
  *
- * The emitted policy mirrors design §8.2 with one tier-dependent default:
- *
- *   - gates.requireModelConfirmation = true for L2/L3, false for L0/L1;
- *   - review.maxReviewers = 3 for L2/L3, 2 otherwise
- *     (the design widens the reviewer count for L2+).
- *
  * The script refuses to overwrite an existing policy unless --force is given.
  * Nothing outside the target policy path is created or modified.
  *
  * Usage:
- *   node scripts/init-policy.mjs [--dir DIR] [--path FILE] [--tier L0|L1|L2|L3]
+ *   node scripts/init-policy.mjs [--dir DIR] [--path FILE]
  *                                [--detect] [--force] [--dry-run] [--json] [--help]
  *
  * Exit codes: 0 = created (or dry-run printed), 1 = refused/write failure,
@@ -25,8 +19,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { detect } from './detect-stack.mjs';
 
-const TIERS = new Set(['L0', 'L1', 'L2', 'L3']);
-const DEFAULT_TIER = 'L1';
 
 class UsageError extends Error {}
 
@@ -40,17 +32,12 @@ Options:
   --dir DIR        Project root; policy goes to <DIR>/.super-code/policy.json
                    (default: current working directory)
   --path FILE      Explicit policy path (overrides --dir)
-  --tier LEVEL     L0 | L1 | L2 | L3 (default: ${DEFAULT_TIER})
   --detect         Read the project's manifests and fill checks.* from its own
                    declared commands (read-only; no package manager is run)
   --force          Overwrite an existing policy.json
   --dry-run        Print the policy without writing it
   --json           Emit machine-readable JSON on stdout
   --help           Show this help and exit 0
-
-Tier defaults:
-  L0/L1 -> gates.requireModelConfirmation = false, review.maxReviewers = 2
-  L2/L3 -> gates.requireModelConfirmation = true,  review.maxReviewers = 3
 
 Exit codes: 0 created/dry-run, 1 refused or write failure, 2 usage error.`;
 }
@@ -59,7 +46,6 @@ function parseArgs(argv) {
   const args = {
     dir: process.cwd(),
     path: null,
-    tier: DEFAULT_TIER,
     force: false,
     dryRun: false,
     json: false,
@@ -77,13 +63,6 @@ function parseArgs(argv) {
       case '--path':
         args.path = argv[++i];
         if (!args.path) throw new UsageError('--path requires a value');
-        break;
-      case '--tier':
-        args.tier = argv[++i];
-        if (!args.tier) throw new UsageError('--tier requires a value');
-        if (!TIERS.has(args.tier)) {
-          throw new UsageError(`--tier must be one of L0, L1, L2, L3; got "${args.tier}"`);
-        }
         break;
       case '--force':
         args.force = true;
@@ -142,12 +121,9 @@ function stackOf(detected) {
   };
 }
 
-function buildPolicy(tier, detected) {
-  const highTier = tier === 'L2' || tier === 'L3';
-
+function buildPolicy(detected) {
   return {
     version: 1,
-    tier,
     stack: stackOf(detected),
     docs: {
       glossary: 'CONTEXT.md',
@@ -162,14 +138,10 @@ function buildPolicy(tier, detected) {
         : '# TODO: wire the docs generator (see references/documentation.md)',
     },
     riskOverrides: {
-      minTier: 'L1',
       paths: ['schema/**', 'migrations/**', 'infra/**', '.github/workflows/**'],
       topics: ['auth', 'permissions', 'tenant-isolation', 'public-api', 'pii'],
     },
     gates: {
-      requireModelConfirmation: highTier,
-      requireSeamConfirmation: true,
-      requireTicketApproval: true,
       requireReview: true,
       requireHumanMerge: true,
     },
@@ -179,7 +151,7 @@ function buildPolicy(tier, detected) {
     review: {
       axes: ['standards', 'spec'],
       optionalAxes: ['model-drift', 'security'],
-      maxReviewers: highTier ? 3 : 2,
+      maxReviewers: 3,
     },
   };
 }
@@ -217,7 +189,7 @@ function main() {
     }
   }
 
-  const policy = buildPolicy(options.tier, detected);
+  const policy = buildPolicy(detected);
   const serialized = `${JSON.stringify(policy, null, 2)}\n`;
 
   if (fs.existsSync(policyPath) && !options.force) {
@@ -268,7 +240,6 @@ function main() {
   } else {
     console.log(`Created ${policyPath}`);
     console.log(
-      `  tier=${policy.tier} requireModelConfirmation=${policy.gates.requireModelConfirmation} ` +
         `maxReviewers=${policy.review.maxReviewers}`,
     );
     console.log('Review the policy before committing it; gates are project-specific.');

@@ -12,7 +12,7 @@
     ],
     "negative": [
       { "prompt": "把澄清结果写成短 spec，列验收标准", "owner": "sc-spec" },
-      { "prompt": "这个任务算 L1 还是 L2，下一步该进哪个阶段", "owner": "sc-classify" },
+      { "prompt": "这个任务涉及哪些风险，下一步该进哪个阶段", "owner": "sc-classify" },
       { "prompt": "把 Order 的状态机补上，再更新逻辑 ER", "owner": "sc-model" },
       { "prompt": "在确认的 seam 上做红绿循环", "owner": "sc-tdd" }
     ]

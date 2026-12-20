@@ -38,7 +38,7 @@ ADR 只在“难逆 + 令人惊讶 + 真正有权衡”三条同时满足时才�
 
 - 需求已经清晰、实体和生命周期已确认 → 直接调 `sc-model`。
 - 模型已确认、要写清做什么 → 调 `sc-spec`。
-- L0 单文件小修、纯文案错字 → 直接改，不走 grill。
+- 文案单文件小修、纯文案错字 → 直接改，不走 grill。
 - 替用户做决定、替用户回答 grill 里的问题 → 严禁。
 
 ## The Process
@@ -139,7 +139,7 @@ ADR 只在“难逆 + 令人惊讶 + 真正有权衡”三条同时满足时才�
 
 ## See Also
 
-- `super-code` — 路由与 tier 判定，在 classify 之后调用本 skill
+- `super-code` — 路由与风险识别，在 classify 之后调用本 skill
 - `sc-model` — 领域与结构文档，消费本 skill 的术语增量
 - `sc-spec` — 短 spec + seam 建议，在模型确认后调用
 - 使用方项目的 `docs/agents/domain.md`（如存在）— 仓库域文档使用约定；不是本包自带文件

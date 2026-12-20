@@ -3,7 +3,7 @@
  * classify.mjs — 任务判档和阶段门禁。
  *
  * 只读扫描项目根目录，采集可用于判档的客观信号：技术栈、已有产物、CI/测试
- * 基础设施、受保护路径命中、风险主题命中，并给出保守的 tierFloor 与下一步
+ * 基础设施、受保护路径命中、风险主题和针对实际变更的检查建议。
  * 阶段建议。默认人工门禁，全自动仅对本次显式调用生效。
  *
  * 用法：
@@ -173,11 +173,10 @@ function usage() {
   --json           stdout 仅输出单行 JSON
   --files LIST     逗号分隔的待改文件路径，用于受保护路径命中
   --keywords LIST  逗号分隔的需求关键词，用于风险主题与阶段建议
-  --mode manual|auto  默认手动确认，明确要求自动完成时用 auto。L5 是自动完成并严格检查的兼容写法
-  --min-tier L1|L2|L3  内部检查强度，自动选择。单独指定 L5 等同严格检查，不会授予自动执行权限
+  --mode manual|auto  默认为手动确认，明确要求全自动时使用 auto
   --gate plan|acceptance  开工或验收门禁。省略时只采集判档信号
   --verify-exit 0|1|2|3  当前改动的实际验证退出码
-  --review-verdict VALUE  取自 craft-review --json 的 verdict，L3 只接受 LGTM
+  --review-verdict VALUE  评审结果取自 craft-review --json
   --callers N      直接调用方数量
   --public-api-change / --state-or-concurrency  标明接口变更或核心状态并发风险
   --task-id ID     绑定或指定任务 ID（默认复用同分支活动任务或自动生成）
@@ -188,16 +187,15 @@ function usage() {
   --require-coverage  标记本次任务必须执行增量覆盖率门禁
   --help           显示本帮助
 
-输出：stack、artifacts、ci、tests、protectedHits、riskHits、tierFloor、
+输出：stack、artifacts、ci、tests、protectedHits、riskHits、checks、
 reasonCodes、nextStageSuggestion、human_confirmation_required。
-按 recommendedTier 执行。门禁结果见 action，READY 只表示本地可交付，不授予外部操作权限。
+按 checks 检查变更。READY 仅表示本地可交付，不授予外部操作权限。
 
 退出码：0 成功，1 检查失败/拒绝，2 用法/IO 错误。`;
 }
 
 const FLOW_OPTIONS = new Map([
-  ['--mode', ['manual', 'auto', 'L5']],
-  ['--min-tier', ['L1', 'L2', 'L3', 'L5']],
+  ['--mode', ['manual', 'auto']],
   ['--gate', ['plan', 'acceptance']],
   ['--verify-exit', ['0', '1', '2', '3']],
   ['--review-verdict', ['LGTM', 'FINDINGS', 'EMPTY', 'DRY_RUN', 'TRUNCATED', 'UNCONFIGURED']],
@@ -294,12 +292,6 @@ function parseArgs(argv) {
   if (args.approvePlan && args.gate !== 'plan') {
     throw new UsageError('--approve-plan requires --gate plan');
   }
-  // Normalize only explicit CLI input. Never promote a tier or project setting to consent.
-  if (args.mode === 'L5') {
-    args.mode = 'auto';
-    args['min-tier'] = 'L3';
-  }
-  if (args['min-tier'] === 'L5') args['min-tier'] = 'L3';
   return args;
 }
 
@@ -420,25 +412,16 @@ export function collectSignals(root, options = {}) {
   const riskTopics = [...new Set([...DEFAULT_RISK_TOPICS, ...policyTopics])];
   const riskHits = [...new Set(keywords.filter((keyword) => riskTopics.some((topic) => topicMatches(keyword, topic))))];
 
-  const tierFloor = protectedHits.length > 0 || riskHits.length > 0 ? 'L1' : null;
   const callers = Number.isSafeInteger(options.callers) ? options.callers : 0;
   const publicApiChange = options.publicApiChange === true;
   const stateOrConcurrency = options.stateOrConcurrency === true;
-  let recommendedTier = 'L1';
-  if (files.length > 8 || stateOrConcurrency || protectedHits.length > 0) {
-    recommendedTier = 'L3';
-  } else if (files.length >= 3 || publicApiChange || riskHits.length > 0) {
-    recommendedTier = 'L2';
-  }
-  const escalationRequired = callers > 5 && recommendedTier !== 'L3';
-  if (escalationRequired) {
-    recommendedTier = recommendedTier === 'L1' ? 'L2' : 'L3';
-  }
+  const escalationRequired = callers > 5;
+  const checks = ['验证', '增量覆盖率', '独立评审', '产品验收'];
+  if (publicApiChange) checks.push('接口兼容');
+  if (stateOrConcurrency) checks.push('状态与并发');
+  if (protectedHits.length || riskHits.length) checks.push('安全边界');
+  if (escalationRequired || files.length > 8) checks.push('调用方回归');
   const reasonCodes = [];
-  if (options.minTier > recommendedTier) {
-    recommendedTier = options.minTier;
-    reasonCodes.push('TASK_TIER_FLOOR');
-  }
   if (protectedHits.length > 0) reasonCodes.push('RISK_PATH');
   if (riskHits.length > 0) reasonCodes.push('RISK_TOPIC');
   if (escalationRequired) reasonCodes.push('IMPACT_ESCALATION');
@@ -460,7 +443,7 @@ export function collectSignals(root, options = {}) {
     planSummary: options.planSummary || '',
     files,
     keywords,
-    recommendedTier,
+    checks,
     acceptanceItems,
     publicApiChange,
     stateOrConcurrency,
@@ -486,8 +469,7 @@ export function collectSignals(root, options = {}) {
     tests,
     protectedHits,
     riskHits,
-    tierFloor,
-    recommendedTier,
+    checks,
     callers,
     escalationRequired,
     reasonCodes,
@@ -503,14 +485,14 @@ export function collectSignals(root, options = {}) {
 // command never grants permissions or stores approvals across tasks.
 function gateAction(report, options) {
   const manual = report.human_confirmation_required;
-  if (options.gate === 'plan') return manual ? 'WAIT_PLAN' : 'IMPLEMENT';
+  if (options.gate === 'plan') return manual && !options.approvePlan ? 'WAIT_PLAN' : 'IMPLEMENT';
   const verify = options['verify-exit'];
   const review = options['review-verdict'];
   if (verify === '3') return 'STOP_BREAKER';
   if (verify === '1') return 'REPAIR';
   if (verify !== '0') return 'BLOCKED';
   if (review === 'FINDINGS') return 'REPAIR';
-  if ((review || report.recommendedTier === 'L3') && review !== 'LGTM') return 'BLOCKED';
+  if (review && review !== 'LGTM') return 'BLOCKED';
   return manual ? 'WAIT_ACCEPTANCE' : 'READY';
 }
 
@@ -525,7 +507,7 @@ function formatText(report) {
     `riskHits: ${report.riskHits.join(', ') || '(none)'}`,
     `reasonCodes: ${report.reasonCodes.join(', ') || '(none)'}`,
     `nextStageSuggestion: ${report.nextStageSuggestion}`,
-    `执行方式：${report.mode === 'auto' ? '自动完成' : '手动确认'} · ${{ L1: '基础检查', L2: '常规检查', L3: '严格检查' }[report.recommendedTier]}`,
+    `执行方式：${report.mode === 'auto' ? '自动完成' : '手动确认'} · ${report.checks.join('、')}`,
     `human_confirmation_required: ${report.human_confirmation_required}`,
   ];
   if (report.ecosystemHints?.length > 0) {
@@ -552,7 +534,12 @@ function persistTaskGate(root, report, options) {
         report.action = 'BLOCKED';
         report.ok = false;
       }
-      if (samePlan && evidence.ok && task.acceptanceItems.length && ['READY', 'WAIT_ACCEPTANCE'].includes(report.action)) {
+      if (samePlan && evidence.ok && ['READY', 'WAIT_ACCEPTANCE'].includes(report.action) &&
+          evidence.fileClasses.requiresVerification && !task.acceptanceItems.length) {
+        report.ok = false;
+        report.action = 'BLOCKED';
+        report.blockingReason = 'missing_acceptance_items';
+      } else if (samePlan && evidence.ok && task.acceptanceItems.length && ['READY', 'WAIT_ACCEPTANCE'].includes(report.action)) {
         report.product = productStatus(root, report.taskId, evidence.fingerprint);
         if (!report.product.ready) {
           report.action = 'BLOCKED';
@@ -579,7 +566,7 @@ function persistTaskGate(root, report, options) {
         gate: options.gate,
         mode: report.mode,
         action: report.action,
-        recommendedTier: report.recommendedTier,
+        checks: report.checks,
         approved,
         scopeFiles: options.files,
         constraints: options.constraints,
@@ -636,7 +623,6 @@ export function main(argv = process.argv.slice(2)) {
   }
   const report = collectSignals(root, {
     mode: options.mode,
-    minTier: options['min-tier'],
     files: options.files,
     keywords: options.keywords,
     callers: options.callers,
@@ -670,7 +656,7 @@ export function main(argv = process.argv.slice(2)) {
     metrics: {
       mode: report.mode,
       action: report.action ?? 'CLASSIFY',
-      tier: report.recommendedTier,
+      check_count: report.checks.length,
       file_count: options.files.length,
       callers: report.callers,
       impact_escalated: report.escalationRequired,

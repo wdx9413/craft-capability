@@ -35,7 +35,7 @@ allowed-tools: Read Grep Glob Write Edit
 
 不用：
 - spec 或 seam 尚未确认（先走 sc-spec，再来这里）
-- L0 单文件小修，直接改即可，无需拆 ticket
+- 文案单文件小修，直接改即可，无需拆 ticket
 - 替用户做粒度与依赖的决策（这项必须由人确认）
 
 ## The Process

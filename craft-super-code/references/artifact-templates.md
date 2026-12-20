@@ -16,7 +16,7 @@ Owner: @handle（人，不是团队）
 
 - §1 术语表 `CONTEXT.md`
 - §2 上下文地图 `CONTEXT-MAP.md`
-- §2a 上下文画布 `<context>/CONTEXT.md`（仅 L2+）
+- §2a 上下文画布 `<context>/CONTEXT.md`（仅跨模块变更）
 - §3 聚合目录 `docs/domain/aggregates.md`
 - §3b 领域事件目录 `docs/domain/events.md`
 - §4 逻辑 ER `docs/data/logical-er.md`
@@ -110,11 +110,11 @@ flowchart LR
 - 每对关系必须标模式：Shared Kernel / Partnership / Customer-Supplier / Conformist / ACL / Published Language / Separate Ways。
 - 选择依据：团队能否一起改（Partnership）、上游是否愿意照顾下游（Customer-Supplier）、下游能否接受上游模型（Conformist）、是否需要隔离上游模型（ACL）、是否只通过事件/契约通信（Published Language）、是否干脆不集成（Separate Ways）。
 - 没有模式标注的关系视为未定义。
-- `## 模型盘点` 小节由 `sc-model` Step 2.5 维护：L2+ 全量，L1 只列被改动模型；每个模型/上下文一行，Owner 必须是人。
+- `## 模型盘点` 小节由 `sc-model` Step 2.5 维护：跨模块变更全量，局部变更只列被改动模型；每个模型/上下文一行，Owner 必须是人。
 
 ---
 
-## 2a. 上下文画布 `<context>/CONTEXT.md`（仅 L2+）
+## 2a. 上下文画布 `<context>/CONTEXT.md`（仅跨模块变更）
 
 每个限界上下文一份；只有一个上下文时不写。用途：逼出「这个上下文负责什么、不负责什么」，防止把组织架构图画成领域模型。
 
@@ -203,7 +203,7 @@ classDiagram
 
 ## 3b. 领域事件目录 `docs/domain/events.md`
 
-聚合目录里的事件表只列「哪些事件」；本文件列「事件契约」。只有 L2+ 且事件跨上下文时才写。
+聚合目录里的事件表只列「哪些事件」；本文件列「事件契约」。只有跨模块变更且事件跨上下文时才写。
 
 ````markdown
 Status: current
@@ -449,8 +449,8 @@ C4Context
 
 | 层级 | 何时提交 | 何时不提交 |
 |---|---|---|
-| C4-1 Context | L2+，有多方外部系统 | 单机工具 |
-| C4-2 Container | L2+，有多个部署单元 | 单进程 |
+| C4-1 Context | 跨模块变更，有多方外部系统 | 单机工具 |
+| C4-2 Container | 跨模块变更，有多个部署单元 | 单进程 |
 | C4-3 Component | 很少手写；由代码图生成 | 手写必然过期 |
 | C4-4 Code | 不写；用 IDE / 代码图 | 永远 |
 
@@ -498,7 +498,7 @@ Deciders: @arch-owner
 
 Status: draft | confirmed
 Spec approval: pending | approved   # Goldfish review 启用时，approved 才能进入实现
-Tier: L1
+Mode: manual
 
 ## Problem
 用户/系统现在遇到什么。
@@ -596,7 +596,7 @@ Decision: go
 # 03 实现 Order 提交
 
 Blocked by: 01
-Tier: L1
+Mode: manual
 
 ## 目标
 用户可以把 Draft 状态的 Order 提交为 Placed。
@@ -656,7 +656,7 @@ schema_version: "learn.v1"
 id: "lr_20261206_a1b2c3"
 fingerprint: "docs/domain/aggregates.md::aggregate-before-schema"
 title: "改 schema 前必须先确认聚合边界"
-trigger: "L2 任务改动 ≥ 2 个聚合"
+trigger: "跨模块任务改动 ≥ 2 个聚合"
 action: "先更新 docs/domain/aggregates.md，再动 schema"
 domain: "domain-modeling"
 scope: project
@@ -679,7 +679,6 @@ status: candidate
 trust: unreviewed
 ttl_days: 30
 created_at: "2026-12-06T19:40:00Z"
-tier_min: L2
 counter_example: "单聚合改动不触发；已验证 2026-11 的 #390 未出现该问题"
 supersedes: null
 superseded_by: null

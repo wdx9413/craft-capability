@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { scanDiffAntiGaming } from './gate-edit-check.mjs';
-import { writeTaskState, readTaskEvidence, recordTaskEvidence } from './lib/task-state.mjs';
+import { writeTaskState, readTaskState, readTaskEvidence, recordTaskEvidence } from './lib/task-state.mjs';
 import { computeTargetFingerprint } from './lib/diff-fingerprint.mjs';
 import { recordAttempt, metrics } from './lib/outcomes.mjs';
 import { reviewedRetirement } from './lib/delivery.mjs';
@@ -112,20 +112,30 @@ test('a green shell or filtered run cannot substitute for mapped tests', t => {
   assert.equal(cli('status', null, 'dev', 3).rows[0].qa, null);
 });
 
-test('automatic acceptance waits for product evidence after verified code', t => {
-  const { root, cli, verify, row, observation } = fixture(t);
-  function gate(...args) {
-    const result = spawnSync(process.execPath, [path.join(import.meta.dirname, 'classify.mjs'), '--root', root, '--json', '--mode', 'auto', '--task-id', 'task', '--acceptance', 'switch', '--files', 'app.mjs,test-app.mjs', '--gate', ...args], { cwd: root, encoding: 'utf8' });
-    return JSON.parse(result.stdout);
-  }
-  assert.equal(gate('plan').action, 'IMPLEMENT');
-  cli('map', [row]);
-  verify();
-  const pending = gate('acceptance', '--verify-exit', '0');
-  assert.equal(pending.blockingReason, 'product_acceptance_pending', JSON.stringify(pending));
-  cli('qa', [observation], 'qa');
-  assert.equal(gate('acceptance', '--verify-exit', '0').action, 'READY');
-});
+for (const mode of ['manual', 'auto']) {
+  test(mode + ' acceptance waits for product evidence after verified code', (t) => {
+    const { root, cli, verify, review, row, observation } = fixture(t);
+    function gate(...args) {
+      const result = spawnSync(process.execPath, [path.join(import.meta.dirname, 'classify.mjs'), '--root', root, '--json', '--mode', mode, '--task-id', 'task', '--acceptance', 'switch', '--files', 'app.mjs,test-app.mjs', '--gate', ...args], { cwd: root, encoding: 'utf8' });
+      return JSON.parse(result.stdout);
+    }
+    assert.equal(gate('plan').action, mode === 'manual' ? 'WAIT_PLAN' : 'IMPLEMENT');
+    if (mode === 'manual') assert.equal(gate('plan', '--approve-plan').action, 'IMPLEMENT');
+    cli('map', [row]);
+    verify();
+    assert.equal(gate('acceptance', '--verify-exit', '0').blockingReason, 'missing_coverage');
+    recordTaskEvidence(root, 'coverage', { diffHash: computeTargetFingerprint(root).digest,
+      ok: true,
+      lines: { total: 2, covered: 2 },
+      branches: { total: 0, covered: 0 } });
+    assert.equal(gate('acceptance', '--verify-exit', '0').blockingReason, 'missing_review');
+    review();
+    const pending = gate('acceptance', '--verify-exit', '0');
+    assert.equal(pending.blockingReason, 'product_acceptance_pending', JSON.stringify(pending));
+    cli('qa', [observation], 'qa');
+    assert.equal(gate('acceptance', '--verify-exit', '0').action, mode === 'manual' ? 'WAIT_ACCEPTANCE' : 'READY');
+  });
+}
 
 test('missing evidence fails closed, recall alone is not use', t => {
   const { root, cli, row } = fixture(t);
@@ -136,6 +146,9 @@ test('missing evidence fails closed, recall alone is not use', t => {
   const history = JSON.parse(fs.readFileSync(path.join(root, '.craft/tmp/tasks/task/outcomes.json'), 'utf8'));
   assert.equal(Object.values(history)[0].verifiedAt, at);
   assert.equal(metrics(root)[0].use, 'recalled');
+  writeTaskState(root, { taskId: 'task', mode: 'auto', planHash: readTaskState(root).task.planHash });
+  recordAttempt(root, 'task', { commands: ['test'], status: 'pass', ok: true, at });
+  assert.equal(metrics(root)[0].mode, 'unknown');
   cli('measure', null, 'dev', 2);
   const command = path.join(import.meta.dirname, 'craft-delivery.mjs');
   assert.match(execFileSync(process.execPath, [command, '--help'], { encoding: 'utf8' }), /Usage/);

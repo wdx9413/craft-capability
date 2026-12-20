@@ -45,7 +45,7 @@ sc-spec 把 grill 阶段的澄清记录综合成一份短规格，不做第二�
 
 - **Problem**：用户/系统现在遇到什么。
 - **Solution**：打算怎么做，一段话。
-- **Model inventory**：链接或内联本任务的模型盘点结果（来自 sc-model Step 2.5）；未做时写 `N/A: <理由>`（如 L0 无实体变更、用户明确跳过）。指向 CONTEXT-MAP.md 的模型盘点小节或 aggregates.md 顶部小节。
+- **Model inventory**：链接或内联本任务的模型盘点结果（来自 sc-model Step 2.5）；未做时写 `N/A: <理由>`（如文案无实体变更、用户明确跳过）。指向 CONTEXT-MAP.md 的模型盘点小节或 aggregates.md 顶部小节。
 - **User stories**：作为 `<角色>`，我要 `<行为>`，以便 `<价值>`。
 - **Stretch goal (optional)**：故意把目标抬高一档（例如快 100 倍、砍掉一半代码），必须同时写清：① 可测量标准；② 证据命令或采集计划。它是**未承诺范围**：不占用 3–6 条 acceptance criteria 配额，也不得把 stretch 目标伪装成验收标准；只有用户明确提升为正式目标时，才把它并入 acceptance criteria。允许扩大方案搜索空间，但不凭感觉宣称成功。
 - **Implementation decisions**：已做的技术/设计决策及理由；若比较过更大方案，记一句为何当前方案是最小充分实现、更大的替代方案为何被否。
@@ -67,9 +67,9 @@ sc-spec 把 grill 阶段的澄清记录综合成一份短规格，不做第二�
 
 在写测试前，要求用户确认测试 seam。未确认前不生成测试文件。
 
-### Step 4.5: Goldfish spec review（L2+ / 用户 opt-in）
+### Step 4.5: Goldfish spec review（跨模块变更 / 用户 opt-in）
 
-L2+ 或用户说「EGM / Goldfish / 先审方案 / spec review / 评审设计文档」时，spec 不能只靠起草者自检。按 `references/spec-review-protocol.md` 启动三段式独立评审：comprehension check → adversarial gap review → implementation readiness。评审者只看 spec 与引用产物，不看起草对话；宿主负责提供 fresh context，做不到就写 `unavailable`，不要伪造。人解决 findings 后在 spec.md 写 `Spec approval: approved`，再跑 `scripts/spec-review-check.mjs`；未批准前不得进入 `sc-tdd` 或改生产代码。L0/L1 且用户未要求时跳过。
+跨模块变更或用户说「EGM / Goldfish / 先审方案 / spec review / 评审设计文档」时，spec 不能只靠起草者自检。按 `references/spec-review-protocol.md` 启动三段式独立评审：comprehension check → adversarial gap review → implementation readiness。评审者只看 spec 与引用产物，不看起草对话；宿主负责提供 fresh context，做不到就写 `unavailable`，不要伪造。人解决 findings 后在 spec.md 写 `Spec approval: approved`，再跑 `scripts/spec-review-check.mjs`；未批准前不得进入 `sc-tdd` 或改生产代码。局部改动 且用户未要求时跳过。
 
 ### Step 5: 发布
 
@@ -87,7 +87,7 @@ L2+ 或用户说「EGM / Goldfish / 先审方案 / spec review / 评审设计文
 | "stretch goal 反正做不到，不用写怎么证明" | 抬目标是为了扩大方案搜索，不是为了写口号；没有证据计划就不写。 |
 | "测试过了就算做完了" | 测试只覆盖你想到的断言；用户可见改动还要有真实入口的 runtime evidence，否则「做完」只是自我声明。 |
 | "单向门也交给测试兜底" | 发送、删除、付款、发布不可逆，测试不能撤销已发生的外部动作；必须有人确认或硬拦截。 |
-| "起草者自己审 spec 就行" | 起草上下文会带偏见；L2+ 或用户要求时用 fresh-context Goldfish 评审找盲点。 |
+| "起草者自己审 spec 就行" | 起草上下文会带偏见；跨模块变更或用户要求时用 fresh-context Goldfish 评审找盲点。 |
 
 ## Red Flags
 
@@ -120,7 +120,7 @@ L2+ 或用户说「EGM / Goldfish / 先审方案 / spec review / 评审设计文
 ## See Also
 
 - `sc-model` — 产出本 skill 所需的领域模型与不变量。
-- `super-code` — 路由与 tier 判定，决定是否进入 spec 阶段。
+- `super-code` — 路由与风险识别，决定是否进入 spec 阶段。
 - `sc-tdd` / `sc-tickets` — spec 确认后的下一步。
 - `references/artifact-templates.md` — spec 与 ticket 产物模板。
 - `references/engineering-checks.md` — 命中风险面时按小节读取稳定性/威胁/性能检查。
