@@ -20,6 +20,13 @@ test("shipped Super Code hook generates a usable handoff outside the source tree
     assert.equal(manifest("antigravity").version, codex.version);
     assert.equal(claude.cli, undefined);
     assert.ok(Array.isArray(codex.cli));
+    const doctors = codex.cli.filter(command => command.name === 'craft-doctor');
+    assert.equal(doctors.length, Number(name === 'craft-super-code'));
+    const doctor = path.join(plugins, name, 'bin/craft-doctor.mjs');
+    const result = JSON.parse(execFileSync(process.execPath, [doctor, 'codex'], {
+      cwd: root, encoding: 'utf8', env: { HOME: root },
+    }));
+    assert.equal(result.reports[0].name, name);
     for (const command of codex.cli) assert.ok(fs.existsSync(path.join(plugins, name, command.path)));
   }
   const dir = path.join(plugins, "craft-super-code");

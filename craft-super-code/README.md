@@ -9,6 +9,12 @@
 
 两种模式共用验证和评审标准，按实际变更补充检查。合并和发布须有明确授权。
 
+## Doctor 插件健康检查
+
+Super Code 维护 `scripts/craft-doctor.mjs`。从市场根目录执行 `node plugins/craft-super-code/bin/craft-doctor.mjs codex plugins/craft-*` 可汇总检查所有插件。将 codex 换成 claude 可检查 Claude Code。不传插件目录时只检查当前包。其他插件独立安装后仍能运行各自包内的同名脚本，无需再安装 Super Code。
+
+Doctor 只读检查声明、Hook 文件和可执行权限，报告事件缺口、重复插件、混用版本和共享事件。共享事件不代表冲突。在项目目录运行时使用绝对路径指向脚本与插件包，设置 SC_TASK_ID 可查看当前任务的协作摘要。最近一天的本地事件可能来自手动调用，不能据此认定宿主已信任、执行或拦截。它不会修复配置或变更权限。
+
 ## 安装
 
 ```bash

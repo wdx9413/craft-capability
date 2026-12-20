@@ -259,7 +259,7 @@ node "<plugin_root>/bin/craft-cb.mjs" <command> ...
       capabilities: ['risk-based checks', 'Dehydrated verify & 3-strike breaker', 'Independent review'],
     },
     commands: [
-      ...['git', 'contract', 'diagnose', 'delivery', 'tools'].map(tool => ({
+      ...['git', 'contract', 'diagnose', 'delivery', 'doctor', 'tools'].map(tool => ({
         name: "craft-" + tool, file: "craft-" + tool + ".mjs",
         entry: path.join(CAP_ROOT, "craft-super-code", "scripts", "craft-" + tool + ".mjs"),
       })),
@@ -672,7 +672,10 @@ export function buildAllCliPlugins(outRoot = OUT_ROOT) {
   for (const plugin of PLUGINS) {
     const dir = path.join(outRoot, plugin.name);
     fs.mkdirSync(dir, { recursive: true });
-    bundleCli(path.resolve(CAP_ROOT, '../craft-common/craft-common-base/doctor.mjs'), path.join(dir, 'bin/craft-doctor.mjs'));
+    // Standalone installs keep a local diagnostic entry without depending on another installed plugin.
+    if (plugin.name !== 'craft-super-code') {
+      bundleCli(path.join(CAP_ROOT, 'craft-super-code/scripts/craft-doctor.mjs'), path.join(dir, 'bin/craft-doctor.mjs'));
+    }
     for (const cmd of plugin.commands) {
       bundleCli(cmd.entry, path.join(dir, "bin", cmd.file));
     }
