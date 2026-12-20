@@ -5,7 +5,7 @@ import { invalidateAcceptance, recordAcceptance } from './outcomes.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { atomic, digest, sensitive } from './worktree-snapshot.mjs';
-import { getTaskDir, readTaskEvidence, readTaskState } from './task-state.mjs';
+import { evaluateDeliveryEvidence, getTaskDir, readTaskEvidence, readTaskState } from './task-state.mjs';
 import { computeTargetFingerprint, isInternalMetaPath } from './diff-fingerprint.mjs';
 import { requireInput, safePath } from './tool-cli.mjs';
 
@@ -100,7 +100,9 @@ function checkMap(root, fp, rows) {
 }
 
 export function recordDelivery(root, taskId, action, actor, rows, findings = []) {
-  const fp = computeTargetFingerprint(root);
+  const fp = action === 'observe'
+    ? evaluateDeliveryEvidence(root, { taskId }).fingerprint
+    : computeTargetFingerprint(root);
   const { file, data, items, verify, review } = load(root, taskId, fp);
   const who = concise(actor).toLowerCase();
   requireInput(/^[\w.-]+$/u.test(who), 'Expected a session label');

@@ -1,3 +1,4 @@
+import { eventScope } from '../../../../craft-common/craft-common-base/event-plan.mjs';
 import path from 'node:path';
 import { knowledge } from './knowledge.mjs';
 import { experiment } from './experiment.mjs';
@@ -12,6 +13,16 @@ const goals = [
   ['integrate', /跨仓|接口|联调|消息|\b(?:api|integration|contract)\b/iu],
 ];
 const local = (signal) => !['disabled', 'external', 'unavailable'].includes(signal?.source);
+
+export function taskGoal(task) {
+  const inputs = [task.planSummary, ...task.acceptanceItems, ...(task.constraints ?? [])];
+  const result = objective(inputs.join('\n'));
+  const directive = inputs.some((item) =>
+    /(?:^|[\s，。,:：]|请|本次)(?:只读(?!页面|字段|属性)|仅分析|不要修改|read[_ -]only\b)/iu.test(String(item)));
+  if (!directive) result.constraints = result.constraints.filter((kind) => kind !== 'read_only');
+  if (directive && !result.constraints.includes('read_only')) result.constraints.push('read_only');
+  return result;
+}
 
 export function objective(text) {
   const intents = goals.filter(([, pattern]) => pattern.test(text)).map(([kind]) => kind);
@@ -40,7 +51,8 @@ export function promptAnalysis(root, state, signals, env, prompt = '') {
   if (local(signals.impact) && env.SC_TEST_IMPACT !== 'off' &&
     /代码|接口|跨仓|函数|测试|code|api|test/iu.test(prompt)) {
     const scope = task.scopeFiles.slice(0, 8);
-    const { semantic } = businessImpact([{ root, scope, changed: [] }], { focus: false });
+    const { semantic } = businessImpact([{ root, scope, changed: [] }], { focus: false,
+      history: false });
     const refs = semantic.edges.slice(0, 3).map((edge) => {
       const node = semantic.nodes[edge.to];
       return [edge.kind, node.index, edge.line].join('/');
@@ -69,34 +81,50 @@ export function dispatch(root, task, params, env = process.env) {
   const { signals, files, action, failures, blocked, budget, strategy, reason, signature } = params;
   if (env.SC_DISPATCH === 'off') return { status: 'disabled', performed: [] };
   const health = sessionHealth(root, env);
-  const goal = objective([task.planSummary, ...task.acceptanceItems].join('\n'));
+  const goal = taskGoal(task);
   const result = { advisory: true, goal, health, performed: [], status: 'complete' };
   if (blocked || strategy === 'check_protection' || action === 'hand_off') {
     return { ...result, status: 'deferred' };
   }
-  if (local(signals.recall)) {
-    result.knowledge = knowledge(root, task);
-    result.performed.push('knowledge');
-  }
-  if (local(signals.usage) && env.SC_USAGE_ADVICE !== 'off') {
-    result.experiment = experiment(root, task, env);
-    result.performed.push('experiment');
-  }
   const repair = action === 'repair';
   const stage = repair || action === 'map' ? action : 'verify';
+  const offers = [{ role: 'recall', id: 'knowledge', cost: 1, quality: 1 }];
+  if (env.SC_USAGE_ADVICE !== 'off') offers.push({ role: 'usage', id: 'experiment', cost: 1, quality: 1 });
+  if (env.SC_TEST_IMPACT !== 'off' &&
+      ['map', 'repair', 'verify', 'verify_external', 'review', 'check_read_only'].includes(action)) {
+    offers.push({ role: 'impact', id: 'deep', cost: 4, quality: 3 },
+      { role: 'impact', id: 'quick', cost: 1, quality: 1 });
+    if (env.CRAFT_SLIM !== 'off') offers.push({ role: 'compression', id: 'focus', cost: 1, quality: 1 });
+  }
+  const work = eventScope({ event: 'delivery',
+    signals,
+    offers,
+    approved: true,
+    limited: !repair && (strategy === 'focus' || budget?.warning === true) });
+  result.event = work.plan;
+  const selected = (id) => work.plan.selected.includes(id);
+  if (selected('knowledge')) {
+    result.knowledge = work.read('knowledge', () => knowledge(root, task));
+    result.performed.push('knowledge');
+  }
+  if (selected('experiment')) {
+    result.experiment = work.read('experiment', () => experiment(root, task, env));
+    result.performed.push('experiment');
+  }
   const active = strategy === 'standard' && !failures ? result.experiment?.strategy : null;
   const focus = strategy === 'focus' || active === 'focus';
   result.policy = focus ? 'focus' : 'balanced';
-  if (local(signals.impact) && env.SC_TEST_IMPACT !== 'off' &&
-      ['map', 'repair', 'verify', 'verify_external', 'review'].includes(action)) {
+  if (selected('deep') || selected('quick')) {
     const plan = repair ? recoveryScope(root, task, files, signature, failures, reason)
       : { route: stage, seeds: files };
     const available = budget ? budget.limit - budget.used : 8192;
     const limit = focus ? Math.min(2048, available) : available;
     result.route = plan.route;
-    const enabled = env.CRAFT_SLIM !== 'off' && local(signals.compression);
+    const enabled = selected('focus');
     const seeds = new Set(plan.seeds.map((file) => task.scopeFiles.indexOf(file)));
     result.impact = proposeTests(root, task.scopeFiles, files, { stage,
+      history: selected('deep'),
+      runtime: params.runtime,
       seeds,
       failures: plan.anchors,
       focus: enabled,
@@ -104,6 +132,6 @@ export function dispatch(root, task, params, env = process.env) {
     result.performed.push('impact');
     if (enabled) result.performed.push('focus');
   }
-  if (env.SC_TEST_IMPACT === 'off' && action === 'map') result.impact = { status: 'disabled' };
+  if (env.SC_TEST_IMPACT === 'off' && ['map', 'check_read_only'].includes(action)) result.impact = { status: 'disabled' };
   return result;
 }

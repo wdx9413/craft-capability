@@ -4,15 +4,15 @@ import { execFileSync } from 'node:child_process';
 import { readEvidence } from './report.mjs';
 import { findContracts } from '../../../craft-codebase/business.mjs';
 import { lineage } from '../../../craft-codebase/lineage.mjs';
-import fs from 'node:fs';
+import { intelligence, manifestKind } from '../../../craft-codebase/intelligence.mjs';
 import { detectLanguage, defaultStructuralBackend, stripCCommentsPreservingLines } from '../../../craft-codebase/structural-parser.ts';
-import { safePath } from './tool-cli.mjs';
 
 const testFile = /(?:Test\.java$|\.(?:test|spec)\.[cm]?[jt]sx?$|_test\.(?:go|py)$|(?:^|\/)(?:test[_-]|(?:tests?|__tests__)\/))/iu;
 
 // Keep automatic planning local to the approved files. Never load the user's modules.
 export function proposeTests(root, scope, changed, options = {}) {
   if (process.env.SC_TEST_IMPACT === 'off') return { status: 'disabled' };
+  const read = scopedReader();
   const names = new Set();
   const sources = [];
   const consumers = [];
@@ -25,14 +25,8 @@ export function proposeTests(root, scope, changed, options = {}) {
     const language = detectLanguage(file);
     if (!language) continue;
     try {
-      const full = safePath(root, file);
-      const stat = fs.lstatSync(full);
-      if (!stat.isFile() || stat.size > Math.min(remaining, 262144)) {
-        partial = true;
-        continue;
-      }
-      remaining -= stat.size;
-      const source = fs.readFileSync(full, 'utf8');
+      const source = read(root, file, Math.min(remaining, 262144));
+      remaining -= Buffer.byteLength(source);
       sources.push({ index: scope.indexOf(file), source, changed: changed.includes(file) });
       const code = language === 'python' ? source : stripCCommentsPreservingLines(source);
       const masked = code.replace(/"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`[^`\n]*`|#.*/gu, ' ');
@@ -62,7 +56,7 @@ export function proposeTests(root, scope, changed, options = {}) {
     else if (references(parsed, callers)) indirect.push(file);
   }
   const fields = lineage(sources);
-  const business = businessImpact([{ root, scope, changed }], options);
+  const business = scan([{ root, scope, changed }], options, read);
   return { advisory: true,
     business,
     fields,
@@ -74,6 +68,23 @@ export function proposeTests(root, scope, changed, options = {}) {
 // Repositories are indexed in input order, never by wave or discovery order.
 export function businessImpact(repos, options = {}) {
   if (process.env.SC_TEST_IMPACT === 'off') return { status: 'disabled' };
+  return scan(repos, options, scopedReader());
+}
+
+// Cache only within a single approved invocation. Each stage retains its own byte budget.
+function scopedReader() {
+  const cache = new Map();
+  return (root, file, limit) => {
+    const id = JSON.stringify([root, file]);
+    if (!cache.has(id)) cache.set(id, readEvidence(root, file, limit));
+    const source = cache.get(id);
+    if (Buffer.byteLength(source) > limit) throw new Error('Scope budget exceeded');
+    return source;
+  };
+}
+
+function scan(repos, options, read) {
+  const manifests = [];
   const files = [];
   const history = [];
   let historyPartial = false;
@@ -94,15 +105,19 @@ export function businessImpact(repos, options = {}) {
       }
       try {
         const language = detectLanguage(file);
-        if (!language && !/\.sql$/iu.test(file)) {
+        const manifest = manifestKind(file);
+        if (!language && !manifest && !/\.sql$/iu.test(file)) {
           partial = true;
           continue;
         }
-        const source = readEvidence(root, file, Math.min(262144, remaining));
+        const source = read(root, file, Math.min(262144, remaining));
         remaining -= Buffer.byteLength(source);
         const edited = changed.includes(file);
-        files.push({ repo, index, source, language, changed: edited, test: testFile.test(file) });
-        if (!edited) continue;
+        const test = testFile.test(file);
+        const entry = { repo, index, file, source, language, changed: edited, test };
+        if (manifest) manifests.push({ ...entry, manifest });
+        else files.push(entry);
+        if (!edited || options.history === false) continue;
       } catch {
         partial = true;
         continue;
@@ -132,11 +147,14 @@ export function businessImpact(repos, options = {}) {
   const semantic = semanticImpact(files, options.seeds);
   semantic.partial ||= partial;
   const focus = options.focus === false ? undefined : focusContext(files, semantic, options, repos.length === 1 ? 'map' : 'joint');
+  const { runtime, typescript } = options;
+  const insights = intelligence([...files, ...manifests], { semantic, runtime, typescript });
   return { semantic,
+    intelligence: insights,
     focus,
     advisory: true,
     confidence: 'candidate',
-    partial: semantic.partial || evidence.partial || historyPartial,
+    partial: insights.partial || evidence.partial || historyPartial,
     historyPartial,
     links: evidence.links,
     history };

@@ -133,7 +133,7 @@ test('delivery runs selected local analyses, records observations and leaves tes
   fs.writeFileSync(path.join(root, 'app.ts'), 'function load() { return 1; }');
   fs.writeFileSync(path.join(root, 'app.test.ts'), 'load(); throw Error("privateMarker");');
   const mapped = invoke('run');
-  assert.equal(mapped.action, 'map');
+  assert.equal(mapped.action, 'check_read_only');
   assert.deepEqual(mapped.analysis.performed, ['knowledge', 'experiment', 'impact', 'focus']);
   assert.deepEqual(mapped.analysis.goal.constraints, ['read_only', 'verify_consumers', 'check_protection']);
   assert.equal(mapped.analysis.experiment.status, 'absent');

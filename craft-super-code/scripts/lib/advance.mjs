@@ -1,10 +1,13 @@
+import { assurance } from './assurance.mjs';
+import { efficiency } from './efficiency.mjs';
+import { learning } from './events.mjs';
 import { discover } from './discovery.mjs';
 import { artifacts } from './artifacts.mjs';
 import { continuation } from './continuation.mjs';
 import { steer } from './steering.mjs';
 import { report } from './report.mjs';
 import { advise, recovery } from '../../advice.mjs';
-import { dispatch } from './dispatch.mjs';
+import { dispatch, taskGoal } from './dispatch.mjs';
 import { expansionAdvice } from '../../../craft-usage/trace-report.ts';
 import { taskSignals } from 'craft-common-base/trace';
 import { usageObservation } from './outcomes.mjs';
@@ -24,6 +27,7 @@ function nextAction(root, taskId, evidence = evaluateDeliveryEvidence(root, { ta
   if (evidence.breakerTripped) return { action: 'hand_off', mode };
   if (!fingerprint.ok) return { action: 'resolve_blocker', reason: 'unknown_target', mode };
   if (!task.acceptanceItems.length) return { action: 'define_acceptance', mode };
+  if (taskGoal(task).constraints.includes('read_only')) return { action: 'check_read_only', mode };
   if (fingerprint.clean) return { action: 'implement', mode };
   const scope = new Set(task.scopeFiles);
   if (fingerprint.files.some((file) => !scope.has(file))) return { action: 'revise_scope', mode };
@@ -97,7 +101,7 @@ function tokenBudget() {
 
 // A host resumes after each agent-owned step. Only an exact, trusted test
 // binding may cross the boundary from observation into local execution.
-function deliveryGuard(root, taskId) {
+export function deliveryGuard(root, taskId, owner = process.env.SC_SESSION_ID) {
   requireInput(process.env.SC_DELIVERY_RUN !== 'off', 'Delivery run disabled');
   const originalBranch = git(root, 'branch', '--show-current');
   let registered = false;
@@ -111,9 +115,9 @@ function deliveryGuard(root, taskId) {
     registered = true;
     const [row] = matches;
     requireInput(row.branch === branch && row.taskId === taskId && row.worktreePath === root &&
-      process.env.SC_SESSION_ID && Date.parse(row.lease?.until) > Date.now(),
+      owner && Date.parse(row.lease?.until) > Date.now(),
     'Revalidate task ownership and renew lease');
-    checkOwner(root, process.env.SC_SESSION_ID);
+    checkOwner(root, owner);
   };
   validateOwner();
   return validateOwner;
@@ -160,6 +164,7 @@ function runStep(root, taskId, expected, ctxUseId, file, checkPlan) {
   }
   let planning;
   let flows;
+  let runtime;
   const revision = digest(JSON.stringify([
     state.fingerprint.headSha, state.fingerprint.digest, state.taskState.task?.planHash,
   ]));
@@ -168,6 +173,7 @@ function runStep(root, taskId, expected, ctxUseId, file, checkPlan) {
     requireInput(state.fingerprint.ok && evidence.task === taskId && evidence.revision === revision,
       'Refresh task evidence');
     flows = evidence.flows;
+    runtime = evidence.runtime;
     planning = { ...advise(evidence), evidenceDigest: digest(JSON.stringify(evidence)) };
   }
   const next = nextAction(root, taskId, state);
@@ -207,7 +213,8 @@ function runStep(root, taskId, expected, ctxUseId, file, checkPlan) {
   const optimization = process.env.SC_USAGE_ADVICE === 'off'
     ? undefined : expansionAdvice(counts?.expansions, counts?.expandedChars);
   const steering = steer(root, task, collaboration, failures, budget);
-  const { impact, ...analysis } = dispatch(root, task, {
+  const params = {
+    runtime,
     signals: collaboration.signals,
     files: fp.files,
     action: next.action,
@@ -218,7 +225,21 @@ function runStep(root, taskId, expected, ctxUseId, file, checkPlan) {
     failures,
     blocked: protection.blocked,
     budget,
-  });
+  };
+  const { impact, ...analysis } = dispatch(root, task, params);
+  if (analysis.status === 'complete') {
+    const context = { ...params,
+      analysis,
+      impact,
+      revision,
+      validateOwner,
+      fingerprint: fp,
+      approved: true,
+      checks: state.checks };
+    result.assurance = assurance(root, task, context);
+    result.efficiency = efficiency(root, task, context);
+    if (analysis.knowledge) result.learning = learning(root, task, context);
+  }
   const cursor = continuation(root, state, next, budget, failures, protection, validateOwner);
   const guidance = discover(task.planSummary, collaboration.signals);
   return { ...result,

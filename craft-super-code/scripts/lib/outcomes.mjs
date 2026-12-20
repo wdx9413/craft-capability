@@ -1,3 +1,4 @@
+import { indicators } from '../../../craft-usage/effectiveness.mjs';
 import { taskSignals } from 'craft-common-base/trace';
 import { cohort } from './steering.mjs';
 // One sample per task and plan. Repeated measurements replace cumulative totals.
@@ -38,7 +39,13 @@ export function recordAttempt(root, taskId, receipt) {
     row.passed = receipt.ok && receipt.status === 'pass';
     row.verifiedAt = receipt.at;
     row.firstPass ??= row.passed;
-    if (!row.passed) row.failures++;
+    if (!row.passed) {
+      row.failures++;
+      row.errors ??= [];
+      if (receipt.signature && row.errors.length < 128) {
+        row.errors.push(digest(JSON.stringify(receipt.signature)));
+      }
+    }
     if (receipt.ctxSessionIds?.length) row.recalled = true;
     if (receipt.ctxUseId) row.uses = [...new Set([...row.uses, digest(receipt.ctxUseId)])];
     delete row.usage;
@@ -70,6 +77,7 @@ export function recordAcceptance(root, taskId, rows) {
   row.rejectedItems = [...new Set([...(row.rejectedItems ?? []), ...rejected])];
   row.latestAcceptance = rows.every((item) => item.result === 'pass');
   row.firstAcceptance ??= row.latestAcceptance;
+  if (row.latestAcceptance) row.acceptedAt = Date.now();
   save();
 }
 
@@ -79,6 +87,7 @@ export function measureUsage(root, taskId, file, host, links) {
   let content;
   let report;
   let charges;
+  const detail = {};
   try {
     content = readEvidence(root, file, 8388608);
     const lines = content.split(/\r?\n/u);
@@ -100,6 +109,16 @@ export function measureUsage(root, taskId, file, host, links) {
     const history = process.env.CRAFT_PRICING_HISTORY;
     report = reconcileTask(taskId, records, ledger, loadPricingTable(), history);
     if (report.coverage === 'complete') {
+      const plugin = ledger.requests.filter((entry) => entry.stage === 'plugin');
+      if (plugin.length) {
+        detail.pluginTokens = report.stages.plugin;
+        detail.pluginUsdMicros = plugin.reduce((total, entry) => total + entry.usdMicros, 0);
+      }
+      const { humanInterventions, requestedAt } = ledger;
+      if (Number.isSafeInteger(humanInterventions) && humanInterventions >= 0) {
+        detail.interventions = humanInterventions;
+      }
+      if (Number.isSafeInteger(requestedAt) && requestedAt > 0) detail.requestedAt = requestedAt;
       charges = ledger.requests.map(({ id, usdMicros }) => [
         digest(JSON.stringify([host, id])), usdMicros,
       ]);
@@ -114,7 +133,15 @@ export function measureUsage(root, taskId, file, host, links) {
   delete row.tokens;
   delete row.source;
   const receipt = digest(evidence);
-  row.usage = { host, digest: receipt, tokens, matched, coverage, billing, reworkTokens, charges };
+  row.usage = { host,
+    digest: receipt,
+    tokens,
+    matched,
+    coverage,
+    billing,
+    reworkTokens,
+    charges,
+    ...detail };
   save();
   return row;
 }
@@ -133,6 +160,7 @@ export function measure(root, taskId, tokens, source) {
 export function metrics(root, useId) {
   const dir = safePath(root, '.craft/tmp/tasks');
   const groups = new Map();
+  const samples = new Map();
   for (const id of fs.existsSync(dir) ? fs.readdirSync(dir) : []) {
     const file = safePath(root, path.join(dir, id, 'outcomes.json'));
     if (!fs.existsSync(file)) continue;
@@ -144,6 +172,8 @@ export function metrics(root, useId) {
       const mode = ['manual', 'auto'].includes(row.mode) ? row.mode : 'unknown';
       const key = [mode, host, use].join('/');
       const bucket = groups.get(key) || { mode, host, use, tasks: 0, passed: 0, firstPass: 0, retries: 0, measured: 0, tokens: 0 };
+      if (!samples.has(bucket)) samples.set(bucket, []);
+      samples.get(bucket).push(row);
       bucket.tasks++;
       if (typeof row.firstAcceptance === 'boolean') {
         bucket.acceptedFirst = (bucket.acceptedFirst || 0) + Number(row.firstAcceptance);
@@ -165,6 +195,7 @@ export function metrics(root, useId) {
     }
   }
   return [...groups.values()].map(b => ({ ...b,
+    indicators: indicators(samples.get(b)),
     firstAcceptanceRate: b.assessed ? b.acceptedFirst / b.assessed : null,
     firstPassRate: b.firstPass / b.tasks,
     retriesPerTask: b.retries / b.tasks,

@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // Count completed compactions and normal turns. Never read transcript bytes or
 // feed a context warning back into a Stop decision.
+import { deliveryGuard } from '../scripts/lib/advance.mjs';
+import { notice, toolEvent } from '../scripts/lib/events.mjs';
 import { promptAnalysis } from '../scripts/lib/dispatch.mjs';
 import { discover } from '../scripts/lib/discovery.mjs';
 import { taskSignals } from 'craft-common-base/trace';
@@ -26,19 +28,38 @@ export function handleContextMonitor(input, options = {}) {
   const compact = input.hook_event_name === 'PostCompact';
   const preview = input.hookEventName === 'PreInvocation' && input.invocationNum === 0;
   const submit = input.hook_event_name === 'UserPromptSubmit';
-  const post = input.hook_event_name === 'PostToolUse';
+  const post = ['PostToolUse', 'PostToolUseFailure'].includes(input.hook_event_name);
   if (!post && !compact && !preview && !submit && !options.stop) return {};
   try {
     const dir = rolloverDir(env);
     const file = path.join(dir, digest(session) + '.json');
     const counts = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : { compact: 0, turns: 0 };
-    if (post && !counts.pending) return {};
+    const event = post ? toolEvent(input) : '';
+    if (post && !counts.pending && !event) return {};
     const root = path.resolve(options.root || input.cwd || input.workspacePaths?.[0] || process.cwd());
     const state = options.state || readTaskState(root, { taskId: env.SC_TASK_ID });
     const task = state.task;
     const request = submit || preview ? parseRequest(input.prompt || input.lastUserInput) : {};
     const finished = task?.deliveryStatus === 'completed' || task?.action === 'READY' ||
       (task?.mode === 'auto' && task.deliveryStatus === 'passed');
+    const repeat = (message) => {
+      const key = digest(JSON.stringify([root, task.taskId, task.planHash, message]));
+      if (counts.lastHint === key) return true;
+      counts.lastHint = key;
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      atomic(file, JSON.stringify(counts));
+      return false;
+    };
+    if (post && !counts.pending) {
+      if (finished || !task) return {};
+      const { signals } = taskSignals(root, task.taskId, { env });
+      const hint = notice(root, state, event, signals, env);
+      if (!hint) return {};
+      const message = event === 'branch' ? hint : hint + promptAnalysis(root, state,
+        event === 'failure' ? { ...signals, recall: { source: 'disabled' } } : signals, env, '测试');
+      if (event !== 'branch' && repeat(message)) return {};
+      return { systemMessage: message };
+    }
     if (submit || preview) {
       const intent = String(input.prompt || input.lastUserInput || '').trim();
       if (/^(换个会话继续|准备交接)[。！!]?$/u.test(intent)) {
@@ -63,18 +84,23 @@ export function handleContextMonitor(input, options = {}) {
       }
       if (submit && !counts.pending) {
         const route = discover(intent, {}, env);
-        if (!route) return {};
+        if (!route && !/^(?:纠正|更正|correction)\s*[:：]/iu.test(intent)) return {};
         const taskId = task?.taskId || env.SC_TASK_ID;
         const signals = taskId ? taskSignals(root, taskId, { env }).signals :
           taskSignals(root, '', { env: { ...env, CRAFT_TRACE: 'off' }, recentExpansionsOnly: true }).signals;
-        const additionalContext = discover(intent, signals, env) +
-          (finished ? '' : promptAnalysis(root, state, signals, env, intent));
+        const correction = finished ? '' : notice(root, state, 'prompt', signals, env, intent,
+          () => deliveryGuard(root, taskId, session));
+        const detail = finished || !route ? '' : promptAnalysis(root, state, signals, env, intent);
+        const additionalContext = discover(intent, signals, env) + correction +
+          (detail && !repeat(detail) ? detail : '');
+        if (!additionalContext) return {};
         return { hookSpecificOutput: { hookEventName: input.hook_event_name, additionalContext } };
       }
     }
     if (finished) return {};
     if (counts.shown && !compact) return {};
     if (compact) {
+      delete counts.lastHint;
       counts.compact++;
       // Only trust an explicit post-compaction measurement.
       if (input.context_usage_pct >= 75 && input.context_usage_pct <= 100) counts.high = true;

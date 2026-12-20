@@ -94,8 +94,16 @@ export function coordinate(plan, binding, waves, execution, scopes) {
     }
   }
   const assignments = [];
-  const snapshot = digest(JSON.stringify([binding, workers, facts, [...requirements]]));
+  const limit = plan.maxParallel ?? 64;
+  requireInput(Number.isInteger(limit) && limit >= 1 && limit <= 64, 'Invalid concurrency limit');
+  const identity = [binding, workers, facts, [...requirements]];
+  if (limit !== 64) identity.push(limit);
+  const snapshot = digest(JSON.stringify(identity));
   for (const [worker, job] of match(jobs)) {
+    if (assignments.length === limit) {
+      deferred.push({ name: job.step.name, reason: 'capacity' });
+      continue;
+    }
     const { scope } = scopes.get(job.step.name);
     const scopeHash = digest(JSON.stringify(scope));
     const key = digest(JSON.stringify([snapshot, job.step, worker.id, scopeHash]));
@@ -108,12 +116,32 @@ export function coordinate(plan, binding, waves, execution, scopes) {
       handoff: 'proposed' });
   }
   for (const job of jobs) {
-    if (!assignments.some((item) => item.name === job.step.name)) {
+    if (![...assignments, ...deferred].some((item) => item.name === job.step.name)) {
       deferred.push({ name: job.step.name, reason: 'no_available_worker' });
     }
   }
   const results = reconcile(assignments, plan.agentResults ?? []);
-  return { advisory: true, facts, assignments, deferred, results };
+  const reserve = workers.filter((worker) => worker.state === 'idle' &&
+    !assignments.some((job) => job.worker === worker.id));
+  const failed = assignments.filter((job) => job.handoff === 'investigate');
+  const replacements = match(failed.map((job) => ({ job,
+    candidates: reserve.filter((worker) =>
+      job.skills.every((tag) => worker.skills.includes(tag))) })));
+  const takeovers = failed.map((job) => {
+    const replacement = [...replacements].find(([, item]) => item.job === job);
+    const from = job.worker;
+    const { name } = job;
+    if (!replacement) return { name, from, action: 'escalate' };
+    const to = replacement[0].id;
+    return { name, from, to, action: 'replan', scopeHash: job.scopeHash };
+  });
+  const add = deferred.filter((item) => item.reason === 'no_available_worker' ||
+    item.reason === 'capacity').map(({ name }) => ({ name, skills: requirements.get(name) }));
+  const release = reserve.filter((worker) => !replacements.has(worker) &&
+    !add.some((job) => job.skills.every((tag) => worker.skills.includes(tag))))
+    .map((worker) => worker.id);
+  const capacity = { limit, active: assignments.length, add, release, takeovers };
+  return { advisory: true, facts, assignments, deferred, results, capacity };
 }
 
 export function canVerify(coordination, steps) {
