@@ -564,6 +564,7 @@ export function compressOutput(rawText, options = {}) {
   }
 
   const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+  const focus = (options.env ?? process.env).CRAFT_SLIM_FOCUS;
   const scope = taskId ? taskMetric.task_hash.slice(0, 12) + createHash('sha256').update(JSON.stringify([kind, options.command])).digest('hex').slice(0, 12) + '-' : '';
   const hash = scope + createHash('sha256').update(taskId ? taskId + '\0' + clean : clean).digest('hex').slice(0, 8);
   let stamp = nowMs;
@@ -584,7 +585,7 @@ export function compressOutput(rawText, options = {}) {
       }
       // A task-salted content digest permits reuse across tools. Only compare deltas within a command.
       const previous = latest ?? files.find((f) => f.endsWith(`-${hash.slice(-8)}.log`) && f.split('-')[1].startsWith(scope.slice(0, 12)));
-      if (previous && !critical.size && previous.endsWith(`-${hash.slice(-8)}.log`)) {
+      if (previous && !focus && !critical.size && previous.endsWith(`-${hash.slice(-8)}.log`)) {
         const file = path.join(dir, previous);
         const stat = fs.lstatSync(file);
         if (stat.isFile() && nowMs - stat.mtimeMs <= DEFAULT_MAX_RAW_AGE_MS &&
@@ -610,10 +611,23 @@ export function compressOutput(rawText, options = {}) {
       }
     }
   }
-  const focus = (options.env ?? process.env).CRAFT_SLIM_FOCUS;
   if (focus) {
-    const hits = lines.filter((line) => line.includes(focus)).slice(0, 5).join('\n');
-    if (hits && hits.length + body.length < maxChars) body = `${hits}\n${body}`;
+    const hits = [];
+    let remaining = maxChars;
+    for (const line of lines) {
+      const index = line.indexOf(focus);
+      if (index < 0) continue;
+      if (line.length >= remaining) {
+        if (hits.length) continue;
+        const start = Math.max(0, index - Math.max(0, Math.floor((remaining - focus.length) / 2)));
+        hits.push(line.slice(start, start + remaining));
+        break;
+      }
+      hits.push(line);
+      remaining -= line.length + 1;
+      if (hits.length === 5) break;
+    }
+    if (hits.length) body = [...hits, body].join('\n').slice(0, maxChars);
   }
   const retained = new Set(body.split(/\r?\n/u).map(line => line.trim().replace(/ \(x\d+\)$/, '')));
   const missing = [...critical].filter(line => !retained.has(line.trim()));

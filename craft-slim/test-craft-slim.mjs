@@ -791,3 +791,27 @@ test('explicit hint takes precedence over task intent', () => {
   assert.equal(compressOutput('plain', { env, hint: 'auto' }).kind, 'diff');
   assert.equal(compressOutput('plain', { env, hint: 'log' }).kind, 'log');
 });
+
+test('a new focus survives cached identical content and pressure limits', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'focus-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const content = Array.from({ length: 300 }, (_, i) => 'compiled path/' + i + '.ts').join('\n');
+  const env = { SC_TASK_ID: 'same' };
+  const options = { root, env, maxChars: 500, contextUsagePct: 90 };
+  const first = compressOutput(content, options);
+  assert.ok(first.compressed);
+  const focus = (value) => compressOutput(content, { ...options, env: { ...env, CRAFT_SLIM_FOCUS: value } });
+  const next = focus('path/154.ts');
+  assert.ok(!next.repeated);
+  assert.match(next.text, /compiled path\/154\.ts/);
+  assert.doesNotMatch(focus('not-present').text, /not-present/);
+});
+
+test('focus is retained when five lines or a single line exceed the output budget', () => {
+  const sample = (line) => compressOutput('begin\n'.repeat(200) + (line + '\n').repeat(5) + 'end\n'.repeat(200), {
+    env: { CRAFT_SLIM_FOCUS: 'focus-' }, maxChars: 400, saveRaw: false,
+  }).text;
+  assert.match(sample('focus-' + 'x'.repeat(100)), /focus-/);
+  assert.match(sample('x'.repeat(700) + 'focus-here'), /focus-here/);
+  assert.match(sample('focus-match'), /focus-match/);
+});
