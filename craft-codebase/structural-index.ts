@@ -1,3 +1,4 @@
+import { behavior } from './behavior.ts';
 /**
  * Lightweight SQLite WAL incremental codebase index for `craft-cb`.
  *
@@ -379,6 +380,10 @@ export class StructuralCodebaseIndex {
     if (!cols.some((c) => c.name === "imports_indexed")) {
       this.#db.exec("ALTER TABLE files ADD COLUMN imports_indexed INTEGER NOT NULL DEFAULT 0");
     }
+  }
+
+  behavior(mode: string, target: string, limit?: number) {
+    return behavior(this.#db, this.repoRoot, mode, target, limit);
   }
 
   close(): void {

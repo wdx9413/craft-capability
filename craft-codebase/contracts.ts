@@ -1,3 +1,4 @@
+import { consumerBindings } from './consumer-bindings.ts';
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join, posix } from 'node:path';
@@ -128,6 +129,8 @@ export function compareContract(root: string, file: string, base: string, peers:
       if (next.required && !before.has(field)) changes.push({ field, name: next.name, issue: 'new-required' });
     }
     const affected = new Set(changes.map(change => change.name));
+    const removed = new Set(changes.filter((item) => item.issue === 'removed')
+      .map((item) => item.field));
     const consumers = peers.map(peer => {
       const files = repositoryFiles(peer);
       const matches = [];
@@ -136,7 +139,13 @@ export function compareContract(root: string, file: string, base: string, peers:
         const names = new Set<string>();
         for (const token of entry.content.matchAll(/\w+/g)) if (affected.has(token[0])) names.add(token[0]);
         if (names.size > limit) truncated = true;
-        if (names.size) matches.push({ path: entry.path, fields: [...names].slice(0, limit) });
+        if (names.size) {
+          const bindings: ReturnType<typeof consumerBindings> = matches.length < limit
+            ? consumerBindings(entry, affected, after, removed, limit) : [];
+          if (bindings.length > limit) truncated = true;
+          const affectedFields = [...names].slice(0, limit);
+          matches.push({ path: entry.path, fields: affectedFields, bindings: bindings.slice(0, limit) });
+        }
       }
       const tests = matches.filter(item => /(?:^|\/)(?:tests?\/|test[-_])|[.-](?:test|spec)\./iu.test(item.path));
       return { peer: files.root, tests: tests.slice(0, limit).map(item => item.path), state: files.state, omitted: files.omitted, candidates: matches.slice(0, limit), truncated: truncated || matches.length > limit };

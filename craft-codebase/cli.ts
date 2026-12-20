@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { symbolHistory } from './history.ts';
 import { compareContract } from './contracts.ts';
 /**
  * craft-cb — High-density pipe-delimited code slicing & impact CLI.
@@ -58,7 +59,7 @@ export function runCraftCb(argv: readonly string[], defaultRoot = process.cwd())
   if (opts.help) {
     return {
       exitCode: 0,
-      output: 'Usage: craft-cb <outline|symbol|read|impact|deps|diff-impact|hotspots|profile|onboard|field|map|history|contracts|tests|flow|architecture> [target] [scope] [--root DIR] [--max N] [--lsp] [--json]',
+      output: 'Usage: craft-cb <outline|symbol|read|impact|deps|diff-impact|hotspots|profile|onboard|field|map|history|contracts|tests|flow|dataflow|state|config-impact|architecture> [target] [scope] [--root DIR] [--max N] [--lsp] [--json]',
     };
   }
   const cmd = opts.positional[0];
@@ -73,9 +74,12 @@ export function runCraftCb(argv: readonly string[], defaultRoot = process.cwd())
         const report = compareContract(opts.root, target, opts.baseRef, opts.positional.slice(2), opts.maxItems);
         return { exitCode: 0, output: JSON.stringify(report) };
       }
-      const reports = [opts.root, ...opts.positional.slice(2)].map(root => ({
-        root: path.resolve(root), result: inspectProject(root, cmd, target, opts.maxItems),
-      }));
+      const reports = [opts.root, ...opts.positional.slice(2)].map((root) => {
+        const result = inspectProject(root, cmd, target, opts.maxItems);
+        const evolution = cmd === 'history' && opts.json && Array.isArray(result)
+          ? symbolHistory(root, target, result) : undefined;
+        return { root: path.resolve(root), result, evolution };
+      });
       return { exitCode: 0, output: JSON.stringify(reports, null, 2) };
     } catch (error) {
       return { exitCode: 1, output: (error as Error).message };
@@ -96,7 +100,7 @@ export function runCraftCb(argv: readonly string[], defaultRoot = process.cwd())
     return { exitCode: 0, output };
   }
   if (!cmd || !target) {
-    return { exitCode: 2, output: 'craft-cb: requires <outline|symbol|read|impact|deps|diff-impact|hotspots|profile|onboard|field|map|history|contracts|tests|flow|architecture> and <target>' };
+    return { exitCode: 2, output: 'craft-cb: requires <outline|symbol|read|impact|deps|diff-impact|hotspots|profile|onboard|field|map|history|contracts|tests|flow|dataflow|state|config-impact|architecture> and <target>' };
   }
 
   const started = performance.now();
@@ -148,6 +152,15 @@ export function runCraftCb(argv: readonly string[], defaultRoot = process.cwd())
         metrics: { lang: detectLanguage(filePart) ?? "unknown", output_lines: lines.length, output_chars: output.length },
       });
       return { exitCode: 0, output };
+    }
+    if (['dataflow', 'state', 'config-impact'].includes(cmd)) {
+      const report = index.behavior(cmd, target, opts.maxItems);
+      return { exitCode: 0, output: JSON.stringify(report) };
+    }
+    if (cmd === 'flow' && /^[\w$]+$/u.test(target)) {
+      const callers = index.callers(target, false, opts.maxItems);
+      const report = index.behavior(cmd, target, opts.maxItems);
+      return { exitCode: 0, output: JSON.stringify({ ...callers, behavior: report }) };
     }
     if (cmd === 'tests' || cmd === 'flow') {
       return { exitCode: 0, output: JSON.stringify(index.callers(target, cmd === 'tests', opts.maxItems)) };

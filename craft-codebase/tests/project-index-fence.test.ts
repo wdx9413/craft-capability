@@ -41,5 +41,5 @@ test("project graph publication competes on its project fence and leaves other p
     assert.equal(publish("first_workspace", "first_index").id, "first_index");
     assert.ok(readdirSync(graphDir).length > 0);
     assert.equal(store.get("codebase_index", "first_index").status, "ready");
-  } finally { holder.close(); store.close(); rmSync(root, { recursive: true, force: true }); }
+  } finally { holder.close(); store.close(); rmSync(root, { recursive: true, force: true, maxRetries: 5 }); }
 });

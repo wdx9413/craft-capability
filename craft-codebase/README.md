@@ -49,3 +49,28 @@ For an AI-first small schema, `craft_context_tools_discover` with `intent="code"
 TS/JS, Python AST, and Java graph units are cached per file without source text. Repeated calls reuse a current index before invoking analyzers; modifications to existing modules recompute changed files and their known dependency closure, then reuse unaffected facts. TypeScript file-set changes, ambient/global scope, `.d.ts`, and uncertain cases fall back to a full bind. Python file-set changes, dynamic/wildcard imports, mixed analyzer versions, corrupt cache, and budget-limited output fall back to a full AST graph; Jedi output without file units also remains on the safe full path. Python and Java still parse/attribute the bounded checkpoint to resolve names; they emit/recompute graph edges only for affected units. Java file-set changes, unresolved bindings, compiler errors, mixed analyzer versions, corrupt cache, and budget-limited output trigger a full graph rebuild. Cache rows and the new index publish after snapshot validation.
 
 `CodebaseIndexKernel.contextProjection` owns index eligibility, bounded lexical/dependency candidates, required-node completion and normalized snapshot-pinned references. `assertContextProjectionCurrent` rechecks index/workspace/activation revisions and selected file digests after Context awaits. Context consumes candidates through these SDK methods and keeps shared budget/receipt selection; it no longer reads `codebase_index` or assembles node references. Codebase remains a task projection, not an accumulated Memory/Knowledge/Experience member.
+
+## CLI 行为线索
+
+在 Git 项目根目录运行以下命令。结果沿用仓库文件筛选和总量上限，默认最多 50 项，`--max` 接受 1 到 500。
+
+```sh
+craft-cb dataflow req.amount
+craft-cb state status
+craft-cb config-impact ENABLED
+craft-cb flow charge
+craft-cb contracts item.schema.json ../consumer --base HEAD
+```
+
+前三条命令输出候选事件、测试路径、未支持的扩展名及截断状态。`flow` 在调用链外提供 `behavior`。这些线索按行读取当前文件，覆盖 Java、TS/JS、Python、Go 及常见配置文件。超过 4096 个字符的行会跳过并报告截断。局部赋值来源和最近条件行仅供定位，字符串、注释、跨作用域同名字段或动态调用均可能影响准确性。请结合语义索引与真实测试确认影响。
+
+`contracts` 的消费者候选增加 `bindings`。扁平 JSON Schema 可与 TypeScript 单行属性、Go JSON 标签、Java 独立行 JsonProperty 和 Python Field 别名比较。可选标记来自声明，Go 的 omitempty 只说明编码行为。类型相同仍需验证对象归属、缺省值和业务兼容性。
+
+### 用调用、参数和版本证据检查影响
+
+- 在 `dataflow` 的 `graph.hops` 检查实参位置、同语言唯一同名定义的形参和下游存储、发消息位置。例如 `fee = req.amount` 经 `persist(fee)` 到另一文件中的 `db.save(price)`。仅追踪一跳，遇到重载或无唯一目标会用 `unresolved` 标明，实参解构、运行时派发与跨语言调用需另行确认。
+- `flow Payment` 的 `behavior.graph.links` 标注显式继承、实现、注入和模型关系，也给出反射线索。用 `flow charge` 查看 `symbols` 的声明范围、路由注解和同名实现的重复位置。相同指纹仅说明空白归一后的声明体相同。
+- `state status` 的 `transitions` 将条件比较与赋值对应为本次查询内的状态编号，未识别起点时省略 `from`。分支可达性应结合控制流图与测试确认。
+- `history src/orders.ts --json` 保留提交列表，在 `evolution` 展示最新 11 个文件修订之间的新增、删除及修改符号。遇到无法读取或超预算的文件修订会计入 `skipped`，跳过涉及该修订的比较。
+
+行为索引随本地 CLI 查询按内容摘要刷新，删除失效路径，复用未变更文件的符号和关系。新增的 SQLite 表仅保留位置、标识符、标志和摘要，既有结构索引仍会缓存签名和引用片段。查询仍需枚举并读取范围内的文件以核对摘要。单个结构分析文件限 256 Ki 个字符，单文件声明和关系各限约 256 条，整个查询约 16000 个声明。检查 `graph.truncated` 和顶层 `omitted` 判断覆盖范围。设置 `CRAFT_CB_GRAPH=off` 可关闭新增结构索引分析与符号历史。移除此设置可恢复使用。

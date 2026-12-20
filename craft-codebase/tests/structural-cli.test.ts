@@ -177,7 +177,7 @@ test("craft-cb supports outline, symbol, annotation-aware read, WAL incremental 
     assert.equal(cfgLsp.exitCode, 0);
     assert.match(cfgLsp.output, /\[lsp:java\] 1 semantic/);
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   }
 });
 
@@ -203,7 +203,7 @@ test("dependency edges and diff impact through CLI",async t=>{
 test('profile and field use bounded sources with explicit peer roots', async t => {
   const { execFileSync } = await import('node:child_process');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cb-profile-'));
-  t.after(() => fs.rmSync(root, { recursive: true }));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
   execFileSync('git', ['init', '-q'], { cwd: root });
   fs.writeFileSync(path.join(root, 'main.ts'), 'const orderId = 1;\nconsole.log(orderId);');
   fs.writeFileSync(path.join(root, 'order.proto'), 'message Order { string orderId = 1; }');
@@ -245,7 +245,7 @@ test('profile and field use bounded sources with explicit peer roots', async t =
 test('contract comparison preserves unresolved results and locates explicit consumers', async t => {
   const { execFileSync } = await import('node:child_process');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'contracts-'));
-  t.after(() => fs.rmSync(root, { recursive: true }));
+  t.after(() => fs.rmSync(root, { recursive: true, maxRetries: 5 }));
   const git = (...args: string[]) => execFileSync('git', args, { cwd: root });
   git('init', '-q');
   const write = (name: string, data: string) => fs.writeFileSync(path.join(root, name), data);
@@ -284,7 +284,7 @@ test('contract comparison preserves unresolved results and locates explicit cons
 test('nested schemas, array items and deleted files retain field-level impact', async t => {
   const { execFileSync } = await import('node:child_process');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'schema-'));
-  t.after(() => fs.rmSync(root, { recursive: true }));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
   const git = (...args: string[]) => execFileSync('git', args, { cwd: root });
   const file = 'order.schema.json';
   const name = path.join(root, file);
@@ -323,7 +323,7 @@ test('nested schemas, array items and deleted files retain field-level impact', 
 test('bounded schema composition compares referenced files at each Git version', async t => {
   const { execFileSync } = await import('node:child_process');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'compose-'));
-  t.after(() => fs.rmSync(root, { recursive: true }));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
   const git = (...args: string[]) => execFileSync('git', args, { cwd: root });
   const write = (file: string, value: object) => fs.writeFileSync(path.join(root, file), JSON.stringify(value));
   const file = 'order.schema.json';
@@ -360,7 +360,7 @@ test('bounded schema composition compares referenced files at each Git version',
 test('architecture checks explicit forbidden directory edges and identifies unscanned languages', async t => {
   const { execFileSync } = await import('node:child_process');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'boundary-'));
-  t.after(() => fs.rmSync(root, { recursive: true }));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
   execFileSync('git', ['init', '-q'], { cwd: root });
   fs.mkdirSync(path.join(root, 'ui'));
   fs.writeFileSync(path.join(root, 'ui/module.ts'), "import '../store/a'; import './view'; require('../store/b');");
