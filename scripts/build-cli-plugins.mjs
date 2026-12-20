@@ -20,7 +20,7 @@ import { fileURLToPath } from "node:url";
 const CAP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DOCTOR_ENTRY = path.resolve(CAP_ROOT, '../craft-common/craft-common-base/doctor.mjs');
 const OUT_ROOT = path.join(CAP_ROOT, "dist", "plugins");
-const VERSION = '0.35.0';
+const VERSION = '0.36.0';
 const ANTIGRAVITY_ALLOWED_MANIFEST_KEYS = new Set([
   "name",
   "displayName",
