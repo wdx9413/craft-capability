@@ -112,8 +112,16 @@ taskSignals 延续按工作目录和任务标识关联的本地观察，增加 e
 |Slim 与 Usage|craft-slim --failures --json 提取同行模块、退出码和行号。craft-usage billing 合并重叠请求。diagnose 识别重复委派和展开|多行日志关联有限，冲突账单金额未知，尚未自动应用策略|
 |DataSec|flow 新增外发、缓存、上下文、子代理、评测和交接。无法检查时建议阻止，明确 enforced 为假|调用方负责执行，多模态解析和宿主副本未全覆盖|
 
-按计划表四仓起点核算。Common 执行 pnpm -r run build、pnpm -r run typecheck、pnpm test，410 通过、3 跳过。Capability 执行 pnpm build、typecheck、test:slim、build:plugins、test:plugins 全部通过。领域 node --test 561 通过、1 跳过，含修改文件的 c8 回归 117 通过，存在重叠。评测仓 npm test 分组通过 279、1、13、30 项。c8 与 craft-coverage 按 Git 差异含测试统计，Common 行 72/72、分支 9/9，Capability 行 654/654、分支 303/303，评测配对功能行 73/73、分支 29/29。ali-eslint 以上差异无新增错误，整文件仍有历史问题。文档、题面和观察数据不计代码，生成包另验。
+按计划表四仓起点核算。Common 执行 pnpm -r run build、pnpm -r run typecheck、pnpm test，410 通过、3 跳过。Capability 执行 pnpm build、typecheck、test:slim、build:plugins、test:plugins 全部通过。领域 node --test 561 通过、1 跳过，含修改文件的 c8 回归 117 通过，存在重叠。评测仓 npm test 分组通过 279、1、13、30 项。c8 与 craft-coverage 按 Git 差异含测试统计，Common 行 83/83、分支 12/12，Capability 行 654/654、分支 303/303，评测配对功能行 73/73、分支 29/29。ali-eslint 以上差异无新增错误，整文件仍有历史问题。文档、题面和观察数据不计代码，生成包另验。
 
 历史四题复算双方各 4/4，命令共 4 和 10。新日志和账单各三轮，Codex 只读会话双方各 6/6，输入加输出 287746 和 183033，耗时 112437 和 96366 毫秒。命令入口由题目指定，日志耗时上升，不能外推总体效果。评测仓 docs/paired-observations 保留明细。examples/engineering 有 120 个题面及判据，按行号分为 80 和 40，尚欠独立夹具和盲测。
 
 协作按计划编号。1 和 7 已有共享任务观察、压缩与展开计量，run 自动读取。2、3、4 仍需显式调用复核、影响和运行路径。5、6 仅覆盖已有恢复草稿和绑定回执的反馈。8 给出观察建议。9 仅部分入口实际拦截。未通过九条完整自动触发验收。三宿主真实会话、长期复发率、独立交付率、无泄露及性能门槛均未证实。回退设置 SC_DELIVERY_RUN=off，保留任务库和遗忘记录，隔离恢复原市场提交后核对来源。没有合入、发布或替换日常安装。
+
+### 集成复核与回退
+
+- 共享事件回放发现 Usage 汇总重复计数。Common 7597da5 修复后，向临时目录重复追加同一事件，craft-usage trace 仍统计一次，craft-delivery run 仍统计 10192 个节省字符。禁用该提供方显示 disabled。缺少标识的历史行无法安全去重。
+- 评测仓 ce97b99 新增六种缺装组合，c8 另计 1/1 行和 2/2 分支。node scripts/ci/plugin-matrix.mjs 在三种宿主协议下各跑 18 组。市场仓执行 sync-from-capability、token-budget-check --all、check-self-evolution-runtime、node --test tests/*.test.mjs 和 pre-push-check。首次同步 9cc51e8 的 54 组回放及 38 项市场测试通过，默认加载估算 987/2000 Token。最终来源按市场仓 release.json 的 build_inputs 与 cli_plugins 核对，历史 component_releases 不表示本次构建。干净克隆复用已装依赖，Common 先编译 store-local、base，再编译其余包。比对两个 dist/plugins 和市场 plugins。
+- 首次隔离安装 Codex、Claude Code、Antigravity 各六包，18 份文件均匹配。DataSec 三端均降级，Claude 缺失败输出替换，另外两端缺 PostToolUseFailure。隔离 Codex 和 Claude 未登录，Antigravity 会话超时。真实配对测的是开发期间的命令入口，未重测最终全部包。
+- 首次离线回退按市场 636f9b1、候选、636f9b1 顺序切换，在同一隔离库读取同一经验成功。macOS 经 /var 别名运行旧 Context 脚本可能无输出，复核使用解析后的物理路径。未验证所有旧格式和迁移中断。每侧预热一次后交替启动 20 次 doctor codex，Slim、Context、Super Code 旧包与候选 P95 分别为 32.68/30.11、47.80/39.05、28.29/30.02 毫秒。只测进程启动到退出，不代表完整 Hook。
+- Super Code 全目录在空工作目录和隔离 HOME 下 390/393 通过。review、verify、quality-check 三个测试文件从仓库目录复跑共 13 项通过。该次整套隔离结果仍有三项失败，不能当作全部通过。独立评审发现租约和反馈去重缺陷，修正后补测切换分支、测试中注销和无凭据后补证据。独立产品检查覆盖日志缺失、复制账单、空任务和关闭执行。
