@@ -1,0 +1,23 @@
+craft-super-code/scripts/lib/delivery.mjs
+  s_36798fe2e13ccc::t_f2f1b05ea0403d 131
+craft-super-code/scripts/lib/outcomes.mjs
+  s_36798fe2e13ccc::t_c99e7672d122d4 35,52-58
+craft-super-code/scripts/test-steering.mjs
+  s_36798fe2e13ccc::t_ca8c0e551782b5 89,91,111-115,117,121-123,132,134-138
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8-2612172125.163",
+  "base_commit_sha": "2ae1ffad085d962b263d4c8799e4cdc700c4d1c2",
+  "prompts": {},
+  "sessions": {
+    "s_36798fe2e13ccc": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29383-16ce-7180-a123-d5fc7149ec4b",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "weidongxuan <weidongxuan@didiglobal.com>"
+    }
+  }
+}
