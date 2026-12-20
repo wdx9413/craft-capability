@@ -107,6 +107,18 @@ test('pytest-json-report pairs only a complete call assertion and actual pass ev
     broken.summary[key] = 1;
     assert.equal(verify(old, broken).current, 'unknown');
   }
+  for (const stdout of [['craft-assertion:passed'], 'craft-assertion:failed\ncraft-assertion:passed',
+    'craft-assertion:passed\ncraft-assertion:passed']) {
+    const broken = build(true);
+    broken.tests[0].call.stdout = stdout;
+    assert.equal(verify(old, broken).current, 'unknown');
+  }
+  const crash = build(true);
+  crash.tests[0].call.crash = { message: 'unexpected' };
+  assert.equal(verify(old, crash).current, 'unknown');
+  const contradicted = build(false);
+  contradicted.tests[0].call.stdout = 'craft-assertion:passed';
+  assert.equal(verify(contradicted, fixed).previous, 'unknown');
   const inconsistent = build(false);
   inconsistent.summary.passed = 1;
   assert.equal(verify(inconsistent, fixed).previous, 'unknown');
@@ -160,6 +172,10 @@ test('Go JSON events bind exact package, method, assertion and final runner resu
   const inconsistent = build(true);
   inconsistent[2].Output = 'craft-assertion:failed';
   assert.equal(run(old, inconsistent).current, 'unknown');
+  inconsistent[2].Output = 'craft-assertion:failed\ncraft-assertion:passed';
+  assert.equal(run(old, inconsistent).current, 'unknown');
+  inconsistent[2].Output = 'not-craft-assertion:passed';
+  assert.equal(run(old, inconsistent).current, 'unknown');
   const skip = build(true);
   skip[3].Action = 'skip';
   assert.equal(run(old, skip).current, 'unknown');
@@ -194,4 +210,57 @@ test('OTLP parent and metric associations cannot cross deployment environments',
   assert.equal(trace(report, metrics()).metrics.unmatched, 1);
   assert.equal(trace(report, metrics(other, legacy), 3).metrics.status, 'invalid');
   assert.equal(trace({ resourceSpans: [group('api', root, attr('deployment.environment', ''))] }, metrics(), 3).status, 'invalid');
+});
+
+test('Jest rejects conflicting suite counts, interrupted runs and empty assertions', async () => {
+  const { checkRun, replay } = await import('./lib/replay.mjs');
+  const target = { fullName: 'answer', status: 'passed', numPassingAsserts: 1 };
+  const suite = { status: 'passed', assertionResults: [target] };
+  const report = {
+    success: true,
+    numFailedTests: 0,
+    numTotalTests: 1,
+    numPassedTests: 1,
+    numPassedTestSuites: 1,
+    wasInterrupted: false,
+    testResults: [suite],
+  };
+  const check = (patch) => checkRun({ runner: 'jest', report: { ...report, ...patch } }, target.fullName);
+  assert.equal(check({}), 'passed');
+  for (const patch of [{ wasInterrupted: true },
+    { numPendingTests: 1 }, { numPendingTestSuites: 1 },
+    { numFailedTestSuites: 1 }, { numTodoTests: 1 }, { numRuntimeErrorTestSuites: 1 },
+    { numPassedTests: 0 },
+    { numTotalTestSuites: 2 }, { numPassedTestSuites: 0 }]) {
+    assert.equal(check(patch), 'unknown');
+  }
+  for (const patch of [{ status: 'failed' }, { skipped: true }, { assertionResults: target },
+    { assertionResults: [] }, { testExecError: {} }]) {
+    assert.equal(check({ testResults: [{ ...suite, ...patch }] }), 'unknown');
+  }
+  for (const patch of [{ failureMessages: ['error'] }, { failureDetails: [{}] }, { failureMessages: '' },
+    { numPassingAsserts: 0 }, { status: 'pending' }]) {
+    assert.equal(check({ testResults: [{ assertionResults: [{ ...target, ...patch }] }] }), 'unknown');
+  }
+  const failed = {
+    fullName: target.fullName,
+    status: 'failed',
+    failureMessages: ['assertion failed'],
+    failureDetails: [{ matcherResult: { pass: false } }],
+  };
+  const after = { revision: 'b', fixture: [1], trigger: 'request', isolated: true, report };
+  const before = {
+    ...after,
+    revision: 'a',
+    report: {
+      numFailedTests: 1,
+      numTotalTests: 1,
+      success: false,
+      testResults: [{ status: 'failed', assertionResults: [failed] }],
+    },
+  };
+  assert.equal(replay(before, after, target.fullName).reproduced, true);
+  assert.equal(replay(before, { ...after, revision: 'a ' }, target.fullName).current, 'unknown');
+  failed.failureMessages = ['  '];
+  assert.equal(replay(before, after, target.fullName).previous, 'unknown');
 });

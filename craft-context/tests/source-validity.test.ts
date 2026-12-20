@@ -1,0 +1,84 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { runCraftCtx } from '../cli.ts';
+import { CraftContextStore } from '../context-cli-store.ts';
+
+test('code evidence gates adoption, maintenance and revision-by-revision revalidation', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'source-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const globalDir = path.join(root, 'personal');
+  fs.mkdirSync(globalDir);
+  const store = new CraftContextStore(root, { globalDir });
+  const write = (file: string, body: string) => fs.writeFileSync(path.join(root, file), body);
+  const cli = (...args: string[]) => runCraftCtx([...args, '--json', '--global-dir', globalDir], root);
+  const save = (summary: string, ...args: string[]) => {
+    const result = cli('upsert', '--member', 'knowledge', '--kind', 'rule', '--summary', summary,
+      '--conclusion', summary, '--boundary', 'checkout', '--verify', 'local test', '--verified', '--force-new', ...args);
+    assert.equal(result.exitCode, 0, result.output);
+    return JSON.parse(result.output).entry.id;
+  };
+  write('rule.ts', 'export const limit = 1;');
+  write('other.ts', 'export const fee = 2;');
+  const base = save('limit rule', '--path', 'rule.ts');
+  const middle = save('quota policy', '--derives-from', base);
+  const leaf = save('terminal decision', '--derives-from', middle);
+  const sibling = save('other logic', '--supports', base, '--path', 'other.ts');
+  const foreign = save('other checkout', '--path', 'rule.ts', '--worktree', globalDir);
+  const here = save('local checkout', '--path', 'other.ts', '--worktree', root);
+  const use = (id: string) => cli('use', '--id', id, '--task', 'case', '--action', 'check');
+  assert.equal(use(foreign).exitCode, 1);
+  assert.equal(use(here).exitCode, 0);
+  const applied = JSON.parse(use(leaf).output);
+  const ref = createHash('sha256').update(JSON.stringify(applied.useId)).digest('hex');
+  const resolve = () => JSON.parse(cli('resolve-use', ref, '--task', 'case').output).status;
+  write('unrelated.ts', 'export default 0');
+  assert.equal(resolve(), 'current');
+  assert.equal(store.maintain().staleCandidates.length, 0);
+  write('rule.ts', 'export const limit = 5;');
+  assert.equal(resolve(), 'source-changed-or-unavailable');
+  assert.equal(use(leaf).exitCode, 1);
+  assert.equal(use(base).exitCode, 1);
+  assert.equal(use(sibling).exitCode, 0);
+  assert.equal(store.history(leaf).uses.length, 1);
+  const explain = () => store.explain(leaf, 'terminal decision');
+  assert.equal(explain().blockedBy, base);
+  assert.ok(explain().reasons.includes('source-changed-or-unavailable'));
+  const preview = store.maintain();
+  assert.deepEqual(preview.staleCandidates.map((item) => item.id), [base, middle, leaf]);
+  assert.ok(preview.staleCandidates[2].detail.includes(base));
+  assert.deepEqual(preview.demotedIds, []);
+  assert.deepEqual(store.maintain({ apply: true }).demotedIds, [base, middle, leaf]);
+  assert.equal(use(leaf).exitCode, 1);
+  assert.equal(resolve(), 'unavailable');
+  const revise = (id: string, summary: string, ...args: string[]) =>
+    save(summary, '--action', 'update', '--target', id, '--expected-revision', '1', ...args);
+  revise(base, 'limit rule');
+  revise(middle, 'quota policy');
+  revise(leaf, 'terminal decision');
+  assert.equal(use(leaf).exitCode, 0);
+  assert.equal(resolve(), 'revision-changed');
+  save('limit rule changed', '--action', 'update', '--target', base);
+  assert.equal(explain().blockedBy, base);
+  fs.writeFileSync(path.join(store.tierDir('local'), 'index.yaml'), 'invalid');
+  assert.equal(explain().blockedBy, base);
+  assert.equal(use(leaf).exitCode, 1);
+  assert.equal(use(sibling).exitCode, 0);
+  const replacement = save('replacement', '--action', 'supersede', '--target', sibling, '--derives-from', base);
+  assert.equal(store.show(replacement).entry?.relations?.[0].sourceRevision, 3);
+  fs.unlinkSync(path.join(root, 'rule.ts'));
+  const rejected = cli('upsert', '--path', 'absent.ts', '--action', 'update', '--target', base, '--member', 'knowledge',
+    '--kind', 'rule', '--summary', 'limit rule', '--conclusion', 'limit rule',
+    '--boundary', 'checkout', '--verify', 'review', '--verified');
+  assert.match(rejected.output, /Source file unavailable/u);
+  assert.equal(store.show(base).entry?.revision, 3);
+  assert.equal(use(replacement).exitCode, 1);
+  const digest = store.show(base).entry?.sourceDigest;
+  save('source pending', '--action', 'update', '--target', base);
+  assert.ok(digest);
+  assert.equal(store.show(base).entry?.sourceDigest, digest);
+  assert.equal(use(base).exitCode, 1);
+});

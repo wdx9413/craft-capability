@@ -6,7 +6,8 @@
  * Never mutates historical turns, preserving 96%+ prompt cache hit rates.
  * Full raw output is saved losslessly under `.craft/tmp/slim/` when compressed.
  */
-import { DEFAULT_RULES, Sanitizer } from '../craft-datasec/rules.ts';
+import { inspectStructured, opaqueAttachments } from '../craft-datasec/structured.ts';
+import { DEFAULT_RULES, MAX_SCAN_CHARS, Sanitizer } from '../craft-datasec/rules.ts';
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -463,6 +464,47 @@ function persistRawLog(root, fileName, clean, options = {}) {
   };
 }
 
+// Strip only unsafe records. Splitting on every newline would miss pretty-printed envelopes.
+function safeRecords(input, scan) {
+  if (!/[{[]|data:/iu.test(input)) return input;
+  const lines = input.split('\n');
+  const output = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    // A lone brace in a source diff is not evidence of an object.
+    let start = line.search(/\{\s*"|\[\s*\{|"\s*[[{]\\/u);
+    if (start < 0 && /\{\s*$/u.test(line)) {
+      let next = i + 1;
+      while (next < lines.length && !lines[next].trim()) next++;
+      if (/^\s*"(?:[^"\\]|\\.)*"\s*:/u.test(lines[next])) start = line.lastIndexOf('{');
+    }
+    if (start < 0) {
+      output.push(opaqueAttachments({ content: line }) ? '[REDACTED]' : line);
+      continue;
+    }
+    let record = line;
+    if (/[[{,:]\s*$/u.test(line)) {
+      let depth = 0;
+      const begin = i;
+      do {
+        const chunk = lines[i].replace(/"(?:\\.|[^"\\])*"/gu, '');
+        depth += chunk.split(/[[{]/u).length - chunk.split(/[\]}]/u).length;
+        if (depth > 0 && i + 1 < lines.length) i++;
+        else break;
+      } while (depth > 0);
+      record = lines.slice(begin, i + 1).join('\n');
+    }
+    const prior = scan.count;
+    try {
+      inspectStructured(record.slice(start).replace(/,\s*$/u, ''), scan);
+      output.push(scan.count === prior && !opaqueAttachments({ content: record }) ? record : '[REDACTED]');
+    } catch {
+      output.push('[REDACTED]');
+    }
+  }
+  return output.join('\n');
+}
+
 function readSlimLog(root, ref) {
   const name = path.basename(ref);
   const dir = path.join(root, '.craft/tmp/slim');
@@ -475,7 +517,7 @@ function readSlimLog(root, ref) {
   const value = fs.readFileSync(file, 'utf8');
   const scan = new Sanitizer(DEFAULT_RULES, () => '');
   scan.text(value);
-  if (scan.count || value.includes('[CRAFT_')) throw new Error('Unsafe log');
+  if (scan.count || value.includes('[CRAFT_') || safeRecords(value, scan) !== value) throw new Error('Unsafe log');
   return value;
 }
 
@@ -511,7 +553,14 @@ export function compressOutput(rawText, options = {}) {
   const scan = new Sanitizer(DEFAULT_RULES, () => '[REDACTED]');
   const input = stripAnsi(rawText);
   let clean;
-  try { clean = scan.text(input); } catch { return { text: '[craft-slim] Output withheld: sensitivity scan failed', compressed: false, rawPath: null }; }
+  let inspected;
+  try {
+    if (input.length > MAX_SCAN_CHARS) throw new Error('Oversized output');
+    inspected = safeRecords(input, scan);
+    clean = scan.text(inspected);
+  } catch {
+    return { text: '[craft-slim] Output withheld: sensitivity scan failed', compressed: false, rawPath: null };
+  }
   // Adaptive compression under high context-window pressure (inspired by `headroom`)
   const pressurePct = Number(options.contextUsagePct ?? process.env.CRAFT_SLIM_CONTEXT_PCT ?? 0);
   const pressureScale = Number.isFinite(pressurePct) && pressurePct >= 70 ? 0.55 : 1;
@@ -525,7 +574,7 @@ export function compressOutput(rawText, options = {}) {
     task_hash: createHash("sha256").update(JSON.stringify([path.resolve(root), taskId])).digest("hex").slice(0, 24),
   } : {};
   const cacheParents = ['.craft', '.craft/tmp', '.craft/tmp/slim'];
-  const saveRaw = options.saveRaw !== false && scan.count === 0 && !clean.includes('[CRAFT_')
+  const saveRaw = options.saveRaw !== false && inspected === input && scan.count === 0 && !clean.includes('[CRAFT_')
     && cacheParents.every(parent => !fs.lstatSync(path.join(root, parent), { throwIfNoEntry: false })?.isSymbolicLink());
   const lines = clean.split(/\r?\n/u);
   const intent = (options.env ?? process.env).CRAFT_SLIM_INTENT;

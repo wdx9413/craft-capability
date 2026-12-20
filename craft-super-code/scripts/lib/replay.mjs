@@ -3,13 +3,50 @@ import { digest } from './worktree-snapshot.mjs';
 import { isDeepStrictEqual } from 'node:util';
 
 function check(run, item) {
-  const report = run?.report;
   if (!item || run?.isolated !== true ||
-      typeof run.revision !== 'string' || !run.revision.trim() ||
+      typeof run.revision !== 'string' || !run.revision || run.revision.trim() !== run.revision ||
       typeof run.trigger !== 'string' || !run.trigger.trim() || run.fixture == null) return 'unknown';
+  return checkRun(run, item);
+}
+
+function consistentSuites(report) {
+  if (!Array.isArray(report?.testResults) || !report.testResults.length ||
+      (report.wasInterrupted !== undefined && report.wasInterrupted !== false)) return false;
+  let failures = 0;
+  let failedSuites = 0;
+  let total = 0;
+  for (const suite of report.testResults) {
+    const entries = suite?.assertionResults;
+    if (!Array.isArray(entries) || !entries.length ||
+        suite.skipped || suite.testExecError) return false;
+    const failed = entries.filter((entry) => entry?.status === 'failed').length;
+    if (suite.status !== undefined && suite.status !== (failed ? 'failed' : 'passed')) return false;
+    if (entries.some((entry) => entry?.status === 'passed' &&
+      ['failureMessages', 'failureDetails'].some((key) => entry[key] !== undefined &&
+        (!Array.isArray(entry[key]) || entry[key].length)))) return false;
+    total += entries.length;
+    failures += failed;
+    failedSuites += Number(failed > 0);
+  }
+  const counters = {
+    numPendingTests: 0,
+    numPendingTestSuites: 0,
+    numTodoTests: 0,
+    numRuntimeErrorTestSuites: 0,
+    numPassedTests: total - failures,
+    numFailedTestSuites: failedSuites,
+    numTotalTestSuites: report.testResults.length,
+    numPassedTestSuites: report.testResults.length - failedSuites,
+  };
+  return Object.entries(counters).every(([key, count]) =>
+    report[key] === undefined || report[key] === count);
+}
+
+export function checkRun(run, item) {
+  const { report } = run;
   if (run.runner === 'pytest') return pytestCase(report, item);
   if (run.runner === 'go') return goCase(report, item);
-  if (!Array.isArray(report?.testResults)) return 'unknown';
+  if (!consistentSuites(report)) return 'unknown';
   const cases = report.testResults.flatMap((suite) => suite?.assertionResults);
   const selected = cases.filter((entry) => entry?.fullName === item);
   if (cases.length !== report.numTotalTests || selected.length !== 1 ||
@@ -18,6 +55,7 @@ function check(run, item) {
   if (report.success === false && report.numFailedTests === 1 &&
     cases.filter((entry) => entry.status === 'failed').length === 1 &&
     target.status === 'failed' && Array.isArray(target.failureMessages) && target.failureMessages.length === 1 &&
+    typeof target.failureMessages[0] === 'string' && target.failureMessages[0].trim() &&
     Array.isArray(target.failureDetails) && target.failureDetails.length === 1 &&
     target.failureDetails[0]?.matcherResult?.pass === false) return 'failed';
   if (report.success === true && report.numFailedTests === 0 && cases.every((entry) => entry.status === 'passed') &&

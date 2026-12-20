@@ -306,9 +306,10 @@ test('outcomes separates first pass and rework bills, excluding estimates and pa
   };
   const row = { mode: 'auto', attempts: 1, failures: 0, firstPass: true, passed: true, uses: [], tokens: 15 };
   const usage = { coverage: 'complete', billing: { actualUsd: 0.125, estimatedUsd: 99 } };
-  const first = { ...row, usage };
-  const retry = { ...first, attempts: 2, failures: 1, firstPass: false, tokens: 35 };
-  const failed = { ...first, failures: 1, firstPass: false, passed: false };
+  const billed = (key: string) => ({ ...usage, matched: 1, charges: [[key.repeat(64), 125000]] });
+  const first = { ...row, usage: billed('a') };
+  const retry = { ...first, usage: billed('b'), attempts: 2, failures: 1, firstPass: false, tokens: 35 };
+  const failed = { ...first, usage: billed('c'), failures: 1, firstPass: false, passed: false };
   const full = await report([first, retry, failed]);
   assert.equal(full.actualUsdPerPass, 0.1875);
   assert.equal(full.groups[0].actualUsdPerPass, 0.1875);
@@ -343,4 +344,68 @@ test('invalid failures and unsafe billing totals cannot become measured averages
   assert.equal(result.actualUsdPerPass, null);
   assert.equal(result.reworkedPassTokens, null);
   assert.equal(result.firstPassTokens, null);
+});
+
+test('outcomes counts overlapping requests once across worktrees, independent of list order', async (t) => {
+  const { runCraftUsage } = await import('../cli.ts');
+  const fs = await import('node:fs');
+  const root = fs.mkdtempSync(`${(await import('node:os')).tmpdir()}/request-union-`);
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const dirs = ['one', 'two'].map((dir) => `${root}/${dir}`);
+  const write = (index: number, plans: object) => {
+    const task = `${dirs[index]}/.craft/tmp/tasks/job`;
+    fs.mkdirSync(task, { recursive: true });
+    fs.writeFileSync(`${task}/outcomes.json`, JSON.stringify(plans));
+  };
+  const report = async (...roots: string[]) => JSON.parse((await runCraftUsage(['outcomes', ...roots])).output);
+  const row = (keys: string[], cost = 1000) => ({
+    attempts: 1,
+    failures: 0,
+    firstPass: true,
+    passed: true,
+    uses: [],
+    tokens: 7,
+    verifiedAt: '2026-02-28T23:59:59.999Z',
+    usage: {
+      coverage: 'complete',
+      matched: keys.length,
+      charges: keys.map((key) => [key.repeat(64), cost]),
+      billing: { actualUsd: keys.length * cost / 1e6 },
+    },
+  });
+  const first = row(['a', 'b']);
+  write(0, { first, again: row(['b', 'a']) });
+  write(1, { first, later: row(['c', 'b']) });
+  const total = await report(...dirs);
+  assert.equal(total.tasks, 3);
+  assert.equal(total.billedMicros, 3000);
+  assert.equal(total.uniqueRequests, 3);
+  assert.equal(total.actualUsdPerPass, 0.001);
+  assert.equal(total.groups[0].billedMicros, 3000);
+  assert.equal(total.trend[0].billedMicros, 3000);
+  assert.deepEqual(total, await report(...dirs.toReversed()));
+  assert.doesNotMatch(JSON.stringify(total), /a{64}/u);
+  const legacy = { ...first, usage: { coverage: 'complete', billing: { actualUsd: 0.002 } } };
+  write(0, { first: legacy });
+  write(1, { first: legacy });
+  assert.equal((await report(dirs[0])).actualUsdPerPass, 0.002);
+  const unknown = await report(...dirs);
+  assert.equal(unknown.tasks, 2);
+  assert.equal(unknown.uniqueRequests, null);
+  assert.equal(unknown.billedMicros, null);
+  assert.equal(unknown.actualUsdPerPass, null);
+  assert.equal(unknown.tokensPerPass, 7);
+  write(0, { first });
+  for (const invalid of [row(['a'], 2000), row(['a', 'a']), row(['g']), row([]),
+    { ...first, usage: { ...first.usage, matched: 1 } },
+    { ...first, usage: { ...first.usage, charges: null } },
+    { ...first, usage: { ...first.usage, charges: [null, null] } },
+    { ...first, usage: { ...first.usage, billing: { actualUsd: 0.1 } } }]) {
+    write(1, { first: invalid });
+    const result = await report(...dirs);
+    assert.equal(result.billedMicros, null);
+
+    assert.equal(result.actualUsdPerPass, null);
+    assert.equal(result.tasks, 2);
+  }
 });

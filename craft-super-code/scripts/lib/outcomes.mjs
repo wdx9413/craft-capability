@@ -4,6 +4,7 @@ import { parseAntigravityLines } from '../../../craft-usage/antigravity-transcri
 import { dedupeClaude, dedupeCodex } from '../../../craft-usage/aggregate.ts';
 import { reconcileTask } from '../../../craft-usage/task.ts';
 import { loadPricingTable } from '../../../craft-usage/pricing.ts';
+import { readEvidence } from './report.mjs';
 import path from 'node:path';
 import fs from 'node:fs';
 import { atomic, digest } from './worktree-snapshot.mjs';
@@ -52,27 +53,12 @@ export function recordAcceptance(root, taskId, rows) {
   save();
 }
 
-function readEvidence(root, file, limit) {
-  const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
-  // eslint-disable-next-line no-bitwise -- combine Node file open flags atomically
-  const fd = fs.openSync(safePath(root, file), O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
-  try {
-    const stat = fs.fstatSync(fd);
-    requireInput(stat.isFile() && stat.size <= limit, 'Expected bounded usage evidence');
-    const bytes = Buffer.alloc(stat.size + 1);
-    const size = fs.readSync(fd, bytes);
-    requireInput(size === stat.size, 'Incomplete usage evidence');
-    return new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, size));
-  } finally {
-    fs.closeSync(fd);
-  }
-}
-
 export function measureUsage(root, taskId, file, host, links) {
   const { row, save } = sample(root, taskId);
   requireInput(row.attempts && ['claude', 'codex', 'antigravity'].includes(host), 'Expected verified task and host');
   let content;
   let report;
+  let charges;
   try {
     content = readEvidence(root, file, 8388608);
     const lines = content.split(/\r?\n/u);
@@ -93,6 +79,11 @@ export function measureUsage(root, taskId, file, host, links) {
     else if (host === 'codex') records = dedupeCodex(records);
     const history = process.env.CRAFT_PRICING_HISTORY;
     report = reconcileTask(taskId, records, ledger, loadPricingTable(), history);
+    if (report.coverage === 'complete') {
+      charges = ledger.requests.map(({ id, usdMicros }) => [
+        digest(JSON.stringify([host, id])), usdMicros,
+      ]);
+    }
   } catch {
     requireInput(false, 'Invalid usage evidence, request list or pricing history');
   }
@@ -102,7 +93,8 @@ export function measureUsage(root, taskId, file, host, links) {
   const { tokens, matched, coverage, billing, reworkTokens } = report;
   delete row.tokens;
   delete row.source;
-  row.usage = { host, digest: digest(evidence), tokens, matched, coverage, billing, reworkTokens };
+  const receipt = digest(evidence);
+  row.usage = { host, digest: receipt, tokens, matched, coverage, billing, reworkTokens, charges };
   save();
   return row;
 }

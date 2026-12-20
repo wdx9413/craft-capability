@@ -70,3 +70,17 @@ taskSignals 延续按工作目录和任务标识关联的本地观察，增加 e
 对五份固定的本地测试和构建日志运行打包的 craft-slim --no-save --hint log --max-chars 2000，用 tiktoken 的 o200k_base 编码计数（含输出页脚）。原文合计 24030，修复通过用例名误报前 22687，修复后 19964。分别为 1401→345、851→359、2885→367、264→264、18629→18629。另在各输入中部插入同一条中文超时和非零退出码，五份输出都保留该行。此对照仅反映日志文本，不计提示缓存、回读或模型账单。
 
 基线为 Capability dd91530 和 Eval 0e12adf。按 c8 和 Git 修改行核对，含测试，排除说明文档和市场构建产物。Capability 各组行与分支分别为 DataSec 82/82、40/40，Runtime 136/136、65/65，Delivery 126/126、40/40，Context 和 Codebase 72/72、18/18，Slim 和 Usage 125/125、48/48。Eval 188/188、94/94。市场包通过独立构建和文件比对核对。
+
+## 跨仓联调、知识有效性与真实消耗
+
+本轮相对 Capability dede6ab 和评测仓 6bb100e，把原来依赖引用和同名匹配的部分改为核对具体证据。所有测试使用本地项目、合成数据或已有脱敏记录，不修改日常安装和个人库。
+
+|任务|可以复核的结果|使用条件与限制|
+|---|---|---|
+|[联调验收](../craft-super-code/references/cli-tools.md)|在两个临时 Git 仓及实际 Go 测试 JSON 上，声明目标、核验报告、独立 QA 引用后通过。去掉断言标记被拒绝，修改上游后报告过期。补测 Jest 与 pytest 矛盾证据|新计划应在 contract.tests 声明测试并要求 verified。旧计划的 attested 仅表示人工确认。工具无法证明报告来源和生产状态|
+|[契约分析](../craft-codebase/README.md) 与 [知识复核](../craft-context/README.md)|Order.billing.status 定位至两层类型定义，排除 shipping.status。将核验过的文件绑定为来源后，无关文件改变仍可使用派生结论，来源改变后拒绝使用|仅支持可唯一解析的简单 TypeScript 声明。来源需显式绑定，按文件摘要核对。重新核对来源后仍需逐层确认派生结论|
+|[敏感日志](../craft-slim/README.md)|内置 DataSec 结构化检查。混合日志的合成媒体被隐藏，中文失败保留，原文未缓存。旧五份日志输出仍为 19964 个 o200k_base Token|不识别任意编码或图片内容，不清除旧文件|
+|[账单去重](../craft-usage/README.md)|临时两目录四条请求含一条重叠，核对后按三条计 375000 微美元。冲突或多份旧单缺明细时金额未知|同一宿主内请求 ID 需唯一，分组不可直接相加。不同计划的 Token 仍按计划统计|
+|同任务评测|paired-host 可用显式清单核对任务、模型和环境，错模型拒绝。allTotals 包含未通过验收的任务，totals 仅比较共同通过的任务|旧样例身份未核实，双方各 7/8 通过。全量输入 96104→98851，耗时 98100→120879 毫秒。只说明该历史样本，不能推断当前收益|
+
+本轮 pnpm typecheck、pnpm build、pnpm build:plugins、pnpm test:plugins 通过。五个插件领域集 342 项，Super Code 的 delivery、runtime、signal-evidence、observation 共 42 项，评测仓 npm test 共 321 项。c8 对 Git 增量含测试计数，Capability 行 825/825、分支 408/408，评测仓行 107/107、分支 63/63。Markdown 不计，市场生成文件单独核对来源和文件一致性。增量 lint 无错误，整文件仍有存量问题。

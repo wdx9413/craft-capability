@@ -55,16 +55,25 @@ local 检查当前 Node、package.json 中常见脚本名称和指定进程是�
 以共同父目录为 root，显式传入受信任的直接子仓及各自任务，最多 32 个仓。
 
 ```sh
-node scripts/craft-delivery.mjs joint --root /workspace --data '{"repositories":[{"name":"api","task":"service","needs":[]},{"name":"ui","task":"web","needs":["api"]}],"contract":{"repository":"ui","item":"订单契约联调"}}'
+node bin/craft-delivery.mjs joint --root /workspace --data '{"repositories":[{"name":"api","task":"service","needs":[]},{"name":"ui","task":"web","needs":["api"]}],"contract":{"repository":"ui","item":"订单契约联调"}}'
 ```
 
 按 waves 顺序执行各仓的 map、verify、review 和独立 QA。契约项须与指定仓已批准的验收项同名，最终联调仓最后验证。重新执行 joint 会按当前差异重新计算依赖阻塞与验证时间顺序。退出码 2 表示描述无效，3 表示证据不足。联合检查仅聚合本地证据，不能授权推送或证明上线效果。
+
+### 核对联调报告
+
+新联调计划在 contract 中加 tests，列出 1 至 64 个互不重复的运行器和用例组合。例如 `"tests":[{"runner":"go","item":"client::TestRead"}]`。Jest 用 fullName，pytest 用 nodeid，Go 用 包名::测试名。报告可混用三种运行器，判定规则与 replay 共用。
+
+1. 在各仓验证完成后执行上面的 joint 命令，返回 missing_report 和 binding。绑定包括各仓计划修订、HEAD、差异、验证时间、依赖与测试清单。
+2. 在受控环境实际运行联调。将本次 binding 和每项的原始测试报告保存为工作区内的 UTF-8 JSON 普通文件，最多 1 MiB。格式为 `{"binding":"本次绑定值","runs":[{"runner":"go","item":"client::TestRead","report":[]}]}`。将空数组替换为 go test -count=1 -json 的事件数组。Jest 与 pytest 分别放入 JSON 报告对象。每项必须与 tests 顺序一致。
+3. 同一命令追加 `--file run.json`。stale_report 表示绑定已变，incomplete_report 表示清单不符，unverified 列出未证实的下标（从 0 开始）。全部目标通过后，独立 QA 核对来源、运行环境及结果，在联调仓将 contract.qaReference 原样作为对应验收项的 evidence。重新执行带文件的命令，确认 ready 为 true 且 contract.status 为 verified。
+4. 报告内容变化会要求重新验收。命令不执行报告中的指令，无法验证报告来源或证明生产生效。旧计划不带 tests 时只核对人工引用，状态标为 attested；需要核对报告的自动化流程应要求 verified。
 
 ## 验收边界
 
 带跳过、筛选或待办信号的命令无法证明全部映射项已执行。JS/TS 测试文件另检查常见断言形式。以 --anti-gaming 执行 node --test 并显式列出文件时，子进程的 NODE_V8_COVERAGE 临时指向独立目录，结束后清理。验收要求每个识别出的断言位置都在 V8 实际运行区间内。不复用旧目录。若还需要留存原始覆盖率，请独立运行覆盖率命令。单个测试文件超过 1 MiB、覆盖率文件合计超过 32 MiB、路径无法对应、自定义断言或覆盖证据缺失时不能依此验收。已有旧验证记录需重新运行。运行区间无法证明断言有效性，其他运行器仍需独立核对。联合检查依赖本机时钟及各仓当前任务，未对联合运行环境做原子快照。变异分数可用已有的 mutation-gate 读取 Stryker 或 PIT 报告。引擎运行、隔离部署和生产切换仍须独立执行并核验。
 
-在联调仓验证完成后执行 joint，取得绑定各仓任务、依赖、HEAD、差异摘要和验证时间的 binding。独立 QA 核验这组源码的联调结果，将契约项 evidence 填为 `joint-<binding> <联调报告引用>`。仅有同名验收项无法通过。变更或重验后须重新核对。引用由验收人负责，命令不验证报告内容。
+对未声明 tests 的旧计划，在联调仓验证完成后执行 joint，取得绑定各仓任务、依赖、HEAD、差异摘要和验证时间的 binding。独立 QA 核验这组源码的联调结果，将契约项 evidence 填为 `joint-<binding> <联调报告引用>`。仅有同名验收项无法通过。变更或重验后须重新核对。引用由验收人负责，命令不验证报告内容。
 
 ## 本机健康检查与回放
 

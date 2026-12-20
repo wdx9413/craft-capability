@@ -123,3 +123,45 @@ test('contracts preserve hyphenated aliases across four consumer languages', (t)
     ['item.ts', 'item-id', 'shape-match'],
   ]);
 });
+
+test('named contract paths follow unique TypeScript members and retain source locations', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'named-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const peer = join(root, 'consumer');
+  for (const dir of [root, peer]) execFileSync('git', ['init', '-q', dir]);
+  const schema = (type: string, legacy: object) => JSON.stringify({ components: { schemas: {
+    Order: { properties: {
+      billing: { properties: { status: { type }, ...legacy } },
+      shipping: { properties: { status: { type: 'string' } } },
+    } },
+  } } });
+  const file = join(root, 'openapi.json');
+  writeFileSync(file, schema('string', { legacy: { type: 'string' } }));
+  execFileSync('git', ['-C', root, 'add', 'openapi.json']);
+  execFileSync('git', ['-C', root, '-c', 'user.name=test', '-c', 'user.email=test@local', 'commit', '-qm', 'base']);
+  writeFileSync(file, schema('number', {}));
+  const write = (name: string, text: string) => writeFileSync(join(peer, name), text);
+  write('order.ts', 'export interface Order { billing: Bill; shipping: Address }');
+  write('bill.ts', 'export type Bill = {\n  status?: string;\n  legacy: string;\n};');
+  write('address.ts', 'interface Address { status: string }');
+  write('other.py', 'status: str');
+  const report = (...args: string[]) => JSON.parse(runCraftCb(['contracts', 'openapi.json', peer, ...args], root).output).consumers[0];
+  const result = report();
+  assert.deepEqual(result.candidates.map((row: any) => row.path), ['bill.ts']);
+  const [status, legacy] = result.candidates[0].bindings;
+  assert.equal(status.field, 'Order.billing.status');
+  assert.equal(status.risk, 'type-mismatch');
+  assert.equal(status.optional, true);
+  assert.equal(legacy.risk, 'removed');
+  assert.deepEqual(status.sources.map((row: any) => [row.path, row.line]), [['order.ts', 1], ['bill.ts', 2]]);
+  assert.match(status.sources[1].digest, /^[a-f0-9]{64}$/u);
+  assert.equal(report('--max', '1').truncated, true);
+  write('bill.ts', 'export interface Bill { "status": number; check(): void; }');
+  assert.equal(report().candidates[0].bindings[0].risk, 'shape-match');
+  write('duplicate.ts', 'interface Bill { status: number }');
+  assert.deepEqual(report().candidates, []);
+  assert.deepEqual(report().unresolvedNamedFields, ['Order.billing.status', 'Order.billing.legacy']);
+  write('duplicate.ts', 'type Alias = string;');
+  write('order.ts', 'interface Order { billing: Bill[]; shipping: Address }');
+  assert.deepEqual(report().candidates, []);
+});

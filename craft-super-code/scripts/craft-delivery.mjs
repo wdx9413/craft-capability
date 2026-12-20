@@ -38,7 +38,7 @@ runTool('delivery', ['impact', 'file', 'before', 'item', 'usage', 'links', 'acto
   if (opts.links !== undefined) requireInput(cmd === 'measure' && opts.usage && opts.links, 'Expected measure --usage FILE --links FILE');
   if (cmd === 'replay') return replay(report(root, opts.before), report(root, opts.file), opts.item);
   if (cmd === 'requirements') return requirements(report(root, opts.file), opts.before && report(root, opts.before));
-  if (cmd === 'joint') return joint(root, JSON.parse(opts.data || 'null'));
+  if (cmd === 'joint') return joint(root, JSON.parse(opts.data || 'null'), opts.file);
   if (cmd === 'metrics') return { groups: metrics(root, opts['ctx-use-id']) };
   const taskId = opts['task-id'] || process.env.SC_TASK_ID || readTaskState(root).taskId;
   if (cmd === 'checkpoint') return checkpoint(root, taskId, opts);

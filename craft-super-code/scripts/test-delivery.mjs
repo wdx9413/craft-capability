@@ -438,9 +438,9 @@ test('joint acceptance requires every repository and current contract QA', (t) =
   const name = (f) => path.basename(f.root);
   const plan = { repositories: [{ name: name(a), task: 'task', needs: [] }, { name: name(b), task: 'task', needs: [name(a)] }],
     contract: { repository: name(b), item: 'switch' } };
-  function check(code) {
+  function check(code, extra = []) {
     const result = spawnSync(process.execPath, [path.join(import.meta.dirname, 'craft-delivery.mjs'), 'joint', '--json',
-      '--data', JSON.stringify(plan)], { cwd: parent, encoding: 'utf8' });
+      '--data', JSON.stringify(plan), ...extra], { cwd: parent, encoding: 'utf8' });
     assert.equal(result.status, code, result.stdout + result.stderr);
     return result.stdout && JSON.parse(result.stdout);
   }
@@ -455,6 +455,54 @@ test('joint acceptance requires every repository and current contract QA', (t) =
   assert.equal(current.ready, false);
   b.cli('qa', [{ ...b.observation, evidence: `joint-${current.binding} integration report` }], 'qa');
   assert.equal(check(0).ready, true);
+  // A plan with named integration tests also needs a complete, reviewed run.
+  const tests = [{ runner: 'jest', item: 'api returns status' }, { runner: 'go', item: 'client::TestRead' }];
+  plan.contract.tests = tests;
+  const strict = check(3);
+  assert.equal(strict.contract.status, 'missing_report');
+  assert.notEqual(strict.binding, current.binding);
+  const assertion = { fullName: tests[0].item, status: 'passed', numPassingAsserts: 1 };
+  const jest = { success: true,
+    numFailedTests: 0,
+    numTotalTests: 1,
+    testResults: [{ assertionResults: [assertion] }] };
+  const go = ['start', 'run', 'output', 'pass', 'pass'].map((Action, index) => ({
+    Package: 'client', Action, Test: index > 0 && index < 4 ? 'TestRead' : undefined, Output: 'craft-assertion:passed',
+  }));
+  const runsByTest = [{ ...tests[0], report: jest }, { ...tests[1], report: go }];
+  const run = { binding: strict.binding, runs: runsByTest };
+  const withReport = (data, code = 3) => {
+    fs.writeFileSync(path.join(parent, 'run.json'), JSON.stringify(data));
+    return check(code, ['--file', 'run.json']);
+  };
+  for (const invalid of [Buffer.from([34, 255, 34]), ' '.repeat(1048577)]) {
+    fs.writeFileSync(path.join(parent, 'run.json'), invalid);
+    check(2, ['--file', 'run.json']);
+  }
+  const checked = withReport(run);
+  assert.equal(checked.contract.status, 'awaiting_qa');
+  assert.equal(checked.ready, false);
+  assert.doesNotMatch(JSON.stringify(checked), /TestRead|api returns status/);
+  b.cli('qa', [{ ...b.observation, evidence: checked.contract.qaReference }], 'qa');
+  assert.equal(withReport(run, 0).contract.status, 'verified');
+  assert.equal(check(3).ready, false);
+  assert.equal(withReport({ ...run, note: 'changed' }).contract.status, 'awaiting_qa');
+  assert.equal(withReport({ ...run, binding: current.binding }).contract.status, 'stale_report');
+  for (const runs of [null, [], [run.runs[0], run.runs[0]], [run.runs[0], null],
+    [run.runs[0], { ...run.runs[1], runner: 'pytest' }]]) {
+    assert.equal(withReport({ ...run, runs }).contract.status, 'incomplete_report');
+  }
+  const skipped = structuredClone(run);
+  skipped.runs[0].report.testResults[0].assertionResults[0].numPassingAsserts = 0;
+  assert.deepEqual(withReport(skipped).contract.unverified, [0]);
+  assert.equal(withReport(null).contract.status, 'stale_report');
+  for (const invalid of [[], [tests[0], tests[0]], [null], [{ runner: 'go' }], [{ ...tests[0], item: '' }]]) {
+    plan.contract.tests = invalid;
+    check(2);
+  }
+  delete plan.contract.tests;
+  check(2, ['--file', 'run.json']);
+  b.cli('qa', [{ ...b.observation, evidence: `joint-${current.binding} integration report` }], 'qa');
   plan.contract.item = 'not verified';
   assert.equal(check(3).ready, false);
   plan.contract.item = 'switch';
@@ -515,6 +563,7 @@ test('measure binds a closed request bill to a complete transcript and rejects c
   const result = measure(0);
   assert.equal(result.coverage, 'complete');
   assert.equal(result.billing.actualUsd, 0.125);
+  assert.deepEqual(result.charges, [[digest(JSON.stringify(['codex', 'a'])), 125000]]);
   const completeMetrics = cli('metrics').groups[0];
   assert.equal(completeMetrics.host, 'codex');
   assert.equal(completeMetrics.tokensPerTask, 9);
@@ -524,6 +573,7 @@ test('measure binds a closed request bill to a complete transcript and rejects c
   const partial = measure(0);
   assert.equal(partial.coverage, 'partial');
   assert.equal(partial.billing.actualUsd, null);
+  assert.equal(partial.charges, undefined);
   const partialMetrics = cli('metrics').groups[0];
   assert.equal(partialMetrics.host, 'codex');
   assert.equal(partialMetrics.tokensPerTask, null);

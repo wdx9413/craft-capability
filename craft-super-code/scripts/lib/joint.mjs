@@ -1,3 +1,5 @@
+import { report } from './report.mjs';
+import { checkRun } from './replay.mjs';
 import { digest } from './worktree-snapshot.mjs';
 import fs from 'node:fs';
 import { computeTargetFingerprint } from './diff-fingerprint.mjs';
@@ -11,11 +13,13 @@ function inspect(root, repo) {
   try {
     const fp = computeTargetFingerprint(dir);
     const status = productStatus(dir, repo.task, fp);
-    const review = readTaskEvidence(dir, 'review', readTaskState(dir, { taskId: repo.task }));
+    const state = readTaskState(dir, { taskId: repo.task });
+    const review = readTaskEvidence(dir, 'review', state);
     const ready = status.ready && status.stages.codeReview === 'pass' && review?.verdict === 'LGTM';
     return {
       state: ready ? 'accepted' : 'incomplete',
       stages: status.stages,
+      plan: digest(JSON.stringify([state.task.planHash, state.task.planVersion])),
       head: fp.headSha,
       diff: fp.digest,
       verifiedAt: Date.parse(status.verification?.at),
@@ -24,8 +28,33 @@ function inspect(root, repo) {
   } catch { return { state: 'unverified' }; }
 }
 
+// Keep the human attestation distinct from checked runner output.
+function verifyContract(root, file, tests, binding, evidence) {
+  if (!tests) {
+    requireInput(file === undefined, 'Set contract.tests before supplying --file');
+    const attested = Boolean(evidence?.startsWith(`joint-${binding} `) && evidence.trim().length > binding.length + 6);
+    return { status: attested ? 'attested' : 'awaiting_qa', accepted: attested };
+  }
+  if (file === undefined) return { status: 'missing_report', accepted: false };
+  const input = report(root, file);
+  if (input?.binding !== binding) return { status: 'stale_report', accepted: false };
+  const { runs } = input;
+  if (!Array.isArray(runs) || runs.length !== tests.length ||
+      tests.some(({ runner, item }, i) => runs[i]?.runner !== runner || runs[i].item !== item)) {
+    return { status: 'incomplete_report', accepted: false };
+  }
+  const unverified = [];
+  for (const [index, run] of runs.entries()) {
+    if (checkRun(run, run.item) !== 'passed') unverified.push(index);
+  }
+  if (unverified.length) return { status: 'unverified', accepted: false, unverified };
+  const qaReference = `joint-${binding} report-${digest(JSON.stringify(input))}`;
+  const accepted = evidence === qaReference;
+  return { status: accepted ? 'verified' : 'awaiting_qa', accepted, qaReference };
+}
+
 // Explicit, direct child repositories only. No commands from the project description.
-export function joint(root, plan) {
+export function joint(root, plan, file) {
   const pending = plan?.repositories;
   requireInput(Array.isArray(pending) && pending.length >= 2 && pending.length <= 32, 'Expected 2–32 repositories');
   const names = new Set();
@@ -43,6 +72,15 @@ export function joint(root, plan) {
   }
   requireInput(names.has(plan.contract?.repository) && typeof plan.contract.item === 'string' &&
     plan.contract.item.trim(), 'Expected a joint acceptance item');
+  const { tests } = plan.contract;
+  if (tests !== undefined) {
+    requireInput(Array.isArray(tests) && tests.length > 0 && tests.length <= 64 &&
+      tests.every((row) => ['jest', 'pytest', 'go'].includes(row?.runner) &&
+        typeof row.item === 'string' && row.item.trim() && row.item.length <= 500) &&
+      new Set(tests.map(({ runner, item }) => JSON.stringify([runner, item]))).size
+        === tests.length,
+    'Expected 1–64 unique contract tests with runner and item');
+  }
   const results = new Map();
   const waves = [];
   while (results.size < pending.length) {
@@ -62,11 +100,16 @@ export function joint(root, plan) {
   const owner = results.get(plan.contract.repository);
   const repositories = [...results].map(([name, info]) => ({ name, ...info, items: undefined }));
   // A consumer that was verified before the producer must be rechecked.
-  const binding = digest(JSON.stringify([plan.contract.repository, plan.contract.item,
+  const identity = [plan.contract.repository, plan.contract.item,
     pending.map(({ name, task, needs }) => [name, task, needs]),
-    repositories.map(({ name, head, diff, verifiedAt }) => [name, head, diff, verifiedAt])]));
+    repositories.map(({ name, head, diff, verifiedAt }) => [name, head, diff, verifiedAt])];
+  if (tests) {
+    identity.push(tests.map(({ runner, item }) => [runner, item]), repositories.map((r) => r.plan));
+  }
+  const binding = digest(JSON.stringify(identity));
   const evidence = owner.items?.get(plan.contract.item);
+  const contract = verifyContract(root, file, tests, binding, evidence);
   const ready = repositories.every((info) => info.state === 'accepted' && info.verifiedAt <= owner.verifiedAt)
-    && Boolean(evidence?.startsWith(`joint-${binding} `) && evidence.trim().length > binding.length + 6);
-  return { ready, binding, waves, repositories, code: ready ? 0 : 3 };
+    && contract.accepted;
+  return { ready, binding, waves, repositories, contract, code: ready ? 0 : 3 };
 }

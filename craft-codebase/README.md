@@ -86,3 +86,9 @@ craft-cb contracts item.schema.json ../consumer --base HEAD
 ### 跨仓连字符字段
 
 `craft-cb contracts item.schema.json ../consumer` 会查找类似 `item-id` 的扁平 JSON 字段，包括 Go 的 JSON 标签（可带 `omitempty`）、Java 独立行的 `@JsonProperty`、Python 的 `Field(alias=...)` 和 TypeScript 带引号的属性。候选文件中的字符串可能只是示例，需核对 `bindings` 中的成员和类型。嵌套映射、自定义序列化器及运行时读写仍需单独确认。
+
+### 跨仓命名对象的字段来源
+
+使用 `craft-cb contracts openapi.json ../consumer --base HEAD` 比较命名对象的嵌套字段。例如 `Order.billing.status` 变化时，若消费仓有 `interface Order { billing: Bill; shipping: Address }`，会沿 `Bill` 查找 `status`，排除 `Address.status`。在 `consumers[].candidates[].bindings[]` 查看完整 `field`、基础类型风险和逐跳 `sources`。每一跳给出消费仓相对路径、行号及文件内容摘要。核实后可在消费仓中用 Context 的 `upsert --path` 分别绑定来源文件，再用 `--derives-from` 组合结论。Codebase 本身不写入知识。
+
+命名链路目前只识别 TypeScript 唯一声明的简单顶层 interface 和对象 type。重复声明或找不到成员时看 `unresolvedNamedFields`。它不解析模块导入、泛型、数组、继承、复杂序列化或运行时调用。匿名根对象与数组仍保留原有文本候选。结果均为静态线索，检查 `omitted` 和 `truncated` 后再判断影响范围。

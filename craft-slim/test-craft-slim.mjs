@@ -838,3 +838,55 @@ test('passing Node test names do not crowd out real failures or force a full log
   assert.ok(result.text.includes('✔ deployment failed'));
   assert.ok(result.text.includes('ℹ fail 1'));
 });
+
+test('structured media and encoded fields cannot enter Slim output, cache or expansion', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'slim-envelope-'));
+  t.after(() => fs.rmSync(root, { recursive: true }));
+  const media = { type: 'image', data: 'mediaMarker' };
+  const secret = { body: JSON.stringify({ token: 'secretMarker' }) };
+  const run = (text) => compressOutput(text, { root, env: { CRAFT_TRACE: 'off' } });
+  for (const raw of [
+    JSON.stringify(media),
+    JSON.stringify(secret),
+    JSON.stringify([media], null, 2),
+    JSON.stringify(media, null, 2).replace('{', '{\n'),
+    '{"type":\n"image", "data":"mediaMarker"}',
+    JSON.stringify(JSON.stringify(media)),
+    `[INFO] result=${JSON.stringify(media)} trailing`,
+    `trace ${JSON.stringify(secret, null, 2)}`,
+    'data:image/png;base64,mediaMarker',
+    '{"type":"image","data":"mediaMarker"',
+    JSON.stringify({ source: 'escaped "}"', fields: [media] }),
+  ]) {
+    const short = run(['step start', raw, 'step done'].join('\n'));
+    assert.doesNotMatch(short.text, /mediaMarker|secretMarker/u);
+    assert.match(short.text, /step start/u);
+    assert.match(short.text, /step done/u);
+    const large = run(`${raw}\n${'ordinary\n'.repeat(200)}`);
+    assert.equal(large.rawPath, null);
+  }
+  assert.equal(fs.existsSync(path.join(root, '.craft/tmp/slim')), false);
+  const normal = '[INFO] building\n{"status":"ok"}\n[WARN] retry\n';
+  assert.equal(run(normal).text, normal);
+  const code = [
+    '+function run() {',
+    '+  const options = [',
+    '+    "one", "two"',
+    '+  ];',
+    'ERROR real failure',
+    '+}',
+    '[INFO] ["one","two"] selected',
+    'const values = ["one", "two"];',
+    'ordinary {',
+    '  "message"',
+    '}',
+  ].join('\n');
+  assert.equal(run(code).text, code);
+  const cached = run(normal.repeat(200)).rawPath;
+  assert.ok(cached);
+  fs.writeFileSync(path.join(root, cached), JSON.stringify(media));
+  let output = '';
+  const sink = { write(text) { output += text; } };
+  assert.equal(await slimMain(['--root', root, '--expand', cached], { stdout: sink, stderr: sink }), 2);
+  assert.doesNotMatch(output, /mediaMarker/u);
+});

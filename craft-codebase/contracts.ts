@@ -1,4 +1,4 @@
-import { consumerBindings } from './consumer-bindings.ts';
+import { consumerBindings, namedBindings } from './consumer-bindings.ts';
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join, posix } from 'node:path';
@@ -128,30 +128,45 @@ export function compareContract(root: string, file: string, base: string, peers:
     for (const [field, next] of after) {
       if (next.required && !before.has(field)) changes.push({ field, name: next.name, issue: 'new-required' });
     }
-    const affected = new Set(changes.map(change => change.name));
+    const nested = new Set(changes.map((change) => change.field)
+      .filter((key) => /^(?!root\.)\w+(?:\.[\w-]+){2,}$/u.test(key)));
+    const affected = new Set(changes.filter((change) => !nested.has(change.field))
+      .map((change) => change.name));
     const removed = new Set(changes.filter((item) => item.issue === 'removed')
       .map((item) => item.field));
     const consumers = peers.map(peer => {
       const files = repositoryFiles(peer);
+      const { result: named, unresolved: missing }
+        = namedBindings(files.files, nested, after, removed, limit);
       const matches = [];
-      let truncated = false;
+      let truncated = missing.length > limit;
       for (const entry of files.files) {
         const names = new Set<string>();
         for (const token of entry.content.matchAll(/\w+/g)) if (affected.has(token[0])) names.add(token[0]);
         for (const [, , wire] of entry.content.matchAll(/(["'])(\w+(?:-\w+)+)(?:,omitempty)?\1/gu)) {
           if (affected.has(wire)) names.add(wire);
         }
+        const resolved = named.get(entry.path) ?? [];
+        for (const binding of resolved) names.add(binding.wire);
         if (names.size > limit) truncated = true;
         if (names.size) {
           const bindings: ReturnType<typeof consumerBindings> = matches.length < limit
-            ? consumerBindings(entry, affected, after, removed, limit) : [];
+            ? [...resolved, ...consumerBindings(entry, affected, after, removed, limit)] : [];
           if (bindings.length > limit) truncated = true;
           const affectedFields = [...names].slice(0, limit);
           matches.push({ path: entry.path, fields: affectedFields, bindings: bindings.slice(0, limit) });
         }
       }
       const tests = matches.filter(item => /(?:^|\/)(?:tests?\/|test[-_])|[.-](?:test|spec)\./iu.test(item.path));
-      return { peer: files.root, tests: tests.slice(0, limit).map(item => item.path), state: files.state, omitted: files.omitted, candidates: matches.slice(0, limit), truncated: truncated || matches.length > limit };
+      return {
+        peer: files.root,
+        tests: tests.slice(0, limit).map((item) => item.path),
+        state: files.state,
+        omitted: files.omitted,
+        unresolvedNamedFields: missing.slice(0, limit),
+        candidates: matches.slice(0, limit),
+        truncated: truncated || matches.length > limit,
+      };
     });
     return { status: 'partial',
       provider: file,

@@ -1,18 +1,7 @@
 import { spawnSync } from 'node:child_process';
-import { opaqueAttachments } from './hook.ts';
-import { Sanitizer, type Json, type Rule } from './rules.ts';
-
-export function inspectStructured(raw: string, scan: Sanitizer) {
-  // Inspect the wire representation and decoded keys, including JSON embedded in strings.
-  function decode(text: string, depth: number): Json {
-    if (!/^\s*[[{"]/u.test(text)) return text;
-    if (depth > 4) throw Error('Nested encoding limit');
-    return JSON.parse(text, (_, value) => (typeof value === 'string' ? decode(value, depth + 1) : value));
-  }
-  const content = decode(raw, 0);
-  if (opaqueAttachments({ content })) throw new Error('Opaque content');
-  scan.value(content);
-}
+import { inspectStructured, opaqueAttachments } from './structured.ts';
+export { inspectStructured };
+import { Sanitizer, type Rule } from './rules.ts';
 
 // Explicit local CLI only. Never invoke a command supplied by a host event.
 export function protectCommand(argv: readonly string[], rules: readonly Rule[]) {

@@ -13,8 +13,12 @@ export function pytestCase(report, item) {
   if (Object.entries(report.summary).some(([key, count]) => count !== (totals.get(key) ?? 0)) ||
       (tests.length > failed && report.summary.passed !== tests.length - failed)) return 'unknown';
   if (report.exitcode === 1 && report.summary.failed === 1 && target.outcome === 'failed' &&
+      typeof target.call.crash?.message === 'string' &&
+      !/craft-assertion:passed/u.test(target.call.stdout) &&
       /^(?:AssertionError\b|assert\s)/u.test(target.call.crash?.message)) return 'failed';
   if (report.exitcode === 0 && report.summary.passed === tests.length && target.outcome === 'passed' &&
+      !target.call.crash && typeof target.call.stdout === 'string' &&
+      target.call.stdout.match(/craft-assertion:/gu)?.length === 1 &&
       /^craft-assertion:passed$/mu.test(target.call.stdout)) return 'passed';
   return 'unknown';
 }
@@ -33,9 +37,11 @@ export function goCase(events, item) {
       finish.Test !== start.Test || finish.Action !== close.Action || close.Test ||
       !['pass', 'fail'].includes(close.Action)) return 'unknown';
   const markers = events.filter((event) => event.Action === 'output' && event.Test === start.Test && typeof event.Output === 'string' &&
-    /(?:^|\s)craft-assertion:(?:passed|failed)\s*$/u.test(event.Output));
-  if (markers.length !== 1 || events.indexOf(markers[0]) <= events.indexOf(start) ||
+    event.Output.includes('craft-assertion:'));
+  if (markers.length !== 1 || markers[0].Output.match(/craft-assertion:/gu).length !== 1 ||
+      events.indexOf(markers[0]) <= events.indexOf(start) ||
       events.indexOf(markers[0]) >= events.indexOf(finish)) return 'unknown';
   const expected = close.Action === 'pass' ? 'passed' : 'failed';
-  return markers[0].Output.trim().endsWith(`craft-assertion:${expected}`) ? expected : 'unknown';
+  const marker = markers[0].Output.trim().split(/\s+/u).at(-1);
+  return marker === `craft-assertion:${expected}` ? expected : 'unknown';
 }

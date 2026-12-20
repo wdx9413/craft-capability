@@ -79,3 +79,11 @@ Set SC_TASK_ID consistently for Slim, Context and Verify in one repository. `cra
 ### 首次通过、返工与账单
 
 `craft-usage outcomes [DIR ...]` 在总体、月份和执行模式分组中列出首次通过与返工后通过的平均输入输出 Token（firstPassTokens、reworkedPassTokens）。后者统计整次计划消耗，不能直接当作返工增量。缺测时均值为空。仅在每条计划均有完整请求清单及实际金额且有成功计划时，actualUsdPerPass 才显示总账单除以成功数，含失败计划的消耗。billedTasks 记录完整账单数。清单由使用者提供，不能替代供应商核账。
+
+### 跨工作树和计划的账单合并
+
+使用 `craft-delivery measure --usage FILE --host HOST --links FILE` 完整对账后，计划记录的 `usage.charges` 为每个请求保存宿主名与请求 ID 组合的 SHA-256 摘要及微美元金额。摘要可跨工作树关联，同一宿主的请求 ID 应保持唯一。摘要不等于匿名化，仍按本地私有数据保管。部分清单和未归属请求不会作为已核实金额写入。
+
+`craft-usage outcomes` 在总体、每个月份和每个分组内分别对请求取并集，同一摘要只计费一次，清单顺序不影响金额。组间可能共享请求，不能直接相加。相同任务目录名、相同计划键且完整请求证据及整条记录一致的副本只算一次。不同计划的通过次数和 Token 统计仍按各计划计数。汇总仅输出去重请求数 `uniqueRequests` 和汇总金额，不输出请求标识。
+
+只有一份旧账单时仍显示金额，无法核对其唯一请求数。多份账单包含缺少逐项摘要的旧记录、摘要损坏、总额与明细不符或同一请求有不同金额时，相关汇总的 `billedMicros` 和 `actualUsdPerPass` 返回 null，交付计数保留。可用原始清单及宿主记录重新执行 measure 补证。
