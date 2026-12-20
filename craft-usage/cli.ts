@@ -7,6 +7,7 @@
  *   craft-usage [summary] [--days N] [--host all|claude|codex|antigravity] [--json]
  *   craft-usage trace [--days N] [--plugin all|craft-codebase|craft-super-code|craft-context|craft-datasec|craft-usage] [--root DIR] [--trace-dir DIR] [--json]
  */
+import { outcomes, forecast } from './outcomes.ts';
 import { reconcileTask } from './task.ts';
 import { findLatestSessionFile } from "./latest.ts";
 import fs from "node:fs";
@@ -88,6 +89,13 @@ function fmtTokens(t: MetricTotals): string {
 }
 
 export async function runCraftUsage(argv: readonly string[], env: Record<string, string | undefined> = process.env): Promise<{ exitCode: number; output: string }> {
+  if (argv[0] === 'outcomes') {
+    try {
+      return { exitCode: 0, output: JSON.stringify(outcomes(argv.length > 1 ? argv.slice(1) : [process.cwd()])) };
+    } catch {
+      return { exitCode: 2, output: 'Cannot inspect selected delivery histories' };
+    }
+  }
   const task = argv[0] === 'task' ? argv[1] : undefined;
   if (argv[0] === 'task') {
     if (!task || task.startsWith('-') || (argv[2] === '--links' && !argv[3])) return { exitCode: 2, output: 'Usage: task ID [--links FILE]' };
@@ -117,7 +125,7 @@ export async function runCraftUsage(argv: readonly string[], env: Record<string,
     if (arg === "--help" || arg === "-h") {
       return {
         exitCode: 0,
-        output: 'Usage: craft-usage [summary|trace|task ID [--links FILE]|efficiency|report [--period day|week|month --from DATE --to DATE]|diagnose|audit <session.jsonl|--latest>] [--days N] [--host all|claude|codex|antigravity] [--plugin all|craft-codebase|craft-super-code|craft-context|craft-datasec|craft-slim|craft-usage] [--root DIR] [--with-git] [--html FILE] [--json]',
+        output: 'Usage: craft-usage [summary|trace|outcomes [DIR ...]|task ID [--links FILE]|efficiency|report [--period day|week|month --from DATE --to DATE]|diagnose|audit <session.jsonl|--latest>] [--days N] [--host all|claude|codex|antigravity] [--plugin all|craft-codebase|craft-super-code|craft-context|craft-datasec|craft-slim|craft-usage] [--root DIR] [--with-git] [--html FILE] [--json]',
       };
     } else if (arg === "summary" || arg === "trace" || arg === "audit") {
       subcmd = arg;
@@ -270,9 +278,13 @@ export async function runCraftUsage(argv: readonly string[], env: Record<string,
   if (task) {
     try {
       const records = [...allCcRecords, ...agyUsage].filter(row => host === 'all' || row.host === host);
-      const result = reconcileTask(task, records, links ? JSON.parse(fs.readFileSync(links, 'utf8')) : [], pricing, env.CRAFT_PRICING_HISTORY);
+      const result = reconcileTask(task, records, links ? JSON.parse(fs.readFileSync(links, 'utf8')) : [], pricing, env.CRAFT_PRICING_HISTORY,
+        env.CRAFT_TASK_TOKEN_LIMIT === undefined ? undefined : Number(env.CRAFT_TASK_TOKEN_LIMIT));
       const collaboration = taskSignals(root ?? process.cwd(), task, { env, traceDir }, result);
-      return { exitCode: 0, output: JSON.stringify({ ...result, collaboration }, null, 2) };
+      return { exitCode: 0,
+        output: JSON.stringify({ ...result,
+          collaboration,
+          forecast: forecast(result.budget.observedInputOutput, env.CRAFT_TASK_PROGRESS_PCT, result.budget.tokenLimit) }, null, 2) };
     } catch { return { exitCode: 2, output: 'Invalid, missing or conflicting request links or pricing history' }; }
   }
   const claudeOverview = host === "codex" || host === "antigravity"

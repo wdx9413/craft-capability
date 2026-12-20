@@ -43,7 +43,7 @@ function boolMetric(e: TraceEvent, key: string): boolean {
 function summarizeHighlights(plugin: TracePlugin, events: readonly TraceEvent[]): Record<string, number | string> {
   if (plugin === "craft-slim") {
     const raw = events.reduce((n, e) => n + numMetric(e, "raw_chars"), 0);
-    const saved = raw - events.reduce((n, e) => n + numMetric(e, "slim_chars"), 0);
+    const saved = raw - events.reduce((n, e) => n + numMetric(e, 'slim_chars') + numMetric(e, 'expanded_chars'), 0);
     return { total_raw_chars: raw,
       total_saved_chars: saved,
       expansions: events.filter(e => e.cmd === 'expand').length,
@@ -143,9 +143,12 @@ function summarizeTasks(events: readonly TraceEvent[]): TaskTotals[] {
     const sum = (key: string, rows = group) =>
       rows.length && rows.every(e => Number.isFinite(e.metrics[key]) && numMetric(e,key) >= 0)
         ? rows.reduce((n,e) => n + numMetric(e,key), 0) : null;
-    const raw = sum("raw_chars", slim);
-    const output = sum("slim_chars", slim);
-    const saved = raw === null || output === null ? null : raw - output;
+    const compressed = slim.filter(e => e.cmd !== 'expand');
+    const expanded = slim.filter(e => e.cmd === 'expand');
+    const raw = sum('raw_chars', compressed);
+    const output = sum('slim_chars', compressed);
+    const reread = expanded.length ? sum('expanded_chars', expanded) : 0;
+    const saved = raw === null || output === null || reread === null ? null : raw - output - reread;
     return {
       task_hash, calls: group.length,
       duration_ms: group.reduce((n,e) => n + e.duration_ms, 0),

@@ -4,7 +4,8 @@ import { loadPriceHistory } from './price-history.ts';
 import { addUsage, emptyTotals } from './aggregate.ts';
 import type { UsageRecord } from './types.ts';
 
-export function reconcileTask(task: string, records: readonly UsageRecord[], links: unknown, pricing: PricingTable = DEFAULT_PRICING_TABLE, historyFile?: string) {
+export function reconcileTask(task: string, records: readonly UsageRecord[], links: unknown, pricing: PricingTable = DEFAULT_PRICING_TABLE, historyFile?: string, tokenLimit?: number) {
+  if (tokenLimit !== undefined && (!Number.isSafeInteger(tokenLimit) || tokenLimit <= 0)) throw Error('Invalid token limit');
   const history = loadPriceHistory(historyFile);
   const ledger = !Array.isArray(links) && links ? links as Record<string, unknown> : undefined;
   if (ledger) {
@@ -56,6 +57,7 @@ export function reconcileTask(task: string, records: readonly UsageRecord[], lin
   }
   for (const [id, row] of index) if (!assignments.has(id)) addUsage(unassignedTokens, row.usage);
   const tokens = emptyTotals();
+  const models = new Map<string, ReturnType<typeof emptyTotals>>();
   const stages = new Map<string, ReturnType<typeof emptyTotals>>();
   const agents = new Map<string, ReturnType<typeof emptyTotals>>();
   let complete = Boolean(ledger);
@@ -82,13 +84,21 @@ export function reconcileTask(task: string, records: readonly UsageRecord[], lin
       estimate += cost.usd;
       priced++;
     }
+    models.set(row.model, addUsage(models.get(row.model) ?? emptyTotals(), row.usage));
     hosts.set(row.host, addUsage(hosts.get(row.host) ?? emptyTotals(), row.usage));
     addUsage(tokens, row.usage);
     stages.set(link.stage, addUsage(stages.get(link.stage) ?? emptyTotals(), row.usage));
     agents.set(link.agent, addUsage(agents.get(link.agent) ?? emptyTotals(), row.usage));
   }
   const observedCoverage = matched ? 'partial' : 'unknown';
+  const observed = (tokens.input_tokens ?? 0) + (tokens.output_tokens ?? 0);
+  let state = 'unknown';
+  if (tokenLimit === undefined) state = 'disabled';
+  else if (observed >= tokenLimit) state = 'reached';
+  else if (complete && !missing) state = 'within';
   return { task,
+    models: Object.fromEntries(models),
+    budget: { state, tokenLimit, observedInputOutput: matched && complete && !missing ? observed : null },
     matched,
     missing,
     tokens,

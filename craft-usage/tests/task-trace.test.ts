@@ -27,3 +27,22 @@ test("Slim traces round-trip and split tasks across same-name repositories", asy
   assert.equal(task.cost_usd,0.02);
   assert.equal(task.estimated_saved_tokens,null);
 });
+
+test('task net savings include repeated compression and charge for expansion', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'charge-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const modulePath = '../../craft-slim/slim.mjs';
+  const { compressOutput } = await import(modulePath);
+  const raw = 'long text\n'.repeat(1000);
+  const options = { root, traceDir: root, env: { SC_TASK_ID: 'read' }, command: ['example'] };
+  const first = compressOutput(raw, options);
+  const next = compressOutput(raw, options);
+  assert.match(next.text, /identical/);
+  const task = () => buildTraceHealthReport({ traceDir: root, plugin: 'craft-slim' }).tasks[0]!;
+  const expand = (metrics: Record<string, number>) => recordTrace({ plugin: 'craft-slim', cmd: 'expand',
+    outcome: 'ok', durationMs: 1, metrics: { task_hash: task().task_hash, ...metrics } }, { traceDir: root });
+  expand({ expanded_chars: 500 });
+  assert.equal(task().net_saved_chars, raw.length * 2 - first.text.length - next.text.length - 500);
+  expand({});
+  assert.equal(task().net_saved_chars, null);
+});

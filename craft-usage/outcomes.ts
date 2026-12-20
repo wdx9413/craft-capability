@@ -1,0 +1,83 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
+export function forecast(tokens: number | null, progress?: string, limit?: number) {
+  const pct = Number(progress);
+  if (progress !== undefined && !(pct > 0 && pct <= 100)) throw Error('Expected progress in (0,100]');
+  const projectedTokens = tokens === null || !pct ? null : Math.ceil(tokens * 100 / pct);
+  return { projectedTokens, warning: limit !== undefined && projectedTokens !== null && projectedTokens >= limit };
+}
+
+function empty() {
+  return { tasks: 0, passed: 0, firstPass: 0, rework: 0, unknownRework: 0, observedTokens: 0, measured: 0 };
+}
+
+function summarize(bucket: ReturnType<typeof empty>, incomplete: boolean) {
+  const { tasks, passed, measured, observedTokens } = bucket;
+  return { ...bucket,
+    firstPassRate: tasks ? bucket.firstPass / tasks : null,
+    reworkRate: tasks && !bucket.unknownRework ? bucket.rework / tasks : null,
+    tokensPerPass: !incomplete && measured === tasks && passed ? observedTokens / passed : null };
+}
+
+// Read only the project directories explicitly selected for aggregation. Never export identifiers.
+export function outcomes(directories: string[]) {
+  const roots = new Set(directories.map((dir) => fs.realpathSync(dir)));
+  const total = empty();
+  const groups = new Map<string, ReturnType<typeof empty>>();
+  let remainingBytes = 16 * 1024 * 1024;
+  let remainingFiles = 4096;
+  let incomplete = false;
+  for (const root of roots) {
+    const dir = path.join(root, '.craft/tmp/tasks');
+    if (!fs.existsSync(dir)) continue;
+    if (fs.realpathSync(dir) !== dir) throw Error('Unexpected link');
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isSymbolicLink()) {
+        incomplete = true;
+        continue;
+      }
+      const file = path.join(dir, entry.name, 'outcomes.json');
+      if (!fs.existsSync(file)) continue;
+      const stat = fs.lstatSync(file);
+      remainingBytes -= stat.size;
+      if (!stat.isFile() || --remainingFiles < 0 || remainingBytes < 0) throw Error('Unsafe or oversized history');
+      const plans = JSON.parse(fs.readFileSync(file, 'utf8'));
+      for (const row of Object.values<any>(plans)) {
+        if (!Number.isSafeInteger(row?.attempts) || row.attempts < 1 ||
+            !['L1', 'L2', 'L3'].includes(row.tier) || !Array.isArray(row.uses) ||
+            typeof row.passed !== 'boolean' || typeof row.firstPass !== 'boolean') {
+          incomplete = true;
+          continue;
+        }
+        const key = row.tier + (row.uses.length ? '/used' : '/unrecorded');
+        const group = groups.get(key) ?? empty();
+        groups.set(key, group);
+        const usage = row.usage?.tokens;
+        const parts = [usage?.input_tokens, usage?.output_tokens];
+        const tokens = row.tokens ?? (parts.every((n) => Number.isSafeInteger(n) && n >= 0) ? parts[0] + parts[1] : null);
+        for (const bucket of [total, group]) {
+          bucket.tasks++;
+          bucket.passed += Number(row.passed);
+          bucket.firstPass += Number(row.firstPass);
+          const terminal = Number(!row.passed);
+          if (Number.isSafeInteger(row.failures) && row.failures >= terminal &&
+              row.failures <= row.attempts - Number(row.passed)) {
+            bucket.rework += Number(row.failures > terminal);
+          } else {
+            bucket.unknownRework++;
+          }
+          if (Number.isSafeInteger(tokens) && tokens >= 0 && Number.isSafeInteger(bucket.observedTokens + tokens)) {
+            bucket.observedTokens += tokens;
+            bucket.measured++;
+          }
+        }
+        if (row.usage && row.usage.coverage !== 'complete') incomplete = true;
+      }
+    }
+  }
+  return { advisory: true,
+    incomplete,
+    ...summarize(total, incomplete),
+    groups: [...groups].map(([cohort, values]) => ({ cohort, ...summarize(values, incomplete) })) };
+}

@@ -61,3 +61,9 @@ node scripts/smoke-real-logs.mjs --from "2026-12-01T00:00:00Z"  # 只读真实�
 ### Task totals
 
 Set SC_TASK_ID consistently for Slim, Context and Verify in one repository. `craft-usage trace --json` groups matching events under tasks using a hash of the resolved workspace path and task ID. Untagged events remain in plugin totals. Duration sums instrumented calls and can include overlapping work. Net characters include the Slim footer. Estimated token savings divide net characters by three. Measured tokens, retries and USD cost are null unless every event in the selected group supplies that metric. Trace groups are scoped to the selected plugin and time window.
+
+## 任务预算
+
+运行 `CRAFT_TASK_TOKEN_LIMIT=50000 craft-usage task TASK --links links.json` 可查看按宿主和请求去重后的模型用量及预算。预算只计算输入和输出，达到上限返回 reached，仅作提示。缺测且尚未达到上限时返回 unknown。within 仅说明已闭合的请求清单未超过上限。协作结果中的 expandedChars 为 Slim 展开内容的字符数，不能直接折算实际账单。
+
+使用 `craft-usage outcomes [DIR ...]` 汇总指定工作目录的本地交付历史，未指定时只查当前目录。输出按任务等级和有无采用记录分组，未记录不能证明未采用。首次通过率和返工率以有效计划记录为分母，缺少完整消耗时每次通过的成本为空。分组差异仅供复核，不能证明因果。可在 task 命令中设置 CRAFT_TASK_TOKEN_LIMIT 和 CRAFT_TASK_PROGRESS_PCT（大于 0 且不超过 100）查看按进度线性外推的预警。trace 的净节省扣除展开字符，负值代表回读超过压缩收益。audit 只显示提示长度，重复搜索、读取和失败输出提示人工核对。

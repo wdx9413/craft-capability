@@ -119,11 +119,13 @@ test("craft-usage audit analyzes Codex, Antigravity, and Claude sessions with su
 });
 
 test('diagnoses repeated reads and results without storing tool text', () => {
-  const content = [{ type: 'tool_use', name: 'Read', input: { file_path: 'fixture-private' } },
+  const content = [{ type: 'tool_use', name: 'Grep', input: { query: 'fixture-private' } },
+    { type: 'tool_use', name: 'Read', input: { file_path: 'fixture-private' } },
     { type: 'tool_result', content: 'ERROR: ' + 'x'.repeat(2400) }];
   const sample = JSON.stringify({ message: { content } });
   const audit = auditSessionContent(sample + '\n' + sample);
   assert.equal(audit.repeatedReads, 1);
+  assert.equal(audit.repeatedSearches, 1);
   assert.equal(audit.repeatedOutputs, 1);
   assert.equal(audit.failedOutputs, 2);
   assert.equal(audit.repeatedChars, 2407);

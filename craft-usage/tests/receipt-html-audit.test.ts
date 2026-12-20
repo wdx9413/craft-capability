@@ -32,7 +32,8 @@ test("session audit detects cache breaks, top expensive prompts, and subagent to
   assert.equal(report.cacheBreaks.length, 1);
   assert.equal(report.cacheBreaks[0]!.turnIndex, 2);
   assert.equal(report.topPrompts.length, 2);
-  assert.match(report.topPrompts[0]!.preview, /refactor billing/);
+  assert.match(report.topPrompts[0]!.preview, /prompt 41 chars/);
+  assert.doesNotMatch(JSON.stringify(report), /refactor billing/);
   assert.ok(report.topPrompts[0]!.pctOfSession > 95);
   assert.equal(report.subagentTypes.research?.calls, 1);
   assert.ok(report.recommendations.some((r) => r.includes("cache hit rate")));

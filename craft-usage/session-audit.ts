@@ -32,6 +32,7 @@ export interface SessionAuditReport {
   readonly repeatedInjections: number;
   readonly repeatedCalls: number;
   readonly repeatedReads: number;
+  readonly repeatedSearches: number;
   readonly repeatedOutputs: number;
   readonly repeatedChars: number;
   readonly failedOutputs: number;
@@ -70,6 +71,7 @@ export function auditSessionContent(raw: string, fileLabel = "(memory)"): Sessio
   let repeatedInjections = 0;
   let repeatedCalls = 0;
   let repeatedReads = 0;
+  let repeatedSearches = 0;
   let repeatedOutputs = 0;
   let repeatedChars = 0;
   let failedOutputs = 0;
@@ -84,6 +86,7 @@ export function auditSessionContent(raw: string, fileLabel = "(memory)"): Sessio
     if (name && input && repeated('call', [name, input])) {
       repeatedCalls++;
       if (/^(read|read_file|readfile)$/i.test(name)) repeatedReads++;
+      if (/^(grep|search|glob|web_search|search_file)$/i.test(name)) repeatedSearches++;
     }
   };
   const output = (value: string) => {
@@ -168,7 +171,7 @@ export function auditSessionContent(raw: string, fileLabel = "(memory)"): Sessio
       if (userText.trim()) {
         promptBuckets.push({
           promptIndex: promptBuckets.length + 1,
-          preview: userText.replace(/\s+/gu, " ").trim().slice(0, 120),
+          preview: '[prompt ' + userText.length + ' chars]',
           totalTokens: 0,
         });
       }
@@ -284,7 +287,7 @@ export function auditSessionContent(raw: string, fileLabel = "(memory)"): Sessio
 
   const recommendations: string[] = [];
   if (repeatedInjections) recommendations.push(repeatedInjections + ' repeated context injections. Check duplicate hooks.');
-  if (repeatedCalls) recommendations.push(repeatedCalls + ' identical requests including ' + repeatedReads + ' reads. Check changes before repeating.');
+  if (repeatedCalls) recommendations.push(repeatedCalls + ' identical requests including ' + repeatedReads + ' reads and ' + repeatedSearches + ' searches. Check changes before repeating.');
   if (repeatedOutputs) recommendations.push(repeatedChars + ' repeated output characters. Reuse the earlier evidence or expand only changed lines.');
   if (failedOutputs > 1) recommendations.push(failedOutputs + ' possible failures. Compare failure signatures before retrying.');
   if (unmarked) recommendations.push(`${unmarked} truncated outputs without [craft-slim] marker. Check hook activity.`);
@@ -320,6 +323,7 @@ export function auditSessionContent(raw: string, fileLabel = "(memory)"): Sessio
     repeatedInjections,
     repeatedCalls,
     repeatedReads,
+    repeatedSearches,
     repeatedOutputs,
     repeatedChars,
     failedOutputs,

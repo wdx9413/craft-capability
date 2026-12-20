@@ -31,6 +31,8 @@ test('task CLI keeps missing logs unknown', async (t) => {
   assert.equal((await runCraftUsage(['task'], env)).exitCode, 2);
   fs.writeFileSync(file, '[]');
   assert.equal(JSON.parse((await task()).output).coverage, 'unknown');
+  const limited = await runCraftUsage(['task', 't'], { ...env, CRAFT_TASK_TOKEN_LIMIT: '25' });
+  assert.equal(JSON.parse(limited.output).budget.tokenLimit, 25);
   assert.equal((await runCraftUsage(['diagnose'], env)).exitCode, 2);
   assert.equal((await runCraftUsage(['efficiency', '--trace-dir', dir], env)).exitCode, 0);
   assert.equal((await runCraftUsage(['report', '--host', 'claude'], env)).exitCode, 0);
@@ -178,4 +180,90 @@ test('a closed request ledger reconciles both hosts without assuming a complete 
   assert.throws(() => reconcileTask('job', [row], { ...ledger, closed: false }));
   assert.throws(() => reconcileTask('job', [row], { ...ledger, requests: [link, link] }));
   assert.throws(() => reconcileTask('job', [row], { ...ledger, requests: [{ ...link, usdMicros: -1 }] }));
+});
+
+test('task model totals and budget respect partial coverage', () => {
+  const row = { host: 'codex' as const, id: 'a', model: 'x', at: '', usage: { input_tokens: 8, output_tokens: 2 } };
+  const link = { host: row.host, id: 'a', task: 't', stage: 'rework', agent: 'dev', usdMicros: 5 };
+  const ledger = { schema: 'craft.requests.v1', task: 't', closed: true, requests: [link] };
+  const task = (limit: number, links: unknown = ledger) => reconcileTask('t', [row, row], links, {}, undefined, limit);
+  assert.equal(reconcileTask('t', [{ ...row, usage: {} }], ledger).budget.observedInputOutput, null);
+  assert.equal(task(10).budget.observedInputOutput, 10);
+  assert.equal(task(10).models.x.input_tokens, 8);
+  assert.equal(task(10).budget.state, 'reached');
+  assert.equal(task(11).budget.state, 'within');
+  assert.equal(task(11, [link]).budget.state, 'unknown');
+  assert.equal(task(11, []).budget.state, 'unknown');
+  assert.throws(() => task(-1));
+});
+
+test('delivery cohorts count only actual evidence in explicitly selected workspaces', async (t) => {
+  const { runCraftUsage } = await import('../cli.ts');
+  const fs = await import('node:fs');
+  const dir = fs.mkdtempSync((await import('node:os')).tmpdir() + '/cohort-');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const report = async (...args: string[]) => JSON.parse((await runCraftUsage(['outcomes', ...args])).output);
+  assert.equal((await report(dir)).tasks, 0);
+  const root = dir + '/.craft/tmp/tasks';
+  const add = (id: string, row: unknown) => {
+    fs.mkdirSync(root + '/' + id, { recursive: true });
+    fs.writeFileSync(root + '/' + id + '/outcomes.json', JSON.stringify({ privatePlan: row }));
+  };
+  const base = { tier: 'L3', attempts: 1, failures: 0, firstPass: true, passed: true, uses: [], tokens: 20 };
+  add('privateA', base);
+  add('privateB', { ...base, attempts: 2, failures: 1, firstPass: false, uses: ['private'], tokens: 30 });
+  add('privateC', { ...base, tier: 'L1', tokens: undefined, passed: false });
+  add('privateD', { ...base, tier: 'L2', tokens: undefined, usage: { tokens: { input_tokens: 5, output_tokens: 7 } } });
+  add('invalid', { ...base, attempts: -1 });
+  fs.mkdirSync(root + '/empty');
+  fs.symlinkSync(root + '/privateB', root + '/link');
+  const result = await report(dir, dir);
+  assert.equal(result.tasks, 4);
+  assert.equal(result.rework, 1);
+  assert.equal(result.reworkRate, null);
+  assert.equal(result.measured, 3);
+  assert.equal(result.observedTokens, 62);
+  assert.equal(result.tokensPerPass, null);
+  assert.equal(result.incomplete, true);
+  assert.equal(result.groups.length, 4);
+  assert.doesNotMatch(JSON.stringify(result), /private/);
+  assert.equal((await runCraftUsage(['outcomes', dir + '/absent'])).exitCode, 2);
+  fs.rmSync(root, { recursive: true });
+  add('a', { ...base, attempts: 2 });
+  add('b', { ...base, passed: false, firstPass: false, failures: 1 });
+  assert.equal((await report(dir)).reworkRate, 0);
+  assert.equal((await report(dir)).tokensPerPass, 40);
+});
+
+test('task progress forecast preserves unknown values and never grants authority', async () => {
+  const { forecast } = await import('../outcomes.ts');
+  assert.equal(forecast(15, '50', 20).projectedTokens, 30);
+  assert.ok(forecast(15, '50', 20).warning);
+  assert.equal(forecast(15, '100').warning, false);
+  assert.equal(forecast(null, '50').projectedTokens, null);
+  assert.equal(forecast(10).projectedTokens, null);
+  assert.throws(() => forecast(10, '0'));
+  assert.throws(() => forecast(10, '101'));
+  assert.throws(() => forecast(10, 'bad'));
+});
+
+test('delivery reports refuse linked and oversized histories', async (t) => {
+  const { runCraftUsage } = await import('../cli.ts');
+  const fs = await import('node:fs');
+  const dir = fs.mkdtempSync((await import('node:os')).tmpdir() + '/unsafe-');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  assert.equal((await runCraftUsage(['outcomes'])).exitCode, 0);
+  const check = async () => assert.equal((await runCraftUsage(['outcomes', dir])).exitCode, 2);
+  const tasks = dir + '/.craft/tmp/tasks';
+  fs.mkdirSync(dir + '/.craft/tmp', { recursive: true });
+  fs.symlinkSync(dir, tasks);
+  await check();
+  fs.unlinkSync(tasks);
+  const file = tasks + '/example/outcomes.json';
+  fs.mkdirSync(file, { recursive: true });
+  await check();
+  fs.rmdirSync(file);
+  fs.writeFileSync(file, '');
+  fs.truncateSync(file, 17 * 1024 * 1024);
+  await check();
 });
