@@ -18,6 +18,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const CAP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const DOCTOR_ENTRY = path.resolve(CAP_ROOT, '../craft-common/craft-common-base/doctor.mjs');
 const OUT_ROOT = path.join(CAP_ROOT, "dist", "plugins");
 const VERSION = '0.35.0';
 const ANTIGRAVITY_ALLOWED_MANIFEST_KEYS = new Set([
@@ -261,7 +262,7 @@ node "<plugin_root>/bin/craft-cb.mjs" <command> ...
     commands: [
       ...['git', 'contract', 'diagnose', 'delivery', 'doctor', 'tools'].map(tool => ({
         name: "craft-" + tool, file: "craft-" + tool + ".mjs",
-        entry: path.join(CAP_ROOT, "craft-super-code", "scripts", "craft-" + tool + ".mjs"),
+        entry: tool === 'doctor' ? DOCTOR_ENTRY : path.join(CAP_ROOT, 'craft-super-code', 'scripts', `craft-${tool}.mjs`),
       })),
       { name: "craft-verify", file: "craft-verify.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "scripts", "craft-verify.mjs") },
       { name: "craft-coverage", file: "craft-coverage.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "scripts", "craft-coverage.mjs") },
@@ -674,7 +675,7 @@ export function buildAllCliPlugins(outRoot = OUT_ROOT) {
     fs.mkdirSync(dir, { recursive: true });
     // Standalone installs keep a local diagnostic entry without depending on another installed plugin.
     if (plugin.name !== 'craft-super-code') {
-      bundleCli(path.join(CAP_ROOT, 'craft-super-code/scripts/craft-doctor.mjs'), path.join(dir, 'bin/craft-doctor.mjs'));
+      bundleCli(DOCTOR_ENTRY, path.join(dir, 'bin/craft-doctor.mjs'));
     }
     for (const cmd of plugin.commands) {
       bundleCli(cmd.entry, path.join(dir, "bin", cmd.file));
