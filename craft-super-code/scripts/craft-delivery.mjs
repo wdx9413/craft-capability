@@ -1,4 +1,8 @@
 #!/usr/bin/env node
+import { replay } from './lib/replay.mjs';
+import { report } from './lib/report.mjs';
+import { requirements } from './lib/requirements.mjs';
+import { joint } from './lib/joint.mjs';
 import fs from 'node:fs';
 import { checkpoint, transfer } from './lib/task-transfer.mjs';
 import { runTool, requireInput, safePath } from './lib/tool-cli.mjs';
@@ -29,8 +33,11 @@ function suggestedTests(root, file) {
   } catch { return { advisory: true, unavailable: true }; }
 }
 
-runTool('delivery', ['impact', 'file', 'usage', 'actor', 'data', 'tokens', 'host', 'ctx-use-id'], [], ({ root, opts, args: [cmd] }) => {
-  if (opts.help) return { text: 'Usage: craft-delivery map|qa|retire|observe|status|measure|metrics|checkpoint|export|import [--file PATH] [--impact REPORT] [--actor SESSION --data JSON] [--ctx-use-id ID] [--tokens N | --usage FILE] [--host HOST] [--root DIR --task-id ID --json]' };
+runTool('delivery', ['impact', 'file', 'before', 'item', 'usage', 'actor', 'data', 'tokens', 'host', 'ctx-use-id'], [], ({ root, opts, args: [cmd] }) => {
+  if (opts.help) return { text: 'Usage: craft-delivery replay|requirements|joint|map|qa|retire|observe|status|measure|metrics|checkpoint|export|import [--file PATH] [--impact REPORT] [--actor SESSION --data JSON] [--ctx-use-id ID] [--tokens N | --usage FILE] [--host HOST] [--root DIR --task-id ID --json]' };
+  if (cmd === 'replay') return replay(report(root, opts.before), report(root, opts.file), opts.item);
+  if (cmd === 'requirements') return requirements(report(root, opts.file), opts.before && report(root, opts.before));
+  if (cmd === 'joint') return joint(root, JSON.parse(opts.data || 'null'));
   if (cmd === 'metrics') return { groups: metrics(root, opts['ctx-use-id']) };
   const taskId = opts['task-id'] || process.env.SC_TASK_ID || readTaskState(root).taskId;
   if (cmd === 'checkpoint') return checkpoint(root, taskId, opts);

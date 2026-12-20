@@ -12,8 +12,8 @@ import { recordAttempt, metrics } from './lib/outcomes.mjs';
 import { reviewedRetirement } from './lib/delivery.mjs';
 import { runVerify } from './craft-verify.mjs';
 
-function fixture(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'delivery-'));
+function fixture(t, parent = os.tmpdir()) {
+  const root = fs.mkdtempSync(path.join(parent, 'delivery-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
   const git = (...args) => execFileSync('git', args, { cwd: root });
   git('init', '-q', '-b', 'feature');
@@ -412,4 +412,69 @@ test('optional contract impact suggests existing local tests without executing p
   const result = read();
   assert.equal(result.ready, false);
   assert.deepEqual(result.impact, { advisory: true, candidates: ['test-app.mjs'] });
+});
+
+test('joint acceptance requires every repository and current contract QA', (t) => {
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'joint-'));
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  const a = fixture(t, parent);
+  const b = fixture(t, parent);
+  const name = (f) => path.basename(f.root);
+  const plan = { repositories: [{ name: name(a), task: 'task', needs: [] }, { name: name(b), task: 'task', needs: [name(a)] }],
+    contract: { repository: name(b), item: 'switch' } };
+  function check(code) {
+    const result = spawnSync(process.execPath, [path.join(import.meta.dirname, 'craft-delivery.mjs'), 'joint', '--json',
+      '--data', JSON.stringify(plan)], { cwd: parent, encoding: 'utf8' });
+    assert.equal(result.status, code, result.stdout + result.stderr);
+    return result.stdout && JSON.parse(result.stdout);
+  }
+  assert.equal(check(3).repositories[1].state, 'blocked');
+  for (const repo of [a, b]) {
+    repo.cli('map', [repo.row]);
+    assert.equal(repo.verify().exitCode, 0);
+    repo.review();
+    repo.cli('qa', [repo.observation], 'qa');
+  }
+  const current = check(3);
+  assert.equal(current.ready, false);
+  b.cli('qa', [{ ...b.observation, evidence: `joint-${current.binding} integration report` }], 'qa');
+  assert.equal(check(0).ready, true);
+  plan.contract.item = 'not verified';
+  assert.equal(check(3).ready, false);
+  plan.contract.item = 'switch';
+  a.write('app.mjs', 'export default false;');
+  assert.equal(check(3).ready, false);
+  plan.repositories[0].task = 'unknown';
+  assert.equal(check(3).repositories[0].state, 'unverified');
+  plan.repositories[0].name = 'absent';
+  plan.repositories[1].needs = ['absent'];
+  assert.equal(check(3).repositories[0].state, 'missing');
+  plan.repositories[0].needs.push(name(b));
+  check(2);
+});
+
+test('a passing sibling or an empty file cannot prove the mapped assertion', (t) => {
+  const { cli, row, observation, verify, write } = fixture(t);
+  for (const body of [
+    '// assert(false);',
+    'import assert from "node:assert"; if (false) assert.equal(1, 2);',
+    'import assert from "node:assert"; const f = () => assert.equal(1, 2); assert.equal(1, 1);',
+    'import assert from "node:assert"; assert(true);',
+    ...['only', 'skip', 'todo'].map((mode) =>
+      `import test from "node:test"; import assert from "node:assert";
+       import app from "./app.mjs";
+       test("other", () => assert.equal(app, true));
+       test.${mode}("target", () => assert.equal(app, true));`),
+    'export const message = "assert(false)";',
+    "console.log('assert(false)');",
+    'const s = `assert(false)`;',
+    'export const n = 1; // assert(false);',
+    'export const n = 1; /* assert(false); */',
+    `import assert from "node:assert"; assert(true); /*${'x'.repeat(1024 * 1024)}*/`,
+  ]) {
+    write('test-app.mjs', body);
+    cli('map', [row]);
+    assert.equal(verify().exitCode, 0);
+    cli('qa', [observation], 'qa', 2);
+  }
 });

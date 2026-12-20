@@ -7,7 +7,7 @@ import { recordTrace } from "craft-common-base/trace";
 export function requireInput(condition, message) {
   if (!condition) throw Object.assign(new Error(message), { exitCode: 2 });
 }
-export function runTool(name, strings, flags, handler) {
+export async function runTool(name, strings, flags, handler) {
   const start = performance.now();
   let root = process.cwd();
   let result;
@@ -20,7 +20,7 @@ export function runTool(name, strings, flags, handler) {
     const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8", timeout: 30000,
       stdio: ["ignore","pipe","pipe"], maxBuffer: 16 * 1024 * 1024 }).trimEnd();
     const resolveRef = ref => git("rev-parse", "--verify", "--end-of-options", ref + "^{commit}");
-    result = handler({ root, git, resolveRef, args: positionals, opts: values });
+    result = await handler({ root, git, resolveRef, args: positionals, opts: values });
     process.exitCode = result.code ?? 0;
     process.stdout.write((values.json ? JSON.stringify(result) : result.text ?? JSON.stringify(result, null, 2)) + "\n");
   } catch (error) {

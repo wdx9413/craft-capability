@@ -1,5 +1,6 @@
 // Product evidence is local to a task, approved plan and exact workspace diff.
 // Session labels are audit records, not authentication or release permission.
+import { assertionOffsets } from './assertion-evidence.mjs';
 import { recordAcceptance } from './outcomes.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -44,18 +45,23 @@ function load(root, taskId, fp) {
   return { items, file, data, verify: read('verify'), review: read('review') };
 }
 
-function testMentioned(commands, test) {
+function testMentioned(root, commands, test) {
+  // A Node file with no recognizable assertion still counts as a pass in TAP.
+  // This conservative screen does not establish that a particular branch ran.
+  if (/\.[cm]?[jt]sx?$/u.test(test)) {
+    if (!assertionOffsets(safePath(root, test)).length) return false;
+  }
   return commands?.some(cmd => cmd.split(/[\s'"]+/u).some(token => token.replace(/^\.\//u, '') === test));
 }
 
-function verified(data, verify) {
+function verified(root, data, verify) {
   return data.rows && verify?.ok && verify.status === 'pass' && verify.antiGaming === true &&
-    data.rows.every(row => row.tests.every(test => testMentioned(verify.testCommands, test)));
+    data.rows.every((row) => row.tests.every((test) => testMentioned(root, verify.testCommands, test)));
 }
 
 export function productStatus(root, taskId, fp) {
   const { data, items, verify, review } = load(root, taskId, fp);
-  const tested = Boolean(verified(data, verify));
+  const tested = Boolean(verified(root, data, verify));
   const fresh = tested && data.verification === hash(verify);
   const retirement = verify?.retirement;
   const verification = tested ? { at: verify.at, diff: fp.digest, reviewedRemovals: retirement?.ids.length || 0 } : null;
@@ -129,7 +135,7 @@ export function recordDelivery(root, taskId, action, actor, rows, findings = [])
   } else {
     requireInput(data.rows && who !== data.author, 'Independent actor and current map required');
     if (action === 'qa') {
-      requireInput(verified(data, verify), 'Run anti-gaming verification naming each mapped test first');
+      requireInput(verified(root, data, verify), 'Run anti-gaming verification naming each mapped test first');
       data.qa = rows.map(r => {
         requireInput(['pass', 'fail', 'blocked'].includes(r.result), 'Invalid QA result');
         return { item: r.item, result: r.result, observed: concise(r.observed), evidence: concise(r.evidence) };
@@ -144,7 +150,7 @@ export function recordDelivery(root, taskId, action, actor, rows, findings = [])
       const decisions = rows.map(r => {
         const link = data.rows.find(row => row.item === r.item);
         requireInput(Array.isArray(r.ids) && r.ids.length && link?.tests.includes(r.replacement) && fp.files.includes(r.replacement) &&
-          testMentioned(verify.testCommands, r.replacement), 'Missing executed replacement in this diff');
+          testMentioned(root, verify.testCommands, r.replacement), 'Missing executed replacement in this diff');
         return { ids: r.ids, item: r.item, reason: concise(r.reason), replacement: r.replacement };
       });
       data.retirement = { actor: who, decisions, commands: hash(verify.commands), reviewed: hash(review), ids };

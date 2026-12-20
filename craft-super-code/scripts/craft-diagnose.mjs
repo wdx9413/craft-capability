@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { runtime } from './lib/runtime.mjs';
 import { Sanitizer, enabledBuiltinRules } from "@craft/capability-datasec/rules";
 import fs from "node:fs";
 import path from "node:path";
@@ -68,10 +69,11 @@ function environment(root) {
     hookTrust:"unknown: verify Codex /hooks and observe a real invocation"};
 }
 
-runTool("diagnose",["log","text","id","evidence","error"],[],({root,args,opts})=>{
+runTool('diagnose', ['log', 'pid', 'before-port', 'before-revision', 'port', 'path', 'container', 'timeout-ms', 'before', 'total', 'revision', 'text', 'id', 'evidence', 'error'], [], ({ root, args, opts }) => {
   const [cmd,action] = args;
-  if (opts.help) return {text:"craft-diagnose env | analyze [--log FILE] | hypothesis add|list|confirm|reject|clear --task-id ID"};
+  if (opts.help) return { text: 'craft-diagnose env | runtime local [--pid PID] | runtime observe [--log FILE] [--revision SHA] [--total N] | runtime compare --before FILE --log FILE | runtime replay --before-port A --before-revision OLD --port B --revision NEW | runtime trace [--log FILE] | runtime http|port --port N [--path /health] | runtime container --container ID | analyze [--log FILE] | hypothesis add|list|confirm|reject|clear --task-id ID' };
   if (cmd === "env") return environment(root);
+  if (cmd === 'runtime') return runtime(root, action, opts, scrub);
   const taskId = opts["task-id"] || readTaskState(root).taskId;
   const dir = taskId && safePath(root,getTaskDir(root,taskId));
   if (cmd === "analyze") {

@@ -30,3 +30,70 @@ The local Git common directory stores craft/worktrees.json and content-addressed
 ## 经验反馈
 
 实际采用经验后在 craft-verify 传 --ctx-use-id 对应使用记录。craft-delivery metrics [--ctx-use-id ID] 按任务计划、复杂度、宿主和采用状态统计。used 表示有采用记录，recalled 仅有召回，unrecorded 缺少记录。首过率按首次技术验证，返工按失败后的下一次验证计，重复成功不计。每次验证后可用 craft-delivery measure --host codex --tokens 1234 录入该任务实测累计量，亦支持 claude、antigravity。重跑后需更新，缺测不算入均值。仅用于观察关联，不据此认定经验节省了 Token。
+
+## 本地运行诊断
+
+以可信项目目录为 root。设置 `SC_RUNTIME=off` 可关闭以下入口。
+
+```sh
+node scripts/craft-diagnose.mjs runtime local --pid 1234
+node scripts/craft-diagnose.mjs runtime observe --log failures.jsonl --total 28 --revision abc
+node scripts/craft-diagnose.mjs runtime compare --before old.jsonl --log new.jsonl
+```
+
+local 检查当前 Node、package.json 中常见脚本名称和指定进程是否存在。进程存在不能证明服务健康。observe 省略 --log 时读取标准输入，最长等待 3 秒。每份输入上限 1 MiB、5000 个样本，超限返回 truncated。每行一个对象，例如
+
+```json
+{"id":"case-a","outcome":"failure","cause":"timeout","service":"api","revision":"abc","file":"src/app.js","line":12}
+```
+
+id 为同一批次内唯一且前后稳定的样本标识。outcome 取 success、failure、unknown。cause 仅识别 timeout、connection、permission、validation、exception。重复样本只计一次，冲突记为未知。服务与修订号输出摘要，源码只显示本仓存在的相对路径及行号。输出频次最高的 30 组，omittedGroups 表示其他组数。--total 表示预期样本总体，missing 必须独立报告。只有 2 个超时样本时，不能据此解释其余 26 个失败。compare 按 id 和 service 配对已知结果，comparable 仅表示两组样本完整且标识一致，仍需人工确认环境与触发条件。
+
+## 联合验收
+
+以共同父目录为 root，显式传入受信任的直接子仓及各自任务，最多 32 个仓。
+
+```sh
+node scripts/craft-delivery.mjs joint --root /workspace --data '{"repositories":[{"name":"api","task":"service","needs":[]},{"name":"ui","task":"web","needs":["api"]}],"contract":{"repository":"ui","item":"订单契约联调"}}'
+```
+
+按 waves 顺序执行各仓的 map、verify、review 和独立 QA。契约项须与指定仓已批准的验收项同名，最终联调仓最后验证。重新执行 joint 会按当前差异重新计算依赖阻塞与验证时间顺序。退出码 2 表示描述无效，3 表示证据不足。联合检查仅聚合本地证据，不能授权推送或证明上线效果。
+
+## 验收边界
+
+带跳过、筛选或待办信号的命令无法证明全部映射项已执行。JS/TS 测试文件另检查常见断言形式。以 --anti-gaming 执行 node --test 并显式列出文件时，子进程的 NODE_V8_COVERAGE 临时指向独立目录，结束后清理。验收要求每个识别出的断言位置都在 V8 实际运行区间内。不复用旧目录。若还需要留存原始覆盖率，请独立运行覆盖率命令。单个测试文件超过 1 MiB、覆盖率文件合计超过 32 MiB、路径无法对应、自定义断言或覆盖证据缺失时不能依此验收。已有旧验证记录需重新运行。运行区间无法证明断言有效性，其他运行器仍需独立核对。联合检查依赖本机时钟及各仓当前任务，未对联合运行环境做原子快照。变异分数可用已有的 mutation-gate 读取 Stryker 或 PIT 报告。引擎运行、隔离部署和生产切换仍须独立执行并核验。
+
+在联调仓验证完成后执行 joint，取得绑定各仓任务、依赖、HEAD、差异摘要和验证时间的 binding。独立 QA 核验这组源码的联调结果，将契约项 evidence 填为 `joint-<binding> <联调报告引用>`。仅有同名验收项无法通过。变更或重验后须重新核对。引用由验收人负责，命令不验证报告内容。
+
+## 本机健康检查与回放
+
+只对自己有权诊断的本机服务使用。每次显式选择端口或容器。SC_RUNTIME=off 同样关闭这些入口。
+
+```sh
+node scripts/craft-diagnose.mjs runtime port --port 8080
+node scripts/craft-diagnose.mjs runtime http --port 8080 --path /ready --revision build-a
+node scripts/craft-diagnose.mjs runtime container --container abc123abc123
+node scripts/craft-diagnose.mjs runtime trace --log traces.json
+node scripts/craft-diagnose.mjs runtime replay --before-port 8080 --before-revision build-a --port 8081 --revision build-b
+```
+
+port 只建立 TCP 连接。http 只向 127.0.0.1 发 GET，允许 /health、/healthz、/ready、/readyz 和 /livez，默认 /health。不发送凭据、不跟随重定向、不返回响应正文。与预期构建对照时读取 X-Revision，服务没有声明则为 unknown。replay 对两个隔离服务使用同一路径，只有两个版本都匹配且旧服务 5xx、新服务 2xx 才报告 reproduced。仅证明这个端点的变化。每次连接可用 --timeout-ms 设置 100 至 5000 毫秒，默认 2000。
+
+container 仅从本机 /var/run/docker.sock 读取指定 ID 的容器状态，最多 1 MiB，不输出容器配置。trace 从文件或标准输入读取单份 OTLP JSON 的 resourceSpans，资源需有 service.name，时间字段为纳秒十进制字符串。按 traceId 和 spanId 去重，标出父节点缺失、冲突及未知状态，展示最早 50 个跨度。p95Ms 是唯一且无冲突跨度耗时的最近秩分位数，不能当作端到端请求时延。输出不含原始服务名、标识、属性和正文。
+
+## 需求变更和回归证据
+
+```sh
+node scripts/craft-delivery.mjs requirements --file proposed.json --before approved.json
+node scripts/craft-delivery.mjs replay --before failing.json --file passing.json --item 'settings opens'
+```
+
+requirements 比较本地 JSON 数组。首次可省略 --before。id 和约束键使用无敏感信息的短标识。needs 声明前置依赖。constraints 中同名键表示全局同一约束，取值不同需要人工裁决。design.decision 选择 alternatives 中的原文。示例数据如下。
+
+```json
+[{"id":"settings","needs":[],"acceptance":["打开设置显示当前值"],"constraints":{"transport":"https"},"design":{"flow":"打开设置","exception":"超时提示重试","alternatives":["实时查询","缓存"],"decision":"实时查询","risk":"网络超时","rollback":"关闭新入口"}}]
+```
+
+waves 给出依赖顺序，同一波次仍需检查实际文件冲突。affected 包括新增、变更和受影响的下游需求。removed 单列。输出不写入已批准计划，需重新核对变更后的验收映射。
+
+delivery replay 的两份 JSON 均包含 revision、isolated、trigger、fixture、report。report 使用 Jest JSON，item 为 fullName，fixture 为同一隔离样本或其摘要。仅当隔离声明为 true、版本不同、触发条件和样本一致、旧报告只有目标用例失败且唯一 failureDetails 明确给出 matcherResult.pass 为 false、新报告全部通过且目标 numPassingAsserts 大于零时才报告 reproduced。跳过、重复或缺测均不能通过。仅核对已提供的报告，不自动运行命令、不认证报告来源、不替代独立 QA。

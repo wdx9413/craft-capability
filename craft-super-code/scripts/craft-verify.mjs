@@ -12,6 +12,7 @@
  *   2 — Usage / config error
  *   3 — Circuit breaker open (3 consecutive failures of the same error hash)
  */
+import { collectAssertions } from './lib/assertion-evidence.mjs';
 import { Sanitizer, enabledBuiltinRules } from "@craft/capability-datasec/rules";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -229,11 +230,11 @@ export function resolveVerifyCommands(repoRoot, mode, explicitCmd, craftConfig, 
   }
 }
 
-function defaultExec(command, cwd, timeoutMs) {
+function defaultExec(command, cwd, timeoutMs, coverage = process.env.NODE_V8_COVERAGE) {
   const started = Date.now();
   const res = spawnSync(command, {
     shell: true,
-    env: { ...process.env, NODE_TEST_CONTEXT: undefined },
+    env: { ...process.env, NODE_TEST_CONTEXT: undefined, NODE_V8_COVERAGE: coverage },
     cwd,
     timeout: timeoutMs,
     encoding: "utf8",
@@ -406,12 +407,15 @@ export function runVerify(options, deps = {}) {
   let combinedRaw = "";
   const testCommands = [];
   for (const cmd of commands) {
-    const res = execFn(cmd, repoRoot, timeoutMs);
+    const res = runAntiGaming && /^node --test /u.test(cmd)
+      ? collectAssertions(cmd, repoRoot, (directory) => execFn(cmd, repoRoot, timeoutMs, directory))
+      : execFn(cmd, repoRoot, timeoutMs);
     totalDurationMs += res.durationMs;
     const raw = [res.stdout, res.stderr, res.error].filter(Boolean).join("\n");
     // Only link explicit test files from successful runner invocations reporting actual passes.
-    if (res.exitCode === 0 && /^(?:node --test |(?:python3? -m )?pytest |go test |(?:npx )?(?:vitest|jest) )/u.test(cmd) &&
-        !/[;&|<>\x60$\r\n]|--(?:test-name-pattern|test-skip-pattern|test-only|test-shard|collect-only|listTests|testNamePattern)|\s-[kt]\b/u.test(cmd) && /(?:\b[1-9]\d* passed\b|(?:ℹ|#) pass [1-9]\d*\b|^ok\s+\S+\s+[\d.]+s)/mu.test(raw)) {
+    if (res.exitCode === 0 && res.assertionsRun !== false && !/(?:\b[1-9]\d* (?:skipped|deselected|todo|pending|xfailed)\b|(?:ℹ|#) (?:skipped|todo|cancelled) [1-9]\d*\b|#\s*(?:skip|todo)\b(?!\s+0\b)|--- SKIP:|\[no tests to run\])/imu.test(raw) &&
+        /^(?:node --test |(?:python3? -m )?pytest |go test |(?:npx )?(?:vitest|jest) )/u.test(cmd) &&
+        !/[;&|<>\x60$\r\n]|--(?:test-name-pattern|test-skip-pattern|test-only|test-shard|grep|filter|shard|changedSince|onlyChanged|collect-only|listTests|testNamePattern)|\s-(?:[kt]|m(?!\s+pytest\b)|(?:run|skip)\b)/u.test(cmd) && /(?:\b[1-9]\d* passed\b|(?:ℹ|#) pass [1-9]\d*\b|^ok\s+\S+\s+[\d.]+s)/mu.test(raw)) {
       testCommands.push(cmd);
     }
     combinedRaw += `${raw}\n`;
