@@ -151,6 +151,7 @@ test('全部产物存在时对应布尔为真且不再出现 ARTIFACT_GAP', () =
   const report = runJson(root);
   for (const value of Object.values(report.artifacts)) assert.equal(value, true);
   assert.deepEqual(report.reasonCodes, []);
+  assert.ok(run(['--root', root]).stdout.includes('reasonCodes: (none)'));
 });
 
 test('CI 与测试基础设施按多种约定识别', () => {
@@ -205,7 +206,7 @@ test('文本模式同时打印命中与人工确认提示', () => {
   const root = makeRoot();
   const result = run(['--root', root, '--files', 'migrations/x.sql']);
   assert.equal(result.code, 0);
-  assert.match(result.stdout, /tierFloor: L1/);
+  assert.match(result.stdout, /手动确认.*严格检查/);
   assert.match(result.stdout, /human_confirmation_required: true/);
   assert.match(result.stdout, /migrations\/x\.sql/);
 });
@@ -336,4 +337,26 @@ test('replanning keeps constraints and explicit vetoes, drift reopens approval',
   fs.writeFileSync(path.join(root, '.craft/tmp/tasks/drift/state.json'), JSON.stringify(legacy));
   gate('--constraint', 'new');
   assert.deepEqual(state().constraints, ['new']);
+});
+
+test('two user modes keep authorization separate from the strongest checks', () => {
+  const root = makeRoot();
+  const shortcut = runJson(root, ['--gate', 'plan', '--mode', 'L5']);
+  assert.equal(shortcut.mode, 'auto');
+  assert.equal(shortcut.recommendedTier, 'L3');
+  assert.equal(shortcut.action, 'IMPLEMENT');
+  assert.equal(shortcut.planHash, runJson(root, ['--mode', 'auto', '--min-tier', 'L3']).planHash);
+  const manual = runJson(root, ['--min-tier', 'L5']);
+  assert.equal(manual.mode, 'manual');
+  assert.equal(manual.recommendedTier, 'L3');
+  assert.equal(runJson(root).mode, 'manual');
+  assert.equal(run(['--root', root, '--mode', 'L5', '--mode', 'manual']).code, 2);
+  assert.equal(run(['--root', root, '--mode', 'L4']).code, 2);
+  const blocked = run(['--root', root, '--mode', 'L5', '--gate', 'acceptance', '--verify-exit', '0', '--json']);
+  assert.equal(JSON.parse(blocked.stdout).action, 'BLOCKED');
+  const text = (...flags) => run(['--root', root, ...flags]).stdout;
+  assert.match(text(), /手动确认.*基础检查/);
+  assert.match(text('--mode', 'auto', '--public-api-change'), /自动完成.*常规检查/);
+  assert.match(text('--mode', 'L5'), /自动完成.*严格检查/);
+  assert.doesNotMatch(text('--mode', 'L5'), /L[0-9]|recommendedTier|tierFloor/);
 });

@@ -1,3 +1,4 @@
+import { metricLinks } from './metric-links.mjs';
 import { createHash } from 'node:crypto';
 
 function reference(...values) {
@@ -23,9 +24,11 @@ function span(service, raw) {
 }
 
 // OTLP JSON, supplied by file or stdin. Drop bodies, attributes, exception texts and raw identifiers.
-export function spans(input) {
+export function spans(input, evidence) {
   if (input.status) return { status: input.status, code: 3 };
   const index = new Map();
+  const windows = new Map();
+  const variants = new Set();
   let duplicates = 0;
   let conflicts = 0;
   let invalid = 0;
@@ -38,9 +41,21 @@ export function spans(input) {
           if (++seen > 5000) return { status: 'truncated', code: 3 };
           const item = span(service, raw);
           if (!item) { invalid++; continue; }
-          if (!index.has(item.span)) index.set(item.span, item);
-          else if (JSON.stringify(index.get(item.span)) === JSON.stringify(item)) duplicates++;
-          else { index.set(item.span, null); conflicts++; }
+          const start = BigInt(raw.startTimeUnixNano);
+          const end = BigInt(raw.endTimeUnixNano);
+          const variant = reference(item, String(start), String(end));
+          if (variants.has(variant)) {
+            duplicates++;
+            continue;
+          }
+          variants.add(variant);
+          if (index.has(item.span)) {
+            index.set(item.span, null);
+            conflicts++;
+          } else {
+            index.set(item.span, item);
+            windows.set(item.span, [start, end]);
+          }
         }
       }
     }
@@ -52,7 +67,22 @@ export function spans(input) {
   const unknown = ordered.filter((s) => s.outcome === 'unknown').length;
   let status = seen ? 'observed' : 'no-match';
   if (conflicts || invalid || orphans || unknown) status = 'partial';
+  let metrics;
+  let code;
+  if (evidence) {
+    metrics = metricLinks(evidence, (traceId, spanId, service, time) => {
+      const entry = index.get(reference(traceId, spanId));
+      if (!service || !entry || entry.service !== reference(service)) return null;
+      const [start, end] = windows.get(entry.span);
+      if (time < start || time > end) return null;
+      return { trace: entry.trace, span: entry.span, service: entry.service };
+    });
+    if (metrics.status !== 'observed') status = 'partial';
+    if (['invalid', 'truncated'].includes(metrics.status)) code = 3;
+  }
   return { status,
+    metrics,
+    code,
     spans: ordered.length,
     failures,
     unknown,

@@ -30,6 +30,7 @@ export function recordAttempt(root, taskId, receipt) {
     const { row, save } = sample(root, taskId);
     row.attempts++;
     row.passed = receipt.ok && receipt.status === 'pass';
+    row.verifiedAt = receipt.at;
     row.firstPass ??= row.passed;
     if (!row.passed) row.failures++;
     if (receipt.ctxSessionIds?.length) row.recalled = true;

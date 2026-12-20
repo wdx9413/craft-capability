@@ -1,0 +1,108 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { buildPin, marketplaceBuild } from './lib/marketplace-build.mjs';
+import { parseCoverageArgs, runCoverageGate } from './craft-coverage.mjs';
+
+test('coverage verifies pinned build copies and still measures handwritten changes', (t) => {
+  const help = execFileSync(process.execPath, [path.join(import.meta.dirname, 'craft-coverage.mjs'), '--help']);
+  assert.ok(help.includes('--marketplace-build DIGEST'));
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'coverage-build-')));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 5 }));
+  const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  const init = (name) => {
+    const cwd = path.join(base, name);
+    fs.mkdirSync(cwd);
+    git(cwd, 'init', '-q');
+    fs.writeFileSync(path.join(cwd, '.gitignore'), 'dist/\n.craft/\n');
+    git(cwd, 'add', '.gitignore');
+    git(cwd, '-c', 'user.email=test@local', '-c', 'user.name=Test', 'commit', '-qm', 'initial');
+    return { name, state: 'committed', commit: git(cwd, 'rev-parse', 'HEAD') };
+  };
+  const cap = init('craft-capability');
+  const common = init('craft-common');
+  const root = path.join(base, init('craft-marketplace').name);
+  const dist = path.join(base, cap.name, 'dist');
+  const plugin = 'plugins/craft-context';
+  const files = ['bin/check.mjs', 'bin/verify.mjs'];
+  const hash = createHash('sha256');
+  for (const dir of [dist, root]) fs.mkdirSync(path.join(dir, plugin, 'bin'), { recursive: true });
+  for (const file of files) {
+    const code = 'export default true;';
+    for (const dir of [dist, root]) fs.writeFileSync(path.join(dir, plugin, file), code);
+    hash.update(file).update('\0').update(code);
+  }
+  const release = { marketplace: 'craft-marketplace',
+    source_state: 'committed',
+    source_commit: cap.commit,
+    build_inputs: [cap, common],
+    cli_plugins: { 'craft-context': { files: 2, payload_digest: hash.digest('hex') } } };
+  const save = () => fs.writeFileSync(path.join(root, 'release.json'), JSON.stringify(release));
+  save();
+  const testFile = path.join(root, 'test.mjs');
+  fs.writeFileSync(testFile, 'export default 1;');
+  const coverage = path.join(base, 'coverage.info');
+  const measure = hits => fs.writeFileSync(coverage, 'SF:test.mjs\nDA:1,' + hits + '\nend_of_record\n');
+  measure(1);
+  const args = ['--coverage', coverage, '--root', root, '--include-untracked', '--task-id', 'test'];
+  const source = path.join(base, cap.name);
+  const proof = buildPin(source, ['craft-context']);
+  assert.throws(() => buildPin(source, ['../other']), /Unexpected package/);
+  const pin = ['--marketplace-build', proof.pin];
+  const options = parseCoverageArgs([...args, ...pin]);
+  const gate = () => runCoverageGate(options);
+  assert.throws(() => parseCoverageArgs([...args, ...pin, ...pin]));
+  assert.throws(() => parseCoverageArgs([...args, '--marketplace-build', 'short']));
+  assert.equal(runCoverageGate(parseCoverageArgs(args)).exitCode, 1);
+  assert.equal(runCoverageGate({ ...options, scope: 'staged' }).exitCode, 2);
+  const passed = gate();
+  assert.equal(passed.exitCode, 0);
+  assert.equal(passed.report.lines.total, 1);
+  assert.equal(passed.report.generated.files.length, 2);
+  measure(0);
+  assert.equal(gate().exitCode, 1);
+  measure(1);
+  const first = path.join(root, plugin, files[0]);
+  fs.appendFileSync(first, 'extra');
+  assert.equal(gate().exitCode, 2);
+  fs.unlinkSync(first);
+  fs.symlinkSync(path.join(dist, plugin, files[0]), first);
+  const changed = new Map([[plugin + '/' + files[0], []]]);
+  const check = () => marketplaceBuild(root, proof.pin, changed);
+  assert.throws(() => marketplaceBuild(root, proof.pin, new Map([['plugins/craft-slim/bin/sample.mjs', []]])), /Package missing/);
+  assert.throws(check, /Unsafe/);
+  fs.unlinkSync(first);
+  fs.copyFileSync(path.join(dist, plugin, files[0]), first);
+  assert.throws(() => marketplaceBuild(root, 'different', changed), /Unexpected/);
+  const original = cap.commit;
+  cap.commit = 'bad';
+  save();
+  assert.throws(check, /Mismatched/);
+  cap.commit = original;
+  save();
+  const dirty = path.join(base, common.name, 'uncommitted');
+  fs.writeFileSync(dirty, 'change');
+  assert.throws(check, /Source changed/);
+  fs.unlinkSync(dirty);
+  fs.appendFileSync(path.join(dist, plugin, files[0]), 'modified');
+  assert.throws(check, /Unexpected release/);
+  const altered = buildPin(source, ['craft-context']);
+  assert.throws(() => marketplaceBuild(root, altered.pin, changed), /digest mismatch/);
+  fs.copyFileSync(path.join(dist, plugin, files[0]), first);
+  release.cli_plugins['craft-context'].payload_digest = altered.records[0][2];
+  save();
+  assert.throws(check, /Unexpected release/);
+  const folder = path.join(dist, plugin);
+  fs.renameSync(folder, folder + '-copy');
+  fs.symlinkSync(folder + '-copy', folder);
+  assert.throws(check, /Linked build/);
+  fs.unlinkSync(folder);
+  fs.renameSync(folder + '-copy', folder);
+  const mock = t.mock.method(fs, 'readdirSync', () => Array(1025));
+  assert.throws(check, /Oversized/);
+  mock.mock.restore();
+});

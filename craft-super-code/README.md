@@ -1,10 +1,13 @@
 # Craft Super Code
 
-> 包名 `craft-super-code`，流程名仍叫 Super Code。本目录是 `craft-capability` 下的 skill/plugin 源，不是 npm 子包；打包时由发布流程整体复制到 `craft-marketplace/plugins/craft-super-code`。
+只需选择是否让助手自动完成。无需指定检查等级。
 
-把一次研发任务路由到合适的流程阶段，并用**可校验的文档产物**代替「AI 每次都重新发明模型」。轻量、分档、带显式人工门禁。
+| 模式 | 如何使用 | 执行方式 |
+|---|---|---|
+| 手动确认（默认） | “先给方案，等我确认” | 方案和验收时确认，已确认的决定不重复询问 |
+| 自动完成 | “自动完成并验证，遇到问题继续修复” | 在授权范围内执行、复测、独立评审并报告，缺权限或关键决策时停下 |
 
-当前状态：**可安装的 skill 包 + Claude Code / Codex 双宿主 plugin（v0.4.0）**。14 个 skill、15 个 slash command、hooks、校验脚本、两级词法评测、Tier 2.5/3 行为评测框架、工程检查基线（按触发加载）都已就位并通过本机验证。生成器已支持 SQL DDL / Prisma / JSON Schema / GraphQL / proto；Codex 插件安装已在本机验证通过；已在 `craft-usage` 真实代码副本上完成一次 L1 演练。真实项目规模与多项目 retro 验证仍在「还没做」中。
+明确指令“使用 L5 自动完成”对应 `--mode L5`，等价于 `--mode auto --min-tier L3`。兼容写法只对当前任务有效。单独指定检查强度或询问 L5 含义均不授权自动执行。两种模式均不授予合并、发布或其他额外权限。检查强度由命令自动判断，向用户说明具体会查什么。
 
 ## 安装
 
@@ -47,17 +50,6 @@ Go / Rust 目前只做额外探测，不属于承诺范围。
 ```
 
 也可以直接点名某个阶段（`/sc-grill`、`/sc-model`、`/sc-spec`、`/sc-tickets`、`/sc-tdd`、`/sc-review`、`/sc-retro`、`/sc-learn`、`/sc-classify`）。
-
-档位：
-
-| Tier | 判据 | 走哪些阶段 |
-| --- | --- | --- |
-| L0 | 单文件、错字、无行为变化 | 直接改 → lint + focused tests |
-| L1 | 2–10 文件、一个模块、有行为变化 | grill → model（增量）→ spec → tdd → review → retro |
-| L2 | 跨模块/跨仓、架构、多角色 | 同上，model 走全套，加 tickets |
-| L3 | 超大、雾状、多会话、可并行 | 先 wayfinder 决策地图，再回到 L1/L2 |
-
-风险覆盖：schema、迁移、鉴权、契约、infra、PII 相关改动**最低按 L1 走**，不按文件数定档。
 
 ## 自动交接和手动接续
 

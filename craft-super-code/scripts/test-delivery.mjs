@@ -131,7 +131,10 @@ test('missing evidence fails closed, recall alone is not use', t => {
   const { root, cli, row } = fixture(t);
   assert.deepEqual(metrics(os.tmpdir() + '/absent-' + path.basename(root)), []);
   assert.deepEqual(metrics(root), []);
-  recordAttempt(root, 'task', { commands: ['test'], status: 'pass', ok: true, ctxSessionIds: ['sample'] });
+  const at = new Date().toISOString();
+  recordAttempt(root, 'task', { commands: ['test'], status: 'pass', ok: true, ctxSessionIds: ['sample'], at });
+  const history = JSON.parse(fs.readFileSync(path.join(root, '.craft/tmp/tasks/task/outcomes.json'), 'utf8'));
+  assert.equal(Object.values(history)[0].verifiedAt, at);
   assert.equal(metrics(root)[0].use, 'recalled');
   cli('measure', null, 'dev', 2);
   const command = path.join(import.meta.dirname, 'craft-delivery.mjs');

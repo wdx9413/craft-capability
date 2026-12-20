@@ -7,6 +7,7 @@
  * untracked files), persists `.craft/tmp/coverage-last.json` for `stop-gate`,
  * and fails with exact uncovered line & branch locations when below threshold.
  */
+import { marketplaceBuild } from './lib/marketplace-build.mjs';
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -240,7 +241,11 @@ export function parseCoverageArgs(argv) {
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--coverage") args.coverage = argv[++i];
-    else if (arg === "--root") args.root = argv[++i];
+    else if (arg === '--marketplace-build') {
+      const sha = argv[++i];
+      if (args.marketplaceBuild || !/^[a-f0-9]{64}$/u.test(sha)) throw new UsageError('Expected one independent build digest');
+      args.marketplaceBuild = sha;
+    } else if (arg === '--root') args.root = argv[++i];
     else if (arg === "--base") args.base = argv[++i];
     else if (arg === "--scope") args.scope = argv[++i] || "";
     else if (arg === "--task-id") args.taskId = argv[++i] || null;
@@ -297,6 +302,16 @@ export function runCoverageGate(options) {
   const changed = parseChangedLines(diffText);
   if (!options.diff && (options.includeUntracked || taskId) && scope === "workspace") addUntrackedFiles(root, changed);
 
+  let generated;
+  if (options.marketplaceBuild) {
+    try {
+      if (scope !== 'workspace' || options.diff) throw Error('Workspace only');
+      generated = marketplaceBuild(root, options.marketplaceBuild, changed);
+      for (const file of generated.files) changed.delete(file);
+    } catch {
+      return { exitCode: 2, text: 'Cannot verify generated plugin copies against the requested build' };
+    }
+  }
   const evalRes = evaluateDiffCoverage(covMap, changed, {
     lineThreshold: taskId ? 100 : options.lineThreshold,
     branchThreshold: taskId ? 100 : options.branchThreshold,
@@ -327,6 +342,7 @@ export function runCoverageGate(options) {
     at: new Date().toISOString(),
     root,
     missingFiles,
+    generated,
     format,
     base: options.diff ? null : baseRef,
     scope,
@@ -377,7 +393,7 @@ export function main(argv = process.argv.slice(2)) {
     return 2;
   }
   if (options.help) {
-    process.stdout.write("Usage: craft-coverage --coverage FILE [--root DIR] [--base HEAD] [--diff FILE] [--include-untracked] [--line-threshold 100] [--branch-threshold 100] [--json]\n");
+    process.stdout.write('Usage: craft-coverage --coverage FILE [--root DIR] [--base HEAD] [--diff FILE] [--include-untracked] [--marketplace-build DIGEST] [--line-threshold 100] [--branch-threshold 100] [--json]\n');
     return 0;
   }
   const result = runCoverageGate(options);

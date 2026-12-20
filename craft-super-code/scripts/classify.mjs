@@ -173,8 +173,8 @@ function usage() {
   --json           stdout 仅输出单行 JSON
   --files LIST     逗号分隔的待改文件路径，用于受保护路径命中
   --keywords LIST  逗号分隔的需求关键词，用于风险主题与阶段建议
-  --mode manual|auto  默认 manual，auto 仅用于用户明确开启全自动的任务
-  --min-tier L1|L2|L3  保留任务已达到的最高档位，只升不降
+  --mode manual|auto  默认手动确认，明确要求自动完成时用 auto。L5 是自动完成并严格检查的兼容写法
+  --min-tier L1|L2|L3  内部检查强度，自动选择。单独指定 L5 等同严格检查，不会授予自动执行权限
   --gate plan|acceptance  开工或验收门禁。省略时只采集判档信号
   --verify-exit 0|1|2|3  当前改动的实际验证退出码
   --review-verdict VALUE  取自 craft-review --json 的 verdict，L3 只接受 LGTM
@@ -196,8 +196,8 @@ reasonCodes、nextStageSuggestion、human_confirmation_required。
 }
 
 const FLOW_OPTIONS = new Map([
-  ['--mode', ['manual', 'auto']],
-  ['--min-tier', ['L1', 'L2', 'L3']],
+  ['--mode', ['manual', 'auto', 'L5']],
+  ['--min-tier', ['L1', 'L2', 'L3', 'L5']],
   ['--gate', ['plan', 'acceptance']],
   ['--verify-exit', ['0', '1', '2', '3']],
   ['--review-verdict', ['LGTM', 'FINDINGS', 'EMPTY', 'DRY_RUN', 'TRUNCATED', 'UNCONFIGURED']],
@@ -294,6 +294,12 @@ function parseArgs(argv) {
   if (args.approvePlan && args.gate !== 'plan') {
     throw new UsageError('--approve-plan requires --gate plan');
   }
+  // Normalize only explicit CLI input. Never promote a tier or project setting to consent.
+  if (args.mode === 'L5') {
+    args.mode = 'auto';
+    args['min-tier'] = 'L3';
+  }
+  if (args['min-tier'] === 'L5') args['min-tier'] = 'L3';
   return args;
 }
 
@@ -517,9 +523,9 @@ function formatText(report) {
     `ci: ${yesNo(report.ci)}  tests: ${yesNo(report.tests)}`,
     `protectedHits: ${report.protectedHits.join(', ') || '(none)'}`,
     `riskHits: ${report.riskHits.join(', ') || '(none)'}`,
-    `tierFloor: ${report.tierFloor ?? 'null'}  reasonCodes: ${report.reasonCodes.join(', ') || '(none)'}`,
+    `reasonCodes: ${report.reasonCodes.join(', ') || '(none)'}`,
     `nextStageSuggestion: ${report.nextStageSuggestion}`,
-    `mode: ${report.mode}  recommendedTier: ${report.recommendedTier}`,
+    `执行方式：${report.mode === 'auto' ? '自动完成' : '手动确认'} · ${{ L1: '基础检查', L2: '常规检查', L3: '严格检查' }[report.recommendedTier]}`,
     `human_confirmation_required: ${report.human_confirmation_required}`,
   ];
   if (report.ecosystemHints?.length > 0) {

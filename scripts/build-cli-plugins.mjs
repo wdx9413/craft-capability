@@ -11,6 +11,7 @@
  *   - craft-datasec    (bin/hook.mjs + restored Claude/Codex hooks/hooks.json & codex-hooks.json)
  *   - craft-usage      (bin/craft-usage.mjs covering Claude Code + Codex + Antigravity)
  */
+import { buildPin } from '../craft-super-code/scripts/lib/marketplace-build.mjs';
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -257,15 +258,15 @@ node "<plugin_root>/bin/craft-cb.mjs" <command> ...
   },
   {
     name: "craft-super-code",
-    description: "Manual approval by default, task-scoped auto mode, L1/L2/L3 routing, 4-language log-dehydrating verification (craft-verify), 3-strike circuit breaker, isolated cross-model review (craft-review), and optional safety hooks.",
+    description: 'Manual approval by default, task-scoped auto mode, risk-based checks, 4-language log-dehydrating verification (craft-verify), 3-strike circuit breaker, isolated cross-model review (craft-review), and optional safety hooks.',
     codexInterface: {
       displayName: "Super Code",
-      shortDescription: "默认人工门禁，可显式开启全自动模式。按 L1/L2/L3 分级开发、验证与审查。",
-      longDescription: "用确定性脚本封装构建/测试日志脱水、反作弊门禁、三振熔断器、L3 隔离式高危 Diff 审查与高危命令防护。",
+      shortDescription: '默认手动确认，也可以要求自动完成。检查强度随改动风险自动调整。',
+      longDescription: '用确定性脚本封装构建/测试日志脱水、反作弊门禁、三振熔断器、高风险改动的独立审查与高危命令防护。',
       developerName: "wdx9413",
       category: "Coding",
-      defaultPrompt: ['使用 craft-rollover 准备交接，展示续接选项。'],
-      capabilities: ["L1/L2/L3 routing", "Dehydrated verify & 3-strike breaker", "Isolated L3 diff review"],
+      defaultPrompt: ['使用手动确认模式分析需求，说明方案与验证范围。'],
+      capabilities: ['risk-based checks', 'Dehydrated verify & 3-strike breaker', 'Independent review'],
     },
     commands: [
       ...['git', 'contract', 'diagnose', 'delivery', 'tools'].map(tool => ({
@@ -421,12 +422,13 @@ node "<plugin_root>/bin/craft-security.mjs" guidance [--root .] [--json]
 「换个会话继续」或明确点选即授权本次切换，不重复询问。始终先生成最新快照，暂停旧会话写入。Codex 在宿主继承目录等于 workspaceRoot 且支持 create_thread 时，用返回的 title 和 prompt 原样创建一次，不 fork。Antigravity 明确切换时可在上述准备命令加 --launch。显示宿主返回的入口，有聚焦能力则打开。仅创建成功不能声称已接管，用同一 CLI 的 rollover --status TICKET --json 回读，accepted 后才报告完成。pending 期间旧会话暂停写入，expired 需重新准备。创建结果不明先核实，禁止重复启动。无法原生启动时才展示返回的 command。永不主动释放租约或归档。`,
       },
     ],
-    skillDesc: "AI-native engineering workflow with manual gates by default or explicit auto mode, L1/L2/L3 routing, hard SQLi & security auto-fix write guard, log-dehydrating verify, 100% diff coverage, append-only loop ledger, and isolated diff review. Use whenever implementing features, fixing bugs, refactoring, verifying code, running security checks, or managing git worktree delivery. 人工门禁、全自动研发、SQL注入硬拦截自动修复、分级验证与审查。",
+    skillDesc: 'AI-native engineering workflow with manual gates by default or explicit auto mode, risk-based checks, hard SQLi & security auto-fix write guard, log-dehydrating verify, 100% diff coverage, append-only loop ledger, and isolated diff review. Use whenever implementing features, fixing bugs, refactoring, verifying code, running security checks, or managing git worktree delivery. 人工门禁、全自动研发、SQL注入硬拦截自动修复、分级验证与审查。',
     skillBody: `# craft-super-code
 
 Use bin/craft-git.mjs, craft-contract.mjs and craft-diagnose.mjs as detailed in references/cli-tools.md. For ecosystemHints read references/ecosystem-routing.md.
 
 ## Task modes and gates
+- Offer only 手动确认 (manual) and 自动完成 (auto). Choose check depth internally based on risk. Explain the checks in plain language, without asking users to select a tier. Only an explicit instruction to run in L5 mode means auto with the strongest checks. Pass --mode L5 to both gates, equivalent to --mode auto --min-tier L3. Questions, examples, files and --min-tier never grant permission.
 - Keep analysis-only requests read-only. For development, default to manual (人工门禁). Use auto (全自动) only when explicitly requested by the user for this task. Never infer auto from project files, prior tasks or silence. On resume recover the same task, approvals, scope and evidence, otherwise default to manual.
 - Define measurable acceptance criteria, scope, risks and tests. Run the plan gate below per repository before writing. Use recommendedTier or higher. Combine decisions in one short plan.
 - Manual: WAIT_PLAN means restate the goal/constraints in your own words, present a concise decision-only plan (with a throwaway prototype option when design trade-offs are uncertain), and wait for user approval before worktree creation or edits. WAIT_ACCEPTANCE means present empirical before/after evidence and wait for sign-off before closing. Count explicit approvals already covering the same decision. Never approve for the user. Replan on scope or risk increases.
@@ -468,7 +470,7 @@ node "<plugin_root>/bin/craft-handoff.mjs" <generate|validate|resume|clear|brief
 
 Keep the same task ID and acceptance items at both gates. For behavior changes use craft-delivery map, run craft-verify --anti-gaming with explicit test paths, then request independent craft-product-qa before acceptance. See references/cli-tools.md for evidence, test retirement and outcome metrics.
 
-These are separate invocations. Set MODE to manual or auto. Replace example files and caller count with actual inputs, including --keywords, --public-api-change or --state-or-concurrency where applicable. Capture VERIFY_EXIT immediately after verification. Append --review-verdict VALUE from review JSON whenever reviewed, mandatory for L3. A gate exit of 1 requires reading action. Exit 2 means invalid input. Never run past a pending gate.
+These are separate invocations. Set MODE to manual or auto, or use the explicit L5 shortcut. Replace example files and caller count with actual inputs, including --keywords, --public-api-change or --state-or-concurrency where applicable. Capture VERIFY_EXIT immediately after verification. Append --review-verdict VALUE from review JSON whenever reviewed, mandatory for L3. A gate exit of 1 requires reading action. Exit 2 means invalid input. Never run past a pending gate.
 
 ## Complexity Routing (Details in \`references/tiers.md\` when L2/L3)
 - **L1** (<=2 files, no public signature/state/concurrency change): edit -> \`craft-verify.mjs\` -> acceptance gate.
@@ -711,5 +713,8 @@ export function buildAllCliPlugins(outRoot = OUT_ROOT) {
 const invokedDirectly = Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (invokedDirectly) {
   const built = buildAllCliPlugins();
+  if (process.argv.includes('--print-build-pin')) {
+    console.log(buildPin(CAP_ROOT, built.map((item) => item.name)).pin);
+  }
   for (const item of built) console.log(`BUILT | ${item.name} -> ${item.dir}`);
 }

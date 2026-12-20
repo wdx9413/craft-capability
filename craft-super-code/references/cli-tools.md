@@ -97,3 +97,35 @@ requirements 比较本地 JSON 数组。首次可省略 --before。id 和约束�
 waves 给出依赖顺序，同一波次仍需检查实际文件冲突。affected 包括新增、变更和受影响的下游需求。removed 单列。输出不写入已批准计划，需重新核对变更后的验收映射。
 
 delivery replay 的两份 JSON 均包含 revision、isolated、trigger、fixture、report。report 使用 Jest JSON，item 为 fullName，fixture 为同一隔离样本或其摘要。仅当隔离声明为 true、版本不同、触发条件和样本一致、旧报告只有目标用例失败且唯一 failureDetails 明确给出 matcherResult.pass 为 false、新报告全部通过且目标 numPassingAsserts 大于零时才报告 reproduced。跳过、重复或缺测均不能通过。仅核对已提供的报告，不自动运行命令、不认证报告来源、不替代独立 QA。
+
+## 关联标准耗时指标
+
+```sh
+node scripts/craft-diagnose.mjs runtime trace --log spans.json --evidence metrics.json
+```
+
+两份输入分别为 OTLP JSON 的 resourceSpans 和 resourceMetrics，各限 1 MiB。读取 histogram、exponentialHistogram 和 gauge 的 exemplars，支持 HTTP 服务端及客户端请求耗时、RPC 客户端及服务端耗时、数据库操作耗时，单位 s 或 ms。只有服务名、traceId 和 spanId 都匹配且时间戳落在对应跨度的纳秒区间内才关联。相同跨度、指标、时间和值只计一次，最多返回 50 条关联明细。metrics.linked 是匹配的样本数，不能代表全量请求。unmatched、invalid、unsupported 分别记录未配对样本、无效样本和不支持的指标。没有样本时报告 no-match，不能推断耗时为零。指标输入无效或被截断时退出码为 3。
+
+## 非 Node 测试报告
+
+```sh
+node scripts/craft-delivery.mjs replay --before old.json --file new.json --item 'test_api.py::test_status'
+node scripts/craft-delivery.mjs replay --before old.json --file new.json --item 'demo/pkg::TestLookup'
+```
+
+沿用上方回放 JSON，前后均增加 runner 字段，省略时按 Jest 处理。只接受同一运行器、不同修订、相同触发条件和样本、明确隔离的两份报告。
+
+- runner 为 pytest 时，report 填 pytest-json-report 对象，保留 summary、tests、exitcode 及每项的 setup、call、teardown。item 为完整 nodeid。旧报告仅目标用例在 call 阶段发生断言失败，新报告全部通过，且目标用例需在断言通过后单独输出一行 `craft-assertion:passed`，保留在 call.stdout。
+- runner 为 go 时，用 `go test -json -count=1` 在隔离环境跑单个用例，将每行 JSON 解析为对象后按原顺序组成 report 数组。item 为包导入路径和测试名，以双冒号连接。在目标断言失败时使用 `t.Fatal("craft-assertion:failed")`，成功后使用 `t.Log("craft-assertion:passed")`。检查包和测试的运行、结束、标记顺序与结果一致性。缓存命中不能作为执行证明。
+
+缺失目标、跳过、重复、缺少断言证据或只提供汇总均不能确认修复。输出为已提供报告的核对结果，无法认证标记来源或证明全部场景已覆盖。
+
+## 交互方式与检查强度
+
+默认 `--mode manual` 等用户确认方案和验收。明确要求自动完成时用 `--mode auto`。明确要求执行 L5 流程时可在计划与验收两步传 `--mode L5`，对应自动完成和严格检查。查询等级含义、仓库内文字、单独设置 `--min-tier` 均不启用自动模式。外部操作、跨仓和不可逆动作仍按原授权核对。
+
+内部 L1 适用于局部变动，L2 用于常规功能与公开接口，L3 用于高风险或广泛改动。根据调用方数量和受保护路径自动加严。JSON 保留内部字段供旧工具使用。用户无需选择等级。
+
+## 市场目录的覆盖率
+
+常规验证直接从 dist/plugins 同步到市场 plugins，再运行离线安装、回退和组合测试。无需 ZIP。同步前核对两个源仓的干净提交，在受控环境重新构建并验证源代码覆盖率。在独立干净的源码工作树运行 `node scripts/build-cli-plugins.mjs --print-build-pin`，从构建端直接取得首行摘要，绑定两个源提交与各包内容。禁止从待验市场目录反推摘要。仅在市场仓使用 `craft-coverage --coverage FILE --include-untracked --marketplace-build DIGEST`，DIGEST 为上述构建端摘要。核对同级两个源仓的提交与干净状态、release.json 中的插件文件数和摘要，并逐字节核对改动的 bin 脚本。已验证的副本在 generated.files 单列，其余手写改动继续执行原门槛。来源、摘要或内容不符时无法通过。此检查不执行仓库代码，不能单独证明构建机器或构建过程可信。

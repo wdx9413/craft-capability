@@ -36,12 +36,16 @@ export function readAssertions(root, directory, command) {
     paths.set(pathToFileURL(fs.realpathSync(file)).href, file);
   }
   if (!paths.size) return false;
+  // Each Node test worker produces its own V8 files, including subprocesses.
+  // Parse one file at a time and bound both individual and aggregate input.
+  const fileLimit = 32 * 1024 * 1024;
+  const batchLimit = Math.min(paths.size, 4) * fileLimit;
   let bytes = 0;
   for (const name of fs.readdirSync(directory)) {
     const file = safePath(directory, name);
     const stat = fs.lstatSync(file);
     bytes += stat.size;
-    if (!stat.isFile() || bytes > 32 * 1024 * 1024) return false;
+    if (!stat.isFile() || stat.size > fileLimit || bytes > batchLimit) return false;
     for (const script of JSON.parse(fs.readFileSync(file, 'utf8')).result) {
       const source = paths.get(script.url);
       if (source && measured(source, script.functions)) paths.delete(script.url);

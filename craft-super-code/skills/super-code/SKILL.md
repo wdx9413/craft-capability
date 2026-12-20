@@ -16,7 +16,7 @@ description: Routes a software task to the right Super Code stage (classify, gri
 不知道怎么用这套能力时，只需要记住一个入口：**`/super-code`**（斜杠命令）或直接说「Super Code 怎么开始」。
 
 - **不带参数**：先问一个问题，不要背菜单。菜单只有五类：改个小东西 / 加或改功能 / 排查故障 / 复盘沉淀 / 不确定帮我判断。问完就停。
-- **带参数**：直接进 Step 1，判档 → 只选下一步 → 声明跳过 → 交回人。
+- **带参数**：直接进 Step 1，自动分析风险并按当前模式执行。
 - **已经点名阶段**：不要经过入口，直接调那个 `sc-*` skill。
 
 为什么是「一个命令 + 一个 skill」而不是两个入口：斜杠命令负责**被发现**（用户输入 `/` 能看到），skill 负责**被路由**（用户自然语言描述时匹配）。两者共用同一套 Step 1–4，不存在第二个 router。
@@ -33,25 +33,25 @@ description: Routes a software task to the right Super Code stage (classify, gri
 不用：
 
 - 用户已经点名某个阶段（直接调那个 `sc-*` skill）。
-- L0 级的小修（直接改，跑 lint 和 focused tests 即可）。
+- 不改变行为的小修（直接改，跑 lint 和 focused tests 即可）。
 - 纯问答、查资料、解释代码。
 
 ## The Process
 
 本流程的工程原则索引见 `references/principles.md`：可验证单元序列、载荷分流、不重做继承状态、结构优先、可证伪、设计形状先于实现。引用某条前先读它的正文，不要只喊口号。工具与命令的登记见 `references/skill-tools.md`。
 
-### Step 1: 判定档位
+### Step 1: 选择交互方式并自动判断风险
 
-先读仓库状态，不要问你能查到的东西。**确定性扫描与检查必须调用工具**（判档信号、开工必读、红线校验的完整命令与失败语义见 `references/skill-tools.md`），把工具输出作为事实源，不要肉眼重复扫一遍，也不要在本文件复制命令行。工具明确标注 `human_confirmation_required: true`——最终档位由人确认，工具只提供信号。
+只需选择是否让助手自动完成。无需指定检查等级。
 
-| Tier | 判据 | 走哪些阶段 |
-| --- | --- | --- |
-| `L0` | 单文件、错字、明确 bug、无行为变化 | 直接改 → lint + focused tests → 轻量 review |
-| `L1` | 2–10 文件、一个模块、有行为变化 | `sc-grill` → `sc-model`（增量）→ `sc-spec` → `sc-tdd` → `sc-review` → `sc-retro` |
-| `L2` | 跨模块/跨仓、架构、多角色 | 上列，`sc-model` 走全套，加 `sc-tickets` |
-| `L3` | 超大、雾状、多会话、可并行 | 先 wayfinder 决策地图，再分阶段回到 L1/L2 |
+| 模式 | 如何使用 | 执行方式 |
+|---|---|---|
+| 手动确认（默认） | “先给方案，等我确认” | 方案和验收时确认，已确认的决定不重复询问 |
+| 自动完成 | “自动完成并验证，遇到问题继续修复” | 在授权范围内执行、复测、独立评审并报告，缺权限或关键决策时停下 |
 
-判完把档位和理由用一行说出来，让用户可以纠正：`Tier: L1（改了 4 个文件，Ordering 模块内，有行为变化）`。
+明确指令“使用 L5 自动完成”对应 `--mode L5`，等价于 `--mode auto --min-tier L3`。兼容写法只对当前任务有效。单独指定检查强度或询问 L5 含义均不授权自动执行。两种模式均不授予合并、发布或其他额外权限。检查强度由命令自动判断，向用户说明具体会查什么。
+
+运行 classify 读取仓库、影响范围、调用方及风险信号，按推荐强度执行。保留用户要求的额外评审和建模步骤。
 
 ### Step 2: 选阶段并说明理由
 
@@ -70,13 +70,13 @@ description: Routes a software task to the right Super Code stage (classify, gri
 | 整份已确认计划无人值守执行 | `sc-autopilot` |
 | 多张已确认的 ticket 要并行分发（满足下面清单） | `sc-orchestrate` |
 | 已合并，要沉淀 | `sc-retro` → `sc-learn` |
-| 不确定档位 | 停在这里，问一个最关键的问题 |
+| 范围不明 | 先核对仓库和调用方，仍有关键歧义时只问影响验收的问题 |
 
 进入 `sc-orchestrate` 前只做建议，不自动启动；确认清单：ticket graph 无环、spec/seam 已确认、每个 worker 有独立 `pathsAllowed` 与 acceptance、有统一 `integrationBranch`、`finalReviewOwner` 为 `human`、用户明确接受更高 token 成本与更慢反馈。缺任一项就按默认单 dispatcher 走。该清单在 `sc-orchestrate` 的 `plan.json eligibility` 中由脚本强制。
 
-用户明确要求「先做模型盘点 / 世界模型」时，即使小任务也建议 `sc-model` 的模型盘点（按 tier 做短表或全量）；这是用户 override，不是默认门。
+用户明确要求「先做模型盘点 / 世界模型」时，即使小任务也建议 `sc-model` 的模型盘点（按改动范围做短表或全量）；这是用户 override，不是默认门。
 
-用户明确要求「EGM / Goldfish / 先审方案 / spec review / 评审设计文档」时，L2+ 或即使小任务也建议 `sc-spec` 的 Goldfish spec review（Step 4.5）或 `sc-review` 的 spec review 模式；没批准前不进入 `sc-tdd`，L0/L1 默认跳过。
+用户明确要求「EGM / Goldfish / 先审方案 / spec review / 评审设计文档」时，无论任务大小都建议 `sc-spec` 的 Goldfish spec review（Step 4.5）或 `sc-review` 的 spec review 模式；没批准前不进入 `sc-tdd`，普通小改动可省略。
 
 ### Step 3: 声明跳过
 
@@ -90,7 +90,7 @@ Skipped: sc-tickets（单 ticket，无需拆）, sc-model（无实体变更）
 
 ### Step 4: 把控制权交回人
 
-router 不替用户回答 grill 的问题、不替用户确认 seam、不替用户批准 ticket 拆分。每到一个 gate 就停下。
+router 不替用户回答 grill 的问题、不替用户确认 seam、不替用户批准 ticket 拆分。按当前模式处理方案和验收，其余授权边界保持不变。
 
 ## 阶段地图
 
@@ -122,14 +122,14 @@ sc-learn      写 defect / learning record，按门槛晋升
 ## Red Flags
 
 - router 一次列出了五个以上阶段。
-- 没有说明档位就直接开始写代码。
+- 没有检查改动风险就直接开始写代码。
 - 替用户回答了 grill 的问题，或替用户确认了 seam。
 - 跳过了某个阶段却没写原因。
 - 把 `sc-*` 阶段 skill 写成了另一个 router（阶段 skill 不应再路由到别的阶段）。
 
 ## Verification
 
-- [ ] 已声明 tier 和判定理由
+- [ ] 已说明检查范围和理由
 - [ ] 只指定了下一步，没有列出整条链
 - [ ] 跳过的阶段都写了原因
 - [ ] 需要人决策的 gate 没有被越过

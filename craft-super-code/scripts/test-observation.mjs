@@ -256,3 +256,31 @@ test('unreadable, absent and oversized execution proofs never authorize a mapped
   });
   assert.equal(over.assertionsRun, false);
 });
+
+test('worker evidence has a per-file cap and a bounded aggregate budget', async (t) => {
+  const { readAssertions } = await import('./lib/assertion-evidence.mjs');
+  const { pathToFileURL } = await import('node:url');
+  const { root, write } = fixture(t);
+  const dir = path.join(root, 'workers');
+  fs.mkdirSync(dir);
+  const names = ['one.mjs', 'two.mjs'];
+  const sources = names.map((name) => {
+    write(name, 'assert.equal(1, 1);');
+    return { url: pathToFileURL(fs.realpathSync(path.join(root, name))).href,
+      functions: [{ ranges: [{ startOffset: 0, endOffset: 20, count: 1 }] }] };
+  });
+  for (const name of names) fs.writeFileSync(path.join(dir, name), JSON.stringify({ result: sources }));
+  const command = 'node --test one.mjs two.mjs';
+  let size = 18 * 1024 * 1024;
+  const original = fs.lstatSync;
+  const mock = t.mock.method(fs, 'lstatSync', (file, ...args) => {
+    const stat = original(file, ...args);
+    if (path.dirname(file) === dir) stat.size = size;
+    return stat;
+  });
+  assert.equal(readAssertions(root, dir, command), true);
+  assert.equal(readAssertions(root, dir, 'node --test one.mjs'), false);
+  size = 33 * 1024 * 1024;
+  assert.equal(readAssertions(root, dir, command), false);
+  mock.mock.restore();
+});
