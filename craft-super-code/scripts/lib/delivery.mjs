@@ -1,7 +1,7 @@
 // Product evidence is local to a task, approved plan and exact workspace diff.
 // Session labels are audit records, not authentication or release permission.
 import { assertionOffsets } from './assertion-evidence.mjs';
-import { recordAcceptance } from './outcomes.mjs';
+import { invalidateAcceptance, recordAcceptance } from './outcomes.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { atomic, digest, sensitive } from './worktree-snapshot.mjs';
@@ -128,6 +128,7 @@ export function recordDelivery(root, taskId, action, actor, rows, findings = [])
     requireInput(!data.author || data.author === who, 'Wrong implementation owner');
     data.rows = checkMap(root, fp, rows);
     data.author = who;
+    invalidateAcceptance(root, taskId);
     delete data.qa;
     delete data.reviewer;
     delete data.verification;

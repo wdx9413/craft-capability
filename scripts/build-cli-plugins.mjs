@@ -419,6 +419,7 @@ node "<plugin_root>/bin/craft-security.mjs" guidance [--root .] [--json]
     skillBody: `# craft-super-code
 
 Use bin/craft-git.mjs, craft-contract.mjs and craft-diagnose.mjs as detailed in references/cli-tools.md. For ecosystemHints read references/ecosystem-routing.md.
+On an approved auto task, call craft-delivery drive --task-id ID --json at each handoff, after edits and after verification. Follow steering and inspect the returned scoped tests before using --run-mapped with the matching drive binding. Keep --file when already supplied. Act on the next authorized step and repeat until handoff, budget, missing authorization, unresolved protection, no progress or an acceptance gate. Never substitute advice for QA. Use run for manual tasks.
 
 ## Task modes and gates
 - Offer only 手动确认 (manual) and 自动完成 (auto). Both require the same evidence. Explain the checks that apply to the change.

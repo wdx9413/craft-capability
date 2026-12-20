@@ -1,3 +1,4 @@
+import { lineage } from '../../../craft-codebase/lineage.mjs';
 import fs from 'node:fs';
 import { detectLanguage, defaultStructuralBackend, stripCCommentsPreservingLines } from '../../../craft-codebase/structural-parser.ts';
 import { safePath } from './tool-cli.mjs';
@@ -8,6 +9,7 @@ const testFile = /(?:Test\.java$|\.(?:test|spec)\.[cm]?[jt]sx?$|_test\.(?:go|py)
 export function proposeTests(root, scope, changed) {
   if (process.env.SC_TEST_IMPACT === 'off') return { status: 'disabled' };
   const names = new Set();
+  const sources = [];
   const consumers = [];
   const tests = [];
   const candidates = [];
@@ -26,6 +28,7 @@ export function proposeTests(root, scope, changed) {
       }
       remaining -= stat.size;
       const source = fs.readFileSync(full, 'utf8');
+      sources.push({ index: scope.indexOf(file), source, changed: changed.includes(file) });
       const code = language === 'python' ? source : stripCCommentsPreservingLines(source);
       const masked = code.replace(/"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`[^`\n]*`|#.*/gu, ' ');
       const parsed = defaultStructuralBackend.parse(file, masked, language);
@@ -53,5 +56,6 @@ export function proposeTests(root, scope, changed) {
     if (references(parsed, names)) candidates.push(file);
     else if (references(parsed, callers)) indirect.push(file);
   }
-  return { advisory: true, status: partial ? 'partial' : 'scoped', candidates: [...candidates, ...indirect].sort(), indirect: indirect.sort() };
+  const fields = lineage(sources);
+  return { advisory: true, fields, status: partial || fields.truncated ? 'partial' : 'scoped', candidates: [...candidates, ...indirect].sort(), indirect: indirect.sort() };
 }

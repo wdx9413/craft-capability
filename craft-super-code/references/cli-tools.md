@@ -200,3 +200,12 @@ node "$CODEBASE/bin/craft-cb.mjs" runtime-path trace.json --root "$PROJECT"
 - If run.optimization suggests retain_more_context, review the task's expansions with craft-usage trace. Keep the critical evidence in the first response. Never remove verification steps. SC_USAGE_ADVICE=off hides this suggestion in run.
 - For failed runtime trace spans inspect sourceMap. The automatic lookup uses only matching committed sources in the current repository. Resolve redacted positions using craft-cb runtime-path with explicitly approved repositories. SC_RUNTIME_SOURCE=off disables this lookup.
 - Pass SC_TASK_ID to participating tools. The Context recall hook checks pending recovery receipts per task. Use craft-ctx reconcile --task ID --json for aggregate source and capture status. CRAFT_CTX_AUTO_LEARN=off disables automatic learning. CRAFT_CTX_AUTO_PROMOTE=off separately disables recovery promotion.
+
+## 自动任务的下一步
+
+仅在用户明确选择自动模式且计划已获批准的任务中使用。每次交接、改动或验证后，从当前工作区调用 `node bin/craft-delivery.mjs drive --task-id ID --json`。手动任务继续用 run。根据 action 处理下一步，遇到未知授权、预算停止、保护缺口、重复失败或无进展时先核对原因。不要循环重放同一条命令。
+
+- drive 调用与 run 相同的任务、预算、分支和租约检查。可选 --file 使用 [任务证据格式](advice.md)。首次纳入文件后，同一任务计划后续 drive 要求继续提供当前证据。未完成的步骤或异常来源返回 resolve_plan，宿主先处理可独立推进的节点。文件不能提供要执行的命令。
+- verify 时核对每个测试及其依赖。仅对已获授权且可信的测试，使用相同参数追加 --run-mapped 和本次 drive 返回的 binding。实际执行前重新校验，完成后返回验证退出码和下一步。不能将 run 和 drive 的绑定混用。宿主负责编辑、修复、独立评审及验收，命令不会开展远程操作。
+- run 和 drive 自动汇总 steering。相同执行模式、批准路径及验收项构成一组，按历史独立任务计数。QA 首次或末次失败优先重新质疑，经历失败修复时优先复现。两个独立成功任务才建议复用。历史读取限定当前工作树最多 64 个任务目录、每份 32 KiB。过量或不可读时返回 partial 或 unavailable。CRAFT_CTX_AUTO_LEARN=off 可关闭。
+- allocation 在宿主提供 Token 限额与已用量时给出下一步分配，最多 16384 Token。重复展开时优先保留相关源文件。tools 只建议使用本地工具，不能赋予权限。map 阶段的 impact.fields 通过已批准源码中的显式序列化名关联字段，index 为批准文件数组下标，line 从 1 开始。每个文件看前 2048 行，最多 512 个字段，每字段 32 个引用。未观察到关联不代表没有依赖。

@@ -1,3 +1,4 @@
+import { cohort } from './steering.mjs';
 // One sample per task and plan. Repeated measurements replace cumulative totals.
 import { parseClaudeLines, parseCodexLines } from '../../../craft-usage/transcripts.ts';
 import { parseAntigravityLines } from '../../../craft-usage/antigravity-transcripts.ts';
@@ -31,6 +32,7 @@ export function recordAttempt(root, taskId, receipt) {
   if (!taskId || !receipt.commands.length) return;
   try {
     const { row, save } = sample(root, taskId);
+    delete row.latestAcceptance;
     row.attempts++;
     row.passed = receipt.ok && receipt.status === 'pass';
     row.verifiedAt = receipt.at;
@@ -47,9 +49,20 @@ export function recordAttempt(root, taskId, receipt) {
   }
 }
 
+export function invalidateAcceptance(root, taskId) {
+  const { row, save } = sample(root, taskId);
+  if (Object.hasOwn(row, 'latestAcceptance')) {
+    delete row.latestAcceptance;
+    save();
+  }
+}
+
 export function recordAcceptance(root, taskId, rows) {
   const { row, save } = sample(root, taskId);
-  row.firstAcceptance ??= rows.every(item => item.result === 'pass');
+  const { task } = readTaskState(root, { taskId });
+  row.cohort = cohort(task);
+  row.latestAcceptance = rows.every((item) => item.result === 'pass');
+  row.firstAcceptance ??= row.latestAcceptance;
   save();
 }
 
