@@ -918,3 +918,53 @@ test('failure query reports source lines, incomplete evidence and sensitive inpu
   assert.equal(inspect('ERROR module=b exit 0').complete, false);
   assert.equal(inspect('ERROR module=b exit 123456789012345678').complete, false);
 });
+
+test('verified task expansions increase retention without copying cached logs or overriding budgets', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'slim-retention-'));
+  t.after(() => fs.rmSync(root, { recursive: true }));
+  const env = { SC_TASK_ID: 'retention-private', CRAFT_TRACE_DIR: root, CRAFT_SLIM_FEEDBACK: 'on' };
+  const raw = Array.from({ length: 400 }, (_, i) => 'progress item number ' + i).join('\n');
+  const run = (args, overrides = {}) => {
+    const result = spawnSync(process.execPath, [path.resolve('craft-slim/slim.mjs'), '--root', root, ...args], {
+      input: raw, encoding: 'utf8', env: { ...env, ...overrides },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout;
+  };
+  const first = JSON.parse(run(['--json']));
+  const opts = { env, root };
+  const log = path.join(root, fs.readdirSync(root).find(file => file.endsWith('.jsonl')));
+  const expand = ['--expand', first.rawPath, '--lines', '100:200'];
+  run(expand, { SC_TASK_ID: 'foreign' });
+  run(expand, { SC_TASK_ID: 'foreign' });
+  assert.doesNotMatch(compressOutput(raw, { root, env: { ...env, SC_TASK_ID: 'foreign' } }).text, /number 195\b/u);
+  run(expand);
+  const evidence = fs.readFileSync(log, 'utf8').trim().split('\n').at(-1);
+  fs.appendFileSync(log, evidence + '\n');
+  run(['--expand', first.rawPath, '--contains', 'nothing matches']);
+  assert.match(compressOutput(raw, opts).text, /^\[craft-slim\] identical/u);
+  run(expand);
+  assert.match(JSON.parse(run(['--json'], { CRAFT_SLIM_FEEDBACK: undefined })).text, /^\[craft-slim\] identical/u);
+  const repeated = JSON.parse(run(['--json']));
+  assert.equal(repeated.rawPath, first.rawPath);
+  assert.equal(repeated.repeated, true);
+  assert.match(repeated.text, /number 195\b/u);
+  assert.equal(fs.readdirSync(path.dirname(path.join(root, first.rawPath))).length, 2);
+  const short = raw.split('\n').slice(0, 95).join('\n');
+  assert.equal(compressOutput(short, opts).text, short);
+  assert.equal(compressOutput(short, { ...opts, command: ['pressure'], contextUsagePct: 80 }).compressed, true);
+  assert.equal(compressOutput(short, { ...opts, command: ['explicit'], maxChars: 6000 }).compressed, true);
+  assert.equal(compressOutput(short, { ...opts, saveRaw: false }).compressed, true);
+  for (const settings of [
+    { CRAFT_SLIM_FEEDBACK: 'off' }, { CRAFT_TRACE: 'off' }, { CRAFT_TASK_PROVIDERS: '{"compression":{}}' },
+  ]) {
+    assert.match(compressOutput(raw, { root, env: { ...env, ...settings } }).text, /^\[craft-slim\] identical/u);
+  }
+  const events = fs.readFileSync(log, 'utf8');
+  assert.match(events, /"retention_bonus_lines":40/u);
+  assert.doesNotMatch(events, /retention-private|progress item|nothing matches/u);
+  fs.appendFileSync(log, 'broken\n');
+  assert.match(compressOutput(raw, opts).text, /^\[craft-slim\] identical/u);
+  fs.writeFileSync(log, events.replace(/"at":"[^"]+"/gu, '"at":"2001-01-01T00:00:00Z"'));
+  assert.match(compressOutput(raw, opts).text, /^\[craft-slim\] identical/u);
+});

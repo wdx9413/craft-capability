@@ -176,3 +176,28 @@ test('diagnose flags duplicated delegation and frequent targeted expansions with
   assert.match(formatSessionAudit(report), /expansion requests/u);
   assert.doesNotMatch(JSON.stringify(report), /private/u);
 });
+
+test('read evidence uses UTF-8 responses, preserves changed content and excludes uncertain measurements', () => {
+  const request = (id: string, args = 'private-path') => ({
+    payload: { type: 'function_call', name: 'read_file', arguments: args, call_id: id },
+  });
+  const response = (id: string, value: string) => ({
+    payload: { type: 'function_call_output', output: value, call_id: id },
+  });
+  const audit = (...items: object[]) => auditSessionContent(items.map(item => JSON.stringify(item)).join('\n'));
+  const complete = audit(request('a'), response('a', '中'), request('b'), response('b', '中'),
+    request('c'), response('c', 'x'), request('d'), response('d', '中'),
+    request('e', 'different'), response('e', '中'));
+  assert.deepEqual(complete.readEvidence, { requests: 5, measured: 5, bytes: 13, unchangedBytes: 3, rate: 3 / 13 });
+  assert.doesNotMatch(JSON.stringify(complete), /private-path|中/u);
+  assert.match(formatSessionAudit(complete), /unchanged_bytes=3/u);
+  for (const bad of [[request('')], [request('a', '')], [request('a')], [request('a'), request('a')],
+    [request('a'), response('a', '')], [request('a'), response('a', 'fatal: failed')],
+    [request('a'), response('a', 'output was truncated')],
+    [request('a'), response('a', 'x'), response('a', 'x')]]) {
+    const partial = audit(...bad);
+    assert.equal(partial.readEvidence.rate, null);
+    assert.equal(partial.readEvidence.measured, 0);
+    assert.match(formatSessionAudit(partial), /rate=unknown/u);
+  }
+});

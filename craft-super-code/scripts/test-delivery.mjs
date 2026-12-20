@@ -517,6 +517,81 @@ test('joint acceptance requires every repository and current contract QA', (t) =
   check(2);
 });
 
+test('joint schedules independent work and invalidates dependent checks across four repositories', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'execution-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const repos = Array.from({ length: 4 }, () => fixture(t, root));
+  const [api, client, other, ui] = repos;
+  const [a, b, c, d] = repos.map((repo) => path.basename(repo.root));
+  const entry = (name, needs) => ({ name, needs, task: 'task' });
+  const plan = {
+    repositories: [entry(d, [b]), entry(a, []), entry(b, [a]), entry(c, [])],
+    contract: { repository: d, item: 'switch' },
+  };
+  function check(code = 3) {
+    const result = spawnSync(process.execPath, [path.join(import.meta.dirname, 'craft-delivery.mjs'),
+      'joint', '--json', '--root', root, '--data', JSON.stringify(plan)], { encoding: 'utf8' });
+    assert.equal(result.status, code, result.stdout + result.stderr);
+    if (code !== 2) return JSON.parse(result.stdout);
+    return null;
+  }
+  const start = check();
+  assert.deepEqual(start.waves, [[a, c], [b], [d]]);
+  assert.deepEqual(start.execution.map((step) => step.name), [a, c]);
+  assert.equal(start.execution[0].action, 'advance');
+  function accept(repo) {
+    repo.cli('map', [repo.row]);
+    assert.equal(repo.verify().exitCode, 0);
+    repo.review();
+    repo.cli('qa', [repo.observation], 'qa');
+  }
+  [api, client, other, ui].forEach(accept);
+  const current = check();
+  assert.equal(current.execution[0].action, 'joint');
+  ui.cli('qa', [{ ...ui.observation, evidence: `joint-${current.binding} integration` }], 'qa');
+  ui.cli('observe', [{
+    stage: 'push',
+    result: 'fail',
+    target: 'demo',
+    evidence: 'synthetic push failure',
+  }]);
+  const passed = check(0);
+  assert.deepEqual(passed.execution, []);
+  const { stages } = passed.repositories.at(-1);
+  assert.equal(stages.local, 'accepted');
+  assert.equal(stages.commit, 'uncommitted');
+  assert.equal(stages.push, 'reported:fail');
+  assert.equal(stages.merge, 'unknown');
+  assert.equal(stages.deployment, 'unknown');
+  assert.equal(stages.runtime, 'unknown');
+  other.cli('qa', [{ ...other.observation, result: 'fail' }], 'qa');
+  const failed = check();
+  assert.deepEqual(failed.repositories.at(-1).blockedBy, [c]);
+  assert.equal(failed.execution[0].name, c);
+  other.cli('qa', [other.observation], 'qa');
+  api.write('app.mjs', 'export default true; // new contract');
+  const changed = check();
+  assert.notEqual(changed.binding, passed.binding);
+  assert.notEqual(changed.repositories.at(-1).inputs, passed.repositories.at(-1).inputs);
+  assert.deepEqual(changed.repositories[1], passed.repositories[1]);
+  assert.deepEqual(changed.repositories.at(-1).blockedBy, [b]);
+  accept(api);
+  const stale = check();
+  assert.equal(stale.execution[0].action, 'reverify');
+  assert.equal(stale.execution[0].name, b);
+  assert.equal(stale.repositories.at(-1).state, 'blocked');
+  execFileSync('git', ['-C', api.root, 'restore', 'app.mjs']);
+  fs.unlinkSync(path.join(api.root, 'test-app.mjs'));
+  const clean = check();
+  assert.equal(clean.repositories[0].stages.commit, 'clean_tree');
+  assert.equal(clean.execution[0].action, 'resolve');
+  plan.repositories[0].needs.push(b);
+  check(2);
+  plan.repositories[0].needs.pop();
+  plan.repositories[1].needs.push(d);
+  check(2);
+});
+
 test('a passing sibling or an empty file cannot prove the mapped assertion', (t) => {
   const { cli, row, observation, verify, write } = fixture(t);
   for (const body of [

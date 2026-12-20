@@ -109,7 +109,7 @@ export function recordDelivery(root, taskId, action, actor, rows, findings = [])
     requireInput(new Set(rows.map(row => row.stage)).size === rows.length, 'Duplicate observation');
     data.observations ??= {};
     for (const row of rows) {
-      requireInput(['merge', 'configuration', 'migration', 'deployment', 'runtime'].includes(row.stage) &&
+      requireInput(['push', 'merge', 'configuration', 'migration', 'deployment', 'runtime'].includes(row.stage) &&
         ['pass', 'fail', 'blocked', 'unknown', 'not-run'].includes(row.result), 'Invalid observation');
       data.observations[row.stage] = {
         result: row.result,

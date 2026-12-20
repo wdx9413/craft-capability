@@ -65,7 +65,18 @@ local 检查当前 Node、package.json 中常见脚本名称和指定进程是�
 node bin/craft-delivery.mjs joint --root /workspace --data '{"repositories":[{"name":"api","task":"service","needs":[]},{"name":"ui","task":"web","needs":["api"]}],"contract":{"repository":"ui","item":"订单契约联调"}}'
 ```
 
-按 waves 顺序执行各仓的 map、verify、review 和独立 QA。契约项须与指定仓已批准的验收项同名，最终联调仓最后验证。重新执行 joint 会按当前差异重新计算依赖阻塞与验证时间顺序。退出码 2 表示描述无效，3 表示证据不足。联合检查仅聚合本地证据，不能授权推送或证明上线效果。
+在 needs 中列出本仓直接消费的上游仓名。contract.item 必须是联调仓已批准的验收项。joint 按依赖生成 waves，同一批可并行。联调仓须位于末端，自动等待所有独立分支。重复依赖、环、缺少依赖声明或把联调仓作为上游均退出 2。
+
+每轮按 execution 中的 name、task 和 action 推进，再用相同计划运行 joint。它只读取各仓证据，不执行仓库提供的命令。退出 3 表示仍有待办。
+
+- advance 表示在该仓使用 craft-delivery advance 查询当前步骤，按计划完成开发、测试映射、验证、评审和独立 QA。
+- resolve 表示先检查仓库、任务批准状态及可验证的差异。
+- reverify 表示上游验证晚于本仓，需重跑本仓验证并刷新 QA。等待中的仓库通过 blockedBy 列出阻塞它的上游，暂不执行。
+- joint 表示进入下方的联调报告核验。只有所有仓及联调证据通过才返回 ready 和退出码 0。
+
+每仓的 inputs 汇总直接上游的 output，output 绑定本仓任务、计划、HEAD、差异、验证时间与 inputs。为避免漏判，按整个上游差异计算契约影响。上游变化会沿依赖链改变摘要，旧联调报告无法复用。独立分支保留有效验证。
+
+ready 只表示本地联合验收通过。stages.local 保留本仓结果，commit 的 uncommitted 表示仍有差异，clean_tree 仅表示工作树干净，不能据此证明任务已提交。push、merge、deployment 和 runtime 默认 unknown，可通过各仓 craft-delivery observe 独立记录，reported 前缀表示人工提供的观察。提交后原差异证据失效。joint 不访问远端，也不授予推送或发布权限。
 
 ### 核对联调报告
 
@@ -80,7 +91,7 @@ node bin/craft-delivery.mjs joint --root /workspace --data '{"repositories":[{"n
 
 带跳过、筛选或待办信号的命令无法证明全部映射项已执行。JS/TS 测试文件另检查常见断言形式。以 --anti-gaming 执行 node --test 并显式列出文件时，子进程的 NODE_V8_COVERAGE 临时指向独立目录，结束后清理。验收要求每个识别出的断言位置都在 V8 实际运行区间内。不复用旧目录。若还需要留存原始覆盖率，请独立运行覆盖率命令。单个测试文件超过 1 MiB、覆盖率文件合计超过 32 MiB、路径无法对应、自定义断言或覆盖证据缺失时不能依此验收。已有旧验证记录需重新运行。运行区间无法证明断言有效性，其他运行器仍需独立核对。联合检查依赖本机时钟及各仓当前任务，未对联合运行环境做原子快照。变异分数可用已有的 mutation-gate 读取 Stryker 或 PIT 报告。引擎运行、隔离部署和生产切换仍须独立执行并核验。
 
-对未声明 tests 的旧计划，在联调仓验证完成后执行 joint，取得绑定各仓任务、依赖、HEAD、差异摘要和验证时间的 binding。独立 QA 核验这组源码的联调结果，将契约项 evidence 填为 `joint-<binding> <联调报告引用>`。仅有同名验收项无法通过。变更或重验后须重新核对。引用由验收人负责，命令不验证报告内容。
+对未声明 tests 的旧计划，在联调仓验证完成后执行 joint，取得绑定各仓任务、计划修订、依赖、HEAD、差异摘要和验证时间的 binding。独立 QA 核验这组源码的联调结果，将契约项 evidence 填为 `joint-<binding> <联调报告引用>`。仅有同名验收项无法通过。变更或重验后须重新核对。引用由验收人负责，命令不验证报告内容。
 
 ## 本机健康检查与回放
 

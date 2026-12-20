@@ -87,3 +87,9 @@ Set SC_TASK_ID consistently for Slim, Context and Verify in one repository. `cra
 `craft-usage outcomes` 在总体、每个月份和每个分组内分别对请求取并集，同一摘要只计费一次，清单顺序不影响金额。组间可能共享请求，不能直接相加。相同任务目录名、相同计划键且完整请求证据及整条记录一致的副本只算一次。不同计划的通过次数和 Token 统计仍按各计划计数。汇总仅输出去重请求数 `uniqueRequests` 和汇总金额，不输出请求标识。
 
 只有一份旧账单时仍显示金额，无法核对其唯一请求数。多份账单包含缺少逐项摘要的旧记录、摘要损坏、总额与明细不符或同一请求有不同金额时，相关汇总的 `billedMicros` 和 `actualUsdPerPass` 返回 null，交付计数保留。可用原始清单及宿主记录重新执行 measure 补证。
+
+### 区分重复请求和重复内容
+
+`craft-usage audit SESSION.jsonl --json` 的 readEvidence 汇总 read、read_file、readfile 请求。按调用标识关联响应，仅比较工具名和参数相同的相邻两次成功读取。返回文本摘要相同才将本次 UTF-8 字节计入 unchangedBytes。bytes 是可计量响应字节总数。请求不完整、调用标识重复、报错、空响应、截断或总量为零时，rate 为 null。只输出计数，不输出路径、参数、正文或内容摘要。
+
+这项统计无法识别 Shell 内的隐式读取或不同请求的局部重叠。将结果用于配对评测时，仅在 rate 可用、会话范围与本次尝试一致且未重复计量时填入 read_bytes 和 unchanged_reread_bytes。

@@ -34,6 +34,7 @@ export interface SessionAuditReport {
   readonly repeatedDelegations: number;
   readonly expansionRequests: number;
   readonly repeatedReads: number;
+  readonly readEvidence: { requests: number; measured: number; bytes: number; unchangedBytes: number; rate: number | null };
   readonly repeatedSearches: number;
   readonly repeatedOutputs: number;
   readonly repeatedChars: number;
@@ -78,6 +79,8 @@ export function auditSessionContent(raw: string, fileLabel = "(memory)"): Sessio
   let repeatedDelegations = 0;
   let expansionRequests = 0;
   let repeatedReads = 0;
+  let readRequests = 0;
+  const readCalls = new Map<string, { key: string; bytes?: number; digest?: string }>();
   let repeatedSearches = 0;
   let repeatedOutputs = 0;
   let repeatedChars = 0;
@@ -93,8 +96,12 @@ export function auditSessionContent(raw: string, fileLabel = "(memory)"): Sessio
   let repeatedFailures = 0;
   let unattributedFailures = 0;
   const track = (name: string, input: unknown, id: string, agent: boolean) => {
+    const reading = /^(read|read_file|readfile)$/iu.test(name);
+    if (reading) readRequests++;
     if (id) {
       const fingerprint = name && input ? createHash('sha256').update(JSON.stringify([name, input])).digest('hex') : '';
+      if (calls.has(id)) readCalls.delete(id);
+      else if (reading && fingerprint) readCalls.set(id, { key: fingerprint });
       unattributedFailures += calls.get(id)?.matchedFailures ?? 0;
       calls.set(id, calls.has(id) ? null : { fingerprint, agent, matchedFailures: 0 });
     }
@@ -103,7 +110,7 @@ export function auditSessionContent(raw: string, fileLabel = "(memory)"): Sessio
     if (name && input && repeated('call', [name, input])) {
       repeatedCalls++;
       if (agent) repeatedDelegations++;
-      if (/^(read|read_file|readfile)$/i.test(name)) repeatedReads++;
+      if (reading) repeatedReads++;
       if (/^(grep|search|glob|web_search|search_file)$/i.test(name)) repeatedSearches++;
     }
   };
@@ -117,7 +124,16 @@ export function auditSessionContent(raw: string, fileLabel = "(memory)"): Sessio
       repeatedOutputs++;
       repeatedChars += value.length;
     }
-    if (result.is_error === true || /^(?:error:|exit code [1-9]|fatal:)/im.test(value)) {
+    const failed = result.is_error === true || /^(?:error:|exit code [1-9]|fatal:)/im.test(value);
+    const reading = readCalls.get(id);
+    if (reading) {
+      if (reading.digest || failed || !value || TRUNCATED_RE.test(value)) readCalls.delete(id);
+      else {
+        reading.bytes = Buffer.byteLength(value);
+        reading.digest = createHash('sha256').update(value).digest('hex');
+      }
+    }
+    if (failed) {
       failedOutputs++;
       if (!call?.fingerprint || !value) unattributedFailures++;
       else {
@@ -325,6 +341,23 @@ export function auditSessionContent(raw: string, fileLabel = "(memory)"): Sessio
       subagentResults.unknown--;
     }
   }
+  // Only compare consecutive complete responses for an identical read request.
+  const lastRead = new Map<string, string>();
+  let measured = 0;
+  let bytes = 0;
+  let unchangedBytes = 0;
+  for (const read of readCalls.values()) {
+    if (!read.digest) continue;
+    measured++;
+    bytes += read.bytes!;
+    if (lastRead.get(read.key) === read.digest) unchangedBytes += read.bytes!;
+    lastRead.set(read.key, read.digest);
+  }
+  const readEvidence = { requests: readRequests,
+    measured,
+    bytes,
+    unchangedBytes,
+    rate: measured === readRequests && bytes > 0 ? unchangedBytes / bytes : null };
   const recommendations: string[] = [];
   if (repeatedDelegations) recommendations.push(`${repeatedDelegations} repeated delegation requests. Compare the earlier agent evidence before dispatch.`);
   if (expansionRequests > 1) recommendations.push(`${expansionRequests} Slim expansion requests. Check omitted evidence and widen the initial selection.`);
@@ -367,6 +400,7 @@ export function auditSessionContent(raw: string, fileLabel = "(memory)"): Sessio
     repeatedInjections,
     repeatedCalls,
     repeatedReads,
+    readEvidence,
     repeatedDelegations,
     expansionRequests,
     repeatedSearches,
@@ -401,6 +435,7 @@ export function auditSessionFile(filePath: string): SessionAuditReport {
 export function formatSessionAudit(report: SessionAuditReport): string {
   const out = [
     `SESSION AUDIT | host=${report.host} | lines=${report.lines} | tools=${report.toolCalls} | subagents=${report.subagentCalls} (${report.subagentVerdict})`,
+    `READS | measured=${report.readEvidence.measured}/${report.readEvidence.requests} unchanged_bytes=${report.readEvidence.unchangedBytes} bytes=${report.readEvidence.bytes} rate=${report.readEvidence.rate ?? 'unknown'}`,
     `RESULTS | repeated_failures=${report.repeatedFailures} unattributed_failures=${report.unattributedFailures} agents_adopted=${report.subagentResults.adopted} agents_unused=${report.subagentResults.unused} agents_unknown=${report.subagentResults.unknown}`,
     `CONTEXT | peak=${report.peakTokens}/${report.contextWindow} (${report.peakUsagePct}%) | compactions=${report.compactions} | cache_hit=${report.cacheHitRatePct}% | cache_breaks=${report.cacheBreaks.length} | truncated=${report.truncatedOutputs} | hooks=${report.hookEvents}`,
   ];

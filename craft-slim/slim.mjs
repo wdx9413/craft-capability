@@ -13,7 +13,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { recordTrace } from "craft-common-base/trace";
+import { recordTrace, taskSignals } from 'craft-common-base/trace';
 
 const DEFAULT_MAX_LINES = 80;
 const DEFAULT_MAX_CHARS = 6000;
@@ -311,7 +311,7 @@ function compressJson(text, maxLines) {
   return [...slimLines.slice(0, maxLines - 1), `... (${slimLines.length - maxLines + 1} lines omitted)`].join("\n");
 }
 
-function compressLog(lines, maxLines) {
+function compressLog(lines, maxLines, extraLines = 0) {
   // Deduplicate consecutive identical lines first.
   const deduped = [];
   for (let i = 0; i < lines.length; i += 1) {
@@ -362,6 +362,10 @@ function compressLog(lines, maxLines) {
     }
   }
 
+  // Sample the omitted middle only after critical context and warnings.
+  for (let i = 1; i <= extraLines; i++) {
+    addIdx(Math.floor(i * deduped.length / (extraLines + 1)));
+  }
   const sorted = [...keepIdx].sort((a, b) => a - b);
   const out = [];
   let prev = -1;
@@ -568,6 +572,20 @@ function failureSummary(lines, redacted) {
   return { text, failures, complete, rawPath: null };
 }
 
+function localTaskHash(root, taskId) {
+  return createHash('sha256').update(JSON.stringify([path.resolve(root), taskId])).digest('hex').slice(0, 24);
+}
+
+// Use local, deduplicated expansion receipts only. One default line costs 75 characters.
+function retentionBonus(root, taskId, options) {
+  const env = options.env ?? process.env;
+  if (!taskId || env.CRAFT_SLIM_FEEDBACK !== 'on' || options.maxLines !== undefined || options.maxChars !== undefined) return 0;
+  const report = taskSignals(root, taskId, { env, traceDir: options.traceDir, recentExpansionsOnly: true });
+  const { source, counts } = report.signals.compression;
+  if (report.incomplete || source !== 'trace' || !(counts.expansions >= 2)) return 0;
+  return Math.min(DEFAULT_MAX_LINES / 2, Math.floor(counts.expandedChars * DEFAULT_MAX_LINES / DEFAULT_MAX_CHARS));
+}
+
 export function compressOutput(rawText, options = {}) {
   const started = performance.now();
   const scan = new Sanitizer(EXTENDED_RULES, () => '[REDACTED]');
@@ -587,12 +605,12 @@ export function compressOutput(rawText, options = {}) {
   const pressureScale = Number.isFinite(pressurePct) && pressurePct >= 70 ? 0.55 : 1;
   const baseMaxLines = Math.max(10, Number(options.maxLines || DEFAULT_MAX_LINES));
   const baseMaxChars = Math.max(400, Number(options.maxChars || DEFAULT_MAX_CHARS));
-  const maxLines = Math.max(10, Math.round(baseMaxLines * pressureScale));
-  const maxChars = Math.max(400, Math.round(baseMaxChars * pressureScale));
+  let maxLines = Math.max(10, Math.round(baseMaxLines * pressureScale));
+  let maxChars = Math.max(400, Math.round(baseMaxChars * pressureScale));
   const root = path.resolve(options.root || process.cwd());
   const taskId = (options.env ?? process.env).SC_TASK_ID;
   const taskMetric = taskId ? {
-    task_hash: createHash("sha256").update(JSON.stringify([path.resolve(root), taskId])).digest("hex").slice(0, 24),
+    task_hash: localTaskHash(root, taskId),
   } : {};
   const cacheParents = ['.craft', '.craft/tmp', '.craft/tmp/slim'];
   const saveRaw = options.saveRaw !== false && inspected === input && scan.count === 0 && !clean.includes('[CRAFT_')
@@ -609,7 +627,22 @@ export function compressOutput(rawText, options = {}) {
     return { text: clean, kind, compressed: false, rawPath: null, savedChars: 0, reason: 'quality-breaker' };
   }
 
+  const extraLines = saveRaw && pressureScale === 1 && (lines.length > maxLines || clean.length > maxChars)
+    ? retentionBonus(root, taskId, options) : 0;
+  maxLines += extraLines;
+  maxChars += extraLines * DEFAULT_MAX_CHARS / DEFAULT_MAX_LINES;
+  const policy = extraLines ? { retention_bonus_lines: extraLines } : {};
   if (lines.length <= maxLines && clean.length <= maxChars) {
+    if (extraLines) {
+      recordTrace({
+        plugin: 'craft-slim',
+        cmd: 'slim',
+        outcome: 'ok',
+        repoRoot: root,
+        durationMs: performance.now() - started,
+        metrics: { ...taskMetric, ...policy, raw_chars: clean.length, slim_chars: clean.length, saved_chars: 0 } },
+      { env: options.env, traceDir: options.traceDir });
+    }
     return {
       text: clean,
       compressed: false,
@@ -633,7 +666,7 @@ export function compressOutput(rawText, options = {}) {
   else if (kind === "grep") body = compressGrep(lines, maxLines);
   else if (kind === "list") body = compressList(lines, maxLines);
   else if (kind === "json") body = compressJson(clean, maxLines);
-  else body = compressLog(lines, maxLines);
+  else body = compressLog(lines, maxLines, extraLines);
 
   if (body.length > maxChars) {
     body = `${body.slice(0, maxChars - 40)}\n... [truncated to ${maxChars} chars]`;
@@ -664,16 +697,17 @@ export function compressOutput(rawText, options = {}) {
       if (previous && !focus && !critical.size && previous.endsWith(`-${hash.slice(-8)}.log`)) {
         const file = path.join(dir, previous);
         const stat = fs.lstatSync(file);
-        if (stat.isFile() && nowMs - stat.mtimeMs <= DEFAULT_MAX_RAW_AGE_MS &&
+        if (stat.isFile() && stat.nlink === 1 && nowMs - stat.mtimeMs <= DEFAULT_MAX_RAW_AGE_MS &&
             stat.size === Buffer.byteLength(clean) && fs.readFileSync(file, 'utf8') === clean) {
           const rawPath = '.craft/tmp/slim/' + previous;
-          const text = '[craft-slim] identical ' + lines.length + ' lines | raw: ' + rawPath;
+          const notice = '[craft-slim] identical ' + lines.length + ' lines | raw: ' + rawPath;
+          const text = extraLines && body.length + notice.length + 1 < clean.length ? body + '\n' + notice : notice;
           recordTrace({ plugin: 'craft-slim',
             cmd: 'compress',
             outcome: 'ok',
             repoRoot: root,
             durationMs: performance.now() - started,
-            metrics: { ...taskMetric, raw_chars: clean.length, slim_chars: text.length, saved_chars: clean.length - text.length, repeated: true } },
+            metrics: { ...taskMetric, ...policy, raw_chars: clean.length, slim_chars: text.length, saved_chars: clean.length - text.length, repeated: true } },
           { env: options.env, traceDir: options.traceDir });
           return { text,
             rawPath,
@@ -781,7 +815,7 @@ export function compressOutput(rawText, options = {}) {
     outcome: "ok",
     durationMs: performance.now() - started,
     repoRoot: root,
-    metrics: { ...taskMetric, kind, tokens_before_est: tokensBeforeEst, tokens_after_est: tokensAfterEst, raw_chars: clean.length, slim_chars: text.length, saved_chars: savedChars, saved_pct: savedPct },
+    metrics: { ...taskMetric, ...policy, kind, tokens_before_est: tokensBeforeEst, tokens_after_est: tokensAfterEst, raw_chars: clean.length, slim_chars: text.length, saved_chars: savedChars, saved_pct: savedPct },
   }, { env: options.env, traceDir: options.traceDir });
 
   return {
@@ -805,8 +839,6 @@ export function compressOutput(rawText, options = {}) {
 export function parseSlimArgs(argv) {
   const args = {
     hint: "auto",
-    maxLines: DEFAULT_MAX_LINES,
-    maxChars: DEFAULT_MAX_CHARS,
     root: process.cwd(),
     saveRaw: true,
     json: false,
@@ -873,12 +905,15 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       const start = performance.now();
       const text = expandLog(args);
       stdout.write(text + '\n');
+      // An unscoped or foreign log still costs a read, but cannot train the current task.
+      const task = process.env.SC_TASK_ID;
+      const scoped = task && path.basename(args.expand).split('-')[1].startsWith(localTaskHash(args.root, task).slice(0, 12));
       recordTrace({ plugin: 'craft-slim',
         cmd: 'expand',
         outcome: 'ok',
         durationMs: performance.now() - start,
         repoRoot: args.root,
-        metrics: { expanded_chars: text.length } });
+        metrics: { expanded_chars: text.length } }, { env: scoped ? process.env : { ...process.env, SC_TASK_ID: '' } });
       return 0;
     } catch {
       stderr.write('craft-slim: unavailable log or invalid range\n');
