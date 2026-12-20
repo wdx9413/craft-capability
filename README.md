@@ -16,6 +16,15 @@ Super Code 支持带交接的「换个会话继续」。默认压缩三次后提
 | craft-datasec | hook | 默认检查手机号、邮箱、凭据字段、提供方密钥、JWT 和私钥 |
 
 Context 统一调用四个内部包的相关能力。memory、knowledge、experience 和 notes 保留内部领域实现，对外由 [Context](craft-context/README.md) 提供统一入口。
+只需选择是否让助手自动完成。无需指定检查等级。
+
+| 模式 | 如何使用 | 执行方式 |
+|---|---|---|
+| 手动确认（默认） | “先给方案，等我确认” | 方案和验收时确认，已确认的决定不重复询问 |
+| 自动完成 | “自动完成并验证，遇到问题继续修复” | 在授权范围内执行、复测、独立评审并报告，缺权限或关键决策时停下 |
+
+明确指令“使用 L5 自动完成”对应 `--mode L5`，等价于 `--mode auto --min-tier L3`。兼容写法只对当前任务有效。单独指定检查强度或询问 L5 含义均不授权自动执行。两种模式均不授予合并、发布或其他额外权限。检查强度由命令自动判断，向用户说明具体会查什么。
+
 [交付命令](craft-super-code/references/cli-tools.md) · [工具选择](craft-super-code/references/ecosystem-routing.md)
 
 ## 依赖边界
