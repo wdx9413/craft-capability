@@ -21,6 +21,27 @@ const PHONE = String.raw`(?<![0-9A-Za-z])(?:\+?86[ .-]?)?1[3-9]\d(?:\d{8}|[ .-]\
 /** Email: bounded local part, anchored on both sides. */
 const EMAIL = String.raw`(?<![A-Z0-9._%+-])[A-Z0-9][A-Z0-9._%+-]{0,${EMAIL_LOCAL_MAX}}@[A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.[A-Z]{2,}(?![A-Z0-9.-])`;
 
+const SSH_SCHEME = /(?:^|[^A-Za-z0-9+.-])(?:git\+)?ssh:\/\/$/i;
+const OTHER_SCHEME = /(?::\/\/|mailto:)$/i;
+const GIT_SSH_URL_PATH = /^(?::\d{1,5})?\/~?[A-Za-z0-9._+-]+(?:\/[A-Za-z0-9._+-]+)*(?![A-Za-z0-9_/@+-]|\.[A-Za-z0-9_/@+-])/;
+const GIT_SSH_URL_DOTGIT_PATH = /^(?::\d{1,5})?\/~?[A-Za-z0-9._+-]+(?:\/[A-Za-z0-9._+-]+)*\.git(?![A-Za-z0-9_/@+-]|\.[A-Za-z0-9_/@+-])/i;
+const GIT_SCP_PATH = /^:\/?~?[A-Za-z0-9._+-]+(?:(?:\/[A-Za-z0-9._+-]+)+(?![A-Za-z0-9_/@+-]|\.[A-Za-z0-9_/@+-])|\.git(?![A-Za-z0-9_/@+-]|\.[A-Za-z0-9_/@+-]))/i;
+const GIT_SCP_DOTGIT_PATH = /^:\/?~?[A-Za-z0-9._+-]+(?:\/[A-Za-z0-9._+-]+)*\.git(?![A-Za-z0-9_/@+-]|\.[A-Za-z0-9_/@+-])/i;
+
+/** Recognize Git SSH remote addresses (SCP-like `git@host:org/repo[.git]` and `ssh://` /
+ * `git+ssh://` URLs) so the email rule skips repository remotes while still catching real
+ * email addresses. */
+export function isGitSshAddress(subject: string, start: number, end: number): boolean {
+  const local = subject.slice(start, subject.indexOf("@", start)).toLowerCase();
+  const prefix = subject.slice(Math.max(0, start - 11), start);
+  const after = subject.slice(end, end + 512);
+  if (SSH_SCHEME.test(prefix)) {
+    return (local === "git" ? GIT_SSH_URL_PATH : GIT_SSH_URL_DOTGIT_PATH).test(after);
+  }
+  if (OTHER_SCHEME.test(prefix)) return false;
+  return (local === "git" ? GIT_SCP_PATH : GIT_SCP_DOTGIT_PATH).test(after);
+}
+
 export const EXTENDED_RULES: readonly Rule[] = [
   { name: "phone", pattern: PHONE },
   { name: "identity", pattern: String.raw`(?<!\d)[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?!\d)` , enabled: false },
@@ -146,6 +167,7 @@ export class Sanitizer {
       const value = text.slice(match.start, match.end);
       const candidate = subject.slice(match.start, match.end);
       if (match.name === "email" && !/^[^@]+@[^@]+$/.test(candidate)) throw new Error("Invalid email rule match");
+      if (match.name === "email" && isGitSshAddress(subject, match.start, match.end)) continue;
       // A value the user explicitly allowed for this session is left as-is. Email is only
       // partially masked and never mapped, so it has no approval path.
       if (match.name !== "email" && this.bypass?.(match.name, value)) continue;

@@ -208,3 +208,67 @@ test('escaped sensitive fragments never retain their encoded source', () => {
   assert.equal(scan.text('normal'), 'normal');
   assert.throws(() => scan.text('\\'.repeat(64) + 'u0041'));
 });
+
+test("git SSH repository addresses are not misclassified as emails while real emails still redact", () => {
+  const sanitizer = new Sanitizer(DEFAULT_RULES, () => "[X]");
+  const remotes = [
+    `git${AT}git.example.com:group/repository.git`,
+    `git${AT}github.com:org/repo`,
+    `git${AT}gitlab.corp.example.com:group/subgroup/repo_name-1.git`,
+    `git${AT}git.example.com:/group/repo.git`,
+    `git${AT}git.example.com:~owner/repo.git`,
+    `git${AT}git.example.com:single-repo.git`,
+    `git${AT}ssh.dev.azure.com:v3/org/project/repo`,
+    `ssh://git${AT}git.example.com/group/repository.git`,
+    `ssh://git${AT}git.example.com:22/group/repository`,
+    `git+ssh://git${AT}github.com/org/repo.git#main`,
+    `ssh://deploy${AT}git.example.com:2222/team/service.git`,
+    `deploy${AT}git.example.com:team/service.git`,
+    `仓库: git${AT}git.example.com:group/repo.git，请检查`,
+    `{"remote":"git${AT}git.example.com:group/repository.git"}`,
+    `(\`git${AT}git.example.com:group/repository.git\`).`,
+  ];
+  for (const remote of remotes) {
+    const scan = new Sanitizer(DEFAULT_RULES, () => "[X]");
+    assert.equal(scan.text(remote), remote, `should preserve git SSH remote: ${remote}`);
+    assert.equal(scan.count, 0, `expected 0 hits for: ${remote}`);
+  }
+
+  // Real emails — including git@ without repo path, email:secret, non-git SCP without .git,
+  // non-SSH URLs, mailto:, and emails embedded inside fake paths — must still be detected.
+  const emails = [
+    `git${AT}example.com`,
+    `git${AT}git.example.com`,
+    `git${AT}example.com: please reply`,
+    `git${AT}example.com:secret123`,
+    `git${AT}example.com:repo.git.txt`,
+    `alice${AT}example.com`,
+    `alice${AT}example.com:group/team`,
+    `alice${AT}example.com:secret123`,
+    `mailto:git${AT}git.example.com:group/repo.git`,
+    `https://git${AT}git.example.com:8080/group/repo.git`,
+    `notssh://git${AT}git.example.com/group/repo.git`,
+    `ssh://alice${AT}example.com/profile`,
+    `ssh://git${AT}example.com`,
+    `git${AT}git.example.com:group/alice${AT}example.com`,
+  ];
+  for (const sample of emails) {
+    const scan = new Sanitizer(DEFAULT_RULES, () => "[X]");
+    assert.notEqual(scan.text(sample), sample, `should still redact email in: ${sample}`);
+    assert.ok(scan.names.has("email"), `expected email rule hit for: ${sample}`);
+  }
+
+  // Mixed SmartSpace-style workspace context: 4 git SSH remotes + 1 real email => only the email hits.
+  const mixed = [
+    `repo1: git${AT}git.example.com:mkt/campaign-api.git`,
+    `repo2: git${AT}git.example.com:mkt/campaign-web.git`,
+    `repo3: ssh://git${AT}git.example.com:22/mkt/shared-sdk.git`,
+    `repo4: git${AT}git.example.com:mkt/ops/deploy.git`,
+    `owner: alice${AT}example.com`,
+  ].join("\n");
+  const out = sanitizer.text(mixed);
+  assert.equal(sanitizer.count, 1);
+  assert.ok(out.includes(`git${AT}git.example.com:mkt/campaign-api.git`));
+  assert.ok(out.includes(`a*${AT}example.com`));
+  assert.ok(!out.includes(`alice${AT}example.com`));
+});

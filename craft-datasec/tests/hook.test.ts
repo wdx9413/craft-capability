@@ -469,3 +469,31 @@ test("session mappings remain available for a resumed session", () => {
     assert.equal(existsSync(directory), true);
   } finally { f.close(); }
 });
+
+test("UserPromptSubmit allows workspace git SSH remotes while still blocking real emails", () => {
+  const f = fixture();
+  const at = String.fromCharCode(64);
+  const repos = [
+    `git${at}git.example.com:group/repo-a.git`,
+    `git${at}git.example.com:group/repo-b.git`,
+    `git${at}git.example.com:group/sub/repo-c.git`,
+    `ssh://git${at}git.example.com:22/group/repo-d.git`,
+  ];
+  const prompt = `Workspace repositories:\n${repos.map(r => `- ${r}`).join("\n")}\nRun automation check.`;
+  try {
+    assert.deepEqual(run("claude", "UserPromptSubmit", { prompt }, f.root), {});
+    assert.deepEqual(run("codex", "UserPromptSubmit", { prompt }, f.root), {});
+    assert.deepEqual(
+      run("claude", "PreToolUse", { tool_name: "Bash", tool_input: { command: `git clone ${repos[0]}` } }, f.root),
+      {},
+    );
+    assert.deepEqual(
+      run("claude", "PostToolUse", { tool_response: { stdout: `origin\t${repos[0]} (fetch)` } }, f.root),
+      {},
+    );
+    const withEmail = run("claude", "UserPromptSubmit", { prompt: `${prompt}\nNotify ${EMAIL}` }, f.root);
+    assert.equal(withEmail.decision, "block");
+  } finally {
+    f.close();
+  }
+});
