@@ -58,6 +58,9 @@ export function accept(env, ticket, cwd, owner, host) {
     if (data.consumed || data.expires <= Date.now()) throw Error('Ticket consumed or expired');
     if (!owner || owner === data.sourceSession) throw Error('Requires a new session');
     if (fs.realpathSync(cwd) !== data.workspaceRoot) throw Error('Wrong workspace');
+    if (!/^\.tmp\/craft\/super-code-handoff\/[a-f0-9]{24}\/[a-f0-9-]{36}\.md$/u.test(data.handoffPath)) {
+      throw Error('Unknown handoff location');
+    }
     const snapshot = path.join(data.workspaceRoot, data.handoffPath);
     if (fs.realpathSync(snapshot) !== snapshot || digest(fs.readFileSync(snapshot)) !== data.hash)
       throw Error('Handoff changed');

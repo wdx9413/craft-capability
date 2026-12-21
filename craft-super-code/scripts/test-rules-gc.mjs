@@ -71,9 +71,9 @@ const CONSTRAINTS_MD = "# Constraints\n\nLast verified: 2026-12-01\nOwner: @alic
 
 function fixture() {
   const ctx = setup();
-  write(ctx.root, ".scratch/super-code-learnings/revoked.yaml", REVOKED_YAML);
-  write(ctx.root, ".scratch/super-code-learnings/expired.json", EXPIRED_JSON);
-  write(ctx.root, ".scratch/super-code-learnings/fine.yaml", 'id: "fine"\nstatus: current\nttl_days: 3650\ncreated_at: "2026-12-01T00:00:00Z"\n');
+  write(ctx.root, '.tmp/craft/super-code-learnings/revoked.yaml', REVOKED_YAML);
+  write(ctx.root, '.tmp/craft/super-code-learnings/expired.json', EXPIRED_JSON);
+  write(ctx.root, '.tmp/craft/super-code-learnings/fine.yaml', 'id: "fine"\nstatus: current\nttl_days: 3650\ncreated_at: "2026-12-01T00:00:00Z"\n');
   write(ctx.root, "docs/rules.md", RULES_MD);
   write(ctx.root, ".super-code/BRIEF.md", BRIEF_MD);
   write(ctx.root, ".super-code/CONSTRAINTS.md", CONSTRAINTS_MD);
@@ -86,9 +86,9 @@ test("scan 覆盖状态作废、TTL 过期、作废标记行/章节与陈旧 Las
     const list = scanJson(ctx.root);
     const find = (p, kind) => list.filter((item) => item.path === p && item.kind === kind);
 
-    assert.equal(find(".scratch/super-code-learnings/revoked.yaml", "learning-status").length, 1);
-    assert.equal(find(".scratch/super-code-learnings/revoked.yaml", "learning-status")[0].line, 3);
-    const expired = find(".scratch/super-code-learnings/expired.json", "learning-expired");
+    assert.equal(find('.tmp/craft/super-code-learnings/revoked.yaml', 'learning-status').length, 1);
+    assert.equal(find('.tmp/craft/super-code-learnings/revoked.yaml', 'learning-status')[0].line, 3);
+    const expired = find('.tmp/craft/super-code-learnings/expired.json', 'learning-expired');
     assert.equal(expired.length, 1);
     assert.equal(expired[0].line, 5);
     assert.ok(expired[0].age_days > 10);
@@ -159,7 +159,7 @@ test("apply 归档整份文件后精确删除行/章节并保留上下文", () =
         { path: "docs/rules.md", line: 3, kind: "deprecated-section" },
         { path: "docs/rules.md", line: 11, kind: "deprecated-line" },
         { path: "docs/rules.md", line: 13, kind: "deprecated-line" },
-        { path: ".scratch/super-code-learnings/revoked.yaml", line: 3, kind: "learning-status" },
+        { path: '.tmp/craft/super-code-learnings/revoked.yaml', line: 3, kind: 'learning-status' },
         { path: ".super-code/BRIEF.md", line: 4, kind: "stale-verification" },
       ],
     };
@@ -179,13 +179,13 @@ test("apply 归档整份文件后精确删除行/章节并保留上下文", () =
     assert.ok(!rules.includes("superseded by"), "标记行已删");
     assert.ok(!rules.includes("这条规则已经废弃，保留上下文。"), "章节正文一并删除");
 
-    const yaml = read(ctx.root, ".scratch/super-code-learnings/revoked.yaml");
+    const yaml = read(ctx.root, '.tmp/craft/super-code-learnings/revoked.yaml');
     assert.ok(!yaml.includes("status: revoked"));
     assert.ok(yaml.includes('id: "revoked-1"'), "其他字段保留");
     assert.ok(!read(ctx.root, ".super-code/BRIEF.md").includes("Last verified"), "仅删目标行");
 
     assert.equal(read(ctx.root, ".super-code/gc-archive/docs/rules.md.2026-12-15.bak"), RULES_MD);
-    assert.equal(read(ctx.root, ".super-code/gc-archive/.scratch/super-code-learnings/revoked.yaml.2026-12-15.bak"), REVOKED_YAML);
+    assert.equal(read(ctx.root, '.super-code/gc-archive/.tmp/craft/super-code-learnings/revoked.yaml.2026-12-15.bak'), REVOKED_YAML);
     assert.equal(read(ctx.root, ".super-code/gc-archive/.super-code/BRIEF.md.2026-12-15.bak"), BRIEF_MD);
 
     const after = scanJson(ctx.root);

@@ -207,6 +207,8 @@ test('Context prefers new handoff and keeps corrections distinct from recovery',
     { headline: '缺少验证的记录只作草稿', strikes: 0 },
   ].map((r) => JSON.stringify(r)).join('\n'));
   const { candidates } = store.distill();
+  fs.unlinkSync(path.join(root, '.tmp/craft/super-code-handoff/handoff.md'));
+  assert.ok(!store.distill().candidates.some((c) => c.summary.includes('旧规范')));
   assert.equal(candidates.find((c) => c.source === 'user_correction').evidenceRefs[0].kind, 'user_confirmed');
   assert.equal(candidates.find((c) => c.source === 'verify_draft').trustState, 'draft');
   assert.deepEqual(candidates.filter((c) => c.source === 'handoff_decision').map((c) => c.summary), ['使用当前订单查询规范']);

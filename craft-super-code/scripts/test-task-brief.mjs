@@ -47,7 +47,7 @@ test('manual and automatic summaries use disk and only keep this task’s constr
   assert.match(auto.content, /core.ts/);
   assert.match(auto.content, /不能修改协议/);
   assert.doesNotMatch(auto.content, /no code in brief/);
-  assert.equal(fs.existsSync(path.join(root, '.scratch')), false);
+  assert.equal(fs.existsSync(path.join(root, '.tmp/craft')), false);
 });
 
 test('repeated diagnostics and rollbacks offer continuation without bypassing verification', async t => {
@@ -104,7 +104,7 @@ test('repeated diagnostics and rollbacks offer continuation without bypassing ve
   const old = process.env;
   try {
     process.env = { ...old, XDG_STATE_HOME: env.XDG_STATE_HOME };
-    process.env.SC_HANDOFF_FILE = '.scratch/super-code-handoff/' + 'a'.repeat(24) + '/' + 'b'.repeat(36) + '.md';
+    process.env.SC_HANDOFF_FILE = '.tmp/craft/super-code-handoff/' + 'a'.repeat(24) + '/' + 'b'.repeat(36) + '.md';
     const resumed = handleSessionStart({ ...input, source: 'compact' });
     assert.match(resumed.hookSpecificOutput.additionalContext, /交接记录/);
   } finally {
@@ -120,7 +120,7 @@ test('brief command updates semantic facts and never launches a session', async 
   const { main } = await import('./craft-handoff.mjs');
   assert.equal(await main(['brief', '--root', root, '--data', JSON.stringify({ goal: 'test', done: ['A'], next: ['B'] })], { env }), 0);
   assert.equal(await main(['brief', '--root', root], { env: {} }), 2);
-  assert.equal(fs.existsSync(path.join(root, '.scratch')), false);
+  assert.equal(fs.existsSync(path.join(root, '.tmp/craft')), false);
   const brief = await runRollover({ root, brief: true, data: JSON.stringify({ done: ['C'] }) }, { env });
   assert.match(brief.content, /- C/);
   assert.doesNotMatch(brief.content, /- A/);
@@ -158,7 +158,7 @@ test('pre-compact writes only the scoped private brief and fails open for unavai
   assert.equal(run({ ...input, agent_id: 'sub' }).continue, true);
   assert.equal(run(input, { SC_CONTINUITY: 'off' }).continue, true);
   assert.equal(run(input, { XDG_STATE_HOME: hook }).continue, true);
-  assert.equal(fs.existsSync(path.join(root, '.scratch')), false);
+  assert.equal(fs.existsSync(path.join(root, '.tmp/craft')), false);
   assert.equal(decideStopGate(input, { env: { ...env, XDG_STATE_HOME: hook } }).continue, true);
 });
 

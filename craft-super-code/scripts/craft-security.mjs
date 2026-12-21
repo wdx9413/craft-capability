@@ -28,7 +28,7 @@ import {
   toSarif,
 } from "./lib/security-patterns.mjs";
 
-const SKIP_DIRS = new Set([".git", "node_modules", "dist", "build", "vendor", ".craft", ".super-code", ".scratch", "coverage", "target"]);
+const SKIP_DIRS = new Set(['.git', 'node_modules', 'dist', 'build', 'vendor', '.craft', '.super-code', 'coverage', 'target']);
 const MAX_SCAN_FILE_BYTES = 512 * 1024;
 
 function redactReportText(text) {

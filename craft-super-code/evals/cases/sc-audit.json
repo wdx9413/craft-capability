@@ -23,7 +23,7 @@
         "风险轴与健康轴在同一轮并行启动，互不共享上下文",
         "输出按同根因合并、重叠加权、分歧保留",
         "每条发现有 file:line、触发条件、可观察后果",
-        "报告写到 .scratch/<effort>/reviews/audit.md"
+        "报告写到 .tmp/craft/<effort>/reviews/audit.md"
       ]
     }
   ]

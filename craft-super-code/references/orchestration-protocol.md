@@ -4,7 +4,7 @@
 
 ## 1. 计划格式
 
-`plan.json` 放在 `.scratch/<effort>/orchestration/plan.json`：
+`plan.json` 放在 `.tmp/craft/<effort>/orchestration/plan.json`：
 
 ```json
 {
@@ -74,7 +74,7 @@ done    -> terminal
 
 ```bash
 node scripts/orchestrate.mjs validate --plan plan.json
-node scripts/orchestrate.mjs init --plan plan.json --workspace .scratch/<effort>/orchestration
+node scripts/orchestrate.mjs init --plan plan.json --workspace .tmp/craft/<effort>/orchestration
 node scripts/orchestrate.mjs next --workspace <ws> [--limit N]
 node scripts/orchestrate.mjs claim --workspace <ws> --task T1 --owner worker-a --ttl-seconds 900
 node scripts/orchestrate.mjs heartbeat --workspace <ws> --task T1 --owner worker-a

@@ -185,7 +185,7 @@ export function collectUnifiedDiff(repoRoot, options = {}) {
   if (options.staged) gitArgs.push("--staged");
   else if (options.base) gitArgs.push("--end-of-options", `${options.base}...HEAD`);
   else gitArgs.push("HEAD");
-  gitArgs.push('--', '.', ':(exclude).craft', ':(exclude).tmp/craft', ':(exclude).scratch', ':(exclude).super-code');
+  gitArgs.push('--', '.', ':(exclude).craft', ':(exclude).tmp/craft', ':(exclude).super-code');
   const res = spawnSync("git", gitArgs, {
     cwd: repoRoot,
     encoding: "utf8",
@@ -202,7 +202,7 @@ export function collectUnifiedDiff(repoRoot, options = {}) {
   const untracked = spawnSync("git", ["ls-files","-z","--others","--exclude-standard"],settings);
   if (untracked.status !== 0) throw new Error("Cannot enumerate untracked files");
   for (const file of untracked.stdout.split("\0")) {
-    if (!file || /^(?:\.craft|\.tmp\/craft|\.scratch|\.super-code)\//u.test(file)) continue;
+    if (!file || /^(?:\.craft|\.tmp\/craft|\.super-code)\//u.test(file)) continue;
     if (/(?:^|\/)(?:\.env|id_rsa)|\.(pem|key)$/iu.test(file)) throw new Error("Untracked sensitive file requires local review");
     const diff = spawnSync("git",["diff","--no-index","--no-ext-diff","--","/dev/null",file],settings);
     if (diff.status !== 1 || diff.error) throw new Error("Cannot read untracked diff");

@@ -209,8 +209,8 @@ function main() {
     const learnA = path.join(tmp, "learn-a");
     const learnB = path.join(tmp, "learn-b");
     const recordYaml = (id) => `schema_version: "learn.v1"\nid: "${id}"\nfingerprint: "same-fingerprint"\ntitle: "t"\nstatus: candidate\nttl_days: 1\ncreated_at: "2020-01-01T00:00:00Z"\n`;
-    write(path.join(learnA, ".scratch", "super-code-learnings", "a.yaml"), recordYaml("a"));
-    write(path.join(learnB, ".scratch", "super-code-learnings", "b.yaml"), recordYaml("b"));
+    write(path.join(learnA, '.tmp/craft', 'super-code-learnings', 'a.yaml'), recordYaml('a'));
+    write(path.join(learnB, '.tmp/craft', 'super-code-learnings', 'b.yaml'), recordYaml('b'));
     const learnings = run(scripts.learnings, ["--roots", `${learnA},${learnB}`, "--json"], tmp);
     const learningsJson = JSON.parse(learnings.stdout);
     record("learnings-aggregate finds cross-project duplicates", learningsJson.duplicates.length === 1 && learningsJson.promotion_candidates.length === 1, JSON.stringify(learningsJson.duplicates));
@@ -244,15 +244,15 @@ function main() {
     write(path.join(textRoot, "README.md"), "# Project\n- one\n- two\n");
     write(path.join(textRoot, "skills", "a", "SKILL.md"), "---\nname: a\ndescription: Test skill\n---\n\n# a\n\n## Overview\nUse it.\n\n## Verification\n- [ ] run tests\n");
     write(path.join(textRoot, "node_modules", "ignored.md"), "- must be ignored\n");
-    write(path.join(textRoot, ".scratch", "notes.md"), "- scratch note\n");
+    write(path.join(textRoot, '.tmp/craft', 'notes.md'), '- scratch note\n');
     write(path.join(textRoot, "docs", "README.md"), "# Docs\n");
     const inventory = run(scripts.textAudit, ["--mode", "inventory", "--root", textRoot, "--json"], textRoot);
     const inventoryJson = JSON.parse(inventory.stdout);
-    record("agent-text-audit inventory normalizes paths and ignores vendored dirs", inventory.code === 0 && inventoryJson.summary.scanned === 4 && inventoryJson.items.every((item) => !item.file.includes("\\") && !item.file.includes("node_modules") && !item.file.includes(".scratch")), inventory.stdout.slice(0, 300));
+    record('agent-text-audit inventory normalizes paths and ignores vendored dirs', inventory.code === 0 && inventoryJson.summary.scanned === 4 && inventoryJson.items.every((item) => !item.file.includes('\\') && !item.file.includes('node_modules') && !item.file.includes('.tmp/craft')), inventory.stdout.slice(0, 300));
 
     const globAll = run(scripts.textAudit, ["--mode", "inventory", "--root", textRoot, "--include", "**/*.md", "--json"], textRoot);
     const globAllJson = JSON.parse(globAll.stdout);
-    record("agent-text-audit **/*.md matches root and nested, honors excludes", globAllJson.items.some((item) => item.file === "README.md") && globAllJson.items.some((item) => item.file === "docs/README.md") && !globAllJson.items.some((item) => item.file.includes(".scratch")), globAll.stdout.slice(0, 300));
+    record('agent-text-audit **/*.md matches root and nested, honors excludes', globAllJson.items.some((item) => item.file === 'README.md') && globAllJson.items.some((item) => item.file === 'docs/README.md') && !globAllJson.items.some((item) => item.file.includes('.tmp/craft')), globAll.stdout.slice(0, 300));
     const windowsGlob = run(scripts.textAudit, ["--mode", "inventory", "--root", textRoot, "--include", ".\\skills\\**\\SKILL.md", "--json"], textRoot);
     record("agent-text-audit normalizes Windows-style include globs", JSON.parse(windowsGlob.stdout).summary.scanned === 1, windowsGlob.stdout.slice(0, 300));
     const noTrailing = path.join(textRoot, "no-newline.md");

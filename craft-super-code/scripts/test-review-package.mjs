@@ -73,20 +73,19 @@ function run(args) {
   return { code: result.status, json, stdout: result.stdout, stderr: result.stderr };
 }
 
-// Preserve the former default as an explicit output for existing callers.
-test("打包 commit 与 diff 到默认 .scratch/review-package.md", () => {
+test('默认评审包不覆盖自定义输出', () => {
   const { dir, base } = makeRepo();
   try {
-    const legacy = '.scratch/review-package.md';
-    const result = run(['--root', dir, '--base', base, '--out', legacy, '--json']);
+    const custom = 'out/custom.md';
+    const result = run(['--root', dir, '--base', base, '--out', custom, '--json']);
     assert.equal(result.code, 0, result.stderr);
-    assert.equal(result.json.path, legacy);
-    const previous = fs.readFileSync(path.join(dir, legacy), 'utf8');
+    assert.equal(result.json.path, custom);
+    const previous = fs.readFileSync(path.join(dir, custom), 'utf8');
     assert.match(previous, /fix: 第二次提交/);
     assert.match(previous, /\+brand new/);
     const current = run(['--root', dir, '--base', base, '--json']);
     assert.equal(current.json.path, '.tmp/craft/review-package.md');
-    assert.equal(fs.readFileSync(path.join(dir, legacy), 'utf8'), previous);
+    assert.equal(fs.readFileSync(path.join(dir, custom), 'utf8'), previous);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   }

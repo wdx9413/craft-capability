@@ -118,14 +118,14 @@ test('generate：--mode 覆盖 policy.mode，--output 自定义路径，--json �
   try {
     const root = writeProject(path.join(tmp, 'project'), { constraints: MARKED_CONSTRAINTS, policy: POLICY });
     const jsonResult = cli([
-      'generate', '--root', root, '--mode', 'auto', '--output', path.join(root, '.scratch', 'custom.md'), '--json',
+      'generate', '--root', root, '--mode', 'auto', '--output', path.join(root, '.tmp/craft', 'custom.md'), '--json',
     ]);
     assert.equal(jsonResult.code, 0, jsonResult.stderr);
     const lines = jsonResult.stdout.trim().split(/\r?\n/);
     assert.equal(lines.length, 1);
     const parsed = JSON.parse(lines[0]);
     assert.equal(parsed.ok, true);
-    assert.equal(parsed.path, path.join(root, '.scratch', 'custom.md'));
+    assert.equal(parsed.path, path.join(root, '.tmp/craft', 'custom.md'));
     const text = fs.readFileSync(parsed.path, 'utf8');
     assert.match(text, /mode: auto/);
     assert.equal(fs.existsSync(path.join(root, '.super-code', 'BRIEF.md')), false);

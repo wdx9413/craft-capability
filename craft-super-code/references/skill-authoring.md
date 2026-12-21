@@ -4,7 +4,7 @@
 
 ## 1. 总则
 
-编写或修改 `SKILL.md` 之前，必须用 **baseline pressure test** 建立对照基线，然后以最小修改迭代，再用 micro-test 和无指引对照验证效果。所有评测数据写入 `.scratch/skill-evals/`，不污染源目录。
+编写或修改 `SKILL.md` 之前，必须用 **baseline pressure test** 建立对照基线，然后以最小修改迭代，再用 micro-test 和无指引对照验证效果。所有评测数据写入 `.tmp/craft/skill-evals/`，不污染源目录。
 
 ## 2. 流程
 
@@ -12,7 +12,7 @@
 
 ```bash
 # 在仓库根目录执行
-mkdir -p .scratch/skill-evals/sc-<skill-name>
+mkdir -p .tmp/craft/skill-evals/sc-<skill-name>
 ```
 
 ### 2.2 步骤 1 — Baseline Pressure Test（无 skill 基线）
@@ -28,7 +28,7 @@ node scripts/run-behavioral-evals.mjs \
   --baseline \
   --filter sc-<skill-name> \
   --json \
-  > .scratch/skill-evals/sc-<skill-name>/baseline.json
+  > .tmp/craft/skill-evals/sc-<skill-name>/baseline.json
 ```
 
 记录每个 prompt 的 `baselineRate`（无 skill 时的触发率）和 agent 的 **失败原话**（`trials[].error` 或 `skillsUsed` 为空时的输出片段）。这是后续判断 skill 是否真正有效的对照。
@@ -54,7 +54,7 @@ node scripts/run-behavioral-evals.mjs \
   --trials 3 \
   --filter sc-<skill-name> \
   --json \
-  > .scratch/skill-evals/sc-<skill-name>/with-skill.json
+  > .tmp/craft/skill-evals/sc-<skill-name>/with-skill.json
 ```
 
 对比 `with-skill.json` 和 `baseline.json` 的 `rate` 差异（lift）。
@@ -71,7 +71,7 @@ node scripts/run-behavioral-evals.mjs \
   --trials 5 \
   --filter sc-<skill-name> \
   --json \
-  > .scratch/skill-evals/sc-<skill-name>/micro-test.json
+  > .tmp/craft/skill-evals/sc-<skill-name>/micro-test.json
 ```
 
 ### 2.6 步骤 5 — 无指引对照（No-guidance Control）
@@ -87,12 +87,12 @@ node scripts/run-behavioral-evals.mjs \
   --blind \
   --filter sc-<skill-name> \
   --json \
-  > .scratch/skill-evals/sc-<skill-name>/blind-control.json
+  > .tmp/craft/skill-evals/sc-<skill-name>/blind-control.json
 ```
 
 ### 2.7 步骤 6 — 人工读每条命中
 
-打开 `.scratch/skill-evals/sc-<skill-name>/micro-test.json`，逐条检查：
+打开 `.tmp/craft/skill-evals/sc-<skill-name>/micro-test.json`，逐条检查：
 
 1. `skillsUsed` 是否包含 `sc-<skill-name>`
 2. `trials[].error` 是否有可归因的失败模式
@@ -101,7 +101,7 @@ node scripts/run-behavioral-evals.mjs \
 
 ## 3. 输出与存储
 
-所有评测产物放在 `.scratch/skill-evals/sc-<skill-name>/` 下：
+所有评测产物放在 `.tmp/craft/skill-evals/sc-<skill-name>/` 下：
 
 | 文件 | 内容 |
 | --- | --- |

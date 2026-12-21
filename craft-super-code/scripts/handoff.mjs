@@ -319,12 +319,13 @@ export function validateContent(content) {
   return { ok: errors.length === 0, errors };
 }
 
+function handoffLocation(root, target) {
+  return isWithin(target, path.join(root, '.tmp', 'craft')) || isWithin(target, path.join(root, '.super-code'));
+}
+
 function indexFilePath(index, root) {
-  if (index && typeof index.path === "string" && index.path) {
-    return path.isAbsolute(index.path) ? index.path : path.resolve(root, index.path);
-  }
-  const current = path.join(root, DEFAULT_OUTPUT);
-  return fs.existsSync(current) ? current : path.join(root, '.scratch', 'super-code-handoff', 'handoff.md');
+  const target = path.resolve(root, index?.path || DEFAULT_OUTPUT);
+  return handoffLocation(root, target) ? safePath(root, target) : null;
 }
 
 function readIndex(root) {
@@ -340,7 +341,7 @@ export function readActiveHandoff(root) {
   const index = readIndex(root);
   if (!index || index.status !== "active") return null;
   const filePath = indexFilePath(index, root);
-  if (!fs.existsSync(filePath)) return null;
+  if (!filePath || !fs.existsSync(filePath)) return null;
   const content = fs.readFileSync(filePath, "utf8");
   const frontmatter = parseFrontmatter(content);
   if (!frontmatter || frontmatter.status !== "active") return null;
@@ -386,9 +387,7 @@ function cmdGenerate(args) {
     ? path.resolve(args.output)
     : path.join(root, ...DEFAULT_OUTPUT.split("/"));
   // 写操作仅允许落在 --root 下的工作区。
-  const insideWorkspace =
-    isWithin(outputPath, path.join(root, '.tmp', 'craft')) || isWithin(outputPath, path.join(root, '.scratch')) || isWithin(outputPath, path.join(root, '.super-code'));
-  if (!insideWorkspace) {
+  if (!handoffLocation(root, outputPath)) {
     console.error('handoff: --output 必须位于 <root>/.tmp/craft/ 或 <root>/.super-code/ 下');
     return 2;
   }
@@ -433,7 +432,7 @@ function cmdValidate(args) {
   const inputPath = args.input
     ? path.resolve(args.input)
     : indexFilePath(readIndex(root), root);
-  if (!fs.existsSync(inputPath)) {
+  if (!inputPath || !fs.existsSync(inputPath)) {
     const result = { ok: false, path: inputPath, errors: ["交接文件不存在"] };
     emit(result, args.json);
     if (!args.json) console.error(`handoff: 交接文件不存在: ${inputPath}`);

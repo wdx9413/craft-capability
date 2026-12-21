@@ -26,8 +26,8 @@ Owner: @handle（人，不是团队）
 - §6 状态机 `docs/domain/states/<entity>.md`
 - §7 C4 `docs/architecture/c4-*.md`
 - §8 ADR `docs/adr/NNNN-*.md`
-- §9 Spec `.scratch/<effort>/spec.md`
-- §10 Ticket `.scratch/<effort>/issues/NN-<slug>.md`
+- §9 Spec `.tmp/craft/<effort>/spec.md`
+- §10 Ticket `.tmp/craft/<effort>/issues/NN-<slug>.md`
 - §11 Defect 与 learning record
 - §12 CONSTRAINTS.md
 
@@ -491,7 +491,7 @@ Deciders: @arch-owner
 
 ---
 
-## 9. Spec `.scratch/<effort>/spec.md`
+## 9. Spec `.tmp/craft/<effort>/spec.md`
 
 ```markdown
 # Spec：<一句话目标>
@@ -555,7 +555,7 @@ Mode: manual
 
 ## 10. Goldfish spec review 报告（EGM 精简版）
 
-三段式报告均放在 `.scratch/<effort>/reviews/spec-review/`，由 fresh-context 评审者只依据 spec + 引用产物写出；宿主无法提供 fresh context 时写 `unavailable`，不要伪造。
+三段式报告均放在 `.tmp/craft/<effort>/reviews/spec-review/`，由 fresh-context 评审者只依据 spec + 引用产物写出；宿主无法提供 fresh context 时写 `unavailable`，不要伪造。
 
 ```markdown
 # spec-comprehension.md
@@ -590,7 +590,7 @@ Decision: go
 
 ---
 
-## 11. Ticket `.scratch/<effort>/issues/NN-<slug>.md`
+## 11. Ticket `.tmp/craft/<effort>/issues/NN-<slug>.md`
 
 ```markdown
 # 03 实现 Order 提交
@@ -628,7 +628,7 @@ Mode: manual
 
 两种记录，不要合并。Defect 是过去的事实，Learning 是对未来的假设。
 
-### 11a. Defect `.scratch/<effort>/defects/NN-<slug>.md`
+### 11a. Defect `.tmp/craft/<effort>/defects/NN-<slug>.md`
 
 ```markdown
 # 04 提交空订单时服务端 500
@@ -649,7 +649,7 @@ Owner: @order-owner
 - 一个文件一个缺陷。
 - `Repro` 必填；写不出复现的，先降级为 learning record 的 `observed`。
 
-### 11b. Learning record `.scratch/super-code-learnings/<id>.yaml`
+### 11b. Learning record `.tmp/craft/super-code-learnings/<id>.yaml`
 
 ```yaml
 schema_version: "learn.v1"

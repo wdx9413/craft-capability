@@ -2,7 +2,7 @@
 /**
  * learnings-aggregate.mjs — aggregate learning records across projects.
  *
- * Scans `<root>/.scratch/super-code-learnings/` and `<root>/.super-code/learnings/`
+ * Scans `<root>/.tmp/craft/super-code-learnings/` and `<root>/.super-code/learnings/`
  * for .json/.yaml/.yml records, groups them by fingerprint, and reports
  * duplicates, expired candidates, and cross-project promotion candidates.
  *
@@ -96,7 +96,6 @@ function parseRecord(file, text) {
 function learningFiles(root) {
   const dirs = [
     path.join(root, '.tmp', 'craft', 'super-code-learnings'),
-    path.join(root, ".scratch", "super-code-learnings"),
     path.join(root, ".super-code", "learnings"),
   ];
   const files = [];

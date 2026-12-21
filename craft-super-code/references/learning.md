@@ -9,7 +9,7 @@
 | 是什么 | 过去的事实 | 未来的假设 |
 | 关闭 | 修好即关 | 衰减、重验、撤销 |
 | 晋升 | 不晋升 | 按门槛晋升为规则 |
-| 路径 | `.scratch/<effort>/defects/` | `.scratch/super-code-learnings/` |
+| 路径 | `.tmp/craft/<effort>/defects/` | `.tmp/craft/super-code-learnings/` |
 
 ## Learning record 字段
 

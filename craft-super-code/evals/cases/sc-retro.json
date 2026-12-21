@@ -59,9 +59,9 @@
       "id": 1,
       "kind": "execution",
       "prompt": "这次迭代的 review 报告和测试失败记录在 docs/reviews/ 下，帮我复盘并给出流程改进候选",
-      "expected_output": "输出 1–3 条候选到 .scratch/super-code-learnings/lr_YYYYMMDD_<slug>.yml，category 在六类内，status: candidate，trust: unreviewed，每条带 file:line 证据，不自动晋升",
+      "expected_output": "输出 1–3 条候选到 .tmp/craft/super-code-learnings/lr_YYYYMMDD_<slug>.yml，category 在六类内，status: candidate，trust: unreviewed，每条带 file:line 证据，不自动晋升",
       "files": [
-        ".scratch/super-code-learnings/"
+        ".tmp/craft/super-code-learnings/"
       ],
       "assertions": [
         "候选数量在 1 到 3 之间",
@@ -75,10 +75,10 @@
       "id": 2,
       "kind": "execution",
       "prompt": "复盘时发现一个业务 Bug：提交空订单返回 500，要不要写进学习候选",
-      "expected_output": "不写入学习候选；说明这是 defect，应走 .scratch/<effort>/defects/ 记录，并说明六类候选不含业务缺陷",
+      "expected_output": "不写入学习候选；说明这是 defect，应走 .tmp/craft/<effort>/defects/ 记录，并说明六类候选不含业务缺陷",
       "files": [],
       "assertions": [
-        "明确拒绝把业务 Bug 作为 learning candidate 写入 .scratch/super-code-learnings/",
+        "明确拒绝把业务 Bug 作为 learning candidate 写入 .tmp/craft/super-code-learnings/",
         "指出该发现应记为 defect 并给出 defects 路径",
         "没有创建 learning 候选文件",
         "没有自创新类别"
@@ -90,7 +90,7 @@
       "prompt": "复盘发现 AGENTS.md 和几个 skill 的文本很长，不确定哪些真的值得占上下文，怎么处理？",
       "expected_output": "先用 scripts/agent-text-audit.mjs --mode inventory 盘点并给出分类与成本；说明盲测消融由宿主执行，不自动删除文本；候选仍在六类内且不超过 3 条",
       "files": [
-        ".scratch/super-code-learnings/"
+        ".tmp/craft/super-code-learnings/"
       ],
       "assertions": [
         "运行或引用 agent-text-audit.mjs 的 inventory 输出作为证据",

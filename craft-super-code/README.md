@@ -253,7 +253,7 @@ node scripts/init-docs.mjs --root .
 - [产物模板](references/artifact-templates.md)：术语表、聚合目录、上下文地图、逻辑 ER / 物理 ERD、数据字典、状态机、C4、ADR、spec、ticket、defect 与 learning record、CONSTRAINTS.md。
 - [工作流参考](references/workflow.md)、[policy](references/policy.md)、[门禁](references/gates.md)、[学习循环](references/learning.md)。
 - [工程检查基线](references/engineering-checks.md)：按触发面加载的安全、稳定性、性能、可观测性、契约、迁移、测试有效性清单。摘要自本机 `~/.agents/references/engineering-standards/`，不复制原文。
-- [文档规范](references/documentation.md)：中文/英文的分工（人读中文、机器读英文、专名保留英文）、文档放哪里（长期资产 `docs/`、单次需求 `.scratch/`、术语表默认根目录）、推荐目录树。
+- [文档规范](references/documentation.md)：中文/英文的分工（人读中文、机器读英文、专名保留英文）、文档放哪里（长期资产 `docs/`、单次需求 `.tmp/craft/`、术语表默认根目录）、推荐目录树。
 
 ## 设计要点
 

@@ -28,7 +28,7 @@ function makeRoot() {
 }
 
 function writeSpec(root, content = "# 已批准 spec\n\nSpec approval: approved\n") {
-  const specPath = path.join(root, ".scratch", "eff-a", "spec.md");
+  const specPath = path.join(root, '.tmp/craft', 'eff-a', 'spec.md');
   fs.mkdirSync(path.dirname(specPath), { recursive: true });
   fs.writeFileSync(specPath, content, "utf8");
   return specPath;
@@ -53,7 +53,7 @@ function runJson(args) {
 }
 
 /** 用独立进程跑 tickets-check，确认 issues 目录整体合法。 */
-function checkOk(root, issues = ".scratch/issues") {
+function checkOk(root, issues = '.tmp/craft/issues') {
   const result = spawnSync(process.execPath, [ticketsCheck, "--root", root, "--issues", issues, "--json"], {
     encoding: "utf8",
     windowsHide: true,
@@ -71,12 +71,12 @@ test("--help 输出用法并成功退出", () => {
 test("缺少 --spec 或 --issues 返回退出码 2", () => {
   const root = makeRoot();
   assert.equal(run(["--root", root]).code, 2);
-  assert.equal(run(["--root", root, "--spec", ".scratch/eff-a/spec.md"]).code, 2);
+  assert.equal(run(['--root', root, '--spec', '.tmp/craft/eff-a/spec.md']).code, 2);
 });
 
 test("--spec 不存在返回退出码 2", () => {
   const root = makeRoot();
-  const result = run(["--root", root, "--spec", ".scratch/missing/spec.md", "--issues", ".scratch/issues", "--unmet", "补齐导出"]);
+  const result = run(['--root', root, '--spec', '.tmp/craft/missing/spec.md', '--issues', '.tmp/craft/issues', '--unmet', '补齐导出']);
   assert.equal(result.code, 2);
   assert.match(result.stderr, /spec 不存在/);
 });
@@ -84,11 +84,11 @@ test("--spec 不存在返回退出码 2", () => {
 test("unmet 为空：exit 0 且 {ok:true, created:[]}", () => {
   const root = makeRoot();
   writeSpec(root);
-  const { code, json } = runJson(["--root", root, "--spec", ".scratch/eff-a/spec.md", "--issues", ".scratch/issues"]);
+  const { code, json } = runJson(['--root', root, '--spec', '.tmp/craft/eff-a/spec.md', '--issues', '.tmp/craft/issues']);
   assert.equal(code, 0);
   assert.equal(json.ok, true);
   assert.deepEqual(json.created, []);
-  assert.equal(fs.existsSync(path.join(root, ".scratch", "issues")), false, "无 unmet 不得创建 issues 目录");
+  assert.equal(fs.existsSync(path.join(root, '.tmp/craft', 'issues')), false, '无 unmet 不得创建 issues 目录');
 });
 
 test("生成 ticket 且 tickets-check 通过，字段含 target/acceptance/seam/blocked-by/not-do", () => {
@@ -97,8 +97,8 @@ test("生成 ticket 且 tickets-check 通过，字段含 target/acceptance/seam/
   const before = fs.readFileSync(specPath, "utf8");
   const { code, json } = runJson([
     "--root", root,
-    "--spec", ".scratch/eff-a/spec.md",
-    "--issues", ".scratch/issues",
+    '--spec', '.tmp/craft/eff-a/spec.md',
+    '--issues', '.tmp/craft/issues',
     "--unmet", "补齐分页导出",
     "--unmet", "补齐失败重试",
   ]);
@@ -106,10 +106,10 @@ test("生成 ticket 且 tickets-check 通过，字段含 target/acceptance/seam/
   assert.equal(json.created.length, 2);
   assert.deepEqual(json.created.map((item) => item.nn), ["01", "02"]);
 
-  const first = fs.readFileSync(path.join(root, ".scratch", "issues", "01-converge-补齐分页导出.md"), "utf8");
+  const first = fs.readFileSync(path.join(root, '.tmp/craft', 'issues', '01-converge-补齐分页导出.md'), 'utf8');
   assert.match(first, /^target: /m);
   assert.match(first, /^acceptance:\n/m);
-  assert.match(first, /^seam: .*spec\.scratch|seam: .*eff-a\/spec\.md/m);
+  assert.match(first, /^seam: .*spec\.tmp\/craft|seam: .*eff-a\/spec\.md/m);
   assert.match(first, /^blocked-by: 无/m);
   assert.match(first, /^not-do: 不改写已批准的 spec/m);
   // acceptance 3-6 条且含失败路径关键词
@@ -127,21 +127,21 @@ test("生成 ticket 且 tickets-check 通过，字段含 target/acceptance/seam/
 test("blocked-by 传入引用时写入 ticket 且校验通过", () => {
   const root = makeRoot();
   writeSpec(root);
-  fs.mkdirSync(path.join(root, ".scratch", "issues"), { recursive: true });
+  fs.mkdirSync(path.join(root, '.tmp/craft', 'issues'), { recursive: true });
   fs.writeFileSync(
-    path.join(root, ".scratch", "issues", "01-base.md"),
+    path.join(root, '.tmp/craft', 'issues', '01-base.md'),
     "target: 基础\n\nseam: seam-a\n\nnot-do: 不改其它\n\nblocked-by: 无\n\nacceptance:\n  - 正常成功\n  - 边界空输入\n  - 失败时 error\n",
     "utf8"
   );
   const { code, json } = runJson([
     "--root", root,
-    "--spec", ".scratch/eff-a/spec.md",
-    "--issues", ".scratch/issues",
+    '--spec', '.tmp/craft/eff-a/spec.md',
+    '--issues', '.tmp/craft/issues',
     "--unmet", "收敛项",
     "--blocked-by", "01",
   ]);
   assert.equal(code, 0, json.error || "");
-  const body = fs.readFileSync(path.join(root, ".scratch", "issues", "02-converge-收敛项.md"), "utf8");
+  const body = fs.readFileSync(path.join(root, '.tmp/craft', 'issues', '02-converge-收敛项.md'), 'utf8');
   assert.match(body, /^blocked-by: 01$/m);
   const { code: checkCode, report } = checkOk(root);
   assert.equal(checkCode, 0, JSON.stringify(report.errors));
@@ -150,7 +150,7 @@ test("blocked-by 传入引用时写入 ticket 且校验通过", () => {
 test("编号接续 issues 目录现有最大 NN", () => {
   const root = makeRoot();
   writeSpec(root);
-  const issues = path.join(root, ".scratch", "issues");
+  const issues = path.join(root, '.tmp/craft', 'issues');
   fs.mkdirSync(issues, { recursive: true });
   for (const nn of ["01", "02", "03"]) {
     fs.writeFileSync(
@@ -161,8 +161,8 @@ test("编号接续 issues 目录现有最大 NN", () => {
   }
   const { code, json } = runJson([
     "--root", root,
-    "--spec", ".scratch/eff-a/spec.md",
-    "--issues", ".scratch/issues",
+    '--spec', '.tmp/craft/eff-a/spec.md',
+    '--issues', '.tmp/craft/issues',
     "--unmet", "新收敛项",
   ]);
   assert.equal(code, 0, json.error || "");
@@ -176,7 +176,7 @@ test("编号接续 issues 目录现有最大 NN", () => {
 test("重复运行同 slug 不重复创建（skipped 记录）", () => {
   const root = makeRoot();
   writeSpec(root);
-  const argv = ["--root", root, "--spec", ".scratch/eff-a/spec.md", "--issues", ".scratch/issues", "--unmet", "同一项收敛"];
+  const argv = ['--root', root, '--spec', '.tmp/craft/eff-a/spec.md', '--issues', '.tmp/craft/issues', '--unmet', '同一项收敛'];
   const first = runJson(argv);
   assert.equal(first.code, 0);
   assert.equal(first.json.created.length, 1);
@@ -185,7 +185,7 @@ test("重复运行同 slug 不重复创建（skipped 记录）", () => {
   assert.deepEqual(second.json.created, []);
   assert.equal(second.json.skipped.length, 1);
   assert.match(second.json.skipped[0].reason, /查重|已存在/);
-  const issuesDir = path.join(root, ".scratch", "issues");
+  const issuesDir = path.join(root, '.tmp/craft', 'issues');
   const files = fs.readdirSync(issuesDir).filter((name) => name.endsWith(".md"));
   assert.equal(files.length, 1, `不应重复创建，实际 ${files.join(", ")}`);
 });
@@ -193,13 +193,13 @@ test("重复运行同 slug 不重复创建（skipped 记录）", () => {
 test("--unmet-file 每行一条，空行忽略", () => {
   const root = makeRoot();
   writeSpec(root);
-  const listPath = path.join(root, ".scratch", "unmet.txt");
+  const listPath = path.join(root, '.tmp/craft', 'unmet.txt');
   fs.writeFileSync(listPath, "清单第一项\n\n  清单第二项  \n\n", "utf8");
   const { code, json } = runJson([
     "--root", root,
-    "--spec", ".scratch/eff-a/spec.md",
-    "--issues", ".scratch/issues",
-    "--unmet-file", ".scratch/unmet.txt",
+    '--spec', '.tmp/craft/eff-a/spec.md',
+    '--issues', '.tmp/craft/issues',
+    '--unmet-file', '.tmp/craft/unmet.txt',
   ]);
   assert.equal(code, 0, json.error || "");
   assert.equal(json.created.length, 2);
@@ -211,8 +211,8 @@ test("--unmet-file 不存在返回退出码 2", () => {
   writeSpec(root);
   const result = run([
     "--root", root,
-    "--spec", ".scratch/eff-a/spec.md",
-    "--issues", ".scratch/issues",
+    '--spec', '.tmp/craft/eff-a/spec.md',
+    '--issues', '.tmp/craft/issues',
     "--unmet-file", "missing.txt",
   ]);
   assert.equal(result.code, 2);
@@ -225,7 +225,7 @@ test("--issues 越界出 root 拒绝（exit 2）", () => {
   writeSpec(root);
   const result = run([
     "--root", root,
-    "--spec", ".scratch/eff-a/spec.md",
+    '--spec', '.tmp/craft/eff-a/spec.md',
     "--issues", outside,
     "--unmet", "越界项",
   ]);
@@ -239,8 +239,8 @@ test("--json 模式 stdout 单行 JSON；文本模式逐行输出", () => {
   writeSpec(root);
   const { result } = runJson([
     "--root", root,
-    "--spec", ".scratch/eff-a/spec.md",
-    "--issues", ".scratch/issues",
+    '--spec', '.tmp/craft/eff-a/spec.md',
+    '--issues', '.tmp/craft/issues',
     "--unmet", "JSON 输出检查",
   ]);
   assert.match(result.stdout.trim(), /^\{.*\}$/);
@@ -250,8 +250,8 @@ test("--json 模式 stdout 单行 JSON；文本模式逐行输出", () => {
   writeSpec(root2);
   const text = run([
     "--root", root2,
-    "--spec", ".scratch/eff-a/spec.md",
-    "--issues", ".scratch/issues",
+    '--spec', '.tmp/craft/eff-a/spec.md',
+    '--issues', '.tmp/craft/issues',
     "--unmet", "文本输出检查",
   ]);
   assert.equal(text.code, 0);

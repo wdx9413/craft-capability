@@ -132,7 +132,7 @@ describe("handoff.mjs", () => {
     assert.equal(ok.code, 0);
     assert.equal(JSON.parse(ok.stdout).ok, true);
 
-    const bad = path.join(project, ".scratch", "broken.md");
+    const bad = path.join(project, '.tmp/craft', 'broken.md');
     write(bad, "---\nschema: wrong\nstatus: active\n---\n## Goal\n\nfill\n");
     const failed = run(["validate", "--root", project, "--input", bad, "--json"]);
     assert.equal(failed.code, 1);
@@ -205,7 +205,7 @@ describe("handoff.mjs", () => {
     assert.equal(rendered.generatedAt, FIXED_AT);
   });
 
-  it('旧索引缺少路径时优先读新交接，仍能回读历史交接', () => {
+  it('缺失或过时的交接索引不恢复历史文件', () => {
     assert.equal(generate(null).code, 0);
     const index = path.join(project, '.super-code/handoff-index.json');
     const data = JSON.parse(fs.readFileSync(index, 'utf8'));
@@ -216,6 +216,12 @@ describe("handoff.mjs", () => {
     const legacy = path.join(project, '.scratch/super-code-handoff/handoff.md');
     fs.mkdirSync(path.dirname(legacy), { recursive: true });
     fs.renameSync(current, legacy);
-    assert.equal(run(['validate', '--root', project]).code, 0);
+    assert.equal(run(['validate', '--root', project]).code, 1);
+    data.path = path.relative(project, legacy);
+    fs.writeFileSync(index, JSON.stringify(data));
+    assert.equal(run(['validate', '--root', project]).code, 1);
+    assert.equal(run(['resume', '--root', project, '--json']).stdout.trim(), 'null');
+    assert.equal(generate(null, ['--output', legacy]).code, 2);
+    assert.ok(fs.existsSync(legacy));
   });
 });

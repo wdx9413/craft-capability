@@ -25,9 +25,9 @@ function makeRoot() {
   return dir;
 }
 
-/** 在 root 下构造 .scratch/<effort>/spec.md；返回 spec 的绝对路径。 */
+/** 在 root 下构造 .tmp/craft/<effort>/spec.md；返回 spec 的绝对路径。 */
 function writeSpec(root, effort = "auth-effort", content = "# 用户认证 spec\n\n实现登录。\n") {
-  const dir = path.join(root, ".scratch", effort);
+  const dir = path.join(root, '.tmp/craft', effort);
   fs.mkdirSync(dir, { recursive: true });
   const specPath = path.join(dir, "spec.md");
   fs.writeFileSync(specPath, content, "utf8");
@@ -68,7 +68,7 @@ test("缺少 --spec 返回退出码 2", () => {
 
 test("--spec 不存在返回退出码 2", () => {
   const root = makeRoot();
-  const result = run(["--root", root, "--spec", ".scratch/missing/spec.md", "--yes"]);
+  const result = run(['--root', root, '--spec', '.tmp/craft/missing/spec.md', '--yes']);
   assert.equal(result.code, 2);
   assert.match(result.stderr, /spec 不存在/);
 });
@@ -82,7 +82,7 @@ test("root 不存在返回退出码 2", () => {
 test("非法 --date 返回退出码 2", () => {
   const root = makeRoot();
   writeSpec(root);
-  const result = run(["--root", root, "--spec", ".scratch/auth-effort/spec.md", "--date", "2026/01/02", "--yes"]);
+  const result = run(['--root', root, '--spec', '.tmp/craft/auth-effort/spec.md', '--date', '2026/01/02', '--yes']);
   assert.equal(result.code, 2);
   assert.match(result.stderr, /YYYY-MM-DD/);
 });
@@ -90,14 +90,14 @@ test("非法 --date 返回退出码 2", () => {
 test("不合法日期值（2026-02-30）返回退出码 2", () => {
   const root = makeRoot();
   writeSpec(root);
-  const result = run(["--root", root, "--spec", ".scratch/auth-effort/spec.md", "--date", "2026-02-30", "--yes"]);
+  const result = run(['--root', root, '--spec', '.tmp/craft/auth-effort/spec.md', '--date', '2026-02-30', '--yes']);
   assert.equal(result.code, 2);
 });
 
 test("dry run（无 --yes）输出计划且不写任何文件", () => {
   const root = makeRoot();
   writeSpec(root);
-  const { code, json } = runJson(["--root", root, "--spec", ".scratch/auth-effort/spec.md", "--date", "2026-01-02"]);
+  const { code, json } = runJson(['--root', root, '--spec', '.tmp/craft/auth-effort/spec.md', '--date', '2026-01-02']);
   assert.equal(code, 0);
   assert.equal(json.ok, true);
   assert.equal(json.dry_run, true);
@@ -120,13 +120,13 @@ test("归档成功：spec.md/meta.json/INDEX 均生成且源 spec 保留", () =>
   assert.equal(meta.schema, "super-code.spec-archive.v1");
   assert.equal(meta.slug, "login-flow");
   assert.equal(meta.date, "2026-03-04");
-  assert.equal(meta.source_path, ".scratch/login-flow/spec.md");
+  assert.equal(meta.source_path, '.tmp/craft/login-flow/spec.md');
   assert.equal(meta.status, "archived");
   assert.ok(meta.archived_at, "meta.json 应含 archived_at");
 
   const index = fs.readFileSync(path.join(root, "docs", "specs", "archive", "INDEX.md"), "utf8");
   assert.match(index, /\| date \| slug \| source \| summary \|/);
-  assert.match(index, /\| 2026-03-04 \| login-flow \| \.scratch\/login-flow\/spec\.md \| 登录流程 spec \|/);
+  assert.match(index, /\| 2026-03-04 \| login-flow \| \.tmp\/craft\/login-flow\/spec\.md \| 登录流程 spec \|/);
 
   assert.ok(fs.existsSync(specPath), "源 spec 必须保留（归档是复制不是移动）");
 });
@@ -134,7 +134,7 @@ test("归档成功：spec.md/meta.json/INDEX 均生成且源 spec 保留", () =>
 test("slug 默认取 effort 目录名；summary 取标题首行（无标题时取首个非空行）", () => {
   const root = makeRoot();
   writeSpec(root, "eff-x", "只有一行正文，没有标题。\n");
-  const { code, json } = runJson(["--root", root, "--spec", ".scratch/eff-x/spec.md", "--date", "2026-05-06", "--yes"]);
+  const { code, json } = runJson(['--root', root, '--spec', '.tmp/craft/eff-x/spec.md', '--date', '2026-05-06', '--yes']);
   assert.equal(code, 0);
   assert.equal(json.slug, "eff-x");
   assert.equal(json.summary, "只有一行正文，没有标题。");
@@ -145,9 +145,9 @@ test("slug 默认取 effort 目录名；summary 取标题首行（无标题时�
 test("重复归档同一 slug+date 拒绝（exit 1），不覆盖已有内容", () => {
   const root = makeRoot();
   writeSpec(root, "dup", "# 第一版\n");
-  assert.equal(run(["--root", root, "--spec", ".scratch/dup/spec.md", "--date", "2026-07-08", "--yes"]).code, 0);
-  fs.writeFileSync(path.join(root, ".scratch", "dup", "spec.md"), "# 第二版\n", "utf8");
-  const { code, json } = runJson(["--root", root, "--spec", ".scratch/dup/spec.md", "--date", "2026-07-08", "--yes"]);
+  assert.equal(run(['--root', root, '--spec', '.tmp/craft/dup/spec.md', '--date', '2026-07-08', '--yes']).code, 0);
+  fs.writeFileSync(path.join(root, '.tmp/craft', 'dup', 'spec.md'), '# 第二版\n', 'utf8');
+  const { code, json } = runJson(['--root', root, '--spec', '.tmp/craft/dup/spec.md', '--date', '2026-07-08', '--yes']);
   assert.equal(code, 1);
   assert.equal(json.ok, false);
   assert.match(json.error, /已存在/);
@@ -160,7 +160,7 @@ test("重复归档同一 slug+date 拒绝（exit 1），不覆盖已有内容", 
 test("INDEX 不存在时先写表头再追加数据行", () => {
   const root = makeRoot();
   writeSpec(root, "fresh");
-  const { code } = runJson(["--root", root, "--spec", ".scratch/fresh/spec.md", "--date", "2026-09-09", "--yes"]);
+  const { code } = runJson(['--root', root, '--spec', '.tmp/craft/fresh/spec.md', '--date', '2026-09-09', '--yes']);
   assert.equal(code, 0);
   const index = fs.readFileSync(path.join(root, "docs", "specs", "archive", "INDEX.md"), "utf8");
   const lines = index.split("\n");
@@ -173,9 +173,9 @@ test("INDEX 已存在且末行无换行时仍正确追加", () => {
   const root = makeRoot();
   const archiveRoot = path.join(root, "docs", "specs", "archive");
   fs.mkdirSync(archiveRoot, { recursive: true });
-  fs.writeFileSync(path.join(archiveRoot, "INDEX.md"), "| date | slug | source | summary |\n| --- | --- | --- | --- |\n| 2020-01-01 | old | .scratch/old/spec.md | 旧记录 |", "utf8");
+  fs.writeFileSync(path.join(archiveRoot, 'INDEX.md'), '| date | slug | source | summary |\n| --- | --- | --- | --- |\n| 2020-01-01 | old | .tmp/craft/old/spec.md | 旧记录 |', 'utf8');
   writeSpec(root, "new-one", "# 新 spec\n");
-  const { code } = runJson(["--root", root, "--spec", ".scratch/new-one/spec.md", "--date", "2026-10-10", "--yes"]);
+  const { code } = runJson(['--root', root, '--spec', '.tmp/craft/new-one/spec.md', '--date', '2026-10-10', '--yes']);
   assert.equal(code, 0);
   const index = fs.readFileSync(path.join(archiveRoot, "INDEX.md"), "utf8");
   assert.match(index, /\| 2020-01-01 \| old \|/);
@@ -185,7 +185,7 @@ test("INDEX 已存在且末行无换行时仍正确追加", () => {
 test("带路径分隔符的 --slug 拒绝（exit 2）", () => {
   const root = makeRoot();
   writeSpec(root, "evil");
-  const result = run(["--root", root, "--spec", ".scratch/evil/spec.md", "--slug", "../escape", "--date", "2026-01-01", "--yes"]);
+  const result = run(['--root', root, '--spec', '.tmp/craft/evil/spec.md', '--slug', '../escape', '--date', '2026-01-01', '--yes']);
   assert.equal(result.code, 2);
   assert.equal(fs.existsSync(path.join(root, "docs", "specs", "archive")), false, "非法 slug 不得写盘");
 });
@@ -193,7 +193,7 @@ test("带路径分隔符的 --slug 拒绝（exit 2）", () => {
 test("--json 模式 stdout 只有单行 JSON；文本模式走 stdout 行", () => {
   const root = makeRoot();
   writeSpec(root, "json-check", "# JSON 检查\n");
-  const { result } = runJson(["--root", root, "--spec", ".scratch/json-check/spec.md", "--date", "2026-11-11", "--yes"]);
+  const { result } = runJson(['--root', root, '--spec', '.tmp/craft/json-check/spec.md', '--date', '2026-11-11', '--yes']);
   assert.match(result.stdout.trim(), /^\{.*\}$/);
   assert.equal(result.stderr, "");
 });

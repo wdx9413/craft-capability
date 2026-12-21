@@ -1,5 +1,5 @@
 # Research snapshots and local working state are not part of the package.
-.scratch/
+.tmp/craft/
 node_modules/
 *.tgz
 

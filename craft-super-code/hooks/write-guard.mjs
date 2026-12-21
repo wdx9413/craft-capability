@@ -122,8 +122,8 @@ export function decideWriteGuard(input, options = {}) {
     return deny(reason);
   }
 
-  // Redline 2: Enforce pending manual Plan Gate before editing repository code (allow .craft/.super-code/.scratch metadata).
-  const isMetaPath = /^(?:\.craft|\.super-code|\.tmp\/craft|\.scratch)\//u.test(rel);
+  // Redline 2: Enforce pending manual Plan Gate before editing repository code (allow .craft/.super-code/.tmp/craft metadata).
+  const isMetaPath = /^(?:\.craft|\.super-code|\.tmp\/craft)\//u.test(rel);
   if (!isMetaPath) {
     const state = readTaskState(root, { taskId: env.SC_TASK_ID });
     const gate = state.task;

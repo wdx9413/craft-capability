@@ -9,7 +9,7 @@
 | **Status** | Draft v3 for review（v2 经对抗性 review 后修订，见第 15b 章） |
 | **Owner** | to be filled by user **[DRAFT - input wanted]** |
 | **Scope** | 设计目标、流程状态机、文档产物、强约束、知识回灌、封装方式、分阶段落地。覆盖产品、研发、测试、运维场景；不覆盖具体业务架构决策。 |
-| **Related** | `.scratch/research/` 与 `.scratch/research2/` 中的一手资料快照；`references/artifact-templates.md`（产物模板）。 |
+| **Related** | `references/artifact-templates.md`（产物模板）。 |
 | **Audience** | 希望把 AI 研发流程标准化的团队负责人、架构师、研发/测试/运维负责人。 |
 
 > **v2 变更摘要**：新增第 7 章「文档产物」，把领域文档、领域模型、ER 图、数据字典、状态机、C4、ADR 变成有生成者/确认者/存放位置/过期规则的显式步骤。新增 8.4 节 Definition of Done 与反合理化表。新增 10.6 节命名空间决策（`sc-*`）。新增第 15 章修订说明。
@@ -47,7 +47,7 @@ v2 的核心补充是一句话：**词汇、模型、结构、契约是四种不
 | Claude Code / Codex plugin 文档 | 2026-12-06 | plugin 与 hook 的封装边界、跨宿主差异。**未快照**，见下方说明 |
 | Martin Fowler bliki（Bounded Context）、c4model.com、adr.github.io、mermaid.js.org | 2026-12-06 | 第 7 章文档产物的形态与层级依据。**未快照**，见下方说明 |
 
-**来源分级。** 上表中带 `.scratch/` 快照的是**一手可核对来源**；标注「未快照」的（plugin 文档、Fowler、c4model、adr.github.io、Mermaid）是**二手依据**：第 7 章的形态规则和第 10 章的打包规则建立在这些来源上，但仓库里没有它们的副本，reviewer 无法在离线环境核对。补快照之前，这些章节的结论应按二手对待。
+**来源分级。** 上表中有本地快照的是**一手可核对来源**；标注「未快照」的（plugin 文档、Fowler、c4model、adr.github.io、Mermaid）是**二手依据**：第 7 章的形态规则和第 10 章的打包规则建立在这些来源上，但仓库里没有它们的副本，reviewer 无法在离线环境核对。补快照之前，这些章节的结论应按二手对待。
 
 **已核对项。** 第 10.4 的跨宿主五个硬事实、第 10.7 的 eval 数字、第 7.2 的 C4「提交慢变、生成快变」判据，来自带快照的一手来源或可执行的本地检查；引用时可直接核对。
 
@@ -246,7 +246,7 @@ flowchart TD
 **handoff。** 跨 session 的工作需要一个显式的交接产物，否则下一个 session 的 agent 会重新推导一遍上下文：
 
 ```text
-.scratch/<effort>/handoff.md
+.tmp/craft/<effort>/handoff.md
   Goal:          这次要达成什么
   Done:          已完成（带 commit / ticket 编号）
   Next:          下一步的具体动作
@@ -335,7 +335,7 @@ Ticket 是 vertical tracer bullets：
 本地 Markdown 格式使用：
 
 ```text
-.scratch/<effort>/issues/NN-<slug>.md
+.tmp/craft/<effort>/issues/NN-<slug>.md
 ```
 
 ### 6.4 TDD
@@ -420,10 +420,10 @@ AI 写代码的速度已经超过人逐行阅读的速度。如果不把结构�
 | 11 | C4 Component / Code | 容器内部、类结构 | **不提交** | 按需从代码生成 | 无 | 不落盘 | 永不提交 |
 | 12 | API 契约 | 对外承诺什么 | 有外部消费者 | 人设计，AI 起草 | API owner | `openapi.yaml` | CI lint + 破坏性变更检查 |
 | 13 | ADR | 为什么这样选 | 难逆 / 反直觉 / 真权衡 | AI 起草 | 人签 | `docs/adr/NNNN-*.md` | 不可变，只 supersede |
-| 14 | Spec | 这次要做什么 | L1+ | AI | 人确认 seam | `.scratch/<effort>/spec.md` | 随 PR 归档 |
-| 15 | Ticket | 怎么切 | L1+ | AI | 人确认粒度 | `.scratch/<effort>/issues/` | 完成后归档 |
+| 14 | Spec | 这次要做什么 | L1+ | AI | 人确认 seam | `.tmp/craft/<effort>/spec.md` | 随 PR 归档 |
+| 15 | Ticket | 怎么切 | L1+ | AI | 人确认粒度 | `.tmp/craft/<effort>/issues/` | 完成后归档 |
 | 16 | Definition of Done | 什么算完成 | 项目级一次 | 人 | 人 | `CONSTRAINTS.md` 或 `DOD.md` | 季度 review，只能收紧 |
-| 17 | Learning record | 流程怎么改 | 每次 retro | AI 提议 | 人晋升 | `.scratch/super-code-learnings/` | 见 9.3 状态机 |
+| 17 | Learning record | 流程怎么改 | 每次 retro | AI 提议 | 人晋升 | `.tmp/craft/super-code-learnings/` | 见 9.3 状态机 |
 | 18 | 迁移计划 | 数据怎么从旧结构到新结构 | 有 schema 变更 | AI 起草 | 数据 owner | `docs/data/migrations/NN-*.md` | 迁移完成后归档 |
 | 19 | 发布与回滚步骤 | 怎么上线、怎么撤回 | L2+ 或有风险变更 | AI 起草 | 运维 owner | `docs/runbooks/<feature>.md` | 每次发布前复核 |
 | 20 | 可观测性说明 | 新路径看什么指标/日志/告警 | 新增关键路径 | AI 起草 | 运维 owner | 并入 runbook | 与 runbook 同生命周期 |
@@ -529,7 +529,7 @@ Cloudflare 的 `coverage-ledger.json` 给的启发是：**没有台账的审计�
 
 **语言**：给人读的写简体中文；给机器读的用英文；技术专名保留英文原词（spec、seam、ADR、ER、TDD、hook、policy、token、diff）。frontmatter 的 `description` 必须双语——英文摘要满足 agentskills 规范与跨宿主路由，中文触发词保证中文提问能命中；v3 实测纯英文 description 在中文触发查询上的词源命中率低于 60%。生成物的结构表头（`Generated from:`、`table | column | type`、Mermaid 关键字）保持英文，因为它们是 `check-artifacts` 与 `--check` 的机器契约。
 
-**位置**：长期资产放 `docs/`（`domain/`、`data/`、`architecture/`、`adr/`、`runbooks/`）并提交；单次需求的工作文档放 `.scratch/<effort>/`，不提交；学习记录放 `.scratch/super-code-learnings/`。术语表 `CONTEXT.md` 默认在根目录（agent 进入仓库的第一个导航锚点），可由 `policy.docs.glossary` 改为 `docs/CONTEXT.md`。`references/` 是 skill 载荷，不挪进 `docs/`。
+**位置**：长期资产放 `docs/`（`domain/`、`data/`、`architecture/`、`adr/`、`runbooks/`）并提交；单次需求的工作文档放 `.tmp/craft/<effort>/`，不提交；学习记录放 `.tmp/craft/super-code-learnings/`。术语表 `CONTEXT.md` 默认在根目录（agent 进入仓库的第一个导航锚点），可由 `policy.docs.glossary` 改为 `docs/CONTEXT.md`。`references/` 是 skill 载荷，不挪进 `docs/`。
 
 完整规则（含推荐目录树与中英混排约定）见 [`documentation.md`](../../references/documentation.md)。
 
@@ -562,7 +562,7 @@ Cloudflare 的 `coverage-ledger.json` 给的启发是：**没有台账的审计�
     "domain": "docs/domain",
     "data": "docs/data",
     "architecture": "docs/architecture",
-    "issues": ".scratch",
+    "issues": ".tmp/craft",
     "erGenerator": "pnpm run docs:generate"
   },
   "riskOverrides": {
@@ -731,7 +731,7 @@ v1 把它们合成一个 "defect record"。这是错的。它们是两种东西�
 | 生命周期 | 开 / 关，关闭靠修复 | 有置信度，会衰减，需要重新验证 |
 | 需要过期吗 | 不需要 | 需要 |
 | 晋升 | 不晋升，只是修掉 | 按复发与独立证据晋升为规则 |
-| 存放 | issue tracker 或 `.scratch/.../defects/` | `.scratch/super-code-learnings/` |
+| 存放 | issue tracker 或 `.tmp/craft/.../defects/` | `.tmp/craft/super-code-learnings/` |
 
 **为什么必须分开**：把学习记录做成 append-only、永不重验的缺陷台账，等于建了一个只增不减的规则垃圾场。研究里有一个刺眼的数据：在世界状态反转的任务上，append-only 记忆的得分（0.210）**低于完全没有记忆**（0.309），而可撤销记忆是 0.950。规则不能撤销，就会比没有规则更糟。
 
@@ -1341,8 +1341,8 @@ v2 完成后，我跑了一次独立的对抗性 review（fresh agent，只读 v
 | grill → 术语 | `CONTEXT.md`（Loan / Book / Member / Due date / Overdue） | 可产出 |
 | model | `docs/domain/aggregates.md`、`states/loan.md`、`docs/data/logical-er.md` | 可产出；聚合不变量写得出 |
 | 派生文档 | `generate-docs.mjs` 生成 `physical-er.md` + `data-dictionary.md` | 可产出 |
-| spec | `.scratch/loans/spec.md`（含 Skipped stages 与 4 条验收） | 可产出 |
-| tickets | `.scratch/loans/issues/01-*.md` | 可产出 |
+| spec | `.tmp/craft/loans/spec.md`（含 Skipped stages 与 4 条验收） | 可产出 |
+| tickets | `.tmp/craft/loans/issues/01-*.md` | 可产出 |
 | TDD | 先写 4 条测试 → 红（`does not provide an export named 'returnLoan'`）→ 实现 → 绿（5/5） | 红绿真实发生 |
 | review | 两个轴各一份报告 | 可产出；Spec 轴逐条对应验收 |
 | retro | 1 份候选清单（2 条候选） | 可产出 |
@@ -1364,8 +1364,8 @@ v2 完成后，我跑了一次独立的对抗性 review（fresh agent，只读 v
 | --- | --- | --- |
 | grill → 术语 | `CONTEXT.md`（host / host filter / smoke） | 可产出 |
 | model | 跳过（无实体/schema/生命周期），理由写入 spec | 合规跳过 |
-| spec | `.scratch/host-filter/spec.md`（验收 1–5，Skipped stages） | 可产出 |
-| tickets | `.scratch/host-filter/issues/01-host-filter.md` | 可产出 |
+| spec | `.tmp/craft/host-filter/spec.md`（验收 1–5，Skipped stages） | 可产出 |
+| tickets | `.tmp/craft/host-filter/issues/01-host-filter.md` | 可产出 |
 | TDD | 先写 4 条测试 → 红（`parseSmokeArgs` 不存在）→ 实现 → 绿（4/4） | 红绿真实发生 |
 | 回归 | `npm test` 67/67（guard 回填后） | 无回归 |
 | review | Standards + Spec 两轴，验收逐条对证据 | 通过，无 scope creep |
@@ -1547,7 +1547,7 @@ v2 完成后，我跑了一次独立的对抗性 review（fresh agent，只读 v
 | Elephant 深上下文起草 | sc-grill / sc-model / sc-spec 已覆盖 | 无改动 |
 | Goldfish fresh-context 评审 | 三段式：comprehension → gaps → readiness；只读 spec + 引用产物 | `references/spec-review-protocol.md`、`sc-spec` Step 4.5、`sc-review` 步骤 3.5 |
 | 人拥有裁决权 | findings 由人解决，spec 写 `Spec approval: approved` 后才实现 | spec 模板、`sc-spec` Step 4.5 |
-| 工件优先 | 三份报告写 `.scratch/<effort>/reviews/spec-review/` | `artifact-templates.md` §10 |
+| 工件优先 | 三份报告写 `.tmp/craft/<effort>/reviews/spec-review/` | `artifact-templates.md` §10 |
 | 活文档漂移 | 已有 docs-drift / check-artifacts；设计级漂移由三段评审中的 read-only 核对覆盖 | 无新增脚本 |
 
 拒绝/条件化：
@@ -1603,7 +1603,7 @@ CONTEXT.md                     # 术语与上下文画布
 docs/adr/                      # 决策记录
 
 # L1
-.scratch/<effort>/
+.tmp/craft/<effort>/
 ├── spec.md
 ├── issues/01-*.md
 ├── reviews/standards.md
@@ -1622,7 +1622,7 @@ docs/architecture/c4-context.md
 docs/architecture/c4-container.md
 
 # L3 追加
-.scratch/<effort>/wayfinder.md
+.tmp/craft/<effort>/wayfinder.md
 ```
 
 ## Appendix C：产物模板索引

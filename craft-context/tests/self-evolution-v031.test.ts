@@ -202,7 +202,7 @@ test("Breakpoint 1, 2, 3 regression suite: Decided/Decisions identical candidate
   const { root, globalDir, cleanup } = makeTempDirs("craft-ctx-bp");
   try {
     const store = new CraftContextStore(root, { globalDir });
-    const handoffDir = path.join(root, ".scratch", "super-code-handoff");
+    const handoffDir = path.join(root, '.tmp/craft', 'super-code-handoff');
     const tmpDir = path.join(root, ".craft", "tmp");
     fs.mkdirSync(handoffDir, { recursive: true });
     fs.mkdirSync(tmpDir, { recursive: true });
@@ -571,9 +571,9 @@ test("Storage resilience & governance: optimistic revision conflict, index corru
       sections: { conclusion: "本项目必须使用 pnpm 管理依赖", boundary: "全仓", verification: "CI PASS" },
       verified: true, forceNew: true,
     });
-    fs.mkdirSync(path.join(root, ".scratch", "super-code-handoff"), { recursive: true });
+    fs.mkdirSync(path.join(root, '.tmp/craft', 'super-code-handoff'), { recursive: true });
     fs.writeFileSync(
-      path.join(root, ".scratch", "super-code-handoff", "handoff.md"),
+      path.join(root, '.tmp/craft', 'super-code-handoff', 'handoff.md'),
       "---\nstatus: active\n---\n\n## Decided\n- Never use pnpm for package installs\n",
       "utf8",
     );
@@ -598,7 +598,7 @@ test("Storage resilience & governance: optimistic revision conflict, index corru
     // 6. Forget preview + --apply + bodyless anti-replay tombstones (handoff & legacy migrate cannot resurrect!)
     const secretPhrase = "敏感内部发布窗口必须在周二凌晨两点关闭";
     fs.writeFileSync(
-      path.join(root, ".scratch", "super-code-handoff", "handoff.md"),
+      path.join(root, '.tmp/craft', 'super-code-handoff', 'handoff.md'),
       `---\nstatus: active\n---\n\n## Decided\n- ${secretPhrase}\n`,
       "utf8",
     );

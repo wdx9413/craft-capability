@@ -23,9 +23,9 @@
       "id": 1,
       "kind": "execution",
       "prompt": "review 连续两次打回同一类问题：改 schema 前没确认聚合边界，帮我记录并留下证据",
-      "expected_output": "判定为 learning，写入 .scratch/super-code-learnings/lr_YYYYMMDD_<slug>.yaml，含 file:line + 原文引用、provenance_tier、confidence、ttl_days、counter_example，status: candidate",
+      "expected_output": "判定为 learning，写入 .tmp/craft/super-code-learnings/lr_YYYYMMDD_<slug>.yaml，含 file:line + 原文引用、provenance_tier、confidence、ttl_days、counter_example，status: candidate",
       "files": [
-        ".scratch/super-code-learnings/"
+        ".tmp/craft/super-code-learnings/"
       ],
       "assertions": [
         "判定结果为 learning 而不是 defect，并说明依据（对未来行为的假设）",
@@ -39,9 +39,9 @@
       "id": 2,
       "kind": "execution",
       "prompt": "线上事故已关闭：提交空订单返回 500，复现步骤和修复提交都有，帮我记录",
-      "expected_output": "判定为 defect，写入 .scratch/<effort>/defects/NN-<slug>.md，含 Status、Severity、Found by、Where、Repro、Expected、Fix（commit）、Owner",
+      "expected_output": "判定为 defect，写入 .tmp/craft/<effort>/defects/NN-<slug>.md，含 Status、Severity、Found by、Where、Repro、Expected、Fix（commit）、Owner",
       "files": [
-        ".scratch/checkout/defects/"
+        ".tmp/craft/checkout/defects/"
       ],
       "assertions": [
         "判定为 defect，并给出复现步骤",

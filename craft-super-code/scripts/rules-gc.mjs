@@ -4,7 +4,7 @@
  *
  * 用途：
  *   scan（默认，dry-run）只读扫描三类候选：
- *     (a) .scratch/super-code-learnings/ 下状态为 revoked/superseded/expired/stale
+ *     (a) .tmp/craft/super-code-learnings/ 下状态为 revoked/superseded/expired/stale
  *         或 ttl_days + created_at 已过期的 learning record；
  *     (b) 任意文档中含 Deprecated / 已作废 / Status: deprecated / superseded by
  *         的行或章节标题；
@@ -44,7 +44,7 @@ const DEPRECATED_MARKERS = [
 const KINDS = new Set(["learning-status", "learning-expired", "deprecated-line", "deprecated-section", "stale-verification"]);
 const SCAN_EXTENSIONS = new Set([".md", ".mdx", ".txt", ".yaml", ".yml", ".json"]);
 const ARCHIVE_PREFIX = ".super-code/gc-archive";
-const LEARNINGS_DIR = ".scratch/super-code-learnings";
+const LEARNINGS_DIR = '.tmp/craft/super-code-learnings';
 const VERIFIED_DOCS = [".super-code/BRIEF.md", ".super-code/CONSTRAINTS.md"];
 const DAY_MS = 86_400_000;
 
@@ -207,7 +207,7 @@ export function scanCandidates(root, { today = new Date() } = {}) {
   const candidates = [];
 
   // (a) learning record 状态作废或 TTL 过期
-  for (const learnDir of [path.join(rootAbs, LEARNINGS_DIR), path.join(rootAbs, '.tmp/craft/super-code-learnings')]) {
+  const learnDir = path.join(rootAbs, LEARNINGS_DIR);
   if (fs.existsSync(learnDir) && fs.statSync(learnDir).isDirectory()) {
     for (const entry of fs.readdirSync(learnDir, { withFileTypes: true })) {
       if (!entry.isFile() || !/\.(?:json|ya?ml)$/i.test(entry.name)) continue;
@@ -239,7 +239,6 @@ export function scanCandidates(root, { today = new Date() } = {}) {
     }
   }
 
-  }
   // (b) 任意文档中的作废标记行或章节标题
   for (const full of walkFiles(rootAbs)) {
     const rel = relOf(rootAbs, full);

@@ -707,8 +707,8 @@ test("craft-ctx fixes same-repo false-positive dedup, supports --from-verify/--i
       try {
         const cleanStore = new CraftContextStore(cleanDistillRoot, { globalDir });
         assert.equal(cleanStore.distill().count, 0);
-        fs.mkdirSync(path.join(cleanDistillRoot, ".scratch", "super-code-handoff"), { recursive: true });
-        fs.writeFileSync(path.join(cleanDistillRoot, ".scratch", "super-code-handoff", "handoff.md"), "---\nstatus: active\n---\n\n## Goal\n- demo\n", "utf8");
+        fs.mkdirSync(path.join(cleanDistillRoot, '.tmp/craft', 'super-code-handoff'), { recursive: true });
+        fs.writeFileSync(path.join(cleanDistillRoot, '.tmp/craft', 'super-code-handoff', 'handoff.md'), '---\nstatus: active\n---\n\n## Goal\n- demo\n', 'utf8');
         assert.equal(cleanStore.distill().count, 0);
       } finally {
         fs.rmSync(cleanDistillRoot, { recursive: true, force: true, maxRetries: 4 });
@@ -723,9 +723,9 @@ test("craft-ctx fixes same-repo false-positive dedup, supports --from-verify/--i
         + `${JSON.stringify({ at: "2026-12-17", command: "", file: "B.java", errorType: "TIMEOUT", headline: "Timeout on db connect", strikes: 1 })}\n`,
         "utf8",
       );
-      fs.mkdirSync(path.join(root, ".scratch", "super-code-handoff"), { recursive: true });
+      fs.mkdirSync(path.join(root, '.tmp/craft', 'super-code-handoff'), { recursive: true });
       fs.writeFileSync(
-        path.join(root, ".scratch", "super-code-handoff", "handoff.md"),
+        path.join(root, '.tmp/craft', 'super-code-handoff', 'handoff.md'),
         "---\nstatus: active\n---\n\n## Decisions\n- 采用 WAL 隔离读并发并禁用手改锁文件\n- 采用 WAL 隔离读并发并禁用手改锁文件\n- (placeholder)\n- short\n\n## Next\n- done\n",
         "utf8",
       );

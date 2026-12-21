@@ -22,7 +22,7 @@
     "domain": "docs/domain",
     "data": "docs/data",
     "architecture": "docs/architecture",
-    "issues": ".scratch",
+    "issues": ".tmp/craft",
     "erGenerator": "pnpm run docs:generate"
   },
   "riskOverrides": {

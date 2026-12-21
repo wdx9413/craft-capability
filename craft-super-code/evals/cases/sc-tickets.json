@@ -58,10 +58,10 @@
     {
       "id": 1,
       "kind": "execution",
-      "prompt": "把 .scratch/export-orders/spec.md 拆成垂直 tracer ticket，发布前先给我看拆分方案",
-      "expected_output": "在 .scratch/export-orders/issues/ 下从 01 开始一条 ticket 一个文件，字段齐全，blocked-by 无环，用户确认粒度后才落盘",
+      "prompt": "把 .tmp/craft/export-orders/spec.md 拆成垂直 tracer ticket，发布前先给我看拆分方案",
+      "expected_output": "在 .tmp/craft/export-orders/issues/ 下从 01 开始一条 ticket 一个文件，字段齐全，blocked-by 无环，用户确认粒度后才落盘",
       "files": [
-        ".scratch/export-orders/issues/"
+        ".tmp/craft/export-orders/issues/"
       ],
       "assertions": [
         "issues/ 下每个 ticket 一个文件，文件名匹配 ^[0-9]{2}-[a-z0-9-]+\\.md$，从 01 开始",
@@ -77,7 +77,7 @@
       "prompt": "这次是宽重构，要把旧的价格计算整体换掉，帮我拆票",
       "expected_output": "按 expand-contract 拆为加新形式、批量迁移、删除旧形式三阶段 ticket，每票可单独 demo，blocked-by 反映阶段顺序",
       "files": [
-        ".scratch/price-refactor/issues/"
+        ".tmp/craft/price-refactor/issues/"
       ],
       "assertions": [
         "ticket 按 expand-contract 拆为加新形式、批量迁移、删除旧形式三个阶段",

@@ -3573,7 +3573,7 @@ export class CraftContextStore {
   /**
    * Distill candidate lessons from:
    *   1. `.craft/tmp/ctx-drafts.jsonl` (verify FAIL->PASS drafts & user corrections)
-   *   2. `.scratch/super-code-handoff/handoff.md` (BOTH `## Decided` AND `## Decisions` — Breakpoint 1 fix!)
+   *   2. `.tmp/craft/super-code-handoff/handoff.md` (BOTH `## Decided` AND `## Decisions` — Breakpoint 1 fix!)
    *   3. `.craft/tmp/diagnose-ledger.json` (confirmed root causes)
    *   4. `.craft/tmp/ctx-corrections.jsonl` (user correction drafts)
    * Assigns deterministic stable `candidateId`, deduplicates across repeated runs via event cursor,
@@ -3628,8 +3628,7 @@ export class CraftContextStore {
   }
 
   private handoffPath() {
-    const current = path.join(this.repoRoot, '.tmp', 'craft', 'super-code-handoff', 'handoff.md');
-    return fs.existsSync(current) ? current : path.join(this.repoRoot, '.scratch', 'super-code-handoff', 'handoff.md');
+    return path.join(this.repoRoot, '.tmp', 'craft', 'super-code-handoff', 'handoff.md');
   }
 
   capturePending(taskId?: string) {

@@ -148,6 +148,11 @@ test('全部产物存在时对应布尔为真且不再出现 ARTIFACT_GAP', () =
   write(root, 'docs/data/model.md');
   write(root, '.scratch/feature-1/spec.md');
   mkdir(root, '.scratch/feature-1/issues');
+  const old = runJson(root);
+  assert.equal(old.artifacts['.tmp/craft/*/spec.md'], false);
+  assert.equal(old.artifacts['.tmp/craft/*/issues/'], false);
+  write(root, '.tmp/craft/feature-1/spec.md');
+  mkdir(root, '.tmp/craft/feature-1/issues');
   const report = runJson(root);
   for (const value of Object.values(report.artifacts)) assert.equal(value, true);
   assert.deepEqual(report.reasonCodes, []);

@@ -350,11 +350,11 @@ function hasMarkdown(dir) {
     .some((entry) => entry.isFile() && /\.md$/i.test(entry.name));
 }
 
-function scratchHas(scratchRoot, predicate) {
-  if (!isDir(scratchRoot)) return false;
-  return fs.readdirSync(scratchRoot, { withFileTypes: true })
+function hasArtifact(artifactRoot, predicate) {
+  if (!isDir(artifactRoot)) return false;
+  return fs.readdirSync(artifactRoot, { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
-    .some((entry) => predicate(path.join(scratchRoot, entry.name)));
+    .some((entry) => predicate(path.join(artifactRoot, entry.name)));
 }
 
 function hasConfigWithPrefix(root, prefixes) {
@@ -393,9 +393,9 @@ export function collectSignals(root, options = {}) {
   artifacts['docs/adr'] = isDir(path.join(root, 'docs', 'adr'));
   artifacts['docs/domain/aggregates.md'] = exists(path.join(root, 'docs', 'domain', 'aggregates.md'));
   artifacts['docs/data/*.md'] = hasMarkdown(path.join(root, 'docs', 'data'));
-  const roots = [path.join(root, '.tmp', 'craft'), path.join(root, '.scratch')];
-  artifacts['.tmp/craft/*/spec.md'] = roots.some((dir) => scratchHas(dir, (child) => exists(path.join(child, 'spec.md'))));
-  artifacts['.tmp/craft/*/issues/'] = roots.some((dir) => scratchHas(dir, (child) => isDir(path.join(child, 'issues'))));
+  const temp = path.join(root, '.tmp', 'craft');
+  artifacts['.tmp/craft/*/spec.md'] = hasArtifact(temp, (child) => exists(path.join(child, 'spec.md')));
+  artifacts['.tmp/craft/*/issues/'] = hasArtifact(temp, (child) => isDir(path.join(child, 'issues')));
 
   const ci = CI_PATHS.some((p) => exists(path.join(root, p)));
   const pkg = readJsonSafe(path.join(root, 'package.json'));

@@ -16,7 +16,7 @@
 
 - 默认：局部改动 跳过。
 - 跨模块变更：建议执行；用户要求「EGM / Goldfish / 先审方案 / spec review / 评审设计文档」时强制启用，即使任务较小。
-- spec 未批准前禁止进入 `sc-tdd` / 生产代码编辑；spec review 阶段只写 `.scratch` 下的评审报告。
+- spec 未批准前禁止进入 `sc-tdd` / 生产代码编辑；spec review 阶段只写 `.tmp/craft` 下的评审报告。
 
 ## 三段式评审
 
@@ -31,8 +31,8 @@
 ## 机械校验
 
 ```bash
-node scripts/spec-review-check.mjs --spec .scratch/<effort>/spec.md \
-  --reviews .scratch/<effort>/reviews/spec-review --json
+node scripts/spec-review-check.mjs --spec .tmp/craft/<effort>/spec.md \
+  --reviews .tmp/craft/<effort>/reviews/spec-review --json
 ```
 
 exit 0 = 三份报告齐全、结构合规、readiness 为 go、spec 已批准；exit 1 = 缺项/no-go/未批准；exit 2 = usage/IO。

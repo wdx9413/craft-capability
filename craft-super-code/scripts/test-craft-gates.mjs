@@ -392,8 +392,8 @@ test('stop-gate allows high context and enforces loop/quality, loop tick, verify
 test('craft-handoff rollover generates handoff and only explicitly spawns same-workspace Antigravity conversation or falls back cleanly', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "craft-rollover-"));
   try {
-    assert.match(buildRolloverPrompt('.scratch/super-code-handoff/handoff.md'), /Next/);
-    assert.match(buildRolloverPrompt(".scratch/super-code-handoff/handoff.md", "sess-99"), /来源会话引用：sess-99/);
+    assert.match(buildRolloverPrompt('.tmp/craft/super-code-handoff/handoff.md'), /Next/);
+    assert.match(buildRolloverPrompt('.tmp/craft/super-code-handoff/handoff.md', 'sess-99'), /来源会话引用：sess-99/);
     const cmdsPlain = buildResumeCommands("line1\nline2");
     assert.match(cmdsPlain.antigravity, /^agy -i '/);
     assert.match(cmdsPlain.claude, /^claude '/);
@@ -422,7 +422,7 @@ test('craft-handoff rollover generates handoff and only explicitly spawns same-w
     const badRoot = await runRollover({ root: path.join(root, "missing"), reason: "context-threshold", title: "", model: "", data: null, dryRun: false }, { env: {} });
     assert.equal(badRoot.exitCode, 2);
 
-    assert.equal(fs.existsSync(path.join(root, '.scratch')), false);
+    assert.equal(fs.existsSync(path.join(root, '.tmp/craft')), false);
     const agEnv = { ANTIGRAVITY_LS_ADDRESS: 'localhost', ANTIGRAVITY_CSRF_TOKEN: 'test', ANTIGRAVITY_CONVERSATION_ID: 'ag1' };
     let calls = 0;
     const prepare = () => runRollover({ root, reason: 'manual' }, { env: agEnv, fetch: () => { calls++; } });

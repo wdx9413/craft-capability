@@ -89,7 +89,7 @@ allowed-tools: Read Grep Glob Bash
 
 ### 步骤 3.5：Goldfish spec review（spec/design 文档，不是代码 diff）
 
-当用户说「EGM / Goldfish / 先审方案 / spec review / 评审设计文档」，或跨模块变更且 spec 尚未批准实现时，按 `references/spec-review-protocol.md` 做三段式评审。三个 fresh-context 评审者只读 spec + 引用产物，不看起草对话：先 comprehension check，再 adversarial gap review，最后 implementation readiness。报告分别写 `spec-comprehension.md`、`spec-gaps.md`、`spec-readiness.md`；readiness 给 `Decision: go|no-go`。此模式不改生产代码，只写 `.scratch` 评审报告。宿主无法提供 fresh context 时写 `unavailable`，不要伪造评审。
+当用户说「EGM / Goldfish / 先审方案 / spec review / 评审设计文档」，或跨模块变更且 spec 尚未批准实现时，按 `references/spec-review-protocol.md` 做三段式评审。三个 fresh-context 评审者只读 spec + 引用产物，不看起草对话：先 comprehension check，再 adversarial gap review，最后 implementation readiness。报告分别写 `spec-comprehension.md`、`spec-gaps.md`、`spec-readiness.md`；readiness 给 `Decision: go|no-go`。此模式不改生产代码，只写 `.tmp/craft` 评审报告。宿主无法提供 fresh context 时写 `unavailable`，不要伪造评审。
 
 ### 步骤 4：复审与人工决策
 

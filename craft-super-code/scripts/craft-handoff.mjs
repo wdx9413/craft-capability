@@ -39,7 +39,7 @@ export function collectMultiRepoSummary(root, repoNames) {
     const head = git(["rev-parse", "--short", "HEAD"]);
     const porcelain = git(["status", "--porcelain"]);
     const dirty = porcelain
-      ? porcelain.split(/\r?\n/u).filter((l) => l.length >= 4 && !/^(?:\.craft|\.super-code|\.tmp\/craft|\.scratch)\//u.test(l.slice(3).trim())).length
+      ? porcelain.split(/\r?\n/u).filter((l) => l.length >= 4 && !/^(?:\.craft|\.super-code|\.tmp\/craft)\//u.test(l.slice(3).trim())).length
       : 0;
     const tmp = path.join(dir, ".craft", "tmp");
     const v = readJsonQuiet(path.join(tmp, "verify-last.json"));

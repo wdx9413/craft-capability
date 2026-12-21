@@ -24,7 +24,7 @@ function makeRoot() {
 }
 
 function writeTicket(root, filename, body) {
-  const issues = path.join(root, '.scratch', 'issues');
+  const issues = path.join(root, '.tmp/craft', 'issues');
   fs.mkdirSync(issues, { recursive: true });
   fs.writeFileSync(path.join(issues, filename), body);
   return issues;
@@ -52,7 +52,7 @@ function run(args) {
   };
 }
 
-function runJson(root, issues = '.scratch/issues') {
+function runJson(root, issues = '.tmp/craft/issues') {
   const result = run(['--root', root, '--issues', issues, '--json']);
   assert.equal(result.code === 0 || result.code === 1, true, `stderr: ${result.stderr}`);
   assert.equal(result.stdout.split(/\r?\n/).filter(Boolean).length, 1, 'JSON 模式 stdout 必须只有一行');
@@ -248,7 +248,7 @@ test('unit_bracket 可选：四段齐全通过，缺段失败', () => {
 test('文本模式按 file:field 输出错误并汇总 FAIL', () => {
   const root = makeRoot();
   writeTicket(root, '01-a.md', 'blocked-by: 无\n');
-  const result = run(['--root', root, '--issues', '.scratch/issues']);
+  const result = run(['--root', root, '--issues', '.tmp/craft/issues']);
   assert.equal(result.code, 1);
   assert.match(result.stdout, /01-a\.md:target/);
   assert.match(result.stdout, /FAIL/);

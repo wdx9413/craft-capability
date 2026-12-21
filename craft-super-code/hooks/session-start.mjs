@@ -3,7 +3,7 @@
  * session-start.mjs — Lightweight tri-host `SessionStart` recovery hook.
  *
  * Checks for:
- *   1) Explicit handoff snapshot or opt-in legacy index
+ *   1) Explicit handoff snapshot
  *   2) Active `running` `.super-code/loop/state.json`
  *   3) Pending troubleshooting drafts in `.craft/tmp/ctx-drafts.jsonl`
  *
@@ -19,7 +19,6 @@ import { fileURLToPath } from "node:url";
 import { recordTrace } from "craft-common-base/trace";
 import { summarizeActiveWorktrees } from "../scripts/lib/git-topology.mjs";
 
-const FRESHNESS_MS = 24 * 60 * 60 * 1000;
 const MAX_SUMMARY_CHARS = 900;
 
 function readJsonSafe(filePath) {
@@ -48,19 +47,10 @@ export function buildRecoverySummary(root, nowMs = Date.now()) {
   }
 
   const selected = process.env.SC_HANDOFF_FILE;
-  const handoffIdx = selected || process.env.SC_LEGACY_HANDOFF !== "on" ? null : readJsonSafe(path.join(root, '.super-code', 'handoff-index.json'));
-  if (selected && /^(?:\.scratch|\.tmp\/craft)\/super-code-handoff\/[a-f0-9]{24}\/[a-f0-9-]{36}\.md$/u.test(selected)
+  if (selected && /^\.tmp\/craft\/super-code-handoff\/[a-f0-9]{24}\/[a-f0-9-]{36}\.md$/u.test(selected)
       && fs.existsSync(path.join(root, selected))) {
     lines.push(`Handoff active: read ${selected} before restarting work.`);
   }
-  if (handoffIdx && handoffIdx.status === "active" && typeof handoffIdx.path === "string") {
-    const absHandoff = path.resolve(root, handoffIdx.path);
-    const ts = Date.parse(String(handoffIdx.generated_at));
-    if (absHandoff.startsWith(path.resolve(root) + path.sep) && !state.stale && fs.existsSync(absHandoff) && Number.isFinite(ts) && nowMs - ts >= 0 && nowMs - ts <= FRESHNESS_MS) {
-      lines.push(`Handoff active: read ${handoffIdx.path} before restarting work.`);
-    }
-  }
-
   const loopState = readJsonSafe(path.join(root, ".super-code", "loop", "state.json"));
   if (loopState && loopState.status === "running") {
     const pending = Array.isArray(loopState.features)

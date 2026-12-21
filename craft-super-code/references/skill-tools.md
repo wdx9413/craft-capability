@@ -38,7 +38,7 @@
 
 ## sc-tickets
 
-- 发布 ticket 前硬门：`node scripts/tickets-check.mjs --root . --issues .scratch/<effort>/issues --json`。失败（编号断档、缺字段、acceptance 无效、悬空依赖、环）→ 修 ticket 后重跑，再进入人确认粒度。
+- 发布 ticket 前硬门：`node scripts/tickets-check.mjs --root . --issues .tmp/craft/<effort>/issues --json`。失败（编号断档、缺字段、acceptance 无效、悬空依赖、环）→ 修 ticket 后重跑，再进入人确认粒度。
 
 ## sc-tdd
 
@@ -56,8 +56,8 @@
 
 ## spec 生命周期（交付后）
 
-- 归档：`node scripts/spec-archive.mjs --root . --spec .scratch/<effort>/spec.md --json` 把已交付 spec 归档到 `docs/specs/archive/<date>-<slug>/` 并追加 INDEX。
-- 收敛：`node scripts/spec-converge.mjs --root . --spec <spec> --issues .scratch/<effort>/issues --unmet "未满足项"` 把未实现项 append-only 生成为新 ticket（不改写已批准 spec），生成的 ticket 必须过 tickets-check。
+- 归档：`node scripts/spec-archive.mjs --root . --spec .tmp/craft/<effort>/spec.md --json` 把已交付 spec 归档到 `docs/specs/archive/<date>-<slug>/` 并追加 INDEX。
+- 收敛：`node scripts/spec-converge.mjs --root . --spec <spec> --issues .tmp/craft/<effort>/issues --unmet "未满足项"` 把未实现项 append-only 生成为新 ticket（不改写已批准 spec），生成的 ticket 必须过 tickets-check。
 
 ## 任务账本
 

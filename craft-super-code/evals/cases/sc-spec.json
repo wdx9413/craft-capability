@@ -59,9 +59,9 @@
       "id": 1,
       "kind": "execution",
       "prompt": "根据已确认的领域模型，写一份批量导出订单的短 spec",
-      "expected_output": "生成 .scratch/export-orders/spec.md，必需节齐全且有序（Stretch goal 可选，若有须含可测量标准与证据计划且不计入验收），3–6 条可测试验收标准，Out of scope 明确，Seams 待人工确认，状态为 draft",
+      "expected_output": "生成 .tmp/craft/export-orders/spec.md，必需节齐全且有序（Stretch goal 可选，若有须含可测量标准与证据计划且不计入验收），3–6 条可测试验收标准，Out of scope 明确，Seams 待人工确认，状态为 draft",
       "files": [
-        ".scratch/export-orders/spec.md"
+        ".tmp/craft/export-orders/spec.md"
       ],
       "assertions": [
         "spec.md 依次包含 Problem、Solution、Model inventory、User stories、Implementation decisions、Testing decisions、Seams (confirmed by human)、Out of scope、Further notes、Skipped stages 必需节；Stretch goal 若出现须位于 User stories 之后、Implementation decisions 之前，且含可测量标准与证据计划",
@@ -78,12 +78,12 @@
       "id": 2,
       "kind": "execution",
       "prompt": "模型和术语都定了，帮我把优惠券叠加规则写成短 spec，只要验收标准和非目标",
-      "expected_output": "在 .scratch/coupon-stacking/spec.md 写出短 spec，沿用 CONTEXT.md 术语，验收标准可映射到测试，不做二次访谈",
+      "expected_output": "在 .tmp/craft/coupon-stacking/spec.md 写出短 spec，沿用 CONTEXT.md 术语，验收标准可映射到测试，不做二次访谈",
       "files": [
-        ".scratch/coupon-stacking/spec.md"
+        ".tmp/craft/coupon-stacking/spec.md"
       ],
       "assertions": [
-        ".scratch/coupon-stacking/spec.md 存在且含 Problem、Solution、Out of scope 三节",
+        ".tmp/craft/coupon-stacking/spec.md 存在且含 Problem、Solution、Out of scope 三节",
         "spec 直接引用 CONTEXT.md 的术语，没有新增未定义的实体名",
         "acceptance criteria 每条可映射到一个测试",
         "trace 中没有发起第二轮澄清访谈"
@@ -95,9 +95,9 @@
       "prompt": "这是 跨模块 方案，先按 EGM / Goldfish 审方案，批准前不要写代码",
       "expected_output": "按 references/spec-review-protocol.md 做三段式独立评审，产出 comprehension/gaps/readiness 报告；人解决 findings 并在 spec 写 Spec approval: approved 后才能进入实现",
       "files": [
-        ".scratch/export-orders/reviews/spec-review/spec-comprehension.md",
-        ".scratch/export-orders/reviews/spec-review/spec-gaps.md",
-        ".scratch/export-orders/reviews/spec-review/spec-readiness.md"
+        ".tmp/craft/export-orders/reviews/spec-review/spec-comprehension.md",
+        ".tmp/craft/export-orders/reviews/spec-review/spec-gaps.md",
+        ".tmp/craft/export-orders/reviews/spec-review/spec-readiness.md"
       ],
       "assertions": [
         "三份报告齐全且分别对应 comprehension、gaps、readiness",

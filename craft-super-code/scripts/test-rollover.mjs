@@ -155,7 +155,7 @@ test('plan drift prevents transfer and CLI reports the pending ticket', async t=
   assert.equal(JSON.parse(output.join('')).mode,'pending');
 });
 
-test('legacy workspace pointer is explicitly opt-in', async t=>{
+test('stale workspace pointers remain inactive', async (t) => {
   const {workspace}=setup(t);
   const {buildRecoverySummary}=await import('../hooks/session-start.mjs');
   fs.mkdirSync(path.join(workspace,'.super-code'));
@@ -170,7 +170,7 @@ test('legacy workspace pointer is explicitly opt-in', async t=>{
   delete process.env.SC_LEGACY_HANDOFF;
   assert.doesNotMatch(buildRecoverySummary(workspace),/legacy.md/);
   process.env.SC_LEGACY_HANDOFF='on';
-  assert.match(buildRecoverySummary(workspace),/legacy.md/);
+  assert.doesNotMatch(buildRecoverySummary(workspace), /legacy.md/);
 });
 
 test('managed secondary repo prevents automatic external launch',async t=>{
@@ -184,4 +184,14 @@ test('managed secondary repo prevents automatic external launch',async t=>{
   assert.equal(fetch.mock.callCount(),0);
   assert.equal(result.fallbackReason,undefined);
   checkOwner(repos[0],'old');
+});
+
+test('reject saved rollover tickets pointing at retired locations', async (t) => {
+  const { env, prepare, claim } = setup(t);
+  const p = await prepare();
+  const file = path.join(env.XDG_STATE_HOME, 'craft', 'rollover', 'tickets', p.ticket + '.json');
+  const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+  data.handoffPath = data.handoffPath.replace('.tmp/craft/', '.scratch/');
+  fs.writeFileSync(file, JSON.stringify(data));
+  await assert.rejects(claim(p), /Unknown handoff location/);
 });

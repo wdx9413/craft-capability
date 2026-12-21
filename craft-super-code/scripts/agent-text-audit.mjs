@@ -35,7 +35,7 @@ const DEFAULT_INCLUDE = [
   "skills/**/SKILL.md", "commands/*.md", "references/*.md", "docs/**/*.md",
   "README.md", "CONTEXT.md", "CONSTRAINTS.md", "DOD.md",
 ];
-const DEFAULT_EXCLUDE = ['**/.tmp/craft/**', '**/.scratch/**', '**/.super-code/**', '**/node_modules/**', '**/dist/**', '**/.git/**'];
+const DEFAULT_EXCLUDE = ['**/.tmp/craft/**', '**/.super-code/**', '**/node_modules/**', '**/dist/**', '**/.git/**'];
 
 function usage() {
   return `agent-text-audit.mjs — inventory agent-facing text and score ablations

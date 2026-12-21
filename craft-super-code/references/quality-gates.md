@@ -180,8 +180,8 @@ node scripts/usage-report.mjs --input usage-host.json --metric total_tokens
 ## 8.4 Goldfish spec review
 
 ```bash
-node scripts/spec-review-check.mjs --spec .scratch/<effort>/spec.md \
-  --reviews .scratch/<effort>/reviews/spec-review --json
+node scripts/spec-review-check.mjs --spec .tmp/craft/<effort>/spec.md \
+  --reviews .tmp/craft/<effort>/reviews/spec-review --json
 ```
 
 - 协议见 `references/spec-review-protocol.md`：comprehension → gaps → readiness 三段式，fresh-context 由宿主保证。
