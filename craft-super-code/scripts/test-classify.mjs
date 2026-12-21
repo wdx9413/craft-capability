@@ -455,3 +455,13 @@ test('changing only configuration commitments needs confirmation too', () => {
   assert.equal(gate('settings.json,app.js', '--approve-plan').action, 'IMPLEMENT');
   assert.equal(gate('app.js').action, 'WAIT_PLAN');
 });
+
+test('source baseline requires one file and a gate', () => {
+  const root = makeRoot();
+  const flag = '--requirements-file';
+  for (const args of [[flag], [flag, '--json'], [flag, 'a', flag, 'b']]) {
+    assert.equal(run(['--root', root, '--gate', 'plan', ...args]).code, 2);
+  }
+  assert.equal(run(['--root', root, flag, 'a']).code, 2);
+  assert.equal(runJson(root).requirementsBaseline, null);
+});

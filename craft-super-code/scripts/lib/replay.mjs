@@ -42,8 +42,30 @@ function consistentSuites(report) {
     report[key] === undefined || report[key] === count);
 }
 
+// One isolated node:test case. Use the final process summary, not per-file summaries.
+function nodeCase(report, item) {
+  if (!Array.isArray(report?.events)) return 'unknown';
+  const { events, assertionEvidence: proof } = report;
+  if (proof?.reason !== 'verified' || proof.expected !== 1 || proof.missing !== 0 ||
+    !/^[a-f0-9]{64}$/u.test(report.source)) return 'unknown';
+  const outcomes = events.filter((e) => ['test:pass', 'test:fail'].includes(e.type));
+  const totals = events.filter((e) => e.type === 'test:summary' && !e.data.file);
+  if (outcomes.length !== 1 || totals.length !== 1 || events.at(-1) !== totals[0]) return 'unknown';
+  const { success, counts } = totals[0].data;
+  const { type, data } = outcomes[0];
+  const failed = type === 'test:fail';
+  if (data.name !== item || data.skip || data.todo || data.details.type !== 'test' ||
+      success !== !failed || counts.tests !== 1 || counts.passed !== Number(success) ||
+      counts.failed !== Number(failed) || counts.skipped !== 0 || counts.todo !== 0 ||
+      counts.cancelled !== 0) return 'unknown';
+  if (!failed && !data.details.error) return 'passed';
+  if (failed && data.details.error?.cause?.code === 'ERR_ASSERTION') return 'failed';
+  return 'unknown';
+}
+
 export function checkRun(run, item) {
   const { report } = run;
+  if (run.runner === 'node') return nodeCase(report, item);
   if (run.runner === 'pytest') return pytestCase(report, item);
   if (run.runner === 'go') return goCase(report, item);
   if (!consistentSuites(report)) return 'unknown';
@@ -66,13 +88,14 @@ export function checkRun(run, item) {
 // This verifies supplied evidence, never the provenance of the supplied test environment.
 export function replay(before, after, item) {
   const runner = before?.runner ?? 'jest';
-  if (!['go', 'pytest', 'jest'].includes(runner) || (after?.runner ?? 'jest') !== runner) {
+  if (!['go', 'pytest', 'jest', 'node'].includes(runner) || (after?.runner ?? 'jest') !== runner) {
     return { previous: 'unknown', current: 'unknown', reproduced: false, source: 'unsupported', advisory: true, code: 3 };
   }
   const previous = check(before, item);
   const current = check(after, item);
   const reproduced = previous === 'failed' && current === 'passed' && before.trigger === after.trigger &&
-    before.revision !== after.revision && isDeepStrictEqual(before.fixture, after.fixture);
+    before.revision !== after.revision && isDeepStrictEqual(before.fixture, after.fixture) &&
+    (runner !== 'node' || before.report.source === after.report.source);
   return { previous,
     current,
     reproduced,

@@ -15,6 +15,7 @@
  * 2 用法/IO 错误。--json 时 stdout 仅输出单行 JSON，日志与错误走 stderr。
  */
 import fs from 'node:fs';
+import { readBaseline } from './lib/source-baseline.mjs';
 import { lifecyclePlan } from './lib/lifecycle.mjs';
 import { implementationFiles } from './lib/progress.mjs';
 import { productStatus } from './lib/delivery.mjs';
@@ -175,6 +176,7 @@ function usage() {
 选项：
   --root DIR       项目根目录（默认：当前目录）
   --json           stdout 仅输出单行 JSON
+  --requirements-file FILE   对照仓内原始需求 JSON，绑定后自动沿用
   --files LIST     逗号分隔的待改文件路径，用于受保护路径命中
   --keywords LIST  逗号分隔的需求关键词，用于风险主题与阶段建议
   --mode manual|auto  默认为手动确认，明确要求全自动时使用 auto
@@ -226,6 +228,12 @@ function parseArgs(argv) {
         break;
       case '--json':
         args.json = true;
+        break;
+      case '--requirements-file':
+        if (args.requirementsFile || !argv[i + 1]?.trim() || argv[i + 1].startsWith('-')) {
+          throw new UsageError('--requirements-file requires one file');
+        }
+        args.requirementsFile = argv[++i];
         break;
       case '--files': {
         const value = argv[++i];
@@ -301,6 +309,7 @@ function parseArgs(argv) {
   if (args.gate !== 'acceptance' && (args['verify-exit'] || args['review-verdict'])) {
     throw new UsageError('check results require --gate acceptance');
   }
+  if (args.requirementsFile && !args.gate) throw new UsageError('--requirements-file requires --gate');
   if (args.approvePlan && args.gate !== 'plan') {
     throw new UsageError('--approve-plan requires --gate plan');
   }
@@ -441,6 +450,7 @@ export function collectSignals(root, options = {}) {
   const acceptanceItems = Array.isArray(options.acceptanceItems) ? options.acceptanceItems : [];
   const thresholds = options.thresholds;
   const planHash = computePlanHash({
+    requirementsBaseline: options.requirementsBaseline,
     thresholds,
     constraints: options.constraints,
     planSummary: options.planSummary || '',
@@ -465,6 +475,7 @@ export function collectSignals(root, options = {}) {
     taskId,
     planHash,
     thresholds,
+    requirementsBaseline: options.requirementsBaseline ?? null,
     lifecycle: lifecyclePlan(checks, files),
     branch,
     updatedAt,
@@ -544,7 +555,7 @@ function formatText(report) {
   if (report.contractHints?.length > 0) {
     lines.push(`contractHints: ${report.contractHints.map((h) => `${h.kind}(${h.command})`).join('; ')}`);
   }
-  if (report.confirmationReasons) lines.push(report.blockingReason);
+  if (report.blockingReason) lines.push(report.blockingReason);
   if (report.action) lines.push(`action: ${report.action}`);
   return lines.join('\n');
 }
@@ -592,6 +603,7 @@ function persistTaskGate(root, report, options) {
         taskId: report.taskId,
         planHash: report.planHash,
         thresholds: report.thresholds,
+        requirementsBaseline: report.requirementsBaseline,
         lifecycle: true,
         planSummary: options.planSummary || '',
         gate: options.gate,
@@ -651,12 +663,24 @@ export function main(argv = process.argv.slice(2)) {
     options.constraints = [...new Set([...(prior.task.constraints || []), ...(options.constraints || [])])];
     if (!options.planSummary) options.planSummary = prior.task.planSummary;
     if (!options.acceptance.length) options.acceptance = prior.task.acceptanceItems;
+    options.requirementsFile ??= prior.task.requirementsBaseline?.file;
   }
   const thresholds = {
     lineThreshold: options.lineThreshold ?? prior.task?.thresholds?.lineThreshold ?? 100,
     branchThreshold: options.branchThreshold ?? prior.task?.thresholds?.branchThreshold ?? 100,
   };
+  let requirementsBaseline;
+  let sourceError;
+  if (options.requirementsFile) {
+    try {
+      requirementsBaseline = readBaseline(root, options.requirementsFile,
+        options.acceptance, options.files);
+    } catch (error) {
+      sourceError = error.message;
+    }
+  }
   const report = collectSignals(root, {
+    requirementsBaseline,
     thresholds,
     mode: options.mode,
     files: options.files,
@@ -687,7 +711,21 @@ export function main(argv = process.argv.slice(2)) {
         }
       }
     }
-    persistTaskGate(root, report, options);
+    const baseline = previous?.requirementsBaseline;
+    if (sourceError) {
+      report.action = 'BLOCKED';
+      report.ok = false;
+      report.blockingReason = sourceError;
+    } else if (requirementsBaseline && previous?.approvedPlanHash && !options.approvePlan &&
+      (baseline?.file !== requirementsBaseline.file ||
+      baseline.digest !== requirementsBaseline.digest)) {
+      report.action = options.gate === 'plan' ? 'WAIT_PLAN' : 'BLOCKED';
+      report.ok = false;
+      report.human_confirmation_required = true;
+      report.blockingReason = '原始需求清单来源或内容已变化，请重新确认计划';
+    } else {
+      persistTaskGate(root, report, options);
+    }
   }
   recordTrace({
     plugin: 'craft-super-code',

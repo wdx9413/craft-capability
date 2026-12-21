@@ -4,6 +4,8 @@ import { sessionHealth } from './lib/session-health.mjs';
 import { recordStage } from './lib/lifecycle.mjs';
 import { evaluateDeliveryEvidence } from './lib/task-state.mjs';
 import { deliveryGuard, advance, runDelivery, driveDelivery } from './lib/advance.mjs';
+import { probeNode } from './lib/node-probe.mjs';
+import { certify } from './lib/certification.mjs';
 import { replay } from './lib/replay.mjs';
 import { report } from './lib/report.mjs';
 import { requirements } from './lib/requirements.mjs';
@@ -37,8 +39,8 @@ function suggestedTests(root, file) {
   } catch { return { advisory: true, unavailable: true }; }
 }
 
-runTool('delivery', ['run-mapped', 'impact', 'file', 'before', 'item', 'usage', 'links', 'actor', 'data', 'tokens', 'host', 'ctx-use-id'], [], ({ root, opts, args: [cmd] }) => {
-  if (opts.help) return { text: 'Usage: craft-delivery session|stage|advance|run|drive|replay|requirements|joint|map|qa|retire|observe|status|measure|metrics|checkpoint|export|import [--file PATH] [--impact REPORT] [--run-mapped BINDING] [--actor SESSION --data JSON] [--ctx-use-id ID] [--tokens N | --usage FILE [--links FILE]] [--host HOST] [--root DIR --task-id ID --json]' };
+runTool('delivery', ['run-mapped', 'impact', 'file', 'before', 'item', 'usage', 'links', 'actor', 'data', 'tokens', 'host', 'ctx-use-id'], [], ({ root, git, opts, args: [cmd] }) => {
+  if (opts.help) return { text: 'Usage: craft-delivery session|stage|advance|run|drive|probe-node|certify|replay|requirements|joint|map|qa|retire|observe|status|measure|metrics|checkpoint|export|import [--file PATH] [--impact REPORT] [--run-mapped BINDING] [--actor SESSION --data JSON] [--ctx-use-id ID] [--tokens N | --usage FILE [--links FILE]] [--host HOST] [--root DIR --task-id ID --json]' };
   if (cmd === 'advance' || cmd === 'run' || cmd === 'drive') {
     const selected = opts['task-id'] || process.env.SC_TASK_ID || readTaskState(root).taskId;
     const params = [root, selected, opts['run-mapped'], opts['ctx-use-id']];
@@ -47,6 +49,8 @@ runTool('delivery', ['run-mapped', 'impact', 'file', 'before', 'item', 'usage', 
   }
   requireInput(cmd === 'joint' || opts['run-mapped'] === undefined, 'Expected advance, run or joint');
   if (opts.links !== undefined) requireInput(cmd === 'measure' && opts.usage && opts.links, 'Expected measure --usage FILE --links FILE');
+  if (cmd === 'probe-node') return probeNode(root, opts.file);
+  if (cmd === 'certify') return certify(root, git, report(root, opts.file));
   if (cmd === 'replay') return replay(report(root, opts.before), report(root, opts.file), opts.item);
   if (cmd === 'requirements') return requirements(report(root, opts.file), opts.before && report(root, opts.before));
   if (cmd === 'joint') {

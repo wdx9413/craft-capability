@@ -134,7 +134,11 @@ export function decideWriteGuard(input, options = {}) {
       }
     }
     if (gate?.lifecycle && state.effectiveApproved) {
-      const pending = evaluateDeliveryEvidence(root, { taskId: gate.taskId }).stage;
+      const evidence = evaluateDeliveryEvidence(root, { taskId: gate.taskId });
+      if (evidence.blockingCheck?.name === 'requirements_source') {
+        return deny(evidence.blockingCheck.reason);
+      }
+      const pending = evidence.stage;
       if (pending?.before) return deny(`Super Code: 请先完成 ${pending.title}`);
       if (pending?.stage === 'deliver') {
         const { current, progress } = pending;

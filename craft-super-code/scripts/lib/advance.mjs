@@ -29,6 +29,9 @@ function nextAction(root, taskId, evidence = evaluateDeliveryEvidence(root, { ta
   if (!task.acceptanceItems.length) return { action: 'define_acceptance', mode };
   if (taskGoal(task).constraints.includes('read_only')) return { action: 'check_read_only', mode };
   const stage = evidence.stage;
+  if (evidence.blockingCheck?.name === 'requirements_source') {
+    return { action: 'revise_scope', mode, reason: evidence.blockingCheck.reason };
+  }
   if (evidence.blockingCheck?.name === 'scope') return { action: 'revise_scope', mode };
   if (stage?.stage === 'deliver') return { action: 'deliver', mode, stage };
   if (stage?.before) return { action: stage.stage, mode, stage };

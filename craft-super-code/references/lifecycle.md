@@ -81,3 +81,43 @@ DATA 是含 stage、binding、result 和 evidence 的 JSON 对象。result 为 p
 - **谁来判断**。实现者登记 map。独立评审会话核对完整变更后执行 `craft-review --task-id ID --record-verdict LGTM --actor SESSION --summary "具体检查结论" --json`。第三个会话从用户入口验收，使用 `craft-delivery qa --task-id ID --actor SESSION --data JSON --json`。SESSION 始终用操作者自己的标识，有 SC_SESSION_ID 时必须一致。不能代签。每项分别记录观察与证据，不接受笼统通过、将观察复制到证据、跨场景重复同一对记录。重跑验证、覆盖率、评审或重做映射后重新核对 QA。
 - **证据边界**。对直接使用 `node --test` 的映射，检查本次 V8 记录中对应测试进程是否执行了现存的 JS、TS 实现文件。仅用于初始化的独立相对路径 import 或 require 语句不计为实现命中。子进程只能归因到整组测试，无法归属时按场景拆开命令重跑。遇到 missing_test_or_execution_link 时核对命令是否列全测试、断言是否执行、目标源码是否命中和报告是否超限。转译产物路径可能与源文件不同。其他运行器仍需核实原生报告。文件被加载不能证明目标逻辑正确，断言筛查也无法识别所有无意义断言。
 - **剩余风险**。按需求逐条核对场景清单，遗漏的需求无法靠覆盖率发现。会话标签和本地回执用于追溯，不能防止有本机写权限的人伪造。需强制隔离时由受保护的 CI 复跑，并由独立身份审批。缺独立证据时报告尚未验证。
+
+## 对照原始需求
+
+收到已有需求清单时，在计划阶段传 `--requirements-file docs/requirements.json`。清单应由用户或需求负责人确认，保存于仓内已有文件。逐条核对原始描述、失败路径、非目标和边界条件。避免从实现结果倒推清单。下面是一个例子。
+
+```json
+[
+  {"id":"owner","acceptance":["本人查询返回指定订单"],"scopeFiles":["query.js","test-query.js"]},
+  {"id":"other","acceptance":["他人查询不泄露订单"],"scopeFiles":["query.js","test-query.js"]}
+]
+```
+
+```sh
+node "$PLUGIN_ROOT/bin/craft-classify.mjs" --task-id orders --gate plan --mode auto \
+  --requirements-file docs/requirements.json --files query.js,test-query.js \
+  --acceptance 本人查询返回指定订单,他人查询不泄露订单 --json
+```
+
+验收场景和文件范围都按清单的并集双向核对。绑定后每个场景的实现与测试映射也要落在对应条目的范围中，共用文件应列入相关条目。首次批准后自动沿用文件，内容或路径变化要重新确认。绑定文件不可读、丢失、清单漏项或超出清单均会阻止验收。没有原始清单时显示 requirementsBaseline 为 null，汇报时注明只核对了计划内的场景。清单只能检查已经列出的事项，需求评审仍要检查清单本身的遗漏。
+
+## 在受保护的 CI 中校验行为变更
+
+将下列命令作为独立的必过检查，由受保护的作业在候选提交的干净检出目录运行。安装目录来自受信任的工具构建，验证作业不执行候选分支提供的脚本。使用已检出的完整基线和候选提交，禁用浅克隆或先由宿主拉取两个提交。
+
+```sh
+node "$PLUGIN_ROOT/bin/craft-delivery.mjs" certify --file .tmp/craft/approvals.json --json
+```
+
+1. CI 从可信的任务配置注入环境变量 `CRAFT_CI_POLICY`，内容是一个 JSON 对象。不能从候选代码、报告或本地会话读取信任配置。每次作业使用唯一 runId。project、taskId、runId、author 都是非空字符串。base、head 是完整提交 ID。review 和 qa 各含独立的 actor 标识和 key 字段，后者为 Ed25519 的 SPKI PEM 公钥。author、两个 actor 必须互异，由宿主核验真实账号。requirements 沿用上面的清单，文件并集要与两个提交的完整差异一致，重命名包括原路径和新路径。
+2. 策略的 cases 数组为每个场景指定一条独立测试。每项含 scenario（场景原文）、runner、item（用例名）、trigger（相同触发方式）、fixture（测试源码和固定输入的 SHA-256 小写十六进制摘要）。隔离作业从批准的测试工件计算摘要，在基线和候选上运行同一测试，保存原生结果。测试作业无权访问签名凭据。仅在能观察到修复前失败的行为变更中使用这条检查，文档、等价重构和缺少基线时不能声明已通过反例回放。
+3. 报告 JSON 包含 runs 数组和 review、qa 两个签名。runs 按 cases 顺序排列，每项是含 before 和 after 的对象。二者都复制对应 case 的五个字段，另含 revision（分别为 base 和 head）、isolated（必须为 true）、report（原生测试结果）。报告上限 1 MiB，不传日志中的敏感内容。可先用 `craft-delivery replay --before before.json --file after.json --item 用例名 --json` 逐项排查。
+4. 评审和 QA 分别从可信测试作业核对工件、输入摘要、代码和用户结果。通过后各自在隔离环境中对 `Buffer.from(JSON.stringify(['craft-delivery', role, policy, runs]))` 签名，role 分别为 `review`、`qa`。使用一致的 JSON 属性顺序和 UTF-8 编码，写入同名字段的值为 Base64 签名。两个角色的私钥只由各自的签名服务管理。校验器只读公钥。
+5. 仅接受命令退出 0 且 status 为 passed、head 与候选提交一致的结果。更新候选、测试、清单或运行标识后重新取证。继续独立执行原有构建、覆盖率与产品验收。此命令不写本地成功回执，不授予推送、合并或部署权限。只有平台强制可信作业、保护策略和密钥后才具有外部约束力。
+
+| runner | report 与通过条件 |
+|---|---|
+| node | 在两次隔离测试作业中分别执行 `craft-delivery probe-node --file test-query.cjs --json`，将完整输出放入 report。每个文件只有一个具名用例。基线因 ERR_ASSERTION 失败，候选通过且无跳过，两侧测试源码摘要相同且 V8 证明确实执行断言。命令成功表示采集完成，是否符合预期由回放判断 |
+| jest | JSON 报告。同名用例从匹配器失败变为至少一个断言通过，套件计数一致 |
+| pytest | JSON 报告。目标 nodeid 从断言失败变为通过，通过时 call.stdout 仅有一个独立的 craft-assertion:passed 标记 |
+| go | go test -count=1 -json 的事件数组。单包单用例，item 为 包名::测试名，测试实际断言处分别记录 craft-assertion:failed 和 craft-assertion:passed |

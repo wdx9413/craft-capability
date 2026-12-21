@@ -1,3 +1,4 @@
+import { baselineProblem } from './source-baseline.mjs';
 import { targets } from './progress.mjs';
 import { inspectStages } from './lifecycle.mjs';
 import { productStatus } from './delivery.mjs';
@@ -89,12 +90,14 @@ export function computePlanHash({
   keywords = [],
   checks = [],
   thresholds,
+  requirementsBaseline,
   constraints = [],
   acceptanceItems = [],
   publicApiChange = false,
   stateOrConcurrency = false,
 } = {}) {
   const canonical = {
+    ...(requirementsBaseline ? { requirementsBaseline } : {}),
     ...(constraints.length ? { constraints: [...new Set(constraints)].sort() } : {}),
     planSummary: String(planSummary || "").trim(),
     files: [...new Set((Array.isArray(files) ? files : []).map((f) => String(f).replace(/\\/gu, "/").trim()).filter(Boolean))].sort(),
@@ -239,6 +242,7 @@ export function writeTaskState(root, input, options = {}) {
     files: input.scopeFiles || input.files || [],
     keywords: input.keywords || [],
     thresholds: input.thresholds ?? prev?.thresholds,
+    requirementsBaseline: input.requirementsBaseline ?? prev?.requirementsBaseline,
     checks: input.checks ?? prev?.checks ?? [],
     constraints: input.constraints ?? prev?.constraints ?? [],
     acceptanceItems: input.acceptanceItems || [],
@@ -269,6 +273,7 @@ export function writeTaskState(root, input, options = {}) {
     planVersion,
     planHash: nextPlanHash,
     thresholds: input.thresholds ?? prev?.thresholds,
+    requirementsBaseline: input.requirementsBaseline ?? prev?.requirementsBaseline,
     lifecycle: input.lifecycle ?? prev?.lifecycle,
     retrospective: planChanged ? ['replan'] : prev?.retrospective,
     approvedPlanHash,
@@ -570,11 +575,13 @@ export function evaluateDeliveryEvidence(root, options = {}) {
     ["review", review],
   ];
   let lifecycle;
+  let mapping;
   if (task?.lifecycle && !task.acceptanceItems.length) {
     ordered.push(['acceptance', { status: 'unverified', reason: 'missing_acceptance_items' }]);
   }
   if (task?.lifecycle && taskState.effectiveApproved && fp.ok && task.acceptanceItems.length) {
     const product = hasChanges && !fileClasses.isPureDocs ? productStatus(resolvedRoot, taskId, fp) : { ready: true };
+    if (product.author) mapping = product.rows;
     lifecycle = inspectStages(resolvedRoot, getTaskDir(resolvedRoot, taskId), task, fp,
       { verify: verifyRec, coverage: covRec, review: reviewRec }, product);
     const next = lifecycle.next;
@@ -607,6 +614,10 @@ export function evaluateDeliveryEvidence(root, options = {}) {
   }
   if (task?.lifecycle && fp.clean && task.acceptanceItems.length) {
     ordered.push(['implement', { status: 'unverified', reason: 'no_changes' }]);
+  }
+  if (task?.requirementsBaseline) {
+    const issue = baselineProblem(resolvedRoot, task, mapping);
+    if (issue) ordered.unshift([issue.name, { status: 'unverified', reason: issue.reason }]);
   }
   if (lifecycle && options.inspect) options.inspect(lifecycle);
   const blockingEntry = ordered.find(([, c]) => c.status === "fail" || c.status === "unverified") || null;
