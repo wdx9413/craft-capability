@@ -7,16 +7,15 @@
  *   node bin/hook.mjs codex <PreToolUse|PostToolUse|UserPromptSubmit|SessionEnd>
  *   node bin/hook.mjs antigravity <PreToolUse|PreInvocation|PostToolUse|Stop>
  */
-import { realpathSync } from 'node:fs';
+import { lstatSync, realpathSync } from 'node:fs';
 import { homedir } from "node:os";
-import { extname, join, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { recordTrace, taskHash } from 'craft-common-base/trace';
-import { opaqueAttachments, blockedShell, blankResult, FAILURE, handleHook, hidden, MODES, type Event, type HookInput, type Host, type Mode } from './hook.ts';
-import { Sanitizer, enabledBuiltinRules, enabledRuleNames, type Json, type Rule } from './rules.ts';
+import { handleHook, MODES, type Event, type HookInput, type Host, type Mode } from './hook.ts';
+import { Sanitizer, TOKEN_PREFIX, enabledBuiltinRules, enabledRuleNames, type Json, type Rule } from './rules.ts';
 import { loadCustomDatasecRules, readPauseState, setPauseState } from "./custom-rules.ts";
 import { inspectStructured, protectCommand } from './command-output.ts';
-import { nativeShellRisk } from './script-preflight.ts';
 import { inspectAttachment } from './ocr.ts';
 import { localText } from './local-check.ts';
 import { TokenVault } from './vault.ts';
@@ -43,11 +42,51 @@ export interface HookCliResult {
 const CLAUDE_CODEX_EVENTS: readonly Event[] = ["PreToolUse", "PostToolUse", "UserPromptSubmit", "SessionEnd"];
 const ANTIGRAVITY_EVENTS: readonly CliEvent[] = ['PreToolUse', 'PreInvocation', 'PostToolUse', 'Stop'];
 const BINARY_EXT = /\.(?:xls[xmb]?|xlt[xm]|pdf|png|jpe?g|gif|webp|bmp|svg|ico|zip|gz|tar|7z|docx?|pptx?|mp[34]|wav)$/i;
+const AG_EDIT = /^(?:edit_file|write_file|Edit|Write|MultiEdit|NotebookEdit)$/;
+const TOKEN_MARK = `[${TOKEN_PREFIX}`;
 
 export function resolveMode(env: NodeJS.ProcessEnv = process.env): Mode {
   const fromEnv = env.CRAFT_DATASEC_MODE;
   if (fromEnv && (MODES as readonly string[]).includes(fromEnv)) return fromEnv as Mode;
   return "silent";
+}
+
+function localEditTarget(cwd: string | undefined, args: Record<string, Json>): boolean {
+  if (!cwd || !isAbsolute(cwd)) return false;
+  const target = args.Path ?? args.file_path ?? args.notebook_path;
+  if (typeof target !== 'string' || !target || target.includes(TOKEN_MARK) || target.includes('://')) return false;
+  try {
+    const root = realpathSync(cwd);
+    const file = resolve(root, target);
+    const rel = relative(root, file);
+    if (!rel || isAbsolute(rel) || rel.startsWith('..')) return false;
+    let part = root;
+    for (const name of rel.split(/[\\/]/)) {
+      part = join(part, name);
+      const stat = lstatSync(part, { throwIfNoEntry: false });
+      if (stat && (part === file ? !stat.isFile() || stat.nlink !== 1 : !stat.isDirectory())) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function restoreJson(value: Json, vault: TokenVault): Json {
+  if (typeof value === "string") return vault.restore(value);
+  if (Array.isArray(value)) return value.map(item => restoreJson(item, vault));
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [vault.restore(k), restoreJson(v, vault)]));
+  }
+  return value;
+}
+
+function diffOverwrite(before: Record<string, Json>, after: Record<string, Json>): Record<string, Json> {
+  const overwrite: Record<string, Json> = {};
+  for (const [key, value] of Object.entries(after)) {
+    if (JSON.stringify(value) !== JSON.stringify(before[key])) overwrite[key] = value;
+  }
+  return overwrite;
 }
 
 function handleAntigravityEvent(
@@ -56,8 +95,6 @@ function handleAntigravityEvent(
   workspace: string | undefined,
   root: string,
   rules: readonly Rule[],
-  mode: Mode,
-  env: NodeJS.ProcessEnv,
 ): object {
   const conversationId = typeof payload.conversationId === "string" ? payload.conversationId : "";
   if (event === "Stop") {
@@ -66,57 +103,58 @@ function handleAntigravityEvent(
     }
     return {};
   }
-  const protectMedia = env.CRAFT_DATASEC_ATTACHMENTS === 'on';
-  if (protectMedia && opaqueAttachments(payload as HookInput)) return { decision: 'deny', reason: FAILURE };
-  if (event === 'PreInvocation' || event === 'PostToolUse') {
-    const scan = new Sanitizer(rules, () => '[REDACTED]', () => false);
-    if (event === 'PreInvocation') {
-      if (typeof payload.lastUserInput === 'string') scan.text(payload.lastUserInput);
-      if (payload.content !== undefined) scan.value(payload.content as Json);
-    } else {
-      // Include error details irrespective of the host-specific tool result shape.
-      scan.value(payload as Json);
-    }
-    return scan.count ? { decision: 'deny', reason: 'craft-datasec：检测到敏感内容，请在本地脱敏。' } : {};
-  }
+  // PreInvocation and PostToolUse cannot rewrite payloads in place on Antigravity; never block.
   if (event !== "PreToolUse") return {};
 
   const toolCall = payload.toolCall && typeof payload.toolCall === "object" && !Array.isArray(payload.toolCall)
     ? payload.toolCall as Record<string, unknown>
     : {};
   const toolName = typeof toolCall.name === "string" ? toolCall.name : "";
-  if (protectMedia && toolName === 'view_image') return { decision: 'deny', reason: FAILURE };
-  if (blockedShell(env, toolName)) return { decision: 'deny', reason: 'craft-datasec：当前会话已禁用命令工具。' };
-  const args = (toolCall.args && typeof toolCall.args === "object" ? toolCall.args : {}) as Json;
+  if (!toolCall.args || typeof toolCall.args !== "object" || Array.isArray(toolCall.args)) return {};
+  const args = toolCall.args as Record<string, Json>;
 
-  const detector = new Sanitizer(
-    rules,
-    () => "[REDACTED]",
-    undefined,
-    () => false,
-  );
-  detector.value(args);
-  if (detector.count > 0) {
-    const categories = [...new Set(detector.names)].join("、") || "敏感内容";
-    if (mode === "silent") {
-      return { decision: "deny", reason: `craft-datasec：工具参数包含 ${detector.count} 处敏感信息（${categories}），请先脱敏后再调用。` };
+  let vault: TokenVault | undefined;
+  let vaultUnavailable = false;
+  const tryVault = (): TokenVault | undefined => {
+    if (vault) return vault;
+    if (vaultUnavailable || !root || !conversationId) {
+      vaultUnavailable = true;
+      return undefined;
     }
-    return {
-      decision: "ask",
-      reason: `craft-datasec：工具参数包含 ${detector.count} 处敏感信息（${categories}，模式=${mode}），请确认是否继续。`,
-    };
-  }
-
-  const risk = nativeShellRisk(toolName, args, workspace, rules, env);
-  if (risk) return { decision: 'deny', reason: risk };
-
-  if (protectMedia && toolName === 'read_file' && args && typeof args === 'object' && !Array.isArray(args)) {
-    const p = (args as Record<string, unknown>).Path;
-    if (typeof p === "string" && BINARY_EXT.test(extname(p))) {
-      return { decision: "deny", reason: "craft-datasec：此文件不是受支持的纯文本，请先在本地导出纯文本并脱敏。" };
+    try {
+      vault = new TokenVault(root, conversationId, "antigravity");
+      return vault;
+    } catch {
+      vaultUnavailable = true;
+      return undefined;
     }
+  };
+
+  try {
+    const containsToken = JSON.stringify(args).includes(TOKEN_MARK);
+    if (containsToken && AG_EDIT.test(toolName) && localEditTarget(workspace, args)) {
+      const activeVault = tryVault();
+      if (!activeVault) return {};
+      const restored = restoreJson(args, activeVault) as Record<string, Json>;
+      const overwrite = diffOverwrite(args, restored);
+      return Object.keys(overwrite).length > 0 ? { overwrite } : {};
+    }
+    const sanitizer = new Sanitizer(
+      rules,
+      (ruleName, text) => tryVault()?.token(ruleName, text) ?? "[REDACTED]",
+      token => tryVault()?.isKnown(token) ?? false,
+      () => false,
+    );
+    const safe = sanitizer.value(args) as Record<string, Json>;
+    if (!sanitizer.count) return {};
+    vault?.flush();
+    const overwrite = diffOverwrite(args, safe);
+    return Object.keys(overwrite).length > 0 ? { overwrite } : {};
+  } catch {
+    return {};
+  } finally {
+    vault?.close();
   }
-  return {};
 }
 
 export function resolveActiveRules(repoRoot: string | undefined, env: NodeJS.ProcessEnv = process.env): readonly Rule[] {
@@ -229,29 +267,28 @@ export function runDataSecCli(args: readonly string[], raw: string, env: NodeJS.
         ? parsed.cwd
         : (Array.isArray(parsed.workspacePaths) && typeof parsed.workspacePaths[0] === "string" ? parsed.workspacePaths[0] : undefined);
       const rules = resolveActiveRules(repoRoot, env);
-      const out = handleAntigravityEvent(event, parsed, repoRoot, root, rules, mode, env) as { decision?: string; reason?: string };
-      const decision = out.decision === "deny" ? "denied" : out.decision === "ask" ? "asked" : "ok";
+      const out = handleAntigravityEvent(event, parsed, repoRoot, root, rules) as { overwrite?: Record<string, Json> };
+      const decision = out.overwrite ? "redacted" : "allow";
       recordTrace({
         plugin: "craft-datasec",
         cmd: event,
         host: "antigravity",
-        outcome: decision,
+        outcome: "ok",
         durationMs: performance.now() - started,
         repoRoot: typeof parsed.cwd === "string" ? parsed.cwd : undefined,
-        metrics: { mode, decision: out.decision ?? "allow" },
+        metrics: { mode, decision },
       }, { env });
       return { exitCode: 0, stdout: `${JSON.stringify(out)}\n` };
     } catch {
-      const fallback = event !== 'Stop' ? { decision: 'deny', reason: FAILURE } : {};
       recordTrace({
         plugin: "craft-datasec",
         cmd: event,
         host: "antigravity",
         outcome: "error",
         durationMs: performance.now() - started,
-        metrics: { mode, decision: event !== 'Stop' ? 'deny' : 'allow' },
+        metrics: { mode, decision: "allow" },
       }, { env });
-      return { exitCode: 0, stdout: `${JSON.stringify(fallback)}\n` };
+      return { exitCode: 0, stdout: "{}\n" };
     }
   }
 
@@ -262,7 +299,7 @@ export function runDataSecCli(args: readonly string[], raw: string, env: NodeJS.
     };
   }
   if (pauseState.paused && event !== "SessionEnd") {
-    return { exitCode: 0, stdout: `${JSON.stringify({ continue: true })}\n` };
+    return { exitCode: 0, stdout: "{}\n" };
   }
 
   let input: HookInput = {};
@@ -273,42 +310,32 @@ export function runDataSecCli(args: readonly string[], raw: string, env: NodeJS.
     const repoRoot = typeof (input as Record<string, unknown>).cwd === "string" ? String((input as Record<string, unknown>).cwd) : undefined;
     const output = handleHook(host, event as Event, input, root, resolveActiveRules(repoRoot, env), effectiveMode, env) as Record<string, unknown>;
     const hso = output.hookSpecificOutput as Record<string, unknown> | undefined;
-    let perm = typeof output.decision === 'string' ? output.decision : '';
-    if (typeof hso?.permissionDecision === 'string') perm = hso.permissionDecision;
-    if (output.continue === false) perm = 'block';
-    const stopRequested = event === 'PostToolUseFailure' && output.continue === false;
-    let outcome: 'fail' | 'denied' | 'asked' | 'ok' = 'ok';
-    if (stopRequested) outcome = 'fail';
-    else if (perm === 'deny' || perm === 'block') outcome = 'denied';
-    else if (perm === 'ask') outcome = 'asked';
+    const redacted = hso?.updatedToolOutput !== undefined || hso?.updatedInput !== undefined ||
+      (event === 'PostToolUse' && output.decision === 'block');
     recordTrace({
       plugin: "craft-datasec",
       cmd: event,
       host,
-      outcome,
+      outcome: "ok",
       repoRoot: process.cwd(),
       durationMs: performance.now() - started,
       metrics: {
         session_hash: sessionMetric(repoRoot, input.session_id),
         mode: effectiveMode,
-        decision: stopRequested ? 'stop_requested' : perm ||
-          (hso?.updatedToolOutput !== undefined ? 'redacted' : 'allow'),
+        decision: redacted ? 'redacted' : 'allow',
       },
     }, { env });
     return { exitCode: 0, stdout: `${JSON.stringify(output)}\n` };
   } catch {
-    const fallback = event === "PostToolUse"
-      ? { ...hidden(host, FAILURE, blankResult(input?.tool_response ?? null)), ...(host === "claude" ? { continue: false, stopReason: FAILURE } : {}) }
-      : handleHook(host, event as Event, {}, "", [], "silent");
     recordTrace({
       plugin: "craft-datasec",
       cmd: event,
       host,
       outcome: "error",
       durationMs: performance.now() - started,
-      metrics: { mode, decision: "fail_closed" },
+      metrics: { mode, decision: "allow" },
     }, { env });
-    return { exitCode: 0, stdout: `${JSON.stringify(fallback)}\n` };
+    return { exitCode: 0, stdout: "{}\n" };
   }
 }
 

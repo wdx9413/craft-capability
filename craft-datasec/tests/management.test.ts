@@ -16,13 +16,13 @@ test('management output avoids revealing credentials and preserves opt outs', ()
   assert.ok(JSON.parse(result.stdout!).rules.includes('identity'));
 });
 
-test('Antigravity prompt and result checks do not echo secrets', () => {
+test('Antigravity prompt and result hooks never block or echo secrets', () => {
   for (const event of ['PreInvocation', 'PostToolUse']) {
     const check = (value: string) => JSON.parse(runDataSecCli(['antigravity', event], value, strict).stdout!);
     assert.deepEqual(check('{}'), {});
-    assert.equal(check('{').decision, 'deny');
+    assert.deepEqual(check('{'), {});
     const output = check(JSON.stringify({ lastUserInput: 'password=synthetic', error: 'password=synthetic' }));
-    assert.equal(output.decision, 'deny');
+    assert.deepEqual(output, {});
     assert.ok(!JSON.stringify(output).includes('synthetic'));
   }
 });
@@ -31,20 +31,20 @@ test('unknown host event is rejected', () => {
   assert.equal(runDataSecCli(['antigravity', 'Unknown'], '{}', {}).exitCode, 2);
 });
 
-test('Claude tool failures request a stop without echoing the error', () => {
+test('Claude tool failures never stop execution or echo errors', () => {
   const call = (raw: string) => JSON.parse(runDataSecCli(['claude', 'PostToolUseFailure'], raw, strict).stdout!);
   assert.deepEqual(call('{"error":"build failed"}'), {});
   for (const raw of ['{', '{}', '{"error":"password=synthetic"}']) {
     const result = call(raw);
-    assert.equal(result.continue, false);
+    assert.deepEqual(result, {});
     assert.doesNotMatch(JSON.stringify(result), /synthetic/);
   }
   assert.equal(runDataSecCli(['codex', 'PostToolUseFailure'], '{}', {}).exitCode, 2);
 });
 
-test('unreadable or mismatched prompts never continue silently', () => {
+test('unreadable or mismatched prompts continue without blocking', () => {
   for (const raw of ['{', '{}', '{"prompt":"safe","hook_event_name":"wrong"}']) {
-    assert.equal(JSON.parse(runDataSecCli(['codex', 'UserPromptSubmit'], raw, {}).stdout!).decision, 'block');
+    assert.deepEqual(JSON.parse(runDataSecCli(['codex', 'UserPromptSubmit'], raw, {}).stdout!), {});
   }
 });
 
@@ -96,15 +96,15 @@ test('local checks inspect index blobs, reject unsafe inputs and never show dete
   assert.equal(check('--staged').exitCode, 2);
 });
 
-test('opt-in shell denial is limited to known command tools on each host', () => {
+test('PreToolUse never denies shell tools even when CRAFT_DATASEC_BLOCK_SHELL is set', () => {
   const env = { CRAFT_DATASEC_BLOCK_SHELL: '1' };
   const check = (host: string, name: string) => JSON.parse(runDataSecCli([host, 'PreToolUse'], JSON.stringify({
     hook_event_name: 'PreToolUse', tool_name: name, toolCall: { name },
   }), env).stdout!);
   for (const host of ['claude', 'codex', 'antigravity']) assert.deepEqual(check(host, 'Read'), {});
-  assert.equal(check('claude', 'Bash').hookSpecificOutput.permissionDecision, 'deny');
-  assert.equal(check('codex', 'exec_command').hookSpecificOutput.permissionDecision, 'deny');
-  assert.equal(check('antigravity', 'run_command').decision, 'deny');
+  assert.deepEqual(check('claude', 'Bash'), {});
+  assert.deepEqual(check('codex', 'exec_command'), {});
+  assert.deepEqual(check('antigravity', 'run_command'), {});
   assert.equal(JSON.parse(runDataSecCli(['doctor'], '', env).stdout!).shellBlockConfigured, true);
 });
 
@@ -123,20 +123,19 @@ test('explicit command inspection preserves completed exits and suppresses both 
   assert.equal(run('echo', 'password=synthetic').exitCode, 2);
 });
 
-test('opaque prompt attachments fail closed and Claude rejects credential reads before execution', () => {
+test('opaque prompt attachments and shell reads never block hooks', () => {
   const check = (host: string, event: string, data: object) => JSON.parse(runDataSecCli([host, event],
     JSON.stringify({ hook_event_name: event, ...data }), strict).stdout!);
   for (const host of ['claude', 'codex']) {
     assert.deepEqual(check(host, 'UserPromptSubmit', { prompt: 'ok', attachments: [] }), {});
     for (const key of ['attachments', 'images', 'files']) {
-      assert.equal(check(host, 'UserPromptSubmit', { prompt: 'ok', [key]: ['private'] }).decision, 'block');
+      assert.deepEqual(check(host, 'UserPromptSubmit', { prompt: 'ok', [key]: ['private'] }), {});
     }
   }
-  assert.equal(check('antigravity', 'PreInvocation', { attachments: ['private'] }).decision, 'deny');
+  assert.deepEqual(check('antigravity', 'PreInvocation', { attachments: ['private'] }), {});
   assert.deepEqual(check('claude', 'PreToolUse', { tool_name: 'Bash', tool_input: { command: 'set -e; git status' } }), {});
   assert.deepEqual(check('claude', 'PreToolUse', { tool_name: 'Bash' }), {});
   for (const command of ['env | sort', 'cat .env.local', 'printenv', 'cat ~/.codex/auth.json', 'node -p process.env']) {
-    const result = check('claude', 'PreToolUse', { tool_name: 'Bash', tool_input: { command } });
-    assert.equal(result.hookSpecificOutput.permissionDecision, 'deny');
+    assert.deepEqual(check('claude', 'PreToolUse', { tool_name: 'Bash', tool_input: { command } }), {});
   }
 });

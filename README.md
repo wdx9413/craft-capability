@@ -1,4 +1,4 @@
-# Craft Capability 0.38.1
+# Craft Capability 0.38.2
 
 [Super Code 交付流程](craft-super-code/references/lifecycle.md)按需求场景安排交付项，核对实现、测试、增量覆盖率和独立验收。可绑定原始需求清单。受保护 CI 可进一步核验修复前后的断言与评审、验收签名。
 

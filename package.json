@@ -1,6 +1,6 @@
 {
   "name": "craft-capability",
-  "version": "0.38.1",
+  "version": "0.38.2",
   "private": true,
   "description": "Workspace for independently packaged Craft capabilities",
   "scripts": {

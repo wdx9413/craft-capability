@@ -558,8 +558,8 @@ node "<plugin_root>/bin/craft-ctx.mjs" explain ID [QUERY] [--task ID] [--path FI
     description: "Zero-dependency local sensitive text redaction hook for Claude Code, Codex, and Antigravity.",
     codexInterface: {
       displayName: "Craft DataSec",
-      shortDescription: "零依赖本地敏感信息同步脱敏与拦截 Hook（三端统一）。",
-      longDescription: '默认仅检查手机号和邮箱。附件检查和其他规则需显式启用。',
+      shortDescription: "零依赖本地敏感信息自动脱敏 Hook（三端统一、不阻塞执行）。",
+      longDescription: '默认仅自动脱敏手机号和邮箱，能脱敏即原位替换，无法脱敏则放行继续。',
       developerName: "wdx9413",
       category: "Security",
       capabilities: ["Pre/PostToolUse redaction", "Zero-dependency local rules", "Tri-host native hooks"],
@@ -567,10 +567,10 @@ node "<plugin_root>/bin/craft-ctx.mjs" explain ID [QUERY] [--task ID] [--path FI
     commands: [{ name: "craft-datasec-hook", file: "hook.mjs", entry: path.join(CAP_ROOT, "craft-datasec", "cli.ts") }],
     claudeHooks: {
       hooks: {
-        UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/bin/hook.mjs" claude UserPromptSubmit', timeout: 30, onFailure: 'block' }] }],
-        PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: "node \"${CLAUDE_PLUGIN_ROOT}/bin/hook.mjs\" claude PreToolUse", timeout: 30, onFailure: "block" }] }],
-        PostToolUse: [{ matcher: "*", hooks: [{ type: "command", command: "node \"${CLAUDE_PLUGIN_ROOT}/bin/hook.mjs\" claude PostToolUse", timeout: 30, onFailure: "block" }] }],
-        PostToolUseFailure: [{ matcher: '*', hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/bin/hook.mjs" claude PostToolUseFailure', timeout: 30, onFailure: 'block' }] }],
+        UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/bin/hook.mjs" claude UserPromptSubmit', timeout: 30 }] }],
+        PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: "node \"${CLAUDE_PLUGIN_ROOT}/bin/hook.mjs\" claude PreToolUse", timeout: 30 }] }],
+        PostToolUse: [{ matcher: "*", hooks: [{ type: "command", command: "node \"${CLAUDE_PLUGIN_ROOT}/bin/hook.mjs\" claude PostToolUse", timeout: 30 }] }],
+        PostToolUseFailure: [{ matcher: '*', hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/bin/hook.mjs" claude PostToolUseFailure', timeout: 30 }] }],
         SessionEnd: [{ hooks: [{ type: "command", command: "node \"${CLAUDE_PLUGIN_ROOT}/bin/hook.mjs\" claude SessionEnd", timeout: 15 }] }],
       },
     },
@@ -600,7 +600,7 @@ node "<plugin_root>/bin/craft-ctx.mjs" explain ID [QUERY] [--task ID] [--path FI
     skillDesc: "Local zero-dependency sensitive text & PII redaction hook (craft-datasec) with CN/international PII rules, declarative .craft/datasec-rules*.md extensions, and TTL auto-resuming pause control. Use when configuring PII protection, checking redaction status, adding custom redaction rules, or pausing/resuming local redaction.",
     skillBody: `# craft-datasec
 
-By default only mobile numbers and email are checked. Extra text rules require explicit configuration. CRAFT_DATASEC_ATTACHMENTS=on enables opaque attachment blocking. OCR and document inspection require explicit CLI flags. Run hook.mjs doctor for local checks. Actual enforcement depends on host support. A failed shell command can reach the model even when a stop was requested. Set CRAFT_DATASEC_BLOCK_SHELL=1 before starting the host to deny known shell tools while hooks are active. For reviewed local commands outside the host, use node bin/hook.mjs protect -- PROGRAM ARG... to withhold unsafe output. Never grant blanket execution permission to this wrapper.
+Non-blocking local sensitive text redaction hook: auto-redacts supported PreToolUse/PostToolUse payloads in place and never blocks or stops execution when a payload cannot be rewritten. By default only mobile numbers and email are checked (excluding Git SSH remotes). Extra text rules require explicit configuration. Run hook.mjs doctor for local checks. For reviewed local commands outside the host, use node bin/hook.mjs protect -- PROGRAM ARG... to withhold unsafe output. Never grant blanket execution permission to this wrapper.
 
 ## Management Commands
 \`\`\`bash

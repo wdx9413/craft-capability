@@ -3,7 +3,7 @@ import test from 'node:test';
 import { runDataSecCli } from '../cli.ts';
 import { opaqueAttachments } from '../hook.ts';
 
-test('media envelopes are withheld before prompts, calls and results on all hosts', () => {
+test('media envelopes never block hooks across all hosts', () => {
   const content = [{ type: 'image', source: { type: 'base64', data: 'syntheticMarker' } }];
   for (const host of ['claude', 'codex', 'antigravity']) {
     const prompt = host === 'antigravity' ? 'PreInvocation' : 'UserPromptSubmit';
@@ -14,18 +14,14 @@ test('media envelopes are withheld before prompts, calls and results on all host
       assert.doesNotMatch(output.stdout!, /syntheticMarker/u);
       return JSON.parse(output.stdout!);
     };
-    const decision = host === 'antigravity' ? 'deny' : 'block';
     assert.deepEqual(run(prompt, { content: [{ type: 'text', text: 'ok' }] }), {});
-    assert.equal(run(prompt, { content }).decision, decision);
-    assert.equal(run(prompt, { content: [{ type: 'text', text: ['example', 'example.org'].join('@') }] }).decision, decision);
-    assert.equal(run(prompt, { content: [{ fileData: { fileUri: 'syntheticMarker' } }] }).decision, decision);
-    assert.equal(run(prompt, { content: [{ type: 'resource', resource: { uri: 'file:///x', blob: 'syntheticMarker' } }] }).decision, decision);
-    const call = run('PreToolUse', host === 'antigravity' ? { toolCall: { name: 'view_image' } } : { tool_name: 'view_image' });
-    assert.equal(call.decision ?? call.hookSpecificOutput.permissionDecision, 'deny');
-    const result = run('PostToolUse', { tool_response: { content } });
-    if (host === 'antigravity') assert.equal(result.decision, 'deny');
-    else assert.equal(result.continue, false);
-    if (host === 'claude') assert.equal(run('PostToolUseFailure', { content, error: 'failure' }).continue, false);
+    assert.deepEqual(run(prompt, { content }), {});
+    assert.deepEqual(run(prompt, { content: [{ type: 'text', text: ['example', 'example.org'].join('@') }] }), {});
+    assert.deepEqual(run(prompt, { content: [{ fileData: { fileUri: 'syntheticMarker' } }] }), {});
+    assert.deepEqual(run(prompt, { content: [{ type: 'resource', resource: { uri: 'file:///x', blob: 'syntheticMarker' } }] }), {});
+    assert.deepEqual(run('PreToolUse', host === 'antigravity' ? { toolCall: { name: 'view_image' } } : { tool_name: 'view_image' }), {});
+    assert.deepEqual(run('PostToolUse', { tool_response: { content } }), {});
+    if (host === 'claude') assert.deepEqual(run('PostToolUseFailure', { content, error: 'failure' }), {});
   }
 });
 
@@ -39,7 +35,7 @@ test('bounded media inspection does not treat normal file lists as binary payloa
   assert.equal(opaqueAttachments({ tool_input: JSON.parse('['.repeat(25) + ']'.repeat(25)) }), true);
 });
 
-test('failure inspection includes companion fields without returning sensitive output', () => {
+test('PostToolUseFailure never stops execution or echoes failure details', () => {
   const failed = (data: object) => runDataSecCli(['claude', 'PostToolUseFailure'],
     JSON.stringify({ error: 'build failed', ...data }), { CRAFT_DATASEC_PROFILE: 'strict' });
   assert.deepEqual(JSON.parse(failed({ stderr: 'ordinary compiler warning' }).stdout!), {});
@@ -49,7 +45,7 @@ test('failure inspection includes companion fields without returning sensitive o
     { content: [{ text: 'password=syntheticMarker' }] },
   ]) {
     const result = failed(data);
-    assert.equal(JSON.parse(result.stdout!).continue, false);
+    assert.deepEqual(JSON.parse(result.stdout!), {});
     assert.doesNotMatch(result.stdout!, /syntheticMarker/u);
   }
 });
@@ -104,7 +100,7 @@ test('unchecked media passes by default while adjacent plain text remains protec
     assert.deepEqual(run('PostToolUse', { tool_response: { content: [image] } }), {});
     for (const text of [['138', '1234', '5678'].join(''), ['person', 'example.org'].join('@')]) {
       const result = run(prompt, { ...payload, content: [image, { type: 'text', text }] });
-      assert.equal(result.decision, host === 'antigravity' ? 'deny' : 'block');
+      assert.deepEqual(result, {});
       assert.ok(!JSON.stringify(result).includes(text));
     }
   }

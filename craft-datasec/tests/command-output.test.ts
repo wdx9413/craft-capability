@@ -46,7 +46,7 @@ test('a partial payload cannot be accepted as complete on deadline', { timeout: 
       assert.equal(text, '');
     } else {
       assert.equal(code, 0);
-      assert.equal(JSON.parse(text).decision, args[0] === 'claude' ? 'block' : 'deny');
+      assert.deepEqual(JSON.parse(text), {});
     }
   }
 });

@@ -1,6 +1,6 @@
-# Craft DataSec CLI 0.38.1
+# Craft DataSec CLI 0.38.2
 
-默认只检查文本中的中国大陆手机号和邮箱（自动识别并放行 `git@host:group/repo.git`、`ssh://` / `git+ssh://` 等 Git SSH 仓库地址，同时保留真实邮箱检测）。图片、音视频、PDF、Word 及压缩包默认不解析，也不会仅因存在附件而拦截。混合输入中的文本仍按当前规则检查。
+采用「能自动脱敏即原位脱敏、无法脱敏则继续执行、不做任何拦截或阻断」策略。默认只检查文本中的中国大陆手机号和邮箱（自动识别并放行 `git@host:group/repo.git`、`ssh://` / `git+ssh://` 等 Git SSH 仓库地址，同时保留真实邮箱检测）。支持原位改写的 `PreToolUse`（Claude/Codex `updatedInput`、Antigravity `overwrite`）与 `PostToolUse` 自动脱敏；无法原位改写的事件（如 `UserPromptSubmit`、`PreInvocation`、`PostToolUseFailure`、Antigravity `PostToolUse`）及附件/脚本/异常场景一律放行不阻塞。
 
 - 用 CRAFT_DATASEC_RULES 逐项追加内置规则。CRAFT_DATASEC_PROFILE=strict 额外启用凭据、身份证、银行卡及高风险命令检查。显式配置的项目自定义规则仍生效。
 - CRAFT_DATASEC_ATTACHMENTS=on 单独开启未检查附件的拦截。这个开关不会自动执行 OCR 或文档解析。只有显式调用下面的文件检查命令才启动对应解析器。

@@ -45,13 +45,15 @@ test("declarative .craft/datasec-rules.local.md and TTL auto-resume pause work c
   assert.equal(custom[0]!.name, "corp_emp_id");
 
   const env = { ...process.env, CRAFT_DATASEC_DIR: stateDir };
-  const blocked = runDataSecCli(
+  const redacted = runDataSecCli(
     ["antigravity", "PreToolUse"],
-    JSON.stringify({ cwd: root, toolCall: { name: "run_command", args: { CommandLine: "echo EMP-123456" } } }),
+    JSON.stringify({ conversationId: "c-custom", cwd: root, toolCall: { name: "run_command", args: { CommandLine: "echo EMP-123456" } } }),
     env,
   );
-  assert.equal(JSON.parse(blocked.stdout!).decision, "deny");
-  assert.match(JSON.parse(blocked.stdout!).reason, /corp_emp_id/);
+  const redactedObj = JSON.parse(redacted.stdout!);
+  assert.equal(redactedObj.decision, undefined);
+  assert.equal(redactedObj.overwrite.CommandLine.includes("EMP-123456"), false);
+  assert.match(redactedObj.overwrite.CommandLine, /corp_emp_id/);
 
   // Temporary pause with TTL auto-resumes after expiry
   const paused = runDataSecCli(["pause", "--minutes", "5"], "", env);
