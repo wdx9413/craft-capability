@@ -29,7 +29,7 @@ const allowed = /\.(?:[cm]?[jt]sx?|py|go|java|kt|rs|c|cpp|h|rb|php|swift|vue|css
 export const sensitive = (text) => /-----BEGIN .*PRIVATE KEY|(?:password|secret|api[_-]?key|token|authorization)["']?\s*[:=]\s*["']?[^\s]{4,}|Bearer\s+\S+|(?:gh[pousr]_|sk-|AKIA)[A-Za-z0-9_-]{12,}|[\w.+-]+@[\w.-]+\.[a-z]{2,}|\b1[3-9]\d{9}\b/iu.test(text);
 
 function target(root, name) {
-  if (!name || /[\\\u0000-\u001f\ufffd]/u.test(name) || forbidden.test(name)
+  if (!name || name.startsWith('.tmp/craft/') || /[\\\u0000-\u001f\ufffd]/u.test(name) || forbidden.test(name)
       || path.isAbsolute(name) || name.split('/').some((part) => !part || part === '.' || part === '..')) return null;
   let full = root;
   for (const part of name.split('/')) {

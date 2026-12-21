@@ -10,6 +10,8 @@ import { evaluateSkillTriggers, recommendPluginsForRepo, runAblationComparison }
 test("shipped Super Code hook generates a usable handoff outside the source tree", t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "craft-package-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const fixtureEnv = { ...process.env, XDG_STATE_HOME: root };
+  for (const name of ['SC_TASK_ID', 'SC_SESSION_ID', 'CODEX_THREAD_ID']) delete fixtureEnv[name];
   const plugins = path.join(root, "plugins");
   buildAllCliPlugins(plugins);
   for (const name of fs.readdirSync(plugins)) {
@@ -38,7 +40,9 @@ test("shipped Super Code hook generates a usable handoff outside the source tree
   assert.equal(preCompactJson.hookSpecificOutput, undefined);
   assert.equal(preCompactJson.systemMessage, undefined);
   assert.equal(fs.existsSync(path.join(root, '.super-code/handoff-index.json')), false);
-  const prepared = JSON.parse(execFileSync(process.execPath, [path.join(dir, 'bin/craft-handoff.mjs'), 'rollover', '--host', 'codex', '--json', '--data', JSON.stringify({ goal: 'demo', verified: ['build passed'] })], { cwd: root, encoding: 'utf8' }));
+  const prepared = JSON.parse(execFileSync(process.execPath, [path.join(dir, 'bin/craft-handoff.mjs'), 'rollover', '--workspace', root, '--host', 'codex', '--json', '--data', JSON.stringify({ goal: 'demo', verified: ['build passed'] })], { cwd: root, env: fixtureEnv, encoding: 'utf8' }));
+  assert.ok(prepared.handoffPath.startsWith('.tmp/craft/super-code-handoff/'));
+  assert.ok(fs.existsSync(path.join(dir, 'skills/craft-super-code/references/lifecycle.md')));
   assert.match(fs.readFileSync(path.join(root, prepared.handoffPath), 'utf8'), /build passed/);
   for (const manifest of ['hooks/hooks.json', 'hooks/codex-hooks.json']) {
     const hooks = JSON.parse(fs.readFileSync(path.join(dir, manifest), 'utf8')).hooks;
@@ -118,12 +122,12 @@ test("shipped Super Code hook generates a usable handoff outside the source tree
   });
   assert.doesNotMatch(sessionOut, /Handoff active/);
   const selected = execFileSync(process.execPath, [path.join(dir, 'bin/session-start.mjs')], {
-    cwd: root, env: { ...process.env, SC_HANDOFF_FILE: prepared.handoffPath }, input: JSON.stringify({ cwd: root }), encoding: 'utf8',
+    cwd: root, env: { ...fixtureEnv, SC_HANDOFF_FILE: prepared.handoffPath }, input: JSON.stringify({ cwd: root }), encoding: 'utf8',
   });
   assert.ok(selected.includes(prepared.handoffPath));
   assert.ok(!selected.includes('/handoff.md'));
   const hook = (name, payload, args = []) => JSON.parse(execFileSync(process.execPath, [path.join(dir, 'bin', name + '.mjs'), ...args], {
-    cwd: root, env: { ...process.env, XDG_STATE_HOME: root }, input: JSON.stringify({ cwd: root, ...payload }), encoding: 'utf8',
+    cwd: root, env: fixtureEnv, input: JSON.stringify({ cwd: root, ...payload }), encoding: 'utf8',
   }));
   for (const host of ['codex', 'claude']) {
     const session_id = host + '-fixture';

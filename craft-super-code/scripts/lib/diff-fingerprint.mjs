@@ -7,7 +7,7 @@ export const EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 export const DEFAULT_MAX_FILE_BYTES = 4 * 1024 * 1024;
 export const VALID_SCOPES = ["workspace", "staged", "commit", "merge-preview"];
 
-const INTERNAL_META_RE = /^(?:\.craft|\.super-code|\.scratch)\//u;
+const INTERNAL_META_RE = /^(?:\.craft|\.super-code|\.tmp\/craft|\.scratch)\//u;
 const DOC_EXT_RE = /\.(?:md|mdx|txt|rst|adoc)$/iu;
 const DOC_BASENAME_RE = /^(?:LICENSE|NOTICE|AUTHORS|CONTRIBUTORS|CHANGELOG|HISTORY|README)(?:\.[A-Za-z0-9_-]+)?$/iu;
 const EXECUTABLE_EXT_RE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs|py|java|kt|kts|go|rs|c|cc|cpp|h|hpp|cs|rb|php|swift|scala|sh|bash|zsh|vue|svelte)$/iu;

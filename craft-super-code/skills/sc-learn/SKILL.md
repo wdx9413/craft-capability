@@ -2,7 +2,7 @@
 name: sc-learn
 description: Records what a review, incident, or retro taught the team — as either a defect (a fact about the past with a repro and a fix) or a learning record (a hypothesis about future behavior with provenance, confidence, scope, and a TTL). Use when a review found a recurring problem, when a production incident is closed, when retro produced improvement candidates, when an agent keeps repeating the same mistake, or when someone says "remember this for next time" or "we should change how we work". Part of the Super Code pack; not for storing code facts that the repository already records. 中文：把 review、故障或复盘的教训记录为 defect（过去的修复事实）或 learning record（对未来的假设，带证据、置信度、范围与有效期）；当同类问题反复出现、故障关闭、复盘产出候选、或有人说“记住这个”“下次别再这样”时使用。
 license: MIT
-compatibility: Claude Code, Codex; writes .scratch/ records only
+compatibility: Claude Code, Codex; writes .tmp/craft/ records only
 metadata:
   super-code-version: "0.3.0"
   super-code-role: stage
@@ -21,7 +21,7 @@ allowed-tools: Read Grep Glob Write Edit Bash
 | 生命周期 | open / fixed / wontfix / duplicate | 有置信度，会衰减，需重验 |
 | 需要过期吗 | 不需要 | 需要（`ttl_days`） |
 | 晋升 | 不晋升，修掉就关 | 按独立证据晋升为规则 |
-| 存放 | `.scratch/<effort>/defects/` | `.scratch/super-code-learnings/` |
+| 存放 | `.tmp/craft/<effort>/defects/` | `.tmp/craft/super-code-learnings/` |
 
 把两者合并成一个"缺陷记录"台账，会得到一张只增不减的规则垃圾场。研究里有一个刺眼的数据：在世界状态反转的任务上，append-only 记忆的得分（0.210）**低于完全没有记忆**（0.309），而可撤销记忆是 0.950。**不能撤销的规则比没有规则更糟。**
 
@@ -61,7 +61,7 @@ Defect 保持简单；learning 需要 provenance 和衰减。这是本 skill 唯
 
 ### Step 2a: 写 defect
 
-路径：`.scratch/<effort>/defects/NN-<slug>.md`
+路径：`.tmp/craft/<effort>/defects/NN-<slug>.md`
 
 ```markdown
 # 04 提交空订单时服务端 500
@@ -85,7 +85,7 @@ Owner: @order-owner
 
 ### Step 2b: 写 learning record
 
-路径：`.scratch/super-code-learnings/<id>.yaml`
+路径：`.tmp/craft/super-code-learnings/<id>.yaml`
 
 ```yaml
 schema_version: "learn.v1"

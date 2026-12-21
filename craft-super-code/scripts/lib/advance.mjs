@@ -28,9 +28,17 @@ function nextAction(root, taskId, evidence = evaluateDeliveryEvidence(root, { ta
   if (!fingerprint.ok) return { action: 'resolve_blocker', reason: 'unknown_target', mode };
   if (!task.acceptanceItems.length) return { action: 'define_acceptance', mode };
   if (taskGoal(task).constraints.includes('read_only')) return { action: 'check_read_only', mode };
+  const stage = evidence.stage;
+  if (stage?.before) return { action: stage.stage, mode, stage };
   if (fingerprint.clean) return { action: 'implement', mode };
   const scope = new Set(task.scopeFiles);
   if (fingerprint.files.some((file) => !scope.has(file))) return { action: 'revise_scope', mode };
+  if (task.lifecycle && evidence.fileClasses.isPureDocs) {
+    const pending = evidence.blockingCheck;
+    if (!pending) return { action: 'acceptance_gate', mode };
+    if (pending.name === stage?.stage) return { action: stage.stage, mode, stage };
+    return { action: pending.status === 'fail' ? 'repair' : pending.name, mode, reason: pending.reason };
+  }
   const status = productStatus(root, taskId, fingerprint);
   if (!status.author) return { action: 'map', mode };
   const tests = [...new Set(status.rows.flatMap((row) => row.tests))].sort();
@@ -45,7 +53,8 @@ function nextAction(root, taskId, evidence = evaluateDeliveryEvidence(root, { ta
       && tests.every((file) => scope.has(file) && /^[\w][\w./-]*\.[cm]?js$/u.test(file));
     return { ...step(runnable ? 'verify' : 'verify_external', checks.verify.reason), tests };
   }
-  if (evidence.blockingCheck) {
+  if (stage && evidence.blockingCheck?.name === stage.stage) return { action: stage.stage, mode, stage };
+  if (evidence.blockingCheck && evidence.blockingCheck.name !== 'qa') {
     const { name, reason, status: result } = evidence.blockingCheck;
     return step(result === 'fail' ? 'repair' : name, reason);
   }

@@ -13,7 +13,7 @@ allowed-tools: Read Grep Glob Write Edit Bash
 
 ## Overview
 
-sc-spec 把 grill 阶段的澄清记录综合成一份短规格，不做第二次访谈。它回答「要做什么、不做什么、怎么验证」，产物写到 `.scratch/<effort>/spec.md`。
+sc-spec 把 grill 阶段的澄清记录综合成一份短规格，不做第二次访谈。它回答「要做什么、不做什么、怎么验证」，产物写到 `.tmp/craft/<effort>/spec.md`。
 
 短规格不是 PRD 复刻，不写实现细节和无验证价值的文件路径。它是领域模型确认后的下一步，面向模型调用，属于 Super Code pack 的阶段 skill。
 
@@ -41,7 +41,7 @@ sc-spec 把 grill 阶段的澄清记录综合成一份短规格，不做第二�
 
 ### Step 2: 综合成 spec
 
-在 `.scratch/<effort>/spec.md` 写出下列节，按顺序。**写任何节之前**，先用你自己的话复述用户目标与要解决的问题；若用户此前已确认模型与术语，复述后直接继续；若复述与用户理解不一致，按用户纠正后的版本修订。不要把复述变成第二轮访谈，不重问 grill 已回答的问题。
+在 `.tmp/craft/<effort>/spec.md` 写出下列节，按顺序。**写任何节之前**，先用你自己的话复述用户目标与要解决的问题；若用户此前已确认模型与术语，复述后直接继续；若复述与用户理解不一致，按用户纠正后的版本修订。不要把复述变成第二轮访谈，不重问 grill 已回答的问题。
 
 - **Problem**：用户/系统现在遇到什么。
 - **Solution**：打算怎么做，一段话。
@@ -104,7 +104,7 @@ sc-spec 把 grill 阶段的澄清记录综合成一份短规格，不做第二�
 
 ## Verification
 
-- [ ] `.scratch/<effort>/spec.md` 存在，含全部必需节。
+- [ ] `.tmp/craft/<effort>/spec.md` 存在，含全部必需节。
 - [ ] 写 spec 前已用自己的话复述目标与问题，且经用户确认或纠正。
 - [ ] acceptance criteria 为 3–6 条，每条可测试，并标注 proof 类型。
 - [ ] 用户可见改动至少有一条 runtime evidence；没有则写明 N/A 理由。

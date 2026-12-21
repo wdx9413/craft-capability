@@ -1,0 +1,228 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { meetsThreshold, evaluateDeliveryEvidence, readTaskState, recordTaskEvidence } from './lib/task-state.mjs';
+import { evaluateDiffCoverage } from './craft-coverage.mjs';
+import { CraftContextStore } from '../../craft-context/context-cli-store.ts';
+import { decideWriteGuard } from '../hooks/write-guard.mjs';
+import { computeTargetFingerprint } from './lib/diff-fingerprint.mjs';
+import { recordDelivery } from './lib/delivery.mjs';
+import { runVerify } from './craft-verify.mjs';
+import { scanCodebase } from './craft-security.mjs';
+import { lifecyclePlan, recordStage } from './lib/lifecycle.mjs';
+
+function repo(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'quality-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  const git = (...args) => execFileSync('git', args, { cwd: root });
+  git('init', '-q', '-b', 'feature');
+  const write = (file, text) => fs.writeFileSync(path.join(root, file), text);
+  write('app.js', 'old\n');
+  git('add', '.');
+  git('-c', 'user.name=test', '-c', 'user.email=fixture', 'commit', '-qm', 'init');
+  const run = (script, args, code = 0) => {
+    const res = spawnSync(process.execPath, [fileURLToPath(new URL(script + '.mjs', import.meta.url)), ...args, '--json'], {
+      cwd: root, encoding: 'utf8', env: { ...process.env, SC_TASK_ID: 'quality', SC_SESSION_ID: 'author' } });
+    assert.equal(res.status, code, res.stderr + res.stdout);
+    return res.stdout ? JSON.parse(res.stdout) : null;
+  };
+  const plan = (args = [], code) => run('classify', ['--gate', 'plan', '--mode', 'auto', '--plan-summary', '改善订单查询', '--acceptance', '返回订单', '--files', 'app.js,README.md', ...args], code);
+  return { root, write, run, plan };
+}
+
+test('approved line and branch thresholds apply separately through the delivery gate', (t) => {
+  const { root, write, run, plan } = repo(t);
+  assert.ok(meetsThreshold(161, 250, 64.4));
+  assert.ok(!meetsThreshold(2, 3, 66.67));
+  plan(['--line-threshold', '101'], 2);
+  plan(['--branch-threshold', ''], 2);
+  plan(['--line-threshold', '50', '--branch-threshold', '75']);
+  write('app.js', 'a\nb\n');
+  const report = (n) => write('.craft/cov.info', 'SF:app.js\nDA:1,1\nDA:2,0\nBRDA:1,0,0,1\nBRDA:1,0,1,1\nBRDA:1,0,2,' + n + '\nBRDA:1,0,3,0\nend_of_record\n');
+  const check = (code) => run('craft-coverage', ['--coverage', '.craft/cov.info', '--branch-threshold', '0'], code);
+  report(0);
+  assert.equal(check(1).branchThreshold, 75);
+  report(1);
+  assert.equal(check(0).lineThreshold, 50);
+  assert.equal(evaluateDeliveryEvidence(root).checks.coverage.status, 'pass');
+  plan(['--line-threshold', '51']);
+  assert.equal(evaluateDeliveryEvidence(root).checks.coverage.status, 'unverified');
+  assert.equal(check(1).branchThreshold, 75);
+  const lines = new Map([[1, 1], [2, 1], [3, 0]]);
+  assert.equal(evaluateDiffCoverage(new Map([['x', { lines, branches: [] }]]), new Map([['x', new Set(lines.keys())]]), { lineThreshold: 66.67 }).ok, false);
+});
+
+test('risk escalates design review and branch audit before delivery', (t) => {
+  const { plan, run } = repo(t);
+  const p = plan(['--state-or-concurrency']);
+  assert.ok(p.lifecycle.some((row) => row.stage === 'audit'));
+  assert.equal(run('craft-delivery', ['status'], 3).pending, 'requirements');
+  assert.equal(run('craft-delivery', ['advance']).action, 'requirements');
+});
+
+
+test('independent design, evidence freshness, audit, docs, QA and local experience', (t) => {
+  const { root, write, run, plan } = repo(t);
+  write('test-query.js', 'import assert from "node:assert"; assert.equal(2+2,4);');
+  plan(['--public-api-change', '--files', 'app.js,README.md,test-query.js']);
+  const guard = () => decideWriteGuard({ cwd: root, hook_event_name: 'PreToolUse', tool_name: 'Write', tool_input: { file_path: path.join(root, 'app.js') } }, { env: { SC_TASK_ID: 'quality' } });
+  assert.equal(guard().hookSpecificOutput.permissionDecision, 'deny');
+  const next = () => run('craft-delivery', ['advance']);
+  const stage = (row, extra = {}, code = 0, actor = row.independent ? 'reviewer' : 'author') =>
+    run('craft-delivery', ['stage', '--actor', actor, '--data', JSON.stringify({ stage: row.stage,
+      binding: row.binding,
+      evidence: row.criteria.map((item) => item + ' 已核实'),
+      result: 'pass',
+      ...extra })], code);
+  const complete = (name, extra) => {
+    const row = next().stage;
+    assert.equal(row.stage, name);
+    stage(row, extra);
+  };
+  const first = next().stage;
+  stage(first, { evidence: [] }, 2);
+  stage(first, { result: 'blocked', evidence: ['需要补全信息'] });
+  assert.equal(next().stage.status, 'blocked');
+  complete('requirements');
+  stage(first, {}, 2);
+  complete('model');
+  complete('design');
+  stage(next().stage, {}, 2, 'author');
+  complete('design_review');
+  complete('tickets');
+  assert.equal(guard().continue, true);
+  write('app.js', 'export const query = 42;');
+  write('README.md', '查询成功返回订单');
+  assert.equal(next().action, 'map');
+  const row = { item: '返回订单', files: ['app.js'], tests: ['test-query.js'], entry: '查询', expected: '订单' };
+  recordDelivery(root, 'quality', 'map', 'author', [row]);
+  const diffHash = computeTargetFingerprint(root).digest;
+  const receipt = (name, data) => recordTaskEvidence(root, name, { diffHash, ok: true, status: 'pass', ...data }, { taskId: 'quality' });
+  receipt('verify', { antiGaming: true, testCommands: ['node --test test-query.js'] });
+  assert.equal(next().action, 'coverage');
+  receipt('coverage', { lines: { total: 1, covered: 1 }, branches: { total: 0, covered: 0 } });
+  assert.equal(next().action, 'review');
+  receipt('review', { verdict: 'LGTM' });
+  complete('audit');
+  const docs = next().stage;
+  stage(docs, {}, 2);
+  stage(docs, { document: 'README.md' });
+  assert.equal(next().action, 'qa');
+  const qa = (result) => recordDelivery(root, 'quality', 'qa', 'tester', [{ item: '返回订单', result, observed: '返回订单', evidence: '从查询入口回读' }]);
+  qa('fail');
+  assert.equal(next().action, 'repair');
+  qa('pass');
+  assert.ok(next().stage.reasons.includes('qa'));
+  const pending = run('craft-delivery', ['status'], 3);
+  assert.equal(pending.productReady, true);
+  assert.equal(pending.ready, false);
+  assert.equal(pending.pending, 'retro');
+  complete('retro', { lesson: '核对订单查询的缺省参数' });
+  complete('learn');
+  assert.equal(next().action, 'acceptance_gate');
+  const draft = JSON.parse(fs.readFileSync(path.join(root, '.craft/tmp/ctx-drafts.jsonl'), 'utf8'));
+  assert.equal(draft.taskId, 'quality');
+  assert.equal(draft.source, 'retrospective');
+  const store = new CraftContextStore(root, { globalDir: path.join(root, '.craft/global') });
+  const candidate = store.distill().candidates.find((c) => c.source === 'retrospective');
+  assert.equal(candidate.trustState, 'candidate');
+  assert.equal(candidate.actionTier, 'pending_review');
+  assert.equal(candidate.evidenceRefs[0].kind, undefined);
+  write('app.js', 'export const query = 43;');
+  assert.equal(next().action, 'map');
+  assert.equal(evaluateDeliveryEvidence(root).stage.stage, 'audit');
+});
+
+test('documents and unrelated tmp files are not hidden by internal handoff paths', (t) => {
+  const { root, write, run, plan } = repo(t);
+  assert.ok(!lifecyclePlan([], ['README.md']).some((r) => r.stage === 'design'));
+  plan(['--files', 'README.md']);
+  write('README.md', '更新项目使用说明');
+  fs.mkdirSync(path.join(root, '.tmp/craft'), { recursive: true });
+  write('.tmp/craft/handoff.md', 'internal');
+  assert.deepEqual(computeTargetFingerprint(root).files, ['README.md']);
+  assert.equal(evaluateDeliveryEvidence(root, { autoReviewMode: 'always' }).blockingCheck.name, 'review');
+  const { stage } = run('craft-delivery', ['advance']);
+  assert.equal(stage.stage, 'documentation');
+  run('craft-delivery', ['stage', '--data', JSON.stringify({ stage: stage.stage, binding: stage.binding, result: 'pass', document: 'README.md', evidence: ['使用说明已更新', '对照帮助核验参数'] })]);
+  assert.equal(run('craft-delivery', ['advance']).action, 'acceptance_gate');
+  write('.tmp/other.js', 'visible');
+  assert.equal(run('craft-delivery', ['advance']).action, 'revise_scope');
+  assert.equal(readTaskState(root).task.thresholds.lineThreshold, 100);
+});
+test('missing acceptance, forced review and plan changes keep previous receipts out', (t) => {
+  const { root, run, plan, write } = repo(t);
+  run('classify', ['--gate', 'plan', '--mode', 'auto', '--files', 'README.md']);
+  write('README.md', 'new documentation');
+  assert.equal(evaluateDeliveryEvidence(root).blockingCheck.reason, 'missing_acceptance_items');
+  plan(['--files', 'README.md', '--approve-plan']);
+  const env = { ...process.env, SC_TASK_ID: 'quality', SC_AUTO_REVIEW: 'always' };
+  const advance = () => JSON.parse(execFileSync(process.execPath, [path.join(import.meta.dirname, 'craft-delivery.mjs'),
+    'advance', '--json'], { cwd: root, env, encoding: 'utf8' }));
+  assert.equal(advance().action, 'review');
+  recordTaskEvidence(root, 'review', { verdict: 'FINDINGS', status: 'fail', diffHash: computeTargetFingerprint(root).digest });
+  assert.equal(advance().action, 'repair');
+  plan(['--files', 'README.md', '--branch-threshold', '80']);
+  plan(['--files', 'README.md', '--branch-threshold', '100']);
+  assert.equal(advance().action, 'review');
+});
+
+test('local experience is idempotent and corrections require a retrospective', (t) => {
+  const { root, plan, write } = repo(t);
+  const { planHash } = plan();
+  const dir = path.join(root, '.craft/tmp/tasks/quality');
+  write('.craft/tmp/tasks/quality/correction.json', JSON.stringify({ plan: planHash }));
+  recordTaskEvidence(root, 'verify', { recoveredFromFailure: true });
+  const current = evaluateDeliveryEvidence(root);
+  assert.deepEqual(current.stage.reasons, ['correction', 'recovery']);
+  const task = current.taskState.task;
+  const saved = { retro: { lesson: '复核订单缺失时的返回值' } };
+  const next = { stage: 'learn', binding: 'current', criteria: ['范围', '复验'] };
+  const inspection = { next, file: path.join(dir, 'stages.json'), saved };
+  const input = { stage: 'learn', binding: 'current', result: 'pass', evidence: ['订单查询场景', '独立任务复验'] };
+  const submit = (actor) => recordStage(root, task, inspection, input, actor, () => assert.ok(task.taskId));
+  assert.throws(() => submit(''), /identity/);
+  const actor = process.env.SC_SESSION_ID || 'author';
+  submit(actor);
+  submit(actor);
+  const draft = fs.readFileSync(path.join(root, '.craft/tmp/ctx-drafts.jsonl'), 'utf8');
+  assert.equal(draft.trim().split('\n').length, 1);
+  assert.equal(JSON.parse(draft).headline, saved.retro.lesson);
+});
+
+test('Context prefers new handoff and keeps corrections distinct from recovery', (t) => {
+  const { root, write } = repo(t);
+  const store = new CraftContextStore(root, { globalDir: path.join(root, '.craft/global') });
+  for (const dir of ['.tmp/craft/super-code-handoff', '.scratch/super-code-handoff', '.craft/tmp']) {
+    fs.mkdirSync(path.join(root, dir), { recursive: true });
+  }
+  write('.tmp/craft/super-code-handoff/handoff.md', '## Decisions\n- 使用当前订单查询规范\n');
+  write('.scratch/super-code-handoff/handoff.md', '## Decisions\n- 旧规范不再作为候选\n');
+  write('.craft/tmp/ctx-drafts.jsonl', [
+    { source: 'user_correction', headline: '订单范围需要提前确认' },
+    { headline: '缺少验证的记录只作草稿', strikes: 0 },
+  ].map((r) => JSON.stringify(r)).join('\n'));
+  const { candidates } = store.distill();
+  assert.equal(candidates.find((c) => c.source === 'user_correction').evidenceRefs[0].kind, 'user_confirmed');
+  assert.equal(candidates.find((c) => c.source === 'verify_draft').trustState, 'draft');
+  assert.deepEqual(candidates.filter((c) => c.source === 'handoff_decision').map((c) => c.summary), ['使用当前订单查询规范']);
+  assert.equal(scanCodebase(root, { scope: ['.tmp'] }).filesScanned, 0);
+  write('.tmp/other.js', 'export default 1');
+  assert.equal(scanCodebase(root, { scope: ['.tmp'] }).filesScanned, 1);
+});
+
+test('verify forwards the active threshold pair and standalone defaults remain usable', (t) => {
+  const { root, plan, write } = repo(t);
+  write('app.js', 'new content\n');
+  write('report.info', 'SF:app.js\nDA:1,1\nend_of_record\n');
+  const verify = () => runVerify({ root, taskId: 'quality', command: 'node --version', coverage: 'report.info' });
+  assert.equal(verify().exitCode, 0);
+  plan(['--line-threshold', '76', '--branch-threshold', '82']);
+  assert.equal(verify().exitCode, 0);
+  const receipt = JSON.parse(fs.readFileSync(path.join(root, '.craft/tmp/coverage-last.json'), 'utf8'));
+  assert.deepEqual([receipt.lineThreshold, receipt.branchThreshold], [76, 82]);
+});

@@ -39,7 +39,7 @@ export function collectMultiRepoSummary(root, repoNames) {
     const head = git(["rev-parse", "--short", "HEAD"]);
     const porcelain = git(["status", "--porcelain"]);
     const dirty = porcelain
-      ? porcelain.split(/\r?\n/u).filter((l) => l.length >= 4 && !/^(?:\.craft|\.super-code|\.scratch)\//u.test(l.slice(3).trim())).length
+      ? porcelain.split(/\r?\n/u).filter((l) => l.length >= 4 && !/^(?:\.craft|\.super-code|\.tmp\/craft|\.scratch)\//u.test(l.slice(3).trim())).length
       : 0;
     const tmp = path.join(dir, ".craft", "tmp");
     const v = readJsonQuiet(path.join(tmp, "verify-last.json"));
@@ -189,7 +189,7 @@ export async function runRollover(options, deps = {}) {
   const repositories = options.dryRun ? [] : inventory(roots, sourceSession);
   const scope = digest(JSON.stringify([workspaceRoot, activeRoot, taskId, state.taskId, sourceSession])).slice(0, 24);
   const ticket = randomUUID();
-  const relPath = `.scratch/super-code-handoff/${scope}/${ticket}.md`;
+  const relPath = `.tmp/craft/super-code-handoff/${scope}/${ticket}.md`;
   const promptText = buildRolloverPrompt(relPath, sourceSession) +
     `\n先只读检查。使用 craft-rollover 在原工作区执行 craft-handoff.mjs rollover --accept ${ticket} --from-session 新会话实际ID --json。成功后按返回的 activeRoot 和 repositories 复核并继续，失败停止写入。交接不增加授权。`;
   const resumeCommands = buildResumeCommands(promptText, options.model);
@@ -206,7 +206,7 @@ export async function runRollover(options, deps = {}) {
     return { exitCode: 0, ok: true, mode: "dry_run", handoffPath: relPath, sourceSession, title, prompt: promptText, antigravityReady, resumeCommands, ...(multiRepo.length > 0 ? { multiRepo } : {}) };
   }
 
-  const dir = directory(directory(directory(workspaceRoot, '.scratch'), 'super-code-handoff'), scope);
+  const dir = directory(directory(directory(directory(workspaceRoot, '.tmp'), 'craft'), 'super-code-handoff'), scope);
   const file = path.join(dir, path.basename(relPath));
   atomic(file, content);
   if (fs.readFileSync(file, 'utf8') !== content) throw Error('Handoff readback failed');

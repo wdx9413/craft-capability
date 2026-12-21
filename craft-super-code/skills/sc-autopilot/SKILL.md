@@ -42,7 +42,7 @@ allowed-tools: Read Grep Glob Bash
 
 ```bash
 node scripts/autopilot.mjs start --root . --plan <plan.json> \
-  --issues .scratch/<effort>/issues --budget-tokens <N> --max-rounds 20
+  --issues .tmp/craft/<effort>/issues --budget-tokens <N> --max-rounds 20
 ```
 
 `start` 会拒绝：计划未通过 `orchestrate validate`、ticket 未通过 `tickets-check`、存在未闭环的 `rework` 状态。任一失败就先修再启动。

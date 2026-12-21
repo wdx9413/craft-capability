@@ -137,7 +137,7 @@ export interface ContextStaleCandidate {
 export interface ContextDistillCandidate {
   readonly fromArchive?: boolean;
   readonly candidateId: string;
-  readonly source: "verify_draft" | "handoff_decision" | "diagnose_root_cause" | "user_correction";
+  readonly source: 'retrospective' | 'verify_draft' | 'handoff_decision' | 'diagnose_root_cause' | 'user_correction';
   readonly member: ContextMember;
   readonly concept: ConceptKind;
   readonly trustState: "draft" | "candidate" | "trial";
@@ -3627,13 +3627,18 @@ export class CraftContextStore {
     return { capture, direct, derived, optimization: this.usageTrial(taskId) };
   }
 
+  private handoffPath() {
+    const current = path.join(this.repoRoot, '.tmp', 'craft', 'super-code-handoff', 'handoff.md');
+    return fs.existsSync(current) ? current : path.join(this.repoRoot, '.scratch', 'super-code-handoff', 'handoff.md');
+  }
+
   capturePending(taskId?: string) {
     if (process.env.CRAFT_CTX_AUTO_LEARN === 'off') return 'disabled';
     const dir = path.join(this.repoRoot, '.craft', 'tmp');
     const target = path.dirname(this.sessionReceiptPath(taskId));
     const inputs = [...(this.sharedTasks ? [this.sharedTasks] : []), path.join(target, 'diagnose-ledger.json'),
       path.join(dir, 'ctx-drafts.jsonl'), path.join(dir, 'ctx-corrections.jsonl'),
-      path.join(this.repoRoot, '.scratch', 'super-code-handoff', 'handoff.md')];
+      this.handoffPath()];
     if (taskId) inputs.push(path.join(target, 'verify-last.json'));
     const files = inputs.map(file => fs.lstatSync(file, { throwIfNoEntry: false }));
     if (!files.some(Boolean)) return 'empty';
@@ -3775,19 +3780,21 @@ export class CraftContextStore {
       const safeSummary = sanitizeNoteText(draft.headline).replace(/"/gu, "'").trim().slice(0, 100);
       if (!safeSummary) continue;
       const isCorrection = draft.source === "user_correction";
-      const source = isCorrection ? "user_correction" : "verify_draft";
+      const retrospective = draft.source === 'retrospective';
+      const origin = isCorrection ? 'user_correction' : 'verify_draft';
+      const source = retrospective ? 'retrospective' : origin;
       const keySeed = `${source}|${draft.errorType.toLowerCase()}|${safeSummary.toLowerCase()}`;
       const candidateId = makeShortId("cand", keySeed);
       const evidenceId = draft.evidenceId ?? makeShortId("ev", `${source}|${draft.file}|${draft.command}|${draft.at}|${safeSummary}`);
       const fp = hashNormalizedText(`${source}|${draft.taskId ?? ""}|${evidenceId}|${safeSummary}`);
-      const hasVerifyEvidence = Boolean(draft.command || draft.evidenceId || draft.strikes >= 1);
+      const initialTrust = draft.command || draft.evidenceId || draft.strikes >= 1 ? 'trial' : 'draft';
       upsertCandidate(
         {
           candidateId,
           source,
           member: isCorrection ? "memory" : "experience",
           concept: isCorrection ? "preference" : "procedure",
-          trustState: isCorrection ? "candidate" : (hasVerifyEvidence ? "trial" : "draft"),
+          trustState: isCorrection || retrospective ? 'candidate' : initialTrust,
           summary: safeSummary,
           conclusion: safeSummary,
           boundary: draft.file || repoScope,
@@ -3797,11 +3804,11 @@ export class CraftContextStore {
           scopeTag: repoScope,
           tags: [draft.errorType],
           scenarioKey: draft.errorType,
-          ...(draft.file && draft.file !== "unknown" ? { targetPath: draft.file } : {}),
+          ...(!retrospective && draft.file && draft.file !== 'unknown' ? { targetPath: draft.file } : {}),
           evidenceRefs: [{
             evidenceId,
             ...(draft.taskId ? { taskId: draft.taskId } : {}),
-            kind: isCorrection ? "user_confirmed" : "fail_to_pass",
+            ...(retrospective ? {} : { kind: isCorrection ? 'user_confirmed' as const : 'fail_to_pass' as const }),
             summary: draft.command || "verify recovery",
             recordedAt: draft.at || nowIso,
           }],
@@ -3813,7 +3820,7 @@ export class CraftContextStore {
     }
 
     // 2. Handoff decisions: parse BOTH `## Decided` (handoff.mjs) AND `## Decisions` -> identical stable candidateId!
-    const handoffPath = path.join(this.repoRoot, ".scratch", "super-code-handoff", "handoff.md");
+    const handoffPath = this.handoffPath();
     const handoffs: Array<{taskId?:string;raw:string}>=this.archivedDecisions(selectedTask);
     const archiveIds = new Set(handoffs.map(h => h.taskId));
     if (fs.existsSync(handoffPath)) handoffs.push({raw:fs.readFileSync(handoffPath,"utf8")});

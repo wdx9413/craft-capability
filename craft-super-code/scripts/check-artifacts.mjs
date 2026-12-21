@@ -22,7 +22,7 @@
  *     the 21 artifacts); --strict turns those warnings into errors.
  *
  * Dynamic paths such as docs/domain/states/<entity>.md or
- * .scratch/<effort>/spec.md are validated in the registry but skipped for
+ * .tmp/craft/<effort>/spec.md are validated in the registry but skipped for
  * project existence checks.
  *
  * Usage:
@@ -196,7 +196,7 @@ const BUILTIN_REGISTRY = [
     id: 'spec',
     title: 'Spec',
     class: 'synthesis',
-    canonicalPath: '.scratch/<effort>/spec.md',
+    canonicalPath: '.tmp/craft/<effort>/spec.md',
     generator: 'AI',
     confirmer: 'human confirms seams',
     stalenessRule: 'archived with the PR',
@@ -207,7 +207,7 @@ const BUILTIN_REGISTRY = [
     id: 'ticket',
     title: 'Ticket',
     class: 'synthesis',
-    canonicalPath: '.scratch/<effort>/issues/',
+    canonicalPath: '.tmp/craft/<effort>/issues/',
     generator: 'AI',
     confirmer: 'human confirms granularity',
     stalenessRule: 'archived when done',
@@ -229,7 +229,7 @@ const BUILTIN_REGISTRY = [
     id: 'learning-record',
     title: 'Learning record',
     class: 'synthesis',
-    canonicalPath: '.scratch/super-code-learnings/',
+    canonicalPath: '.tmp/craft/super-code-learnings/',
     generator: 'AI proposes',
     confirmer: 'human promotes',
     stalenessRule: 'see §9.3 state machine; ttl_days and last_verified_ref',

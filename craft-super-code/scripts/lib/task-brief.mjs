@@ -76,7 +76,7 @@ export function updateBrief({ root, session, env, state, snapshot, managed, data
   }
   const task = state.stale ? null : state.task;
   const dirty = snapshot.uncommitted.split('\n').filter(s => !['unavailable', '(clean)'].includes(s))
-    .map(s => s.replace(/^[ MADRCU?!]{1,2} /u, '')).filter(s => !/^(?:\.scratch|\.craft|\.super-code|\.env)(?:[./]|$)/u.test(s));
+    .map((s) => s.replace(/^[ MADRCU?!]{1,2} /u, '')).filter((s) => !/^(?:\.tmp\/craft|\.scratch|\.craft|\.super-code|\.env)(?:[./]|$)/u.test(s));
   const files = unique(lines([...(notes.files || []), ...dirty, ...lines(task?.scopeFiles)]));
   const repeated = !state.stale && repeatedFailure(root, state);
   const rollback = snapshot.head !== 'unavailable' && snapshot.uncommitted !== 'unavailable' && previous.head === snapshot.head && previous.dirty >= 4 && dirty.length * 4 <= previous.dirty;

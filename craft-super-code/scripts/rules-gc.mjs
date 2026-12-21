@@ -207,7 +207,7 @@ export function scanCandidates(root, { today = new Date() } = {}) {
   const candidates = [];
 
   // (a) learning record 状态作废或 TTL 过期
-  const learnDir = path.join(rootAbs, LEARNINGS_DIR);
+  for (const learnDir of [path.join(rootAbs, LEARNINGS_DIR), path.join(rootAbs, '.tmp/craft/super-code-learnings')]) {
   if (fs.existsSync(learnDir) && fs.statSync(learnDir).isDirectory()) {
     for (const entry of fs.readdirSync(learnDir, { withFileTypes: true })) {
       if (!entry.isFile() || !/\.(?:json|ya?ml)$/i.test(entry.name)) continue;
@@ -239,6 +239,7 @@ export function scanCandidates(root, { today = new Date() } = {}) {
     }
   }
 
+  }
   // (b) 任意文档中的作废标记行或章节标题
   for (const full of walkFiles(rootAbs)) {
     const rel = relOf(rootAbs, full);

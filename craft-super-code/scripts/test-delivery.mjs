@@ -121,6 +121,13 @@ for (const mode of ['manual', 'auto']) {
     }
     assert.equal(gate('plan').action, mode === 'manual' ? 'WAIT_PLAN' : 'IMPLEMENT');
     if (mode === 'manual') assert.equal(gate('plan', '--approve-plan').action, 'IMPLEMENT');
+    const complete = (name) => {
+      const { stage } = cli('advance');
+      assert.equal(stage.stage, name);
+      cli('stage', { stage: name, binding: stage.binding, result: 'pass', evidence: stage.criteria.map((c) => c + ' 已验证') });
+    };
+    complete('requirements');
+    complete('design');
     cli('map', [row]);
     verify();
     assert.equal(gate('acceptance', '--verify-exit', '0').blockingReason, 'missing_coverage');
@@ -130,9 +137,13 @@ for (const mode of ['manual', 'auto']) {
       branches: { total: 0, covered: 0 } });
     assert.equal(gate('acceptance', '--verify-exit', '0').blockingReason, 'missing_review');
     review();
+    assert.equal(gate('acceptance', '--verify-exit', '0').blockingReason, 'documentation');
+    cli('qa', [observation], 'qa', 2);
+    complete('documentation');
     const pending = gate('acceptance', '--verify-exit', '0');
     assert.equal(pending.blockingReason, 'product_acceptance_pending', JSON.stringify(pending));
     cli('qa', [observation], 'qa');
+    complete('retro');
     assert.equal(gate('acceptance', '--verify-exit', '0').action, mode === 'manual' ? 'WAIT_ACCEPTANCE' : 'READY');
   });
 }

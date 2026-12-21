@@ -385,7 +385,7 @@ function parseArgs(argv) {
   const args = {
     command,
     plan: null,
-    workspace: path.join('.scratch', 'orchestration'),
+    workspace: path.join('.tmp', 'craft', 'orchestration'),
     task: null,
     status: null,
     handoff: null,

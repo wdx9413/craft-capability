@@ -72,7 +72,7 @@ describe("handoff.mjs", () => {
     write(path.join(project, '.super-code', 'policy.json'), JSON.stringify({ mode: 'auto' }));
     const result = generate(null, ["--reason", "compact"]);
     assert.equal(result.code, 0, result.stderr);
-    const file = path.join(project, ".scratch", "super-code-handoff", "handoff.md");
+    const file = path.join(project, '.tmp', 'craft', 'super-code-handoff', 'handoff.md');
     assert.ok(fs.existsSync(file));
     const content = fs.readFileSync(file, "utf8");
     for (const field of ['schema', 'reason', 'status', 'generated_at', 'mode', 'branch', 'head']) {
@@ -94,7 +94,7 @@ describe("handoff.mjs", () => {
     assert.equal(index.status, "active");
     assert.equal(index.generated_at, FIXED_AT);
     assert.equal(index.reason, "compact");
-    assert.equal(index.path, ".scratch/super-code-handoff/handoff.md");
+    assert.equal(index.path, '.tmp/craft/super-code-handoff/handoff.md');
     assert.equal(validateContent(content).ok, true);
   });
 
@@ -113,7 +113,7 @@ describe("handoff.mjs", () => {
     write(path.join(project, '.craft', 'tmp', 'task-gate.json'), JSON.stringify({ mode: 'auto' }));
     const result = generate(data);
     assert.equal(result.code, 0, result.stderr);
-    const content = fs.readFileSync(path.join(project, ".scratch", "super-code-handoff", "handoff.md"), "utf8");
+    const content = fs.readFileSync(path.join(project, '.tmp', 'craft', 'super-code-handoff', 'handoff.md'), 'utf8');
     assert.match(content, /^mode: "auto"$/m);
     assert.match(content, /^branch: "feature\/handoff"$/m);
     assert.match(content, /^head: "abc123"$/m);
@@ -151,7 +151,7 @@ describe("handoff.mjs", () => {
     });
     const result = run(["resume", "--root", project]);
     assert.equal(result.code, 0, result.stderr);
-    assert.match(result.stdout, /先读取 \.scratch\/super-code-handoff\/handoff\.md 再继续工作/);
+    assert.match(result.stdout, /先读取 \.tmp\/craft\/super-code-handoff\/handoff\.md 再继续工作/);
     assert.match(result.stdout, /Goal: 续作目标/);
     assert.match(result.stdout, /第一步[\s\S]*第二步[\s\S]*第三步/);
     assert.doesNotMatch(result.stdout, /第四步/);
@@ -203,5 +203,19 @@ describe("handoff.mjs", () => {
     const rendered = renderHandoff({ root: project, reason: "manual", data: {}, now: () => FIXED_AT });
     assert.match(rendered.content, new RegExp(`^generated_at: "${FIXED_AT}"$`, "m"));
     assert.equal(rendered.generatedAt, FIXED_AT);
+  });
+
+  it('旧索引缺少路径时优先读新交接，仍能回读历史交接', () => {
+    assert.equal(generate(null).code, 0);
+    const index = path.join(project, '.super-code/handoff-index.json');
+    const data = JSON.parse(fs.readFileSync(index, 'utf8'));
+    const current = path.join(project, data.path);
+    delete data.path;
+    fs.writeFileSync(index, JSON.stringify(data));
+    assert.equal(run(['validate', '--root', project]).code, 0);
+    const legacy = path.join(project, '.scratch/super-code-handoff/handoff.md');
+    fs.mkdirSync(path.dirname(legacy), { recursive: true });
+    fs.renameSync(current, legacy);
+    assert.equal(run(['validate', '--root', project]).code, 0);
   });
 });

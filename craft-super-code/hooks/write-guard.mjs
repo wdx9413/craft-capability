@@ -69,7 +69,7 @@ function toRelPosix(targetPath, root) {
   return path.relative(root, abs).replace(/\\/gu, "/");
 }
 
-import { readTaskState } from "../scripts/lib/task-state.mjs";
+import { evaluateDeliveryEvidence, readTaskState } from '../scripts/lib/task-state.mjs';
 
 export function decideWriteGuard(input, options = {}) {
   const env = options.env || process.env;
@@ -123,7 +123,7 @@ export function decideWriteGuard(input, options = {}) {
   }
 
   // Redline 2: Enforce pending manual Plan Gate before editing repository code (allow .craft/.super-code/.scratch metadata).
-  const isMetaPath = /^(?:\.craft|\.super-code|\.scratch)\//u.test(rel);
+  const isMetaPath = /^(?:\.craft|\.super-code|\.tmp\/craft|\.scratch)\//u.test(rel);
   if (!isMetaPath) {
     const state = readTaskState(root, { taskId: env.SC_TASK_ID });
     const gate = state.task;
@@ -132,6 +132,10 @@ export function decideWriteGuard(input, options = {}) {
       if (gate.constraints.includes('scope-only') && !gate.scopeFiles?.some(file => toRelPosix(file, root) === rel)) {
         return deny('Super Code: 目标超出本次批准的文件范围');
       }
+    }
+    if (gate?.lifecycle && state.effectiveApproved) {
+      const pending = evaluateDeliveryEvidence(root, { taskId: gate.taskId }).stage;
+      if (pending?.before) return deny('Super Code: 请先完成 ' + pending.stage);
     }
     if (gate && !state.stale && !state.effectiveApproved && (gate.gate === "plan" || state.source === "task")) {
       const reason = `Super Code write-guard: 当前任务处于 WAIT_PLAN 人工门禁，尚未获得用户批准，禁止编辑 ${rel}。请先向用户呈现计划，获批后执行 craft-classify --gate plan --approve-plan 再修改。`;

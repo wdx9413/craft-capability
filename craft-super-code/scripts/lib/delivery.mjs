@@ -5,7 +5,7 @@ import { invalidateAcceptance, recordAcceptance } from './outcomes.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { atomic, digest, sensitive } from './worktree-snapshot.mjs';
-import { evaluateDeliveryEvidence, getTaskDir, readTaskEvidence, readTaskState } from './task-state.mjs';
+import { recordTaskEvidence, evaluateDeliveryEvidence, getTaskDir, readTaskEvidence, readTaskState } from './task-state.mjs';
 import { computeTargetFingerprint, isInternalMetaPath } from './diff-fingerprint.mjs';
 import { requireInput, safePath } from './tool-cli.mjs';
 
@@ -138,6 +138,10 @@ export function recordDelivery(root, taskId, action, actor, rows, findings = [])
   } else {
     requireInput(data.rows && who !== data.author, 'Independent actor and current map required');
     if (action === 'qa') {
+      if (readTaskState(root, { taskId }).task.lifecycle) {
+        const pending = evaluateDeliveryEvidence(root, { taskId }).blockingCheck;
+        requireInput(!pending || ['qa', 'retro', 'learn'].includes(pending.name), 'Complete earlier stages before QA');
+      }
       requireInput(verified(root, data, verify), 'Run anti-gaming verification naming each mapped test first');
       data.qa = rows.map(r => {
         requireInput(['pass', 'fail', 'blocked'].includes(r.result), 'Invalid QA result');
@@ -161,7 +165,10 @@ export function recordDelivery(root, taskId, action, actor, rows, findings = [])
   }
   data.at = new Date().toISOString();
   atomic(file, JSON.stringify(data));
-  if (action === 'qa') recordAcceptance(root, taskId, data.qa);
+  if (action === 'qa') {
+    recordAcceptance(root, taskId, data.qa);
+    if (data.qa.some((row) => row.result !== 'pass')) recordTaskEvidence(root, 'qa', { ok: false, diffHash: fp.digest }, { taskId });
+  }
   return { recorded: action, count: rows.length, diff: fp.digest };
 }
 

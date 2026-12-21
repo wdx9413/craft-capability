@@ -13,8 +13,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { recordTrace } from "craft-common-base/trace";
-import { classifyChangedFiles, computeTargetFingerprint } from "./lib/diff-fingerprint.mjs";
-import { readTaskState, recordTaskEvidence } from "./lib/task-state.mjs";
+import { isInternalMetaPath, classifyChangedFiles, computeTargetFingerprint } from './lib/diff-fingerprint.mjs';
+import { meetsThreshold, readTaskState, recordTaskEvidence } from './lib/task-state.mjs';
 
 class UsageError extends Error {}
 
@@ -201,8 +201,8 @@ export function evaluateDiffCoverage(covMap, changedMap, { lineThreshold = 100, 
 
   const lineRate = lineTotal === 0 ? 100 : Math.round((lineCovered / lineTotal) * 10000) / 100;
   const branchRate = branchTotal === 0 ? 100 : Math.round((branchCovered / branchTotal) * 10000) / 100;
-  const ok = (lineThreshold === 100 ? lineCovered === lineTotal : lineRate >= lineThreshold)
-    && (branchThreshold === 100 ? branchCovered === branchTotal : branchRate >= branchThreshold);
+  const ok = meetsThreshold(lineCovered, lineTotal, lineThreshold)
+    && meetsThreshold(branchCovered, branchTotal, branchThreshold);
 
   return {
     ok,
@@ -216,6 +216,7 @@ export function evaluateDiffCoverage(covMap, changedMap, { lineThreshold = 100, 
 function addUntrackedFiles(root, changedMap) {
   const out = execFileSync("git", ["-C", root, "ls-files", "--others", "--exclude-standard"], { encoding: "utf8" });
   for (const rel of out.split(/\r?\n/u).map((s) => s.trim()).filter(Boolean)) {
+    if (isInternalMetaPath(rel)) continue;
     const abs = path.join(root, rel);
     const totalLines = fs.readFileSync(abs, "utf8").split(/\r?\n/u).length;
     const set = new Set();
@@ -312,10 +313,8 @@ export function runCoverageGate(options) {
       return { exitCode: 2, text: 'Cannot verify generated plugin copies against the requested build' };
     }
   }
-  const evalRes = evaluateDiffCoverage(covMap, changed, {
-    lineThreshold: taskId ? 100 : options.lineThreshold,
-    branchThreshold: taskId ? 100 : options.branchThreshold,
-  });
+  const thresholds = taskId ? readTaskState(root, { taskId }).task?.thresholds : options;
+  const evalRes = evaluateDiffCoverage(covMap, changed, thresholds);
   const afterFp = computeTargetFingerprint(root, { scope, baseRef });
   const mutatedDuringRun = Boolean(beforeFp.ok && afterFp.ok && beforeFp.digest !== afterFp.digest);
   const fileClasses = classifyChangedFiles(root, { fingerprint: afterFp });

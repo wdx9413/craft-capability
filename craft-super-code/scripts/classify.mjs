@@ -15,6 +15,7 @@
  * 2 用法/IO 错误。--json 时 stdout 仅输出单行 JSON，日志与错误走 stderr。
  */
 import fs from 'node:fs';
+import { lifecyclePlan } from './lib/lifecycle.mjs';
 import { productStatus } from './lib/delivery.mjs';
 import {currentTaskId} from './lib/continuity.mjs';
 import path from 'node:path';
@@ -44,8 +45,8 @@ const ARTIFACT_KEYS = [
   'docs/domain/aggregates.md',
   'docs/data/*.md',
   'CONTEXT-MAP.md',
-  '.scratch/*/spec.md',
-  '.scratch/*/issues/',
+  '.tmp/craft/*/spec.md',
+  '.tmp/craft/*/issues/',
 ];
 const CI_PATHS = [
   '.github/workflows',
@@ -184,6 +185,7 @@ function usage() {
   --task-id ID     绑定或指定任务 ID（默认复用同分支活动任务或自动生成）
   --reject TEXT      明确否决项，可重复指定，随任务约束保留
   --constraint TEXT  可重复指定用户约束，参与 planHash 计算
+  --line-threshold N / --branch-threshold N  任务增量行、分支最低百分比，分别默认 100
   --plan-summary TEXT  当前方案摘要，参与 planHash 计算
   --acceptance LIST  逗号分隔的验收项列表，参与 planHash 计算
   --require-coverage  标记本次任务必须执行增量覆盖率门禁
@@ -247,6 +249,13 @@ function parseArgs(argv) {
         const value = argv[++i]?.trim();
         if (!value) throw new UsageError('--constraint requires a value');
         (args.constraints ??= []).push(arg === '--reject' ? 'REJECT ' + value : value);
+        break;
+      }
+      case '--line-threshold':
+      case '--branch-threshold': {
+        const value = argv[++i];
+        if (!/^\d+(?:\.\d+)?$/u.test(value) || Number(value) > 100) throw new UsageError(arg + ' expects 0..100');
+        args[arg === '--line-threshold' ? 'lineThreshold' : 'branchThreshold'] = Number(value);
         break;
       }
       case '--plan-summary': {
@@ -384,9 +393,9 @@ export function collectSignals(root, options = {}) {
   artifacts['docs/adr'] = isDir(path.join(root, 'docs', 'adr'));
   artifacts['docs/domain/aggregates.md'] = exists(path.join(root, 'docs', 'domain', 'aggregates.md'));
   artifacts['docs/data/*.md'] = hasMarkdown(path.join(root, 'docs', 'data'));
-  const scratchRoot = path.join(root, '.scratch');
-  artifacts['.scratch/*/spec.md'] = scratchHas(scratchRoot, (dir) => exists(path.join(dir, 'spec.md')));
-  artifacts['.scratch/*/issues/'] = scratchHas(scratchRoot, (dir) => isDir(path.join(dir, 'issues')));
+  const roots = [path.join(root, '.tmp', 'craft'), path.join(root, '.scratch')];
+  artifacts['.tmp/craft/*/spec.md'] = roots.some((dir) => scratchHas(dir, (child) => exists(path.join(child, 'spec.md'))));
+  artifacts['.tmp/craft/*/issues/'] = roots.some((dir) => scratchHas(dir, (child) => isDir(path.join(child, 'issues'))));
 
   const ci = CI_PATHS.some((p) => exists(path.join(root, p)));
   const pkg = readJsonSafe(path.join(root, 'package.json'));
@@ -440,7 +449,9 @@ export function collectSignals(root, options = {}) {
   const branch = getCurrentBranch(resolvedRoot);
   const updatedAt = new Date().toISOString();
   const acceptanceItems = Array.isArray(options.acceptanceItems) ? options.acceptanceItems : [];
+  const thresholds = options.thresholds;
   const planHash = computePlanHash({
+    thresholds,
     constraints: options.constraints,
     planSummary: options.planSummary || '',
     files,
@@ -463,6 +474,8 @@ export function collectSignals(root, options = {}) {
     ok: true,
     taskId,
     planHash,
+    thresholds,
+    lifecycle: lifecyclePlan(checks, files),
     branch,
     updatedAt,
     stack,
@@ -541,7 +554,7 @@ function persistTaskGate(root, report, options) {
         report.ok = false;
         report.action = 'BLOCKED';
         report.blockingReason = 'missing_acceptance_items';
-      } else if (samePlan && evidence.ok && task.acceptanceItems.length && ['READY', 'WAIT_ACCEPTANCE'].includes(report.action)) {
+      } else if (samePlan && evidence.ok && !evidence.fileClasses.isPureDocs && task.acceptanceItems.length && ['READY', 'WAIT_ACCEPTANCE'].includes(report.action)) {
         report.product = productStatus(root, report.taskId, evidence.fingerprint);
         if (!report.product.ready) {
           report.action = 'BLOCKED';
@@ -564,6 +577,8 @@ function persistTaskGate(root, report, options) {
       {
         taskId: report.taskId,
         planHash: report.planHash,
+        thresholds: report.thresholds,
+        lifecycle: true,
         planSummary: options.planSummary || '',
         gate: options.gate,
         mode: report.mode,
@@ -623,7 +638,12 @@ export function main(argv = process.argv.slice(2)) {
     if (!options.planSummary) options.planSummary = prior.task.planSummary;
     if (!options.acceptance.length) options.acceptance = prior.task.acceptanceItems;
   }
+  const thresholds = {
+    lineThreshold: options.lineThreshold ?? prior.task?.thresholds?.lineThreshold ?? 100,
+    branchThreshold: options.branchThreshold ?? prior.task?.thresholds?.branchThreshold ?? 100,
+  };
   const report = collectSignals(root, {
+    thresholds,
     mode: options.mode,
     files: options.files,
     keywords: options.keywords,

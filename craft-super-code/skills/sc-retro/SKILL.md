@@ -13,7 +13,7 @@ allowed-tools: Read Grep Glob Edit Bash
 
 ## Overview
 
-复盘不是"总结发生了什么"，而是"下一轮怎么避免重复犯同样的环境问题"。本 skill 把已结束的会议、review 或故障拆成 1–3 条环境改进候选，写入 `.scratch/super-code-learnings/`，等待人决定是否晋升为规则。
+复盘不是"总结发生了什么"，而是"下一轮怎么避免重复犯同样的环境问题"。本 skill 把已结束的会议、review 或故障拆成 1–3 条环境改进候选，写入 `.tmp/craft/super-code-learnings/`，等待人决定是否晋升为规则。
 
 本 skill 只做候选提取，**不**自动晋升、**不**修改任何现有规则、**不**写回 skill 或 policy。晋升的动作属于 `sc-learn`，人做决策。复盘的输出是"建议"，不是"结论"。
 
@@ -41,10 +41,10 @@ allowed-tools: Read Grep Glob Edit Bash
 
 ### Step 1.5: Token 用量（装了 craft-usage 时）
 
-若宿主装了 craft-usage，调用 `craft_usage_host_report`（`from`/`to` 覆盖本次会话），把返回的 `craft.usage-host.v1` 存到 `.scratch/<effort>/usage-host.json`，再运行：
+若宿主装了 craft-usage，调用 `craft_usage_host_report`（`from`/`to` 覆盖本次会话），把返回的 `craft.usage-host.v1` 存到 `.tmp/craft/<effort>/usage-host.json`，再运行：
 
 ```bash
-node "${CLAUDE_PLUGIN_ROOT}/scripts/usage-report.mjs" --input .scratch/<effort>/usage-host.json --json
+node "${CLAUDE_PLUGIN_ROOT}/scripts/usage-report.mjs" --input .tmp/craft/<effort>/usage-host.json --json
 ```
 
 把 token 总量、按模型分布与指令注入成本作为 `tool economy` 候选的证据。不要把它当成每个 skill 的精确归因；token 数 ≠ 成本，指令注入是字符估算。未装 craft-usage 时写 `unavailable`，不要估造。
@@ -68,7 +68,7 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/usage-report.mjs" --input .scratch/<effort>/
 
 ### Step 3: 写入学习候选
 
-每条候选写成一条 YAML 学习记录，放到 `.scratch/super-code-learnings/`，文件名 `lr_YYYYMMDD_<slug>.yml`：
+每条候选写成一条 YAML 学习记录，放到 `.tmp/craft/super-code-learnings/`，文件名 `lr_YYYYMMDD_<slug>.yml`：
 
 ```yaml
 schema_version: "learn.v1"
@@ -139,7 +139,7 @@ superseded_by: null
 - [ ] 每条候选的 `category` 在六类之内
 - [ ] 候选数量 ≤ 3，按严重性降序
 - [ ] 所有记录 `status: candidate`、`trust: unreviewed`
-- [ ] 输出目录为 `.scratch/super-code-learnings/`
+- [ ] 输出目录为 `.tmp/craft/super-code-learnings/`
 - [ ] 未自动晋升任何规则，未修改现有 skill / policy
 - [ ] 业务缺陷未混入学习候选
 - [ ] 新增候选前跑过 `learnings-aggregate.mjs`，没有重复 fingerprint 或过期记录被忽略

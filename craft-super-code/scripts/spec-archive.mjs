@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * spec-archive.mjs — 把已交付 spec（.scratch/<effort>/spec.md）归档到
+ * spec-archive.mjs — 把已交付 spec（.tmp/craft/<effort>/spec.md）归档到
  * docs/specs/archive/<date>-<slug>/spec.md（借鉴 OpenSpec 的 delta 归档思路）。
  *
  * 归档为复制而非移动：不删除源 spec。同目录写 meta.json

@@ -1,8 +1,15 @@
+import { inspectStages } from './lifecycle.mjs';
+import { productStatus } from './delivery.mjs';
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { classifyChangedFiles, computeTargetFingerprint } from "./diff-fingerprint.mjs";
+
+// Compare counts before rounding for display. Divide last so 161/250 meets 64.4%.
+export function meetsThreshold(covered, total, threshold) {
+  return total === 0 || covered * 100 / total >= threshold;
+}
 
 export const TASK_STATE_SCHEMA = "super-code.task-state.v1";
 export const ACTIVE_TASK_SCHEMA = "super-code.active-task.v1";
@@ -80,6 +87,7 @@ export function computePlanHash({
   files = [],
   keywords = [],
   checks = [],
+  thresholds,
   constraints = [],
   acceptanceItems = [],
   publicApiChange = false,
@@ -91,6 +99,7 @@ export function computePlanHash({
     files: [...new Set((Array.isArray(files) ? files : []).map((f) => String(f).replace(/\\/gu, "/").trim()).filter(Boolean))].sort(),
     keywords: [...new Set((Array.isArray(keywords) ? keywords : []).map((k) => String(k).trim().toLowerCase()).filter(Boolean))].sort(),
     checks: [...new Set(checks)].sort(),
+    ...(thresholds && (thresholds.lineThreshold !== 100 || thresholds.branchThreshold !== 100) ? { thresholds } : {}),
     acceptanceItems: [...new Set((Array.isArray(acceptanceItems) ? acceptanceItems : []).map((a) => String(a).trim()).filter(Boolean))].sort(),
     publicApiChange: publicApiChange === true,
     stateOrConcurrency: stateOrConcurrency === true,
@@ -228,6 +237,7 @@ export function writeTaskState(root, input, options = {}) {
     planSummary: input.planSummary,
     files: input.scopeFiles || input.files || [],
     keywords: input.keywords || [],
+    thresholds: input.thresholds ?? prev?.thresholds,
     checks: input.checks ?? prev?.checks ?? [],
     constraints: input.constraints ?? prev?.constraints ?? [],
     acceptanceItems: input.acceptanceItems || [],
@@ -257,6 +267,9 @@ export function writeTaskState(root, input, options = {}) {
     taskId,
     planVersion,
     planHash: nextPlanHash,
+    thresholds: input.thresholds ?? prev?.thresholds,
+    lifecycle: input.lifecycle ?? prev?.lifecycle,
+    retrospective: planChanged ? ['replan'] : prev?.retrospective,
     approvedPlanHash,
     approvedAt: approved ? nowIso : null,
     gate: input.gate || prev?.gate || "plan",
@@ -349,7 +362,9 @@ export function recordTaskEvidence(root, kind, receipt, options = {}) {
     if (taskState) {
       const evidence = { ...(taskState.evidence || {}), [kind]: { path: path.relative(resolvedRoot, taskFile).replace(/\\/gu, "/"), status: enriched.status || null, diffHash: enriched.diffHash || null, at: enriched.at || new Date().toISOString() } };
       const deliveryStatus = kind === "verify" && enriched.exitCode === 3 ? "handed_off" : taskState.deliveryStatus;
-      writeJsonAtomic(statePath, { ...taskState, evidence, deliveryStatus });
+      const retrospective = new Set(taskState.retrospective);
+      if (receipt.ok === false || receipt.verdict === 'FINDINGS') retrospective.add(kind);
+      writeJsonAtomic(statePath, { ...taskState, retrospective: [...retrospective], evidence, deliveryStatus });
     }
   }
   return enriched;
@@ -362,7 +377,7 @@ export function readTaskEvidence(root, kind, options = {}) {
     const perTask = readJsonSafe(path.join(getTaskDir(resolvedRoot, taskId), `${kind}-last.json`));
     if (!perTask) return null;
     const task = readJsonSafe(path.join(getTaskDir(resolvedRoot, taskId), "state.json"));
-    return task?.planHash === perTask.planHash && perTask.taskId === taskId ? perTask : null;
+    return task?.planHash === perTask.planHash && task?.planVersion === perTask.planVersion && perTask.taskId === taskId ? perTask : null;
   }
   const legacy = readJsonSafe(path.join(resolvedRoot, ".craft", "tmp", `${kind}-last.json`));
   if (!legacy) return null;
@@ -495,6 +510,7 @@ export function evaluateDeliveryEvidence(root, options = {}) {
 
   // 2) Coverage evaluation
   const covRequired = hasChanges && fileClasses.requiresCoverage;
+  const { lineThreshold = 100, branchThreshold = 100 } = task?.thresholds ?? {};
   let coverage;
   if (!hasChanges) {
     coverage = { status: "not_applicable", reason: "no_changes", required: false, receipt: covRec };
@@ -507,7 +523,9 @@ export function evaluateDeliveryEvidence(root, options = {}) {
   } else if (!covRec) {
     coverage = { status: 'unverified', reason: 'missing_coverage', required: true, receipt: null };
   } else if (covRec.ok !== true || covRec.status === "fail" || [covRec.lines,covRec.branches].some(
-    item => !Number.isSafeInteger(item?.total) || item.total < 0 || item.covered !== item.total
+    (item, index) => !Number.isSafeInteger(item?.total) || !Number.isSafeInteger(item.covered) ||
+      item.total < 0 || item.covered < 0 || item.covered > item.total ||
+      !meetsThreshold(item.covered, item.total, [lineThreshold, branchThreshold][index]),
   ) || !(covRec.lines.total || covRec.branches.total)) {
     coverage = { status: "fail", reason: "coverage_below_threshold", required: covRequired, receipt: covRec };
   } else {
@@ -550,6 +568,27 @@ export function evaluateDeliveryEvidence(root, options = {}) {
     ["coverage", coverage],
     ["review", review],
   ];
+  let lifecycle;
+  if (task?.lifecycle && !task.acceptanceItems.length) {
+    ordered.push(['acceptance', { status: 'unverified', reason: 'missing_acceptance_items' }]);
+  }
+  if (task?.lifecycle && taskState.effectiveApproved && fp.ok && task.acceptanceItems.length) {
+    const product = hasChanges && !fileClasses.isPureDocs ? productStatus(resolvedRoot, taskId, fp) : { ready: true };
+    lifecycle = inspectStages(resolvedRoot, getTaskDir(resolvedRoot, taskId), task, fp,
+      { verify: verifyRec, coverage: covRec, review: reviewRec }, product);
+    const next = lifecycle.next;
+    if (fp.files.some((file) => !task.scopeFiles.includes(file))) ordered.unshift(['scope', { status: 'unverified', reason: 'revise_scope' }]);
+    if (next?.before) ordered.unshift([next.stage, { status: 'unverified', reason: next.stage }]);
+    else if (hasChanges) {
+      if (next && ['audit', 'documentation'].includes(next.stage)) ordered.push([next.stage, { status: 'unverified', reason: next.stage }]);
+      if (!product.ready) ordered.push(['qa', { status: 'unverified', reason: 'product_acceptance_pending' }]);
+      else if (next && ['retro', 'learn'].includes(next.stage)) ordered.push([next.stage, { status: 'unverified', reason: next.stage }]);
+    }
+  }
+  if (task?.lifecycle && fp.clean && task.acceptanceItems.length) {
+    ordered.push(['implement', { status: 'unverified', reason: 'no_changes' }]);
+  }
+  if (lifecycle && options.inspect) options.inspect(lifecycle);
   const blockingEntry = ordered.find(([, c]) => c.status === "fail" || c.status === "unverified") || null;
   const allSatisfied = ordered.every(([, c]) => c.status === "pass" || c.status === "not_applicable");
   const hasFailure = ordered.some(([, c]) => c.status === "fail");
@@ -575,6 +614,7 @@ export function evaluateDeliveryEvidence(root, options = {}) {
     fingerprint: fp,
     fileClasses,
     checks,
+    stage: lifecycle?.next,
     blockingCheck: blockingEntry ? { name: blockingEntry[0], ...blockingEntry[1] } : null,
   };
 }

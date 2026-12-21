@@ -4,7 +4,7 @@
  *
  * Zero dependencies. Node.js >= 18.
  *
- * Learning records live under .scratch/super-code-learnings/ (one YAML or JSON
+ * Learning records live under .tmp/craft/super-code-learnings/ (one YAML or JSON
  * file per record) and follow the learn.v1 schema from the design doc §9.2.
  * This script is read-only: it reports whether a record is allowed to be in
  * its current state. It never rewrites records.
@@ -154,7 +154,7 @@ Usage:
 
 Options:
   --dir DIR      Learning-record directory
-                 (default: <cwd>/.scratch/super-code-learnings)
+                 (default: <cwd>/.tmp/craft/super-code-learnings)
   --repo DIR     Repository root used for evidence and source hashes (default: cwd)
   --target ID    Report only this record id (aggregation still sees all records)
   --expire       Fail on records whose candidate/observed age exceeds ttl_days
@@ -216,7 +216,7 @@ function parseArgs(argv) {
 
   args.dir = args.dir
     ? path.resolve(args.dir)
-    : path.join(process.cwd(), '.scratch', 'super-code-learnings');
+    : path.join(process.cwd(), '.tmp', 'craft', 'super-code-learnings');
   args.repo = path.resolve(args.repo);
 
   return args;

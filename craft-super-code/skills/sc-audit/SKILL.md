@@ -62,7 +62,7 @@ description: 对分支或 PR 做合并前的深度审计：两个并行子代理
 
 ### Step 4: 人决策
 
-输出审计报告到 `.scratch/<effort>/reviews/audit.md`。人决定修复范围与是否合并；agent 不得自批自合并。
+输出审计报告到 `.tmp/craft/<effort>/reviews/audit.md`。人决定修复范围与是否合并；agent 不得自批自合并。
 
 ## Common Rationalizations
 
@@ -86,7 +86,7 @@ description: 对分支或 PR 做合并前的深度审计：两个并行子代理
 - [ ] 风险轴与健康轴在同轮并行启动，互不共享上下文
 - [ ] 汇总做了同根因合并、重叠加权、分歧保留
 - [ ] 每条发现带 `file:line`、触发条件、可观察后果、证据锚点与 disposition
-- [ ] 报告写到 `.scratch/<effort>/reviews/audit.md`
+- [ ] 报告写到 `.tmp/craft/<effort>/reviews/audit.md`
 - [ ] 发现同时输出为 `review-report.mjs` 可校验的 JSON，并做同根因去重
 - [ ] 人做最终合并决策
 

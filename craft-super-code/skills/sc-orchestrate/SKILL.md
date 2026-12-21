@@ -35,7 +35,7 @@ description: 把已确认的执行计划变成并行编排：planner 写 plan.js
 
 ### Step 1: 写 plan.json
 
-放到 `.scratch/<effort>/orchestration/plan.json`：
+放到 `.tmp/craft/<effort>/orchestration/plan.json`：
 
 ```json
 {
@@ -97,14 +97,14 @@ description: 把已确认的执行计划变成并行编排：planner 写 plan.js
 ### Step 2: 校验并初始化
 
 ```bash
-node "${CLAUDE_PLUGIN_ROOT}/scripts/orchestrate.mjs" validate --plan .scratch/<effort>/orchestration/plan.json
-node "${CLAUDE_PLUGIN_ROOT}/scripts/orchestrate.mjs" init --plan .scratch/<effort>/orchestration/plan.json --workspace .scratch/<effort>/orchestration
+node "${CLAUDE_PLUGIN_ROOT}/scripts/orchestrate.mjs" validate --plan .tmp/craft/<effort>/orchestration/plan.json
+node "${CLAUDE_PLUGIN_ROOT}/scripts/orchestrate.mjs" init --plan .tmp/craft/<effort>/orchestration/plan.json --workspace .tmp/craft/<effort>/orchestration
 ```
 
 ### Step 3: 调度循环
 
 ```bash
-node scripts/orchestrate.mjs next --workspace .scratch/<effort>/orchestration
+node scripts/orchestrate.mjs next --workspace .tmp/craft/<effort>/orchestration
 node scripts/orchestrate.mjs claim --workspace <ws> --task <id> --owner <worker-name>
 ```
 

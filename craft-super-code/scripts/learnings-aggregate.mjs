@@ -95,6 +95,7 @@ function parseRecord(file, text) {
 
 function learningFiles(root) {
   const dirs = [
+    path.join(root, '.tmp', 'craft', 'super-code-learnings'),
     path.join(root, ".scratch", "super-code-learnings"),
     path.join(root, ".super-code", "learnings"),
   ];

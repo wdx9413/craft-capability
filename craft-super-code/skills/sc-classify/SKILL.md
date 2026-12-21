@@ -52,9 +52,9 @@ allowed-tools: Read Grep Glob Bash
 | 领域事件 | `docs/domain/events.md` | 判断事件契约是否已定义 |
 | 上下文地图 | `CONTEXT-MAP.md` | 判断多上下文关系是否已梳理 |
 | C4 架构图 | `docs/architecture/c4-*.md` | 判断容器/组件视图是否存在 |
-| spec | `.scratch/<effort>/spec.md` | 判断是否已有短 spec |
-| 问题/issue | `.scratch/<effort>/issues/` | 判断是否已记录缺陷或待办 |
-| 学习记录 | `.scratch/super-code-learnings/` | 判断是否已有 retro 产出 |
+| spec | `.tmp/craft/<effort>/spec.md` | 判断是否已有短 spec |
+| 问题/issue | `.tmp/craft/<effort>/issues/` | 判断是否已记录缺陷或待办 |
+| 学习记录 | `.tmp/craft/super-code-learnings/` | 判断是否已有 retro 产出 |
 
 只记录你能读到的东西，然后只问剩下的。
 

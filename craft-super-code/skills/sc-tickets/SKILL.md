@@ -1,8 +1,8 @@
 ---
 name: sc-tickets
-description: Use when a spec is confirmed and seams are human-confirmed; splits it into vertical tracer tickets at .scratch/<effort>/issues/NN-<slug>.md (target, acceptance, seam, blocked-by, not-do) and marks blocking edges before publishing. Boundary: does not write code, confirm seams, or publish without user approval of ticket granularity and dependencies. Part of the Super Code pack; model-invoked. 中文：把已确认的 spec 拆成垂直 tracer ticket 并标注阻塞关系；当 spec 与 seam 已确认、准备开工拆票时使用。
+description: Use when a spec is confirmed and seams are human-confirmed; splits it into vertical tracer tickets at .tmp/craft/<effort>/issues/NN-<slug>.md (target, acceptance, seam, blocked-by, not-do) and marks blocking edges before publishing. Boundary: does not write code, confirm seams, or publish without user approval of ticket granularity and dependencies. Part of the Super Code pack; model-invoked. 中文：把已确认的 spec 拆成垂直 tracer ticket 并标注阻塞关系；当 spec 与 seam 已确认、准备开工拆票时使用。
 license: MIT
-compatibility: Claude Code, Codex; writes .scratch/ issues
+compatibility: Claude Code, Codex; writes .tmp/craft/ issues
 metadata:
   super-code-version: "0.3.0"
   super-code-role: stage
@@ -15,7 +15,7 @@ allowed-tools: Read Grep Glob Write Edit
 
 `sc-tickets` 是 Super Code 的 ticket 阶段 skill（模型调用，非 router）。它把一份已确认的 spec 拆成若干**垂直 tracer bullet**：每条 ticket 是穿过必要层的一条窄而完整的路径，单独可 demo 或可验证，能放进一个 fresh context，并在文件顶部声明 `Blocked by`。
 
-产物是本地 Markdown 票据：`.scratch/<effort>/issues/NN-<slug>.md`，从 `01` 开始编号，永远是一份文件一条 ticket，不合并成单一文件。
+产物是本地 Markdown 票据：`.tmp/craft/<effort>/issues/NN-<slug>.md`，从 `01` 开始编号，永远是一份文件一条 ticket，不合并成单一文件。
 
 每条 ticket 的字段：
 - `target`：本条要达成什么（面向行为的目标，不是文件清单）
@@ -61,7 +61,7 @@ allowed-tools: Read Grep Glob Write Edit
 
 ### Step 4: 要求用户确认粒度与依赖
 
-在发布票据（写入 `.scratch/<effort>/issues/`）前，把拆分方案和阻塞边缘给用户看，确认：
+在发布票据（写入 `.tmp/craft/<effort>/issues/`）前，把拆分方案和阻塞边缘给用户看，确认：
 - 粒度是否合适（不大不小，一条 ticket 一会话可完成）
 - 依赖方向是否正确
 - 有无遗漏的非目标（not-do）
@@ -93,7 +93,7 @@ allowed-tools: Read Grep Glob Write Edit
 - [ ] 每条 ticket 单独可 demo / 可验证，且能放进 fresh context
 - [ ] 用户已确认粒度与依赖（记录在 spec 或 ticket 评论中）
 - [ ] 宽重构若存在，已按 expand-contract 拆阶段
-- [ ] 票据文件位于 `.scratch/<effort>/issues/NN-<slug>.md`，从 01 开始
+- [ ] 票据文件位于 `.tmp/craft/<effort>/issues/NN-<slug>.md`，从 01 开始
 
 ## See Also
 

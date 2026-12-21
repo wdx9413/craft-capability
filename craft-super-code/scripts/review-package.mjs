@@ -11,18 +11,19 @@
  *                                   [--out FILE] [--max-bytes N] [--json]
  *   node scripts/review-package.mjs --help
  *
- * --out 默认 .scratch/review-package.md；相对路径按 --root 解析，且必须位于 --root 内。
+ * --out 默认 .tmp/craft/review-package.md；相对路径按 --root 解析，且必须位于 --root 内。
  *
  * 退出码：0 成功，1 检查失败/拒绝，2 用法/IO 错误（含非 git 仓库、base 不存在）。
  */
 
+import { safePath } from './lib/tool-cli.mjs';
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const DEFAULT_MAX_BYTES = 200000;
-const DEFAULT_OUT = path.join(".scratch", "review-package.md");
+const DEFAULT_OUT = path.join('.tmp', 'craft', 'review-package.md');
 const GIT_TIMEOUT_MS = 60000;
 const GIT_MAX_BUFFER = 128 * 1024 * 1024;
 
@@ -40,7 +41,7 @@ function usage() {
   --root DIR      项目根目录（默认当前目录）
   --base REF      对比基线（必填，如 main、HEAD~1、某个 sha）
   --head REF      对比终点（默认 HEAD）
-  --out FILE      输出文件（默认 .scratch/review-package.md，必须在 --root 内）
+  --out FILE      输出文件（默认 .tmp/craft/review-package.md，必须在 --root 内）
   --max-bytes N   内容上限（默认 ${DEFAULT_MAX_BYTES}），超出则截断并在文件头注明
   --json          在 stdout 输出单行 JSON 摘要
   --help          显示本帮助
@@ -278,6 +279,7 @@ function main(argv = process.argv.slice(2)) {
     }
 
     const outPath = resolveOut(root, args.out);
+    safePath(root, outPath);
     fs.mkdirSync(path.dirname(outPath), { recursive: true });
     fs.writeFileSync(outPath, finalText, "utf8");
 

@@ -564,8 +564,7 @@ export function runVerify(options, deps = {}) {
       taskId,
       diff: null,
       includeUntracked: options.includeUntracked === true,
-      lineThreshold: 100,
-      branchThreshold: 100,
+      ...readTaskState(repoRoot, { taskId }).task?.thresholds,
     });
     if (covRes.exitCode !== 0) {
       const afterFp = computeTargetFingerprint(repoRoot, { scope, baseRef });

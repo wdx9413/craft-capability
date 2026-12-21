@@ -49,7 +49,7 @@ export function buildRecoverySummary(root, nowMs = Date.now()) {
 
   const selected = process.env.SC_HANDOFF_FILE;
   const handoffIdx = selected || process.env.SC_LEGACY_HANDOFF !== "on" ? null : readJsonSafe(path.join(root, '.super-code', 'handoff-index.json'));
-  if (selected && /^\.scratch\/super-code-handoff\/[a-f0-9]{24}\/[a-f0-9-]{36}\.md$/u.test(selected)
+  if (selected && /^(?:\.scratch|\.tmp\/craft)\/super-code-handoff\/[a-f0-9]{24}\/[a-f0-9-]{36}\.md$/u.test(selected)
       && fs.existsSync(path.join(root, selected))) {
     lines.push(`Handoff active: read ${selected} before restarting work.`);
   }

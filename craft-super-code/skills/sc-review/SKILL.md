@@ -30,7 +30,7 @@ allowed-tools: Read Grep Glob Bash
 
 ## The Process
 
-输出写到 `.scratch/<effort>/reviews/standards.md` 与 `.scratch/<effort>/reviews/spec.md`（每次复审覆盖同一文件并在末尾记日期，不堆历史）。
+输出写到 `.tmp/craft/<effort>/reviews/standards.md` 与 `.tmp/craft/<effort>/reviews/spec.md`（每次复审覆盖同一文件并在末尾记日期，不堆历史）。
 
 审查前先确认：diff 文件、spec 文件、项目编码标准、policy（含 `gates.requireModelConfirmation` 是否为 true）。按触发面读 `references/engineering-checks.md` 中命中的小节。
 

@@ -168,7 +168,7 @@ const SUPER_CODE_STANDARDS_REF = `# 开工必读：工程红线、编码与验�
 
 ## 3. 固化验收量具与拦截重修
 - **静态检查与测试**：代码改动必跑类型检查、lint 与相关测试（\`craft-verify.mjs [--anti-gaming]\`）。
-- **增量覆盖率双 100%**：新增或修改的可执行行与分支覆盖率均须达 **100%**，用 \`craft-coverage.mjs --coverage <lcov|cobertura|jacoco> --base HEAD [--include-untracked]\` 校验并报告实际覆盖数与总数（生成代码、配置、纯样式、纯转发胶水可排除并说明理由）。
+- **增量单元测试覆盖率**：新增或修改的可执行行、分支分别达到任务阈值，默认各 100%，用 \`craft-coverage.mjs --coverage <lcov|cobertura|jacoco> --base HEAD [--include-untracked]\` 校验并报告实际覆盖数与总数（生成代码、配置、纯样式、纯转发胶水可排除并说明理由）。
 - **拦截后重修**：\`stop-gate\` 会在验证未通过或增量覆盖率未达标时自动拦截结单并要求重修；若触发 3-strike 熔断（exit 3）则停止盲改，向用户输出 3 点诊断。
 - 宿主负责压缩。按提醒自动准备交接，用户选择换会话后才启动。
 
@@ -360,6 +360,7 @@ node "<plugin_root>/bin/craft-cb.mjs" <command> ...
       'semantic.md': fs.readFileSync(path.join(CAP_ROOT, 'craft-super-code/references/semantic.md'), 'utf8'),
       'feedback.md': fs.readFileSync(path.join(CAP_ROOT, 'craft-super-code/references/feedback.md'), 'utf8'),
       "ecosystem-routing.md": fs.readFileSync(path.join(CAP_ROOT,"craft-super-code/references/ecosystem-routing.md"),"utf8"),
+      'lifecycle.md': fs.readFileSync(path.join(CAP_ROOT, 'craft-super-code/references/lifecycle.md'), 'utf8'),
       'checks.md': SUPER_CODE_CHECKS_REF,
       'standards.md': SUPER_CODE_STANDARDS_REF },
     extraSkills: [
@@ -379,7 +380,7 @@ Run an **isolated read-only subagent** code & security review on the current inc
      2) **High-risk bugs & silent failures**: null/boundary, unclosed resources, concurrency/races, swallowed errors/fallbacks masking failures, breaking API contracts.
      3) **Security (SQLi / Auth / SSRF / Injection)**: SQL injection (including second-order SQLi & dynamic \`ORDER BY\`/table/column without allowlist), command/code injection, IDOR/auth bypass, SSRF, path traversal, unsafe deserialization, XSS, hardcoded secrets, \`ol_*\` offline DB accounts in online config. Read-only SQLi is at least HIGH.
      4) **Database / RDS / DBProxy / Data-Pipeline**: DDL compliance (lowercase snake_case, \`BIGINT UNSIGNED\` surrogate PK, comments, \`NOT NULL DEFAULT\`, \`ALTER TABLE ... ADD INDEX\` instead of \`CREATE INDEX\`, \`utf8mb4\`, \`DATETIME\` over \`TIMESTAMP\`, sharding \`table_N\` no zero-pad/multi-level, \`temp_*\`, PII encryption), \`SET autocommit=0\`, \`REPLACE INTO\`, \`DELETE/UPDATE\` without \`WHERE\`, multi-column \`IN\` / \`IN > 500\`, column type changes needing downstream confirmation.
-     5) **Standards & empirical test quality**: prioritize evidence-backed bugs over style bikeshedding; verify non-tautological assertions and 100% incremental line/branch coverage.
+     5) **Standards & empirical test quality**: prioritize evidence-backed bugs over style bikeshedding; verify non-tautological assertions and the approved incremental unit-test line and branch thresholds.
    - Output concise findings (\`CRITICAL / HIGH / MEDIUM\`, \`file:line\`, concrete fix) or exact \`LGTM\`.
 3. Persist the diff-hash-bound review receipt so \`stop-gate\` verifies it:
 \`\`\`bash
@@ -434,7 +435,7 @@ node "<plugin_root>/bin/craft-security.mjs" guidance [--root .] [--json]
 「换个会话继续」或明确点选即授权本次切换，不重复询问。始终先生成最新快照，暂停旧会话写入。Codex 在宿主继承目录等于 workspaceRoot 且支持 create_thread 时，用返回的 title 和 prompt 原样创建一次，不 fork。Antigravity 明确切换时可在上述准备命令加 --launch。显示宿主返回的入口，有聚焦能力则打开。仅创建成功不能声称已接管，用同一 CLI 的 rollover --status TICKET --json 回读，accepted 后才报告完成。pending 期间旧会话暂停写入，expired 需重新准备。创建结果不明先核实，禁止重复启动。无法原生启动时才展示返回的 command。永不主动释放租约或归档。`,
       },
     ],
-    skillDesc: 'AI-native engineering workflow with manual gates by default or explicit auto mode, risk-based checks, hard SQLi & security auto-fix write guard, log-dehydrating verify, 100% diff coverage, append-only loop ledger, and isolated diff review. Use whenever implementing features, fixing bugs, refactoring, verifying code, running security checks, or managing git worktree delivery. 人工门禁、全自动研发、SQL注入硬拦截自动修复、分级验证与审查。',
+    skillDesc: 'AI-native engineering workflow with manual gates by default or explicit auto mode, risk-based checks, hard SQLi & security auto-fix write guard, log-dehydrating verify, configurable diff coverage, append-only loop ledger, and isolated diff review. Use whenever implementing features, fixing bugs, refactoring, verifying code, running security checks, or managing git worktree delivery. 人工门禁、全自动研发、SQL注入硬拦截自动修复、分级验证与审查。',
     skillBody: `# craft-super-code
 
 Use bin/craft-git.mjs, craft-contract.mjs and craft-diagnose.mjs as detailed in references/cli-tools.md. For ecosystemHints read references/ecosystem-routing.md.
@@ -443,6 +444,7 @@ On approved tasks inspect analysis.performed, analysis.goal, analysis.health and
 On an approved auto task, call craft-delivery drive --task-id ID --json at each handoff, after edits and after verification. Follow steering and inspect the returned scoped tests before using --run-mapped with the matching drive binding. Keep --file when already supplied. Act on the next authorized step and repeat until handoff, budget, missing authorization, unresolved protection, no progress or an acceptance gate. Never substitute advice for QA. Use run for manual tasks.
 
 ## Task modes and gates
+Read references/lifecycle.md for each development task. Include a plan summary, concrete acceptance items, scoped files and risk inputs. At plan time set --line-threshold and --branch-threshold separately when requested (default 100 each). Follow lifecycle in order. Execute each returned semantic stage in the host, submit craft-delivery stage with the current binding and actual actor, and resume. Independently review design and audit the branch when requested. Maintain durable docs as part of the diff. Complete conditional retro and learn before acceptance. Never fabricate independent identities or mark unavailable checks as passed.
 - Offer only 手动确认 (manual) and 自动完成 (auto). Both require the same evidence. Explain the checks that apply to the change.
 - Keep analysis-only requests read-only. For development, default to manual (人工门禁). Use auto (全自动) only when explicitly requested by the user for this task. Never infer auto from project files, prior tasks or silence. On resume recover the same task, approvals, scope and evidence, otherwise default to manual.
 - Define measurable acceptance criteria, scope, risks and tests. Run the plan gate below per repository before writing. Combine decisions in one short plan.
@@ -467,7 +469,7 @@ On an approved auto task, call craft-delivery drive --task-id ID --json at each 
 - **Git delivery** Use craft-git worktree and stage only for approved files. Never force-push. Respect explicit local-only scope. Preview target merges first, verify merged content, and ask the user before pushing to remote target branches.
 - Close the self-evolution loop: when \`craft-verify.mjs\` reports \`ctx_session\`, run \`craft-ctx feedback --from-verify\`; when \`draft_captured\` appears after a failure-to-pass recovery, review via \`craft-ctx maintain\` and \`upsert\` verified durable lessons. For multi-iteration tasks, track bounded state via \`craft-loop.mjs\`.
 - **Context-centric subagents (do not split by job role)**: keep simple single-repo work in the main loop; delegate read-only subagents as tool-style helpers (returning distilled findings + file:line while the main loop owns state) ONLY when: (1) high-noise multi-repo exploration/log triage would pollute the main context, (2) independent directions (>=2 repos or backend/frontend/DB) benefit from parallel exploration, (3) tool/instruction conflicts persist after lazy loading, or (4) independent Verifier / incremental diff review (\`craft-code-review\`) needs a fresh context without author confirmation bias.
-- Read \`references/standards.md\` before writing code for engineering redlines, TDD, and 100% diff line/branch coverage rules. Hardware gates: \`write-guard\` blocks generated/lockfile hand-edits and unapproved \`WAIT_PLAN\` edits; \`stop-gate\` intercepts unverified/failed work and missing/stale incremental code review. Use craft-code-review for manual diff review. Let the host compact. Never force a switch. Use craft-rollover for automatic offers, 准备交接 and 换个会话继续. Only the last starts a new session.
+- Read \`references/standards.md\` before writing code for engineering redlines, TDD, and the planned diff line/branch thresholds. Hardware gates: \`write-guard\` blocks generated/lockfile hand-edits and unapproved \`WAIT_PLAN\` edits; \`stop-gate\` intercepts unverified/failed work and missing/stale incremental code review. Use craft-code-review for manual diff review. Let the host compact. Never force a switch. Use craft-rollover for automatic offers, 准备交接 and 换个会话继续. Only the last starts a new session.
 - Note for **Codex** users: Codex enforces content-hash trust on plugin hooks; run \`/hooks\` inside Codex once after installing or updating plugins to approve hooks.
 
 Invoke the bundled CLIs directly from this plugin's root (\`<plugin_root>\` is two directories above this \`SKILL.md\`, i.e. \`../../bin/\`; on Claude Code \`\${CLAUDE_PLUGIN_ROOT}/bin/\`; on Codex \`\${PLUGIN_ROOT}/bin/\`):

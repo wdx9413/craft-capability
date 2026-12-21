@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import { sessionHealth } from './lib/session-health.mjs';
-import { advance, runDelivery, driveDelivery } from './lib/advance.mjs';
+import { recordStage } from './lib/lifecycle.mjs';
+import { evaluateDeliveryEvidence } from './lib/task-state.mjs';
+import { deliveryGuard, advance, runDelivery, driveDelivery } from './lib/advance.mjs';
 import { replay } from './lib/replay.mjs';
 import { report } from './lib/report.mjs';
 import { requirements } from './lib/requirements.mjs';
@@ -8,7 +10,6 @@ import { joint } from './lib/joint.mjs';
 import fs from 'node:fs';
 import { checkpoint, transfer } from './lib/task-transfer.mjs';
 import { runTool, requireInput, safePath } from './lib/tool-cli.mjs';
-import { computeTargetFingerprint } from './lib/diff-fingerprint.mjs';
 import { readTaskState } from './lib/task-state.mjs';
 import { scanRepoAntiGaming } from './gate-edit-check.mjs';
 import { identify, productStatus, recordDelivery } from './lib/delivery.mjs';
@@ -36,7 +37,7 @@ function suggestedTests(root, file) {
 }
 
 runTool('delivery', ['run-mapped', 'impact', 'file', 'before', 'item', 'usage', 'links', 'actor', 'data', 'tokens', 'host', 'ctx-use-id'], [], ({ root, opts, args: [cmd] }) => {
-  if (opts.help) return { text: 'Usage: craft-delivery session|advance|run|drive|replay|requirements|joint|map|qa|retire|observe|status|measure|metrics|checkpoint|export|import [--file PATH] [--impact REPORT] [--run-mapped BINDING] [--actor SESSION --data JSON] [--ctx-use-id ID] [--tokens N | --usage FILE [--links FILE]] [--host HOST] [--root DIR --task-id ID --json]' };
+  if (opts.help) return { text: 'Usage: craft-delivery session|stage|advance|run|drive|replay|requirements|joint|map|qa|retire|observe|status|measure|metrics|checkpoint|export|import [--file PATH] [--impact REPORT] [--run-mapped BINDING] [--actor SESSION --data JSON] [--ctx-use-id ID] [--tokens N | --usage FILE [--links FILE]] [--host HOST] [--root DIR --task-id ID --json]' };
   if (cmd === 'advance' || cmd === 'run' || cmd === 'drive') {
     const selected = opts['task-id'] || process.env.SC_TASK_ID || readTaskState(root).taskId;
     const params = [root, selected, opts['run-mapped'], opts['ctx-use-id']];
@@ -53,6 +54,14 @@ runTool('delivery', ['run-mapped', 'impact', 'file', 'before', 'item', 'usage', 
   if (cmd === 'session') return sessionHealth(root);
   if (cmd === 'metrics') return { groups: metrics(root, opts['ctx-use-id']) };
   const taskId = opts['task-id'] || process.env.SC_TASK_ID || readTaskState(root).taskId;
+  if (cmd === 'stage') {
+    const validate = deliveryGuard(root, taskId);
+    let current;
+    const state = evaluateDeliveryEvidence(root, { taskId, inspect: (inspection) => { current = inspection; } });
+    const { task } = state.taskState;
+    requireInput(state.stage && state.blockingCheck?.name === state.stage.stage && opts.data, 'No actionable stage');
+    return recordStage(root, task, current, JSON.parse(opts.data), opts.actor || process.env.SC_SESSION_ID, validate);
+  }
   if (cmd === 'checkpoint') return checkpoint(root, taskId, opts);
   if (cmd === 'export' || cmd === 'import') return transfer(root, taskId, opts.file, cmd);
   if (cmd === 'measure' && opts.usage) return measureUsage(root, taskId, opts.usage, opts.host, opts.links);
@@ -61,9 +70,21 @@ runTool('delivery', ['run-mapped', 'impact', 'file', 'before', 'item', 'usage', 
   requireInput(!scan.error, 'Cannot inspect Git diff');
   const findings = identify(scan.findings);
   if (cmd === 'status') {
-    const status = productStatus(root, taskId, computeTargetFingerprint(root));
+    const state = evaluateDeliveryEvidence(root, { taskId });
+    if (state.taskState.task?.lifecycle && state.fingerprint.clean) {
+      return { ready: false, productReady: false, pending: state.blockingCheck?.name, code: 3 };
+    }
+    const status = productStatus(root, taskId, state.fingerprint);
+    const ready = state.taskState.task.lifecycle ? state.ok : status.ready;
     const collaboration = taskSignals(root, taskId, {}, usageObservation(root, taskId));
-    return { ...status, findings, collaboration, impact: suggestedTests(root, opts.impact), code: status.ready ? 0 : 3 };
+    return { ...status,
+      productReady: status.ready,
+      ready,
+      pending: state.blockingCheck?.name,
+      findings,
+      collaboration,
+      impact: suggestedTests(root, opts.impact),
+      code: ready ? 0 : 3 };
   }
   requireInput(['map', 'qa', 'retire', 'observe'].includes(cmd) && opts.data, 'Expected a command and --data JSON');
   return recordDelivery(root, taskId, cmd, opts.actor || process.env.SC_SESSION_ID, JSON.parse(opts.data), findings);

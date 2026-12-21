@@ -5,7 +5,7 @@
  * 交接清单只描述"此刻到哪了"，不替代 spec。生成的 Markdown 带固定 frontmatter
  * 与六个固定节，外加自动采集的工作区上下文快照；未提供的正文内容写占位符，
  * 绝不编造。索引位于 .super-code/handoff-index.json，供 context-guard 与
- * SessionStart 续作指令读取。所有写入仅落在 --root 下的 .scratch/ 与 .super-code/。
+ * SessionStart 续作指令读取。所有写入仅落在 --root 下的 .tmp/craft/ 与 .super-code/。
  *
  * Usage:
  *   node scripts/handoff.mjs generate --root DIR [--reason context-threshold|compact|manual|handover]
@@ -19,6 +19,7 @@
  * 1 = 检查失败或拒绝, 2 = 用法/IO 错误。
  */
 
+import { safePath } from './lib/tool-cli.mjs';
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -28,8 +29,8 @@ import { validBrief } from './lib/task-brief.mjs';
 const SCHEMA = "super-code.handoff.v1";
 const DEFAULT_REASON = "manual";
 export const VALID_REASONS = ['context-threshold', 'compact', 'manual', 'handover'];
-const DEFAULT_OUTPUT = path.join(".scratch", "super-code-handoff", "handoff.md");
-const HANDOFF_DIR = path.join(".scratch", "super-code-handoff");
+const DEFAULT_OUTPUT = path.join('.tmp', 'craft', 'super-code-handoff', 'handoff.md');
+const HANDOFF_DIR = path.join('.tmp', 'craft', 'super-code-handoff');
 const ARCHIVE_DIR = path.join(HANDOFF_DIR, "archive");
 const INDEX_PATH = path.join(".super-code", "handoff-index.json");
 const FRESHNESS_MS = 24 * 60 * 60 * 1000; // 24 小时
@@ -60,7 +61,7 @@ Usage:
   node scripts/handoff.mjs --help
 
 REASON: context-threshold | compact | manual | handover（默认 manual）
-默认输出: <root>/.scratch/super-code-handoff/handoff.md
+默认输出: <root>/.tmp/craft/super-code-handoff/handoff.md
 索引:     <root>/.super-code/handoff-index.json
 
 Exit codes: 0 成功/pass, 1 检查失败或拒绝, 2 用法/IO 错误。`;
@@ -322,7 +323,8 @@ function indexFilePath(index, root) {
   if (index && typeof index.path === "string" && index.path) {
     return path.isAbsolute(index.path) ? index.path : path.resolve(root, index.path);
   }
-  return path.join(root, ...DEFAULT_OUTPUT.split("/"));
+  const current = path.join(root, DEFAULT_OUTPUT);
+  return fs.existsSync(current) ? current : path.join(root, '.scratch', 'super-code-handoff', 'handoff.md');
 }
 
 function readIndex(root) {
@@ -385,9 +387,9 @@ function cmdGenerate(args) {
     : path.join(root, ...DEFAULT_OUTPUT.split("/"));
   // 写操作仅允许落在 --root 下的工作区。
   const insideWorkspace =
-    isWithin(outputPath, path.join(root, ".scratch")) || isWithin(outputPath, path.join(root, ".super-code"));
+    isWithin(outputPath, path.join(root, '.tmp', 'craft')) || isWithin(outputPath, path.join(root, '.scratch')) || isWithin(outputPath, path.join(root, '.super-code'));
   if (!insideWorkspace) {
-    console.error("handoff: --output 必须位于 <root>/.scratch/ 或 <root>/.super-code/ 下");
+    console.error('handoff: --output 必须位于 <root>/.tmp/craft/ 或 <root>/.super-code/ 下');
     return 2;
   }
 
@@ -400,6 +402,7 @@ function cmdGenerate(args) {
     return 2;
   }
 
+  safePath(root, outputPath);
   fs.mkdirSync(path.dirname(outputPath), { recursive: true });
   fs.writeFileSync(outputPath, content, "utf8");
 

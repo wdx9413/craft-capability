@@ -73,19 +73,38 @@ function run(args) {
   return { code: result.status, json, stdout: result.stdout, stderr: result.stderr };
 }
 
+// Preserve the former default as an explicit output for existing callers.
 test("打包 commit 与 diff 到默认 .scratch/review-package.md", () => {
+  const { dir, base } = makeRepo();
+  try {
+    const legacy = '.scratch/review-package.md';
+    const result = run(['--root', dir, '--base', base, '--out', legacy, '--json']);
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(result.json.path, legacy);
+    const previous = fs.readFileSync(path.join(dir, legacy), 'utf8');
+    assert.match(previous, /fix: 第二次提交/);
+    assert.match(previous, /\+brand new/);
+    const current = run(['--root', dir, '--base', base, '--json']);
+    assert.equal(current.json.path, '.tmp/craft/review-package.md');
+    assert.equal(fs.readFileSync(path.join(dir, legacy), 'utf8'), previous);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+test('打包 commit 与 diff 到默认 .tmp/craft/review-package.md', () => {
   const { dir, base } = makeRepo();
   try {
     const result = run(["--root", dir, "--base", base, "--json"]);
     assert.equal(result.code, 0, result.stderr);
     assert.equal(result.json.ok, true);
-    assert.equal(result.json.path, ".scratch/review-package.md");
+    assert.equal(result.json.path, '.tmp/craft/review-package.md');
     assert.equal(result.json.truncated, false);
     assert.equal(result.json.commits, 1);
     assert.equal(result.json.files_changed, 2);
     assert.ok(result.json.bytes > 0);
 
-    const out = fs.readFileSync(path.join(dir, ".scratch", "review-package.md"), "utf8");
+    const out = fs.readFileSync(path.join(dir, '.tmp', 'craft', 'review-package.md'), 'utf8');
     assert.match(out, /# Review package/);
     assert.match(out, /fix: 第二次提交/);
     assert.match(out, /## Diff stat/);
@@ -123,7 +142,7 @@ test("超过 --max-bytes 时截断并在文件头注明", () => {
     assert.equal(result.json.truncated, true);
     assert.ok(result.json.bytes <= limit, `bytes=${result.json.bytes} 应 <= ${limit}`);
 
-    const out = fs.readFileSync(path.join(dir, ".scratch", "review-package.md"), "utf8");
+    const out = fs.readFileSync(path.join(dir, '.tmp', 'craft', 'review-package.md'), 'utf8');
     assert.match(out, /已截断/);
     assert.match(out, /--max-bytes=400/);
   } finally {
