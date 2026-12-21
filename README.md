@@ -1,4 +1,6 @@
-# Craft Capability 0.36.0
+# Craft Capability 0.37.0
+
+[Super Code 交付流程](craft-super-code/references/lifecycle.md)按需求场景安排交付项，核对实现、测试、增量覆盖率和独立验收。可绑定原始需求清单。受保护 CI 可进一步核验修复前后的断言与评审、验收签名。
 
 Super Code 支持带交接的「换个会话继续」。默认压缩三次后提醒，保留原工作区，新会话核验成功才移交受管租约。原生选项和自动打开取决于宿主支持。
 

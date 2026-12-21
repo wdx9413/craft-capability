@@ -14,10 +14,13 @@ test("shipped Super Code hook generates a usable handoff outside the source tree
   for (const name of ['SC_TASK_ID', 'SC_SESSION_ID', 'CODEX_THREAD_ID']) delete fixtureEnv[name];
   const plugins = path.join(root, "plugins");
   buildAllCliPlugins(plugins);
+  const release = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  assert.equal(fs.readdirSync(plugins).length, 6);
   for (const name of fs.readdirSync(plugins)) {
     const manifest = host => JSON.parse(fs.readFileSync(path.join(plugins, name, "." + host + "-plugin/plugin.json"), "utf8"));
     const codex = manifest("codex");
     const claude = manifest("claude");
+    assert.equal(codex.version, release.version);
     assert.equal(claude.version, codex.version);
     assert.equal(manifest("antigravity").version, codex.version);
     assert.equal(claude.cli, undefined);
@@ -56,6 +59,10 @@ test("shipped Super Code hook generates a usable handoff outside the source tree
   assert.match(skill, /需求说明、技术方案、实施计划和验收结果/u);
   const lifecycle = path.join(dir, 'skills/craft-super-code/references/lifecycle.md');
   assert.match(fs.readFileSync(lifecycle, 'utf8'), /progress\.parallel/u);
+  assert.match(fs.readFileSync(lifecycle, 'utf8'), /--requirements-file/u);
+  const help = execFileSync(process.execPath, [path.join(dir, 'bin/craft-delivery.mjs'), '--help'],
+    { cwd: root, env: fixtureEnv, encoding: 'utf8' });
+  assert.match(help, /probe-node\|certify/u);
   assert.match(skill, /user-specified branch/);
   assert.match(skill, /Git worktree/);
   assert.match(skill, /feat\/csc-/);
