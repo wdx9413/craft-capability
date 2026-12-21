@@ -67,7 +67,7 @@ AI 写代码的速度已经超过人逐行阅读的速度。如果结构不写�
 
 ### Step 2.5: 模型盘点（world model，条件触发）
 
-实现前先给出一张可评审的模型盘点表：模型/上下文 → 概念 → 关系。它是 sc-spec 的输入，也是 Model drift 轴的对照。
+实现前先给出一张可评审的模型盘点表：模型/上下文 → 概念 → 关系。它是 sc-requirements 的输入，也是 Model drift 轴的对照。
 
 | 模型/上下文 | 中文名 | 英文名/代码标识 | 包含概念 | 与其他模型的关系 | 关键不变量 | Owner |
 |---|---|---|---|---|---|---|
@@ -180,12 +180,12 @@ Model: 新增 Payment 聚合（3 条不变量），Order 状态机加 Refunded �
 - [ ] 每个产物有 `Status` / `Last verified` / `Owner`
 - [ ] 模型盘点表存在（或写了 N/A 理由），每行有 Owner，关系方向/基数与逻辑 ER 一致
 - [ ] 命名审查已过：一个概念一个名字，无未声明的同义词/旧名，中英文/代码名对应
-- [ ] 语义已由人确认（记录在 spec 的 `Skipped stages` 或 PR body 的 `Model:` 行）
+- [ ] 技术方案记录关键语义与未决事项。
 
 ## See Also
 
 - `super-code` — 路由与风险识别
 - `sc-grill` — 澄清阶段，产出的决策是本 skill 的输入
-- `sc-spec` — spec 的 `Model` 一节引用本 skill 的产物
+- `sc-requirements` — spec 的 `Model` 一节引用本 skill 的产物
 - `references/artifact-templates.md` — 全部模板
 - `references/engineering-checks.md` — 新建持久化字段时的 PII 分级与数据治理检查。

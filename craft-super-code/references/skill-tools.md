@@ -22,13 +22,12 @@
 - Step 1 仓库状态：调用 `classify.mjs`（命令见上表），把输出中的 `artifacts` / `protectedHits` / `riskHits` 作为事实源，不要肉眼重复扫描。
 - 使用 checks 和 reasonCodes 说明检查项及原因。手动模式等待方案与验收确认，自动模式独立验证。
 
-## sc-grill / sc-model / sc-spec
+## sc-grill / sc-model / sc-requirements
 
 | Step | 工具 | 失败 | 说明 |
 | --- | --- | --- | --- |
 | sc-model 派生件 | `node scripts/generate-docs.mjs ... --check` | hard | 派生型禁止手写，已有实现 |
-| sc-spec 结构（当前） | `node scripts/spec-review-check.mjs --spec <spec.md> --reviews <dir> --json`（Goldfish 三报告 + 批准状态） | hard | 当前已有的 spec 门；缺报告/结构不全/no-go/未批准都会失败，需三个 fresh-context 报告齐备 |
-| sc-spec 正文结构（规划） | `node scripts/spec-check.mjs --spec <path> --json`（尚未实现，勿当作已交付的门） | — | 必填节、3–6 验收、proof 齐全；实现前用 sc-spec SKILL 的 Verification 人工核对 |
+| 需求说明 | `craft-classify --gate plan` | hard | 确认范围、约束及可观察的验收场景 |
 
 ## DDL / 数据库规范（MySQL）
 
@@ -36,9 +35,9 @@
 - pre-commit 由 `install-quality-ci.mjs` 生成的 hook 自动对暂存 SQL 跑该项（硬拦截）；`git commit` 属于 Bash 命令，也被 `hooks/bash-guard.mjs` 覆盖（force-push 主干等会 deny）。
 - 规则来源：`~/.agents/references/engineering-standards/sql.md` 与 `references/engineering-checks.md` §6。设计或评审 schema 时用 `database-schema-designer` skill。
 
-## sc-tickets
+## sc-plan
 
-- 发布 ticket 前硬门：`node scripts/tickets-check.mjs --root . --issues .tmp/craft/<effort>/issues --json`。失败（编号断档、缺字段、acceptance 无效、悬空依赖、环）→ 修 ticket 后重跑，再进入人确认粒度。
+按[阶段交付](lifecycle.md)提交交付项，检查场景、依赖和文件范围。
 
 ## sc-tdd
 
@@ -56,8 +55,7 @@
 
 ## spec 生命周期（交付后）
 
-- 归档：`node scripts/spec-archive.mjs --root . --spec .tmp/craft/<effort>/spec.md --json` 把已交付 spec 归档到 `docs/specs/archive/<date>-<slug>/` 并追加 INDEX。
-- 收敛：`node scripts/spec-converge.mjs --root . --spec <spec> --issues .tmp/craft/<effort>/issues --unmet "未满足项"` 把未实现项 append-only 生成为新 ticket（不改写已批准 spec），生成的 ticket 必须过 tickets-check。
+- 完成后按需更新项目的长期文档，保留验证证据。
 
 ## 任务账本
 

@@ -49,8 +49,8 @@
         "owner": "sc-tdd"
       },
       {
-        "prompt": "把澄清结果写成短 spec，列验收标准",
-        "owner": "sc-spec"
+        "prompt": "把澄清结果写成需求说明，列验收标准",
+        "owner": "sc-requirements"
       }
     ]
   },

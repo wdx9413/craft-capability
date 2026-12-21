@@ -22,7 +22,7 @@
  *     the 21 artifacts); --strict turns those warnings into errors.
  *
  * Dynamic paths such as docs/domain/states/<entity>.md or
- * .tmp/craft/<effort>/spec.md are validated in the registry but skipped for
+ * .craft/tmp/tasks/<task>/state.json are validated in the registry but skipped for
  * project existence checks.
  *
  * Usage:
@@ -193,24 +193,24 @@ const BUILTIN_REGISTRY = [
   },
   {
     no: 14,
-    id: 'spec',
-    title: 'Spec',
+    id: 'requirements',
+    title: '需求说明',
     class: 'synthesis',
-    canonicalPath: '.tmp/craft/<effort>/spec.md',
+    canonicalPath: '.craft/tmp/tasks/<task>/state.json',
     generator: 'AI',
-    confirmer: 'human confirms seams',
-    stalenessRule: 'archived with the PR',
+    confirmer: 'human confirms key choices in manual mode, agent checks acceptance criteria',
+    stalenessRule: 'refresh on plan change',
     scope: 'when affected',
   },
   {
     no: 15,
-    id: 'ticket',
-    title: 'Ticket',
+    id: 'delivery-plan',
+    title: '实施计划',
     class: 'synthesis',
-    canonicalPath: '.tmp/craft/<effort>/issues/',
+    canonicalPath: '.craft/tmp/tasks/<task>/stages.json',
     generator: 'AI',
-    confirmer: 'human confirms granularity',
-    stalenessRule: 'archived when done',
+    confirmer: 'human confirms key choices in manual mode, agent checks dependencies and scope',
+    stalenessRule: 'refresh on plan or dependency change',
     scope: 'when affected',
   },
   {

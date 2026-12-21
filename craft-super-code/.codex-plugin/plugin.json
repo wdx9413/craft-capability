@@ -1,10 +1,10 @@
 {
   "name": "craft-super-code",
   "version": "0.27.0",
-  "description": "Lightweight, guarded tiered development flow: classify, grill, model, spec, tickets, tdd, review, audit, loop, orchestrate, retro, learn.",
+  "description": "Lightweight, guarded tiered development flow: classify, grill, model, requirements, planning, tdd, review, audit, loop, orchestrate, retro, learn.",
   "keywords": [
     "development-workflow",
-    "spec-driven",
+    "outcome-driven",
     "tdd",
     "code-review",
     "domain-modeling"
@@ -15,7 +15,7 @@
   "interface": {
     "displayName": "Super Code",
     "shortDescription": "Lightweight, tiered development flow with explicit human gates.",
-    "longDescription": "Super Code routes a software task through classify, grill, model, spec, tickets, TDD, review, retro, and learn stages, scaling the ceremony to task size (L0-L3).",
+    "longDescription": "Super Code routes a software task through classify, grill, model, requirements, planning, TDD, review, retro, and learn stages, scaling the ceremony to task size (L0-L3).",
     "developerName": "Super Code team",
     "category": "Coding",
     "capabilities": [
@@ -33,8 +33,8 @@
     "./commands/sc-classify.md",
     "./commands/sc-grill.md",
     "./commands/sc-model.md",
-    "./commands/sc-spec.md",
-    "./commands/sc-tickets.md",
+    "./commands/sc-requirements.md",
+    "./commands/sc-plan.md",
     "./commands/sc-tdd.md",
     "./commands/sc-review.md",
     "./commands/sc-audit.md",

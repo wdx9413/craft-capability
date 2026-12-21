@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { organize, schedule, suggest } from './lib/delivery-plan.mjs';
+import { assess, organize, schedule, suggest, testSnapshot } from './lib/delivery-plan.mjs';
 
 const task = { acceptanceItems: ['read', 'write'], scopeFiles: ['x', 'y', 'z'] };
 const a = { id: 'a', goal: 'read value', scenarios: ['read'], files: ['x'], needs: [], check: 'query result' };
@@ -53,4 +53,59 @@ test('blocked work yields to an independent item without unlocking its dependent
   saved['deliver-b'] = { binding: step().next.binding, result: 'blocked' };
   assert.equal(step().next.status, 'blocked');
   assert.deepEqual(step().progress.waiting, ['b', 'c']);
+});
+
+test('suggest separates results without inventing ownership or dependencies', () => {
+  const one = suggest({ ...task, acceptanceItems: ['read'] });
+  assert.equal(one[0].id, 'main');
+  const plan = suggest(task);
+  assert.deepEqual(plan.map((item) => item.goal), task.acceptanceItems);
+  assert.deepEqual(plan.map((item) => item.needs), [[], []]);
+  assert.equal(plan[0].files.length, 3);
+  const split = suggest({ acceptanceItems: ['读取 read.js', '写入 write.js'], scopeFiles: ['read.js', 'write.js'] });
+  assert.deepEqual(split.map((item) => item.files), [['read.js'], ['write.js']]);
+  assert.deepEqual(assess(split), []);
+  assert.match(assess(plan).join(), /串行/);
+  const large = suggest({ ...task,
+    acceptanceItems: Array.from({ length: 65 }, (_, i) => String(i)) });
+  assert.equal(large[0].scenarios.length, 65);
+  assert.match(assess(large).join(), /独立/);
+});
+
+test('quality feedback catches duplicated work and redundant dependency edges', () => {
+  const same = { ...a, id: 'duplicate' };
+  const issues = assess([a, same, { ...b, needs: ['a'] }, { ...c, needs: ['b', 'a'] }]);
+  assert.match(issues.join(), /合并/);
+  assert.match(issues.join(), /间接/);
+  assert.match(assess([{ ...a, scenarios: task.acceptanceItems }]).join(), /独立/);
+  assert.ok(assess([{ ...a, goal: 'TODO' }]).length);
+});
+
+test('bounded suggestions keep all approved files and scenarios', () => {
+  const partial = suggest({ ...task, acceptanceItems: ['x y z', 'read'] });
+  assert.deepEqual(partial[1].files, task.scopeFiles);
+  const many = suggest({ ...task, acceptanceItems: Array.from({ length: 60 }, (_, i) => 'a'.repeat(350) + i) });
+  assert.equal(many[0].scenarios.length, 60);
+});
+
+test('local evidence is bound to existing content and file removal', () => {
+  const plan = [{ ...a, files: ['test-delivery-plan.mjs'] }];
+  const present = schedule(import.meta.dirname, plan, {}, 'binding', []);
+  const removed = schedule(import.meta.dirname, [{ ...a, files: ['absent'] }], {}, 'binding', []);
+  assert.notEqual(present.next.binding, removed.next.binding);
+});
+
+test('referenced test evidence must match before unlocking dependent work', () => {
+  const root = import.meta.dirname;
+  const plan = [a, c];
+  const saved = {};
+  const step = () => schedule(root, plan, saved, 'stable', []);
+  const tests = ['test-delivery-plan.mjs'];
+  const receipt = { binding: step().next.binding, tests, testSnapshot: testSnapshot(root, tests), result: 'pass' };
+  saved['deliver-a'] = receipt;
+  assert.equal(step().next.current.id, 'c');
+  receipt.testSnapshot = testSnapshot(root, ['removed-test.js']);
+  assert.equal(step().next.current.id, 'a');
+  assert.equal(step().next.status, 'unverified');
+  assert.deepEqual(step().progress.waiting, ['c']);
 });

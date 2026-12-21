@@ -17,10 +17,10 @@
  *     (default top_k = 3; a signature ask is tightened to 1);
  *   - the overall rank-1 hit rate is >= --min-rank1 (default 80%);
  *   - collision adjacency for the named pairs:
- *       sc-model  <-> sc-spec
+ *       sc-model  <-> sc-requirements
  *       sc-review <-> sc-tdd
  *       sc-retro  <-> sc-learn
- *       sc-grill  <-> sc-spec
+ *       sc-grill  <-> sc-requirements
  *     cosine is computed description-vs-description on the same tokenizer,
  *     warning at >= 0.5 and failing at >= 0.75.
  *
@@ -46,13 +46,13 @@ const WARN_COLLISION = 0.5;
 const ERROR_COLLISION = 0.75;
 
 const COLLISION_PAIRS = [
-  ['sc-model', 'sc-spec'],
+  ['sc-model', 'sc-requirements'],
   ['sc-review', 'sc-tdd'],
   ['sc-retro', 'sc-learn'],
-  ['sc-grill', 'sc-spec'],
+  ['sc-grill', 'sc-requirements'],
   ['super-code', 'sc-classify'],
   ['sc-audit', 'sc-review'],
-  ['sc-orchestrate', 'sc-tickets'],
+  ['sc-orchestrate', 'sc-plan'],
   ['sc-loop', 'sc-tdd'],
 ];
 

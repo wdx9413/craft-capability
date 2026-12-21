@@ -15,7 +15,7 @@
  *
  * 用法：
  *   node scripts/autopilot.mjs start  --root DIR --plan PATH [--workspace DIR]
- *          [--issues DIR] [--budget-tokens N] [--max-rounds N] [--force]
+ *          [--budget-tokens N] [--max-rounds N] [--force]
  *   node scripts/autopilot.mjs status --root DIR [--json]
  *   node scripts/autopilot.mjs next   --root DIR [--json]
  *   node scripts/autopilot.mjs record --root DIR --task ID --result done|failed
@@ -66,7 +66,7 @@ function usage() {
 
 用法：
   node scripts/autopilot.mjs start  --root DIR --plan PATH [--workspace DIR]
-         [--issues DIR] [--budget-tokens N] [--max-rounds N] [--force]
+         [--budget-tokens N] [--max-rounds N] [--force]
   node scripts/autopilot.mjs status --root DIR [--json]
   node scripts/autopilot.mjs next   --root DIR [--json]
   node scripts/autopilot.mjs record --root DIR --task ID --result done|failed
@@ -82,7 +82,7 @@ function usage() {
 说明：
   状态文件：<root>/.super-code/autopilot/state.json（schema ${SCHEMA}）
   报告文件：<root>/.super-code/autopilot/report.md
-  start 的前置硬门依次为：orchestrate validate、tickets-check（如给定 issues）、
+  start 的前置硬门依次为：orchestrate validate、
   未闭环的 rework 状态、以及已有 running 状态（需 --force）。
 
 退出码：0 成功，1 拒绝/前置门失败，2 用法或 IO 错误。`;
@@ -95,7 +95,6 @@ function parseArgs(argv) {
       root: process.cwd(),
       plan: null,
       workspace: null,
-      issues: null,
       budgetTokens: null,
       maxRounds: DEFAULT_MAX_ROUNDS,
       force: false,
@@ -120,7 +119,6 @@ function parseArgs(argv) {
     root: process.cwd(),
     plan: null,
     workspace: null,
-    issues: null,
     budgetTokens: null,
     maxRounds: DEFAULT_MAX_ROUNDS,
     force: false,
@@ -152,10 +150,6 @@ function parseArgs(argv) {
       case "--workspace":
         args.workspace = rest[++i];
         if (!args.workspace) throw new UsageError("--workspace 需要一个值");
-        break;
-      case "--issues":
-        args.issues = rest[++i];
-        if (!args.issues) throw new UsageError("--issues 需要一个值");
         break;
       case "--budget-tokens": {
         const value = Number(rest[++i]);
@@ -462,24 +456,7 @@ function cmdStart(args, root) {
   const validate = runNode(orchestrate, ["validate", "--plan", planPath], root);
   if (validate.status !== 0) return gateFailure(args, "validate", formatChildFailure(validate));
 
-  // 硬门 (b)：给了 issues 且目录存在时必须通过 tickets-check；目录不存在则记录跳过。
-  const notes = [];
-  let issuesPath = null;
-  if (args.issues) {
-    issuesPath = resolveFromRoot(root, args.issues);
-    const exists = fs.existsSync(issuesPath);
-    if (exists && fs.statSync(issuesPath).isDirectory()) {
-      const ticketsCheck = pluginScript(pluginRoot, "tickets-check.mjs");
-      const checked = runNode(ticketsCheck, ["--root", root, "--issues", issuesPath], root);
-      if (checked.status !== 0) return gateFailure(args, "tickets-check", formatChildFailure(checked));
-    } else {
-      const text = `issues 目录不存在，跳过 tickets-check：${issuesPath}`;
-      log(text);
-      notes.push({ kind: "skip-issues", text, at: new Date().toISOString() });
-    }
-  }
-
-  // 硬门 (c)：存在未闭环的重修状态时先让人闭环，避免 autopilot 带病运行。
+  // 硬门 (b)：存在未闭环的重修状态时先让人闭环，避免 autopilot 带病运行。
   const reworkStateFile = path.join(root, ".super-code", "rework", "state.json");
   if (fs.existsSync(reworkStateFile)) {
     const rework = readJsonSafe(reworkStateFile);
@@ -509,14 +486,13 @@ function cmdStart(args, root) {
     phase: "dispatch",
     plan: planPath,
     workspace,
-    issues: issuesPath,
     budget_tokens: args.budgetTokens,
     spent_tokens: 0,
     rounds: 0,
     max_rounds: args.maxRounds,
     rulings: [],
     deferred: [],
-    notes,
+    notes: [],
     final_reviewed: false,
     started_at: at,
     updated_at: at,
@@ -528,7 +504,6 @@ function cmdStart(args, root) {
     `  workspace: ${workspace}`,
     `  budget: ${budgetText(state)}`,
     `  max_rounds: ${state.max_rounds}`,
-    ...notes.map((note) => `  note: ${note.text}`),
   ].join("\n"));
   return 0;
 }

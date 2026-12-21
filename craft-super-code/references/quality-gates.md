@@ -20,7 +20,6 @@
 | `reviewer-calibration.mjs` | 用 gold set 计算 reviewer 的 recall/precision | 低于阈值 |
 | `agent-text-audit.mjs` | 盘点 agent-facing 文本、输出盲测协议、给消融结果打分 | scorecard 出现 `delete` 建议时为 1；加 `--advisory` 只诊断不阻断 |
 | `usage-report.mjs` | 消费 `craft.usage-host.v1`，汇总 token、按模型/桶、指令注入成本；可选预算 | 预算超限时为 1；加 `--advisory` 只诊断不阻断 |
-| `spec-review-check.mjs` | 校验 Goldfish spec review 三份报告、readiness 决定与 spec 批准状态 | 缺报告/结构不全/no-go/未批准 |
 | `quality-trend.mjs` | 把 quality 报告追加到 JSONL 并看趋势 | 报告/历史非法 |
 | `learnings-aggregate.mjs` | 跨项目聚合 learning record、重复 fingerprint、过期候选 | `--strict` 时重复或过期 |
 | `affected-packages.mjs` | monorepo 变更文件 → 包 → 传递依赖方 | 无 workspaces 时 exit 2 |
@@ -177,16 +176,9 @@ node scripts/usage-report.mjs --input usage-host.json --metric total_tokens
 
 `agent-text-audit.mjs --mode inventory` 会给出 `deterministic_rule_candidates`（含 `file:line`、规则摘要、建议 `check_kind`），但这只是候选：转换后要做盲测消融，确认移除原提示词不会造成行为回归，才删文本。判定「抽象好不好、命名对不对、关系是否合理」仍属于人。
 
-## 8.4 Goldfish spec review
+## 8.4 独立方案评审
 
-```bash
-node scripts/spec-review-check.mjs --spec .tmp/craft/<effort>/spec.md \
-  --reviews .tmp/craft/<effort>/reviews/spec-review --json
-```
-
-- 协议见 `references/spec-review-protocol.md`：comprehension → gaps → readiness 三段式，fresh-context 由宿主保证。
-- 脚本只验证报告形状、`Decision: go/no-go` 与 `Spec approval: approved`，不证明评审质量或 fresh context。
-- 跨模块变更 / 用户要求 EGM、Goldfish、先审方案时启用；批准前不进入 `sc-tdd`。
+按[交付流程](lifecycle.md)检查设计假设、反例和回退方式。未关闭的阻塞项不能通过。
 
 ## 9. 趋势与学习
 

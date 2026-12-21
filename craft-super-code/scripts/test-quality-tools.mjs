@@ -30,7 +30,6 @@ const scripts = {
   affected: path.join(here, "affected-packages.mjs"),
   textAudit: path.join(here, "agent-text-audit.mjs"),
   usage: path.join(here, "usage-report.mjs"),
-  specReview: path.join(here, "spec-review-check.mjs"),
   install: path.join(here, "install-quality-ci.mjs"),
 };
 
@@ -341,27 +340,6 @@ function main() {
     record("usage-report requires --input", run(scripts.usage, [], usageRoot).code === 2);
     const usageOutput = path.join(usageRoot, "normalized.json");
     record("usage-report --output writes a normalized report", run(scripts.usage, ["--input", usagePath, "--output", usageOutput], usageRoot).code === 0 && JSON.parse(fs.readFileSync(usageOutput, "utf8")).schema === "super-code.usage.v1");
-
-    // --- spec-review-check -------------------------------------------------
-    const specRoot = path.join(tmp, "spec-review");
-    const specPath = path.join(specRoot, "spec.md");
-    const reviewsDir = path.join(specRoot, "reviews", "spec-review");
-    const writeReviews = (approved, decision) => {
-      write(specPath, `# Spec\n\nStatus: confirmed\n${approved ? "Spec approval: approved\n" : "Spec approval: pending\n"}\n`);
-      write(path.join(reviewsDir, "spec-comprehension.md"), "# Comprehension\n\n## Goal\nx\n\n## Scope\nx\n\n## Architecture intent\nx\n\n## Acceptance\nx\n");
-      write(path.join(reviewsDir, "spec-gaps.md"), "# Gaps\n\n## Findings\n- none\n\n## Evidence\n- none\n");
-      write(path.join(reviewsDir, "spec-readiness.md"), `# Readiness\n\n## Checks\n- [x] seam\n\n## Decision\n\nDecision: ${decision}\n`);
-    };
-    writeReviews(true, "go");
-    record("spec-review-check passes on approved go artifacts", run(scripts.specReview, ["--spec", specPath, "--reviews", reviewsDir, "--json"], specRoot).code === 0);
-    writeReviews(false, "go");
-    record("spec-review-check rejects unapproved spec", run(scripts.specReview, ["--spec", specPath, "--reviews", reviewsDir], specRoot).code === 1);
-    writeReviews(true, "no-go");
-    record("spec-review-check rejects no-go decision", run(scripts.specReview, ["--spec", specPath, "--reviews", reviewsDir], specRoot).code === 1);
-    writeReviews(true, "go");
-    fs.rmSync(path.join(reviewsDir, "spec-gaps.md"));
-    record("spec-review-check rejects missing reports", run(scripts.specReview, ["--spec", specPath, "--reviews", reviewsDir], specRoot).code === 1);
-    record("spec-review-check requires --spec and --reviews", run(scripts.specReview, [], specRoot).code === 2);
 
     // --- install-quality-ci ------------------------------------------------
     const installRoot = path.join(tmp, "install");

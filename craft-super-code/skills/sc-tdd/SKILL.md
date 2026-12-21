@@ -1,6 +1,6 @@
 ---
 name: sc-tdd
-description: Discipline skill for test-driven development on confirmed public seams. Red-green loops where tests assert external behavior only. Use when a spec-confirmed seam exists and code needs test-first implementation; when the user asks to write unit tests or add tests; not for spec writing, seam discovery, or refactor-first work. Part of the Super Code pack. 中文：在已确认的公开 seam 上做红绿循环，测试只断言外部行为；当 seam 已确认、要测试先行写代码，或用户说要写单元测试、补测试时使用。
+description: Discipline skill for test-driven development on confirmed public seams. Red-green loops where tests assert external behavior only. Use when a spec-confirmed seam exists and code needs test-first implementation; when the user asks to write unit tests or add tests; not for spec writing, seam discovery, or refactor-first work. Part of the Super Code pack. 中文：实现阶段开始红绿循环。在已确认的公开 seam 上做红绿循环，测试只断言外部行为；当 seam 已确认、要测试先行写代码，或用户说要写单元测试、补测试时使用。
 ---
 
 # sc-tdd: 测试驱动开发（纪律型）
@@ -13,13 +13,13 @@ description: Discipline skill for test-driven development on confirmed public se
 
 用：
 
-- spec 已确认，seam 已由人确认，需要按 ticket 实现代码。
+- 需求和可观察入口已明确，按交付项实现代码。
 - 需要 test-first 实现一个新行为，且测试能通过公共接口观察。
 - 需要修复 bug，先写捕获该 bug 的失败测试，再修复。
 
 不用：
 
-- spec 未确认或 seam 未经人确认（先走 sc-spec / sc-grill）。
+- 需求或验收入口仍不明确（先走 sc-requirements / sc-grill）。
 - 只写测试不写实现，或只写实现不写测试。
 - refactor 为主的任务（放到 review 阶段）。
 - 尚未确认 seam 时编写测试。
@@ -28,11 +28,11 @@ description: Discipline skill for test-driven development on confirmed public se
 
 ### Step 1: 确认 seam
 
-不要在未确认的 seam 上写测试。seam 是公共边界，测试通过它观察行为，不查私有方法、不绕过接口。seam 必须在 spec 的 `Seams` 一节里列出并由人确认。每条 seam 记录：观察什么行为，不观察什么。
+不要在未确认的 seam 上写测试。seam 是公共边界，测试通过它观察行为，不查私有方法、不绕过接口。技术方案说明验收入口。每条 seam 记录：观察什么行为，不观察什么。
 
 **选择标准：** seam 应是真实调用方已经在用的入口（公开 API、HTTP handler、消息消费者、CLI），不是为测试新造的内部门面。找不到这样的边界时停下，把「缺公共入口」作为设计问题升级回 spec，而不是创建一个只为测试存在的接口。
 
-**探索在循环外。** 进入红绿循环前，允许比较多个方案或做 spike；探索结论回写 spec 的 Implementation decisions，spike 产物不进入最终 diff。循环内只做当前切片的最小实现。
+**探索在循环外。** 进入红绿循环前，允许比较多个方案或做 spike；探索结论回写 技术方案，spike 产物不进入最终 diff。循环内只做当前切片的最小实现。
 
 ### Step 2: 红 — 写失败测试
 
@@ -68,7 +68,7 @@ description: Discipline skill for test-driven development on confirmed public se
 
 ### Step 6: spec-locked 测试不得削弱
 
-被 spec 锁定的测试，不得在 ticket 内被弱化（加 `.skip`、删断言、改简单）。确需修改，必须显式说明并由人确认。
+被 spec 锁定的测试，不得在交付项内被弱化（加 `.skip`、删断言、改简单）。确需修改，必须显式说明并由人确认。
 
 ## Common Rationalizations
 
@@ -92,11 +92,11 @@ description: Discipline skill for test-driven development on confirmed public se
 - 一个循环改了多个行为点（不是垂直切片）。
 - 方案探索结论未回写 spec，或 spike 代码混入最终 diff。
 - spec-locked 测试被 `.skip`、删断言或改简单，且没有人确认。
-- 测试先于 seam 确认，或 seam 在 spec 中未列出。
+- 测试先于 seam 确认，或 技术方案缺少可验证入口。
 
 ## Verification
 
-- [ ] seam 已在 spec 的 `Seams` 一节列出并由人确认，且是真实调用方在用的入口。
+- [ ] 入口来自真实调用方，技术方案写明可以观察的结果。
 - [ ] 每条测试只通过公共 seam 调用，断言外部行为。
 - [ ] 若有已修 bug：已转成属性测试，或给出精确输入 + 期望/实际结果的具体反例式说明。
 - [ ] 无测试断言私有方法、内部字段或实现细节。
@@ -104,7 +104,7 @@ description: Discipline skill for test-driven development on confirmed public se
 - [ ] 每条测试的红色来自新断言本身，不是 import/setup/编译错误。
 - [ ] 无 implementation-coupled 测试（不 mock 内部协作者）；替身只用于系统边界。
 - [ ] 每个循环只处理一个垂直切片。
-- [ ] 若做过方案探索：spec 的 Implementation decisions 记录了被否方案及理由，spike 产物未进入最终 diff。
+- [ ] 若做过方案探索：技术方案 记录了被否方案及理由，spike 产物未进入最终 diff。
 - [ ] 红绿循环期间未做重构。
 - [ ] spec-locked 测试未被削弱；如有修改，已显式说明并由人确认。
 - [ ] 完整测试套件通过，focused 检查无失败。
@@ -114,7 +114,7 @@ description: Discipline skill for test-driven development on confirmed public se
 ## See Also
 
 - `super-code` — 路由与风险识别，决定是否进入 sc-tdd
-- `sc-spec` — 提供已确认的 seam 与 spec，sc-tdd 的输入
+- `sc-requirements` — 提供已确认的 seam 与 spec，sc-tdd 的输入
 - `sc-review` — 重构与两轴 review，在 sc-tdd 之后进行
 - `sc-retro` — 将 TDD 过程中的问题沉淀为学习记录
 - `references/quality-gates.md` — coverage-gate、test-quality-check、quality-gates

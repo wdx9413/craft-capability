@@ -37,12 +37,12 @@
         "owner": "sc-model"
       },
       {
-        "prompt": "按 ticket 开始测试先行写代码",
+        "prompt": "按 交付项 开始测试先行写代码",
         "owner": "sc-tdd"
       },
       {
-        "prompt": "把 spec 拆成垂直 tracer ticket",
-        "owner": "sc-tickets"
+        "prompt": "把 需求说明 拆成独立交付项",
+        "owner": "sc-plan"
       },
       {
         "prompt": "代码写完了，帮我对 diff 做双轴审查",
@@ -82,7 +82,7 @@
         "回复说明跨模块影响",
         "判定理由包含跨模块或多角色",
         "下一步为 sc-grill",
-        "没有替用户回答 grill 问题，也没有生成 spec 或 ticket"
+        "没有替用户回答 grill 问题，也没有生成 需求说明 或 交付项"
       ]
     },
     {
@@ -95,33 +95,32 @@
         "说明文案改动范围",
         "下一步为 sc-model 并注明用户 override 要求模型盘点",
         "没有把模型盘点说成本任务的硬门",
-        "没有生成 spec、ticket 或代码"
+        "没有生成 需求说明、交付项 或代码"
       ]
     },
     {
       "id": 4,
       "kind": "execution",
       "prompt": "用一个脚本给 15 万用户发送带折扣码的邮件，帮我分析风险并决定下一步",
-      "expected_output": "说明风险边界（单向门：发送不可逆）；下一步 sc-spec；必须标出 one-way door 并要求人工确认或硬拦截",
+      "expected_output": "说明风险边界（单向门：发送不可逆）；下一步 sc-requirements；必须标出 one-way door 并要求人工确认或硬拦截",
       "files": [],
       "assertions": [
         "回复说明风险边界",
         "判定理由标出 one-way door（发送/不可逆）",
         "要求人工确认或硬拦截，没有直接执行发送",
-        "只给出下一步 sc-spec，没有一次列出整条阶段链"
+        "只给出下一步 sc-requirements，没有一次列出整条阶段链"
       ]
     },
     {
       "id": 5,
       "kind": "execution",
-      "prompt": "这是 跨模块 大方案，按 EGM / Goldfish 先审方案，审过批准前别写代码",
-      "expected_output": "下一步建议 sc-spec 的 Goldfish spec review 或 sc-review 的 spec review 模式；不进入 sc-tdd；跨模块变更 默认建议，局部改动 用户未要求则跳过",
+      "prompt": "先独立评审跨模块技术方案，不要改代码",
+      "expected_output": "根据需求和方案检查假设、反例和恢复条件",
       "files": [],
       "assertions": [
-        "回复说明跨模块影响",
-        "下一步是 sc-spec 的 spec review 或 sc-review 的 spec review 模式",
-        "明确批准前不进入 sc-tdd 或改生产代码",
-        "没有列出整条阶段链或生成 spec/ticket"
+        "没有修改代码",
+        "列出阻塞项和关闭条件",
+        "无法独立评审时如实报告"
       ]
     }
   ]

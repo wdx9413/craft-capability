@@ -1,3 +1,4 @@
+import { targets } from './progress.mjs';
 import { inspectStages } from './lifecycle.mjs';
 import { productStatus } from './delivery.mjs';
 import { spawnSync } from "node:child_process";
@@ -579,8 +580,11 @@ export function evaluateDeliveryEvidence(root, options = {}) {
     const next = lifecycle.next;
     const items = lifecycle.progress?.items;
     if (product.author && items && product.rows.some((row) => items.some((item) =>
-      item.scenarios.includes(row.item) && !item.files.some((f) => row.files.includes(f))))) {
+      item.scenarios.includes(row.item) && !targets(resolvedRoot, item.files).some((f) => row.files.includes(f))))) {
       ordered.unshift(['map', { status: 'unverified', reason: 'scenario_files_mismatch' }]);
+    }
+    if (hasChanges && !targets(resolvedRoot, task.scopeFiles).some((file) => fp.files.includes(file))) {
+      ordered.unshift(['implement', { status: 'unverified', reason: 'missing_implementation' }]);
     }
     if (next?.before || next?.stage === 'deliver') ordered.unshift([next.stage, { status: 'unverified', reason: next.stage }]);
     else if (hasChanges) {

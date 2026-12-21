@@ -1,0 +1,83 @@
+{
+  "skill_name": "sc-plan",
+  "trigger": {
+    "positive": [
+      {
+        "prompt": "把 需求说明 拆成独立交付项",
+        "top_k": 1
+      },
+      {
+        "prompt": "需求说明 确认了，帮我拆成 交付项",
+        "top_k": 3
+      },
+      {
+        "prompt": "拆成 交付项，依赖和边界写清楚",
+        "top_k": 3
+      },
+      {
+        "prompt": "需求说明 和 方案都明确了，规划交付项吧",
+        "top_k": 3
+      },
+      {
+        "prompt": "每个 交付项 要能单独 demo，帮我拆一下",
+        "top_k": 3
+      },
+      {
+        "prompt": "宽重构按 expand-contract 拆成票",
+        "top_k": 3
+      },
+      {
+        "prompt": "规划交付项的时候把依赖关系标一下，谁先谁后",
+        "top_k": 3
+      }
+    ],
+    "negative": [
+      {
+        "prompt": "在确认的 seam 上做红绿循环",
+        "owner": "sc-tdd"
+      },
+      {
+        "prompt": "把澄清结果写成需求说明，列验收标准",
+        "owner": "sc-requirements"
+      },
+      {
+        "prompt": "把 Order 的状态机补上，再更新逻辑 ER",
+        "owner": "sc-model"
+      },
+      {
+        "prompt": "一次问我一个问题，把这块需求问明白",
+        "owner": "sc-grill"
+      },
+      {
+        "prompt": "这些票能并行的并行，帮我编排一下",
+        "owner": "sc-orchestrate"
+      }
+    ]
+  },
+  "evals": [
+    {
+      "id": 1,
+      "kind": "execution",
+      "prompt": "自动规划订单查询与导出的实现和验证，不要发布外部工单",
+      "expected_output": "根据业务结果安排交付项和直接依赖",
+      "files": [],
+      "assertions": [
+        "每项说明验收场景、受影响文件与检查办法",
+        "覆盖完整范围且没有循环依赖",
+        "未调用外部发布工具，未强制逐项确认"
+      ]
+    },
+    {
+      "id": 2,
+      "kind": "execution",
+      "prompt": "对价格计算迁移设计实施计划，明确恢复条件",
+      "expected_output": "按验证与恢复边界规划，权衡并行写入冲突",
+      "files": [],
+      "assertions": [
+        "迁移前核对基线及回退条件",
+        "共享文件串行修改",
+        "每项包含独立验收依据"
+      ]
+    }
+  ]
+}

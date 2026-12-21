@@ -22,7 +22,7 @@ allowed-tools: Read Grep Glob Bash
 用：
 
 - 用户给了一个完整的 feature / 重构 / bug 修复 / 发布任务，但没说走哪一步。
-- 用户问“这个需求该走哪一步”“要不要写 spec”“该怎么拆”。
+- 用户问“这个需求该走哪一步”“要不要写需求说明”“该怎么拆”。
 - router 需要在多个 sc-* skill 里选一个作为第一步，且不应一次列出整条链。
 - 需要先读仓库状态（CONTEXT.md、docs/adr/、tests、CI）再决定。
 
@@ -52,8 +52,8 @@ allowed-tools: Read Grep Glob Bash
 | 领域事件 | `docs/domain/events.md` | 判断事件契约是否已定义 |
 | 上下文地图 | `CONTEXT-MAP.md` | 判断多上下文关系是否已梳理 |
 | C4 架构图 | `docs/architecture/c4-*.md` | 判断容器/组件视图是否存在 |
-| spec | `.tmp/craft/<effort>/spec.md` | 判断是否已有短 spec |
-| 问题/issue | `.tmp/craft/<effort>/issues/` | 判断是否已记录缺陷或待办 |
+| 需求说明 | 当前任务计划 | 核对目标、边界和验收场景 |
+| 交付进度 | 当前任务的阶段记录 | 核对可执行项、依赖与阻塞 |
 | 学习记录 | `.tmp/craft/super-code-learnings/` | 判断是否已有 retro 产出 |
 
 只记录你能读到的东西，然后只问剩下的。
@@ -79,28 +79,18 @@ allowed-tools: Read Grep Glob Bash
 |---|---|
 | 想法模糊、需求有歧义 | sc-grill |
 | 需求清楚，但要改实体/schema/生命周期 | sc-model |
-| 模型已确认，要写清做什么 | sc-spec |
-| 有 ticket，要写代码 | sc-tdd |
+| 模型已确认，要写清做什么 | sc-requirements |
+| 有交付项，要写代码 | sc-tdd |
 | 代码写完，要审 | sc-review |
 | 合并前要深度审计整条分支 | sc-audit |
 | 要反复迭代直到完成 | sc-loop |
-| 多张已确认的 ticket 要并行分发 | sc-orchestrate |
+| 多个已确认的交付项 要并行分发 | sc-orchestrate |
 | 已合并，要沉淀 | sc-retro → sc-learn |
 | 范围不明 | 先核对仓库和调用方，仍有关键歧义时只问影响验收的问题 |
 
-### Step 4: 声明跳过（不可沉默）
+### Step 4: 根据当前模式推进
 
-任何被跳过的阶段都要写原因，写进 spec 的 `Skipped stages` 一节或 PR body：
-
-```text
-Skipped: sc-tickets（单 ticket，无需拆）, sc-model（无实体变更）
-```
-
-**不得不写原因地跳过。** 沉默跳过会让下一次 agent 以为流程本来就没这一步。
-
-### Step 5: 把控制权交回人
-
-本 skill 不替用户回答 grill 的问题、不替用户确认 seam、不替用户批准 ticket 拆分。按当前模式处理方案和验收，其余授权边界保持不变。
+读取[阶段交付](../../references/lifecycle.md)的当前阶段和待验证事项，手动模式在关键决策点等待，自动模式在授权范围内执行。
 
 ## Common Rationalizations
 
@@ -130,7 +120,7 @@ Skipped: sc-tickets（单 ticket，无需拆）, sc-model（无实体变更）
 - [ ] 只指定了下一步，没有列出整条链
 - [ ] 触碰受保护路径（schema/迁移/auth/权限/外部契约/infra/PII/不可信输入）时，已按风险增加检查
 - [ ] 不可逆动作（发送/删除/付款/发布）已单独核对授权
-- [ ] 跳过的阶段都写了原因并记录在 `Skipped stages`
+- [ ] 按计划核实需要执行的阶段及待验证条件。
 - [ ] 需要人决策的 gate 没有被越过
 - [ ] 编排资格只在全部条件满足时建议，未自动启动 `sc-orchestrate`
 - [ ] 未与已安装的同名 skill 抢命令（所有阶段用 `sc-` 前缀）
@@ -140,6 +130,6 @@ Skipped: sc-tickets（单 ticket，无需拆）, sc-model（无实体变更）
 - `super-code` — 唯一 router，本 skill 可由其内联完成风险识别
 - `sc-grill` — 澄清阶段，产出的决策是下一步的输入
 - `sc-model` — 按需生成模型产物（术语、逻辑 ER、物理 ERD、状态机）
-- `sc-spec`、`sc-tickets`、`sc-tdd`、`sc-review`、`sc-retro`、`sc-learn` — 后续阶段
+- `sc-requirements`、`sc-plan`、`sc-tdd`、`sc-review`、`sc-retro`、`sc-learn` — 后续阶段
 - `references/artifact-templates.md` — 全部文档产物模板
 - 设计文档：`docs/design/super-code-design.md` 第 5 章（流程）与第 10 章（封装）

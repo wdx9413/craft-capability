@@ -53,7 +53,7 @@ test("shipped Super Code hook generates a usable handoff outside the source tree
   }
   execFileSync(process.execPath, [path.join(dir, 'bin/craft-handoff.mjs'), 'generate', '--root', root]);
   const skill = fs.readFileSync(path.join(dir, "skills/craft-super-code/SKILL.md"), "utf8");
-  assert.match(skill, /需求说明、技术方案、交付计划和验收结果/u);
+  assert.match(skill, /需求说明、技术方案、实施计划和验收结果/u);
   const lifecycle = path.join(dir, 'skills/craft-super-code/references/lifecycle.md');
   assert.match(fs.readFileSync(lifecycle, 'utf8'), /progress\.parallel/u);
   assert.match(skill, /user-specified branch/);

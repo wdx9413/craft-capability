@@ -1,6 +1,6 @@
 ---
 name: sc-orchestrate
-description: 把已确认的执行计划变成并行编排：planner 写 plan.json，worker 在隔离工作区执行，verifier 按验收标准核对，handoff 回传；调度脚本只做确定性状态管理，不替宿主 spawn agent，也不自动合并。Use when 用户说 orchestrate、并行分发、把大任务分给多个 agent 同时执行、多 worker 并行、按 ticket graph 或依赖图调度；不用于需求模糊、seam 未确认、任务强耦合或单张票的改动。
+description: 需要用 orchestrate 并行编排已有的交付项依赖图时使用。把已确认的执行计划变成并行编排：planner 写 plan.json，worker 在隔离工作区执行，verifier 按验收标准核对，handoff 回传；调度脚本只做确定性状态管理，不替宿主 spawn agent，也不自动合并。Use when 用户说 orchestrate、并行分发、把大任务分给多个 agent 同时执行、多 worker 并行、按 ticket graph 或依赖图调度；不用于需求模糊、seam 未确认、任务强耦合或单张票的改动。
 ---
 
 # sc-orchestrate: 多 Agent 编排（Planner / Worker / Verifier）
@@ -26,7 +26,7 @@ description: 把已确认的执行计划变成并行编排：planner 写 plan.js
 
 不用：
 
-- 需求模糊、seam 未确认（先走 sc-grill / sc-spec / sc-tickets）。
+- 需求模糊、seam 未确认（先走 sc-grill / sc-requirements / sc-plan）。
 - 单 ticket 的改动（直接 sc-tdd）。
 - 任务强耦合、需要频繁跨切片决策（人会变成瓶颈，不如串行）。
 - 自动合并：合并永远是人。
@@ -166,7 +166,7 @@ node scripts/orchestrate.mjs claim --workspace <ws> --task <id> --owner <worker-
 ## See Also
 
 - `references/orchestration-protocol.md` — Git/PR/worktree/merger 的宿主执行协议
-- `sc-tickets` — 产出 ticket graph
+- `sc-plan` — 产出 ticket graph
 - `sc-tdd` — worker 在每个切片内仍按 TDD 实现
 - `sc-review` / `sc-audit` — 集成分支的最终审查
 - `sc-implement-graph` — 本 skill 的实现式别名命令

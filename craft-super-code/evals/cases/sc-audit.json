@@ -9,7 +9,7 @@
       { "prompt": "这条 feature 分支改了 30 个文件，帮我仔细看看", "top_k": 3 }
     ],
     "negative": [
-      { "prompt": "帮我审一下这个 PR 有没有偏离 spec", "owner": "sc-review" },
+      { "prompt": "帮我审一下这个 PR 有没有偏离 需求说明", "owner": "sc-review" },
       { "prompt": "把 Order 退款的测试先写出来，再改实现", "owner": "sc-tdd" },
       { "prompt": "这个任务涉及哪些风险", "owner": "sc-classify" }
     ]

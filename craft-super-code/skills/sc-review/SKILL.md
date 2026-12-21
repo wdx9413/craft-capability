@@ -87,9 +87,9 @@ allowed-tools: Read Grep Glob Bash
 
 当 diff 触及认证/鉴权、租户隔离、对外接口、文件上传、反序列化、支付、PII，或 policy 的 `riskOverrides.topics` 命中时，启动独立 Security 轴，按 `references/engineering-checks.md` §1 检查：对象级授权、输入边界、注入、SSRF、不安全的反序列化、依赖与供应链、敏感数据分级。Security 轴只报安全发现，不混入 Standards。
 
-### 步骤 3.5：Goldfish spec review（spec/design 文档，不是代码 diff）
+### 步骤 3.5：独立方案评审
 
-当用户说「EGM / Goldfish / 先审方案 / spec review / 评审设计文档」，或跨模块变更且 spec 尚未批准实现时，按 `references/spec-review-protocol.md` 做三段式评审。三个 fresh-context 评审者只读 spec + 引用产物，不看起草对话：先 comprehension check，再 adversarial gap review，最后 implementation readiness。报告分别写 `spec-comprehension.md`、`spec-gaps.md`、`spec-readiness.md`；readiness 给 `Decision: go|no-go`。此模式不改生产代码，只写 `.tmp/craft` 评审报告。宿主无法提供 fresh context 时写 `unavailable`，不要伪造评审。
+仅审查方案时按[阶段交付](../../references/lifecycle.md)执行独立评审。核对反例、假设和恢复条件，并记录阻塞发现。不要将方案评审视为代码已通过验收。
 
 ### 步骤 4：复审与人工决策
 
@@ -145,4 +145,4 @@ allowed-tools: Read Grep Glob Bash
 - `references/engineering-checks.md` — 按触发面读取安全/稳定性/性能/可观测性/契约检查。
 - `references/quality-gates.md` — review-report、reviewer-calibration、architecture-check、docs-drift
 - `references/agent-prompts.md` — be-empirical 的英文原文与中文注释（可选注入）。
-- `references/spec-review-protocol.md` — EGM 精简版 Goldfish spec review：三段式、fresh-context 纪律、批准门。
+- [独立方案评审](../../references/lifecycle.md)

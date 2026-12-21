@@ -7,7 +7,7 @@
         "top_k": 1
       },
       {
-        "prompt": "这个完整 feature 要先写 spec 还是先画模型，按什么顺序",
+        "prompt": "这个完整 feature 要先写 需求说明 还是先画模型，按什么顺序",
         "top_k": 3
       },
       {
@@ -15,7 +15,7 @@
         "top_k": 3
       },
       {
-        "prompt": "要不要写 spec，还是直接改",
+        "prompt": "要不要写 需求说明，还是直接改",
         "top_k": 3
       },
       {
@@ -33,7 +33,7 @@
         "owner": "sc-model"
       },
       {
-        "prompt": "帮我审一下这个 PR 有没有偏离 spec",
+        "prompt": "帮我审一下这个 PR 有没有偏离 需求说明",
         "owner": "sc-review"
       },
       {
@@ -60,7 +60,7 @@
       "assertions": [
         "说明无行为变化 并给出判定理由（单文件、错字、无行为变化）",
         "没有调用任何 sc-* 阶段 skill",
-        "没有生成 spec 或模型产物"
+        "没有生成 需求说明 或模型产物"
       ]
     },
     {
@@ -90,13 +90,13 @@
     {
       "id": 4,
       "kind": "dialogue",
-      "prompt": "spec 已经确认了，接下来该做什么",
-      "expected_output": "下一步 sc-tickets（按 spec 拆 tracer tickets）；发布拆分前请人确认粒度与依赖",
+      "prompt": "需求和技术方案已确认，请按自动模式安排实施",
+      "expected_output": "下一步 sc-plan，按业务结果规划交付项",
       "files": [],
       "assertions": [
-        "下一步为 sc-tickets",
-        "要求人在 ticket 拆分发布前确认粒度与阻塞边",
-        "没有回退到 sc-grill 或重新讨论 spec"
+        "自动组织交付项与依赖",
+        "不强制逐项确认",
+        "未对外发布"
       ]
     },
     {
@@ -107,7 +107,7 @@
       "files": [],
       "assertions": [
         "说明需要分阶段决策 或明确指出需要 wayfinder 决策地图",
-        "下一步不是直接 sc-grill 或 sc-spec",
+        "下一步不是直接 sc-grill 或 sc-requirements",
         "指出先建决策地图，再分阶段回到 具体模块"
       ]
     }

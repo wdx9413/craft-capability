@@ -149,8 +149,8 @@ test('全部产物存在时对应布尔为真且不再出现 ARTIFACT_GAP', () =
   write(root, '.scratch/feature-1/spec.md');
   mkdir(root, '.scratch/feature-1/issues');
   const old = runJson(root);
-  assert.equal(old.artifacts['.tmp/craft/*/spec.md'], false);
-  assert.equal(old.artifacts['.tmp/craft/*/issues/'], false);
+  assert.equal(Object.hasOwn(old.artifacts, '.tmp/craft/*/spec.md'), false);
+  assert.equal(Object.hasOwn(old.artifacts, '.tmp/craft/*/issues/'), false);
   write(root, '.tmp/craft/feature-1/spec.md');
   mkdir(root, '.tmp/craft/feature-1/issues');
   const report = runJson(root);
@@ -187,6 +187,8 @@ test('阶段建议按关键词给出粗建议，无信号时回落到 sc-classif
     ['schema 调整，新增 entity', 'sc-model'],
     ['修复一个 bug，补测试', 'sc-tdd'],
     ['做一次 review', 'sc-review'],
+    ['实施计划', 'sc-plan'],
+    ['验收场景', 'sc-requirements'],
     ['普通重构', 'sc-classify'],
   ];
   for (const [keyword, expected] of cases) {

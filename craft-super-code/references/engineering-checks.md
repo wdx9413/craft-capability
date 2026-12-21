@@ -1,6 +1,6 @@
 # 工程检查基线
 
-配套 [`super-code-design.md`](../docs/design/super-code-design.md) §8。本文件是**按触发条件加载**的检查清单，不常驻上下文。`sc-spec` 写规格、`sc-review` 做审查、`sc-model` 建模型时，按本次改动触及的行读取对应小节。
+配套 [`super-code-design.md`](../docs/design/super-code-design.md) §8。本文件是**按触发条件加载**的检查清单，不常驻上下文。`sc-requirements` 写规格、`sc-review` 做审查、`sc-model` 建模型时，按本次改动触及的行读取对应小节。
 
 来源：本文件是 `~/.agents/references/engineering-standards/`（本地工程规范语料）的**精简索引 + Super Code 落地方式**。完整规则、语言专题和示例在那边；这里只保留「什么时候必须查什么、查完写到哪里」。
 
@@ -84,7 +84,7 @@
 
 | 检查 | 写进哪里 | 谁来执行 |
 | --- | --- | --- |
-| 安全/稳定性/性能/可观测性结论 | `spec.md` 的对应小节（仅命中时写，未命中写 `N/A: <理由>`） | `sc-spec` + 人确认 |
+| 安全/稳定性/性能/可观测性结论 | 技术方案的对应小节（仅命中时写，未命中写 `N/A: <理由>`） | `sc-requirements` + 人确认 |
 | 具体缺陷与风险 | review 发现（三要素：位置、触发条件、可观察后果） | `sc-review` 两轴 + 人判断 |
 | 新增依赖无理由、锁文件漂移 | review 的 Standards 轴 | reviewer |
 | 受保护路径写入 | `.super-code/policy.json` + `hooks/guard.mjs` | hook（硬门） |

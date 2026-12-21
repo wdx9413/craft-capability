@@ -1,3 +1,4 @@
+import { targets } from './lib/progress.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -62,6 +63,8 @@ test('risk escalates design review and branch audit before delivery', (t) => {
   assert.ok(p.lifecycle.some((row) => row.stage === 'audit'));
   assert.equal(run('craft-delivery', ['status'], 3).pending, 'requirements');
   assert.equal(run('craft-delivery', ['advance']).action, 'requirements');
+  plan(['--public-api-change', '--files', 'app.js']);
+  assert.match(run('craft-delivery', ['advance']).stage.guidance.join(' '), /接口文档/u);
 });
 
 
@@ -75,7 +78,7 @@ test('independent design, evidence freshness, audit, docs, QA and local experien
   const stage = (row, extra = {}, code = 0, actor = row.independent ? 'reviewer' : 'author') =>
     run('craft-delivery', ['stage', '--actor', actor, '--data', JSON.stringify({ stage: row.stage,
       binding: row.binding,
-      evidence: row.criteria.map((item) => item + ' 已核实'),
+      evidence: row.criteria.map((item) => item + ' 查询本人订单，拒绝其他用户访问'),
       result: 'pass',
       ...extra })], code);
   const complete = (name, extra) => {
@@ -85,6 +88,7 @@ test('independent design, evidence freshness, audit, docs, QA and local experien
   };
   const first = next().stage;
   stage(first, { evidence: [] }, 2);
+  stage(first, { evidence: first.criteria.map((item) => item + ' 已核实') }, 2);
   stage(first, { result: 'blocked', evidence: ['需要补全信息'] });
   assert.equal(next().stage.status, 'blocked');
   complete('requirements');
@@ -121,12 +125,16 @@ test('independent design, evidence freshness, audit, docs, QA and local experien
   assert.equal(pending.productReady, true);
   assert.equal(pending.ready, false);
   assert.equal(pending.pending, 'retro');
+  assert.equal(pending.summary.status, '复盘');
+  assert.equal(pending.decisions.design.length, 3);
   complete('retro', { lesson: '核对订单查询的缺省参数' });
   complete('learn');
   assert.equal(next().action, 'acceptance_gate');
+  assert.equal(run('craft-delivery', ['status']).decisions.learn.length, 3);
   const draft = JSON.parse(fs.readFileSync(path.join(root, '.craft/tmp/ctx-drafts.jsonl'), 'utf8'));
   assert.equal(draft.taskId, 'quality');
   assert.equal(draft.source, 'retrospective');
+  assert.match(draft.invalidation, /失效条件/u);
   const store = new CraftContextStore(root, { globalDir: path.join(root, '.craft/global') });
   const candidate = store.distill().candidates.find((c) => c.source === 'retrospective');
   assert.equal(candidate.trustState, 'candidate');
@@ -181,9 +189,9 @@ test('local experience is idempotent and corrections require a retrospective', (
   assert.deepEqual(current.stage.reasons, ['correction', 'recovery']);
   const task = current.taskState.task;
   const saved = { retro: { lesson: '复核订单缺失时的返回值' } };
-  const next = { stage: 'learn', binding: 'current', criteria: ['范围', '复验'] };
+  const next = { stage: 'learn', binding: 'current', criteria: ['范围', '复验', '失效'] };
   const inspection = { next, file: path.join(dir, 'stages.json'), saved };
-  const input = { stage: 'learn', binding: 'current', result: 'pass', evidence: ['订单查询场景', '独立任务复验'] };
+  const input = { stage: 'learn', binding: 'current', result: 'pass', evidence: ['订单查询场景', '独立任务复验', '业务规则变化'] };
   const submit = (actor) => recordStage(root, task, inspection, input, actor, () => assert.ok(task.taskId));
   assert.throws(() => submit(''), /identity/);
   const actor = process.env.SC_SESSION_ID || 'author';
@@ -234,15 +242,15 @@ test('ordinary plan schedules independent outcomes and refreshes affected work b
   plan(['--files', 'app.js,test-query.js,README.md', '--acceptance', '返回订单,解释错误']);
   const next = () => run('craft-delivery', ['advance']);
   const submit = (row, extra = {}, code = 0) => run('craft-delivery', ['stage', '--data', JSON.stringify({
-    stage: row.stage, binding: row.binding, result: 'pass', evidence: row.criteria.map((x) => `${x} 已核实`), ...extra })], code);
+    stage: row.stage, binding: row.binding, result: 'pass', evidence: row.criteria.map((x) => `${x} 从查询入口核对订单与错误提示`), ...extra })], code);
   write('extra.js', 'outside');
   assert.equal(next().action, 'revise_scope');
   fs.unlinkSync(path.join(root, 'extra.js'));
   submit(next().stage);
   submit(next().stage);
   const proposal = next().stage;
-  assert.equal(proposal.title, '交付计划');
-  assert.equal(proposal.suggested.length, 1);
+  assert.equal(proposal.title, '实施计划');
+  assert.equal(proposal.suggested.length, 2);
   submit(proposal, {}, 2);
   const outcomes = [
     { id: 'query', goal: '用户可查询订单', scenarios: ['返回订单'], files: ['app.js', 'test-query.js'], needs: [], check: '通过接口查询订单' },
@@ -264,8 +272,23 @@ test('ordinary plan schedules independent outcomes and refreshes affected work b
   submit(first, {}, 2);
   submit(next().stage, { result: 'blocked', evidence: ['等待本地测试'] });
   assert.equal(next().stage.status, 'blocked');
-  submit(next().stage);
+  const verifyCurrent = () => runVerify({ root,
+    taskId: 'quality',
+    mode: 'test',
+    antiGaming: true,
+    command: 'node --test test-query.js' });
+  const tests = ['test-query.js'];
+  submit(next().stage, { tests }, 2);
+  assert.equal(verifyCurrent().exitCode, 0);
+  submit(next().stage, {}, 2);
+  submit(next().stage, { tests: ['app.js'] }, 2);
+  submit(next().stage, { tests });
   write('README.md', '说明查询错误原因');
+  const transfer = ['--file', path.join(root, '.craft/tmp/current.json')];
+  run('craft-delivery', ['export', ...transfer]);
+  const restored = run('craft-delivery', ['import', ...transfer]);
+  assert.deepEqual(restored.resume.completed, ['query']);
+  assert.equal(restored.reported.plan.items[1].goal, '展示查询错误原因');
   assert.equal(next().stage.current.id, 'help');
   assert.equal(guard('app.js').continue, true);
   submit(next().stage);
@@ -283,7 +306,48 @@ test('ordinary plan schedules independent outcomes and refreshes affected work b
   assert.equal(next().action, 'map');
   assert.equal(run('craft-delivery', ['status'], 3).progress.completed.length, 2);
   write('app.js', 'better query');
+  assert.equal(run('craft-delivery', ['import', ...transfer]).resume, null);
   assert.equal(next().stage.current.id, 'query');
-  submit(next().stage);
+  submit(next().stage, { tests }, 2);
+  assert.equal(verifyCurrent().exitCode, 0);
+  submit(next().stage, { tests });
   assert.equal(next().stage.current.id, 'help');
+});
+
+test('planned behavior cannot close on documentation, tests alone or a syntax-only verification', (t) => {
+  const { plan, run, write, root } = repo(t);
+  plan(['--files', 'app.js,README.md,test-query.js']);
+  const advance = () => run('craft-delivery', ['drive']);
+  for (const stage of ['requirements', 'design', 'outcomes']) {
+    const { binding, criteria } = advance().stage;
+    run('craft-delivery', ['stage', '--data', JSON.stringify({ stage,
+      binding,
+      result: 'pass',
+      evidence: criteria.map((item) => item + ' 查询本人订单') })]);
+  }
+  const exportFile = ['--file', path.join(root, '.craft/tmp/before.json')];
+  run('craft-delivery', ['export', ...exportFile]);
+  assert.equal(run('craft-delivery', ['import', ...exportFile]).resume.items.length, 1);
+  write('README.md', '查询订单');
+  assert.equal(advance().action, 'implement');
+  const gate = () => run('classify', ['--gate', 'acceptance', '--mode', 'auto', '--verify-exit', '0'], 1);
+  assert.equal(gate().action, 'BLOCKED');
+  assert.equal(evaluateDeliveryEvidence(root).blockingCheck.reason, 'missing_implementation');
+  write('test-query.js', 'import assert from "node:assert"; assert.equal(2 + 2, 4);');
+  assert.equal(advance().action, 'implement');
+  write('app.js', 'export const query = 42;');
+  assert.equal(advance().action, 'map');
+  recordDelivery(root, 'quality', 'map', 'author', [{ item: '返回订单',
+    files: ['README.md'],
+    tests: ['test-query.js'],
+    entry: '查询订单',
+    expected: '返回订单' }]);
+  assert.equal(evaluateDeliveryEvidence(root).blockingCheck.reason, 'scenario_files_mismatch');
+});
+
+test('distinguish configuration, test, documentation and implementation commitments', () => {
+  assert.deepEqual(targets('.', ['README.md', 'package.json', 'test-a.js']), ['package.json']);
+  assert.deepEqual(targets('.', ['README.md', 'test-a.js']), ['test-a.js']);
+  assert.deepEqual(targets('.', ['README.md']), ['README.md']);
+  assert.deepEqual(targets('.', ['test-a.js', 'query.js', 'README.md']), ['query.js']);
 });

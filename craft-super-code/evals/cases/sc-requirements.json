@@ -1,0 +1,93 @@
+{
+  "skill_name": "sc-requirements",
+  "trigger": {
+    "positive": [
+      {
+        "prompt": "把澄清结果写成需求说明，列验收标准",
+        "top_k": 1
+      },
+      {
+        "prompt": "写个 需求说明 吧，问题、方案、验收标准都要有",
+        "top_k": 3
+      },
+      {
+        "prompt": "需求说明 里把验收标准、非目标、测试决策都写上",
+        "top_k": 3
+      },
+      {
+        "prompt": "模型已经确认了，帮我把这次要做的东西写成 需求说明",
+        "top_k": 3
+      },
+      {
+        "prompt": "给这个 feature 写用户故事和测试决策",
+        "top_k": 3
+      },
+      {
+        "prompt": "写清楚这次做什么不做什么，按需列出验收场景",
+        "top_k": 3
+      },
+      {
+        "prompt": "帮我把 需求说明 的 Out of scope 和 acceptance criteria 补齐",
+        "top_k": 3
+      },
+      {
+        "prompt": "把澄清结果写成 需求说明，包含 seams 和 non-goals",
+        "top_k": 3
+      }
+    ],
+    "negative": [
+      {
+        "prompt": "把 Order 的状态机补上，再更新逻辑 ER",
+        "owner": "sc-model"
+      },
+      {
+        "prompt": "一次问我一个问题，把这块需求问明白",
+        "owner": "sc-grill"
+      },
+      {
+        "prompt": "把 需求说明 拆成独立交付项",
+        "owner": "sc-plan"
+      },
+      {
+        "prompt": "按 交付项 开始测试先行写代码",
+        "owner": "sc-tdd"
+      }
+    ]
+  },
+  "evals": [
+    {
+      "id": 1,
+      "kind": "execution",
+      "prompt": "把已有订单导出讨论写成需求说明",
+      "expected_output": "说明使用者、成功条件、边界和失败行为",
+      "files": [],
+      "assertions": [
+        "每个场景说明可观察结果",
+        "权限和导出失败有反例",
+        "没有引入额外审批"
+      ]
+    },
+    {
+      "id": 2,
+      "kind": "execution",
+      "prompt": "沿用项目术语，补齐优惠券叠加需求的非目标和验收",
+      "expected_output": "复用已有证据，说明不可改变的规则",
+      "files": [],
+      "assertions": [
+        "没有重复已回答问题",
+        "验收场景可用真实入口检验"
+      ]
+    },
+    {
+      "id": 3,
+      "kind": "execution",
+      "prompt": "一处提示语调整，哪些部分不变",
+      "expected_output": "用一条任务记录说明变化和不变条件",
+      "files": [],
+      "assertions": [
+        "没有强制新增文件",
+        "没有虚构额外验收场景"
+      ]
+    }
+  ]
+}

@@ -28,30 +28,56 @@ function measured(source, functions) {
   });
 }
 
-export function readAssertions(root, directory, command) {
+const fileLimit = 32 * 1024 * 1024;
+const executionLimit = 512 * 1024 * 1024;
+
+function inspect(root, directory, command, fresh) {
   const paths = new Map();
   for (const token of command.split(/[\s'"]+/u)) {
     if (!/\.[cm]?[jt]sx?$/u.test(token)) continue;
     const file = safePath(root, token);
     paths.set(pathToFileURL(fs.realpathSync(file)).href, file);
   }
-  if (!paths.size) return false;
-  // Each Node test worker produces its own V8 files, including subprocesses.
-  // Parse one file at a time and bound both individual and aggregate input.
-  const fileLimit = 32 * 1024 * 1024;
-  const batchLimit = Math.min(paths.size, 4) * fileLimit;
+  const expected = paths.size;
+  let batches = 0;
+  const report = (reason) => ({ reason, batches, expected, missing: paths.size });
+  if (!expected) return report('no_test_files');
+  // Process a single run's workers in groups without retaining parsed V8 objects.
+  // Previously produced directories have only the conservative single-batch budget.
+  const batchLimit = Math.min(expected, 4) * fileLimit;
+  const totalLimit = fresh ? executionLimit : batchLimit;
   let bytes = 0;
-  for (const name of fs.readdirSync(directory)) {
+  let pending = [];
+  let size = 0;
+  function consume() {
+    batches++;
+    for (const file of pending) {
+      for (const script of JSON.parse(fs.readFileSync(file, 'utf8')).result) {
+        const source = paths.get(script.url);
+        if (source && measured(source, script.functions)) paths.delete(script.url);
+      }
+    }
+    pending = [];
+    size = 0;
+  }
+  const files = fs.readdirSync(directory);
+  if (files.length > 8192) return report('budget_exceeded');
+  for (const name of files) {
     const file = safePath(directory, name);
     const stat = fs.lstatSync(file);
     bytes += stat.size;
-    if (!stat.isFile() || stat.size > fileLimit || bytes > batchLimit) return false;
-    for (const script of JSON.parse(fs.readFileSync(file, 'utf8')).result) {
-      const source = paths.get(script.url);
-      if (source && measured(source, script.functions)) paths.delete(script.url);
-    }
+    if (!stat.isFile() || stat.size > fileLimit) return report('invalid_report');
+    if (bytes > totalLimit) return report('budget_exceeded');
+    if (size + stat.size > batchLimit) consume();
+    pending.push(file);
+    size += stat.size;
   }
-  return paths.size === 0;
+  if (pending.length) consume();
+  return report(paths.size ? 'missing_assertions' : 'verified');
+}
+
+export function readAssertions(root, directory, command) {
+  return inspect(root, directory, command, false).reason === 'verified';
 }
 
 // Only a fresh, private execution directory can supply assertion evidence.
@@ -61,10 +87,11 @@ export function collectAssertions(command, root, execute) {
   try {
     const result = execute(directory);
     try {
-      result.assertionsRun = readAssertions(root, directory, command);
+      result.assertionEvidence = inspect(root, directory, command, true);
     } catch {
-      result.assertionsRun = false;
+      result.assertionEvidence = { reason: 'unreadable_report' };
     }
+    result.assertionsRun = result.assertionEvidence.reason === 'verified';
     return result;
   } finally {
     fs.rmSync(directory, { force: true, recursive: true, maxRetries: 3 });

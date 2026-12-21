@@ -1,4 +1,5 @@
-import { suggest, organize, schedule } from './delivery-plan.mjs';
+import { localProof, provenTests } from './progress.mjs';
+import { suggest, organize, schedule, assess, testSnapshot } from './delivery-plan.mjs';
 // Native checks keep their own receipts. Semantic work is dispatched to the host.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -19,7 +20,7 @@ const criteria = {
   documentation: ['文档影响与更新理由', '逐项核对实现和文档'],
   qa: ['独立验收每个场景及可观察结果'],
   retro: ['问题或无异常的证据', '根因与反例', '预防措施或无需沉淀的依据'],
-  learn: ['适用范围', '复验方式与失效条件'],
+  learn: ['适用范围', '复验方式', '失效条件'],
   acceptance_gate: ['验收项全部通过且证据仍有效'],
 };
 const titles = {
@@ -27,7 +28,7 @@ const titles = {
   model: '业务模型',
   design: '技术方案',
   design_review: '方案评审',
-  outcomes: '交付计划',
+  outcomes: '实施计划',
   implement: '编码实现',
   verify: '测试验证',
   coverage: '增量覆盖率',
@@ -42,7 +43,7 @@ const titles = {
 const native = new Set(['implement', 'verify', 'coverage', 'review', 'qa', 'acceptance_gate']);
 const independent = new Set(['audit', 'design_review']);
 const hash = (value) => digest(JSON.stringify(value));
-const docs = /\.(?:mdx?|rst|adoc)$/iu;
+const docs = /\.(?:mdx?|rst|adoc|txt)$/iu;
 export function lifecyclePlan(checks, files) {
   const high = checks.some((c) => ['接口兼容', '状态与并发', '安全边界', '调用方回归'].includes(c));
   const light = !high && files.length > 0 && files.every((f) => /\.(?:mdx?|rst|adoc|css|scss)$/iu.test(f));
@@ -99,8 +100,20 @@ export function inspectStages(root, dir, task, fp, receipts, product) {
         reasons,
         completed,
         documents: fp.files.filter((f) => docs.test(f)),
-        requiresDocument: task.checks.includes('接口兼容') };
-      if (stage === 'outcomes') next.suggested = suggest(task);
+        requiresDocument: task.checks.includes('接口兼容'),
+        documentTargets: task.scopeFiles.filter((f) => docs.test(f)),
+        scenarios: task.acceptanceItems };
+      if (stage === 'design' || stage === 'requirements') {
+        next.guidance = [
+          ...task.acceptanceItems.length > 1 ? ['逐项核对成功与失败场景，找出跨场景约束'] : [],
+          ...high ? ['列出关键依赖、恢复路径和独立评审所需的设计依据'] : [],
+          ...next.requiresDocument && !next.documentTargets.length ? ['将公开接口文档纳入计划后再开始实现'] : [],
+        ];
+      }
+      if (stage === 'outcomes') {
+        next.suggested = suggest(task);
+        next.assessment = assess(next.suggested);
+      }
       return { next, file, saved, progress, author: product?.author };
     }
     completed.push(stage);
@@ -110,13 +123,19 @@ export function inspectStages(root, dir, task, fp, receipts, product) {
       if (items.length > 1) {
         const work = schedule(root, items, saved, key, fp.files);
         progress = work.progress;
-        if (work.next) return { next: { ...work.next, progress }, progress, file, saved };
+        if (work.next) {
+          const proof = localProof(root, task, fp, work.next.current, receipts.verify);
+          const required = { ...proof };
+          delete required.commands;
+          return { next: { ...work.next, progress, required, completed }, progress, file, saved, proof };
+        }
         key = hash([key, work.binding]);
       } else progress = { items };
+      progress.assessment = assess(items);
     }
     if (stage === 'retro') candidate = Boolean(entry.lesson);
   }
-  return { completed, progress };
+  return { completed, progress, saved };
 }
 
 export function recordStage(root, task, inspection, input, actor, validate) {
@@ -134,6 +153,9 @@ export function recordStage(root, task, inspection, input, actor, validate) {
     !sensitive(s) && !/^(?:todo|none|pass|skip|待补充)$/iu.test(s.trim());
   requireInput(Array.isArray(evidence) && evidence.length === (result === 'pass' ? fields.length : 1) &&
     evidence.every(valid) && new Set(evidence.map((s) => s.trim())).size === evidence.length, 'Provide distinct, bounded evidence per criterion');
+  const placeholder = /^(?:已核实|已验证|已完成|通过|无|ok|done|pass)?$/iu;
+  requireInput(evidence.every((value, i) => !placeholder.test(value.replace(fields[i], '').trim())),
+    '请提供可复核的事实，不要重复检查项');
   requireInput(lesson === undefined || (stage === 'retro' && result === 'pass' && valid(lesson)), 'Invalid retrospective lesson');
   if (stage === 'documentation' && result === 'pass' && (next.requiresDocument || document !== undefined)) {
     requireInput(next.documents.includes(document) && task.scopeFiles.includes(document), 'Update the approved document first');
@@ -150,7 +172,17 @@ export function recordStage(root, task, inspection, input, actor, validate) {
     entry.outcomes = organize(task, proposed);
   }
   if (stage === 'deliver') {
-    requireInput(result !== 'pass' || next.changed, '请先实现当前交付项');
+    if (result === 'pass') {
+      const { proof } = inspection;
+      requireInput(proof.changed, '请先实现交付项承诺的变更');
+      if (proof.tests) {
+        requireInput(provenTests(root, proof, input.tests), '请在当前差异上验证交付项并指定实际运行的测试');
+        entry.tests = input.tests;
+        entry.testSnapshot = testSnapshot(root, entry.tests);
+        entry.verification = hash(proof.commands);
+      }
+      entry.files = proof.changed;
+    }
     slot = `deliver-${next.current.id}`;
   }
   validate();
@@ -168,6 +200,9 @@ export function recordStage(root, task, inspection, input, actor, validate) {
         command: 'retro',
         file: 'project',
         errorType: 'retrospective',
+        scope: evidence[0],
+        validation: evidence[1],
+        invalidation: evidence[2],
         source: 'retrospective' }) + '\n', { mode: 0o600 });
     }
   }

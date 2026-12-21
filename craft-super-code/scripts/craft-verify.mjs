@@ -410,10 +410,12 @@ export function runVerify(options, deps = {}) {
   let totalDurationMs = 0;
   let combinedRaw = "";
   const testCommands = [];
+  const assertionEvidence = [];
   for (const cmd of commands) {
     const res = runAntiGaming && /^node --test /u.test(cmd)
       ? collectAssertions(cmd, repoRoot, (directory) => execFn(cmd, repoRoot, timeoutMs, directory))
       : execFn(cmd, repoRoot, timeoutMs);
+    if (res.assertionEvidence) assertionEvidence.push(res.assertionEvidence);
     totalDurationMs += res.durationMs;
     deps.beforePersist?.();
     const raw = [res.stdout, res.stderr, res.error].filter(Boolean).join("\n");
@@ -625,6 +627,7 @@ export function runVerify(options, deps = {}) {
     ctxSessionIds: activeCtxIds,
     ...evidenceMeta,
     testCommands,
+    assertionEvidence,
     antiGaming: runAntiGaming,
     retirement,
     ctxUseId: options.ctxUseId,
@@ -632,6 +635,9 @@ export function runVerify(options, deps = {}) {
   const summary = summarizePassCount(combinedRaw, commands.length);
   const passBase = formatVerifyPass(summary, totalDurationMs);
   const passParts = [passBase];
+  for (const proof of assertionEvidence) {
+    if (proof.reason !== 'verified') passParts.push(`断言证据未通过 (${proof.reason})`);
+  }
   if (activeCtxIds.length > 0) {
     passParts.push(`ctx_session: ${activeCtxIds.join(",")} (run craft-ctx feedback --from-verify)`);
   }
@@ -652,6 +658,7 @@ export function runVerify(options, deps = {}) {
     ok: true,
     breakerOpen: false,
     text: passText,
+    assertionEvidence,
     ...(activeCtxIds.length > 0 ? { ctxSessionIds: activeCtxIds } : {}),
     ...(capturedDraft ? { capturedDraft } : {}),
   };

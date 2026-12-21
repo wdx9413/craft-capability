@@ -13,10 +13,10 @@
 
 - **需求说明**讲清用户要看到的变化、边界和验收例子。
 - **技术方案**说明关键选择、影响范围和失败后怎么恢复。
-- **交付计划**把能独立验证的结果列为交付项。比如“用户能查到自己的订单”是一项，数据库查询、接口实现和测试属于项内执行步骤。
+- **实施计划**把能独立验证的结果列为交付项。比如“用户能查到自己的订单”是一项，数据库查询、接口实现和测试属于项内执行步骤。
 - **验收结果**列出实际观察、剩余风险和证据。改动使已验收的结果失效时，自动提示重验。
 
-小需求用一条任务记录即可。助手在技术方案完成后自动安排依赖和执行顺序。详见[交付计划与验收](references/lifecycle.md)。
+小需求用一条任务记录即可。助手在技术方案完成后自动安排依赖和执行顺序。详见[实施计划与验收](references/lifecycle.md)。
 
 ## Doctor 插件健康检查
 
@@ -64,7 +64,7 @@ Go / Rust 目前只做额外探测，不属于承诺范围。
 这个需求需要先写方案吗
 ```
 
-也可以直接点名某个阶段（`/sc-grill`、`/sc-model`、`/sc-spec`、`/sc-tickets`、`/sc-tdd`、`/sc-review`、`/sc-retro`、`/sc-learn`、`/sc-classify`）。
+也可以直接点名某个阶段（`/sc-grill`、`/sc-model`、`/sc-requirements`、`/sc-plan`、`/sc-tdd`、`/sc-review`、`/sc-retro`、`/sc-learn`、`/sc-classify`）。
 
 ## 自动交接和手动接续
 
@@ -106,10 +106,9 @@ references/       workflow、artifact-templates、policy、gates、learning、
 scripts/          除下列既有脚本外，新增约束化工具：
                   handoff（交接清单生成/校验/续作/归档）、brief（开工必读）、
                   redlines-check（红线机器校验）、rework（拦截后重修状态机）、
-                  classify（评估风险确定性信号）、tickets-check（独立文件结构和依赖）、
+                  classify（评估风险）、craft-delivery（实施计划、依赖及证据校验）、
                   rules-gc（陈旧规则扫描与受控归档）、review-evidence-check（证据门）、
                   gate-edit-check（放宽门检测）、contract-check（声明式完成契约）、
-                  spec-archive / spec-converge（spec 生命周期）、
                   task-ledger（append-only 账本）、review-package（diff 单文件化）、
                   pr-evidence（commit/tree 绑定回执）、ddl-check（MySQL DDL 规范扫描，
                   供 pre-commit hook 与 PostToolUse 使用）；各自有 test-* fixture。
@@ -121,7 +120,7 @@ scripts/          除下列既有脚本外，新增约束化工具：
                   test-quality-check、mutation-gate、architecture-check、docs-drift、
                   review-report、reviewer-calibration、quality-trend、
                   learnings-aggregate、affected-packages、install-quality-ci、
-                  agent-text-audit、usage-report、spec-review-check、test-quality-tools，以及 scripts/lib/{lexical,quality}.mjs
+                  agent-text-audit、usage-report、test-quality-tools，以及 scripts/lib/{lexical,quality}.mjs
 evals/cases/      训练集：每 skill 一个 case 文件
 evals/holdout/    留出集：冻结、不参与调参
 docs/             README 索引 + design/（设计与实现记录）
@@ -165,7 +164,7 @@ node scripts/test-behavioral-evals.mjs # 行为评测运行器 fixture 测试
 node scripts/test-quality-tools.mjs   # 可执行质量门 fixture 测试
 
 # 约束化工具 fixture（开工必读/红线/交接/上下文/重修/评估风险/ticket/GC）
-node --test scripts/test-{brief,redlines,handoff,craft-gates,rework,quality-gate,classify,tickets-check,rules-gc}.mjs
+node --test scripts/test-{brief,redlines,handoff,craft-gates,rework,quality-gate,classify,delivery-plan,lifecycle,rules-gc}.mjs
 
 # 手动端到端（临时目录，不污染源仓库）
 node scripts/brief.mjs generate --root /tmp/sc-demo --json
@@ -208,7 +207,6 @@ node scripts/init-docs.mjs --root .
 | 循环 fixture 测试 | 13/13 pass |
 | 编排 fixture 测试 | 41/41 pass（状态机、租约、verifier 门禁、handoff/路径校验、并发上限） |
 | 行为评测 runner fixture 测试 | 11/11 pass（mock adapter，无需真实 agent） |
-| 可执行质量门 fixture 测试 | 66/66 pass（quality-gates、budget、coverage、flaky、test-quality、mutation、architecture、docs-drift、review-report、calibration、trend、learnings、affected-packages、agent-text-audit、usage-report、spec-review-check、CI 安装） |
 | 真实 Claude Tier 2.5（`--plugin-dir`，3 trials） | 6/6 = 100% 触发（2 条 signature 查询） |
 | 真实 Codex Tier 2.5 | unobserved（Codex 事件流不暴露 Skill 调用，不冒充通过） |
 | 局部变更端到端演练（玩具仓库） | 跑通 9 个阶段，暴露并修掉 3 个真问题（设计 §15c） |
@@ -284,7 +282,5 @@ node scripts/init-docs.mjs --root .
 
 已补齐：生成器支持 SQL DDL / Prisma / JSON Schema / GraphQL / proto（后两者为契约视图）；`sc-implement-graph` 作为 `sc-orchestrate` 的别名命令；可执行质量门、CI/git hook 安装器与跨项目学习聚合。
 
-历史记录（2026-12-15，旧上下文门禁已移除）：开工必读（`brief.mjs` + SessionStart 注入）、红线机器校验（`redlines-check.mjs`）、skill 步骤→工具单一登记（`references/skill-tools.md`）、评估风险信号工具（`classify.mjs`）、ticket 结构/DAG 硬门（`tickets-check.mjs`）、验收量具 Stop 拦截（`hooks/quality-gate.mjs`，默认 all，可 `SC_QUALITY_GATE_ENABLED=false` 关闭；`hooks/stop.mjs` 协调 loop 与质量门只输出一个 block）、拦截后重修状态机（`rework.mjs`）、上下文用量主动监控（`hooks/context-guard.mjs`，从 hook payload 或 transcript 最后一条 usage 折算，阈值 `SC_CONTEXT_THRESHOLD` 默认 0.8，`SC_CONTEXT_WINDOW` 默认 200000）、交接清单生成/校验/续作/归档（`handoff.mjs` + bootstrap 注入续作指针）、陈旧规则受控归档（`rules-gc.mjs`，须人确认 manifest）。新增工具均带 fixture 测试（90/90 通过）；端到端验证覆盖「达阈值→block→生成交接→新会话读取续作」与「质量门失败→rework start/verify/resolve→归档」。
-对照 pstack 一手源后的补强（同日）：`references/principles.md` 收录可验证单元序列、载荷分流、不重做继承状态、结构优先、可证伪等原则；`handoff.mjs resume` 增加 done_inherited / resume_point / 继承声明需再验证的续作契约；`tickets-check.mjs` 增加可选 `unit_bracket`（绿态→单变更→检查→绿态）校验；行为评测增加 `--blind` 模式（去掉 eval 框架、skill 列表与 SKILLS_USED 自报，触发判定只用真实 tool_use）。仍是宿主中立，不照搬 Cursor 专属能力；暂停安全、项目本地 verify skill 生成、跨厂商 review panel 记录在 principles.md「尚未工具化」，待环境/授权齐备再做。
 
 这些是**工具与钩子层**的补齐；真实项目规模与多项目 retro 验证仍见上节「还没做」。

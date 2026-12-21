@@ -1,6 +1,6 @@
 ---
 name: super-code
-description: Routes a software task to the right Super Code stage (classify, grill, model, spec, tickets, tdd, review, audit, loop, orchestrate, retro, learn) and picks only the next step. This is the pack's only router; stage skills use the sc- prefix to avoid name collisions. Use when the user invokes Super Code, asks how to start or which stage/order to use, or wants the lightweight-but-guarded development flow for a feature, refactor, bug fix, test, or release. Not for a request that already names a stage, nor for post-merge retro or lesson capture (use sc-retro / sc-learn). 中文：把研发任务路由到合适的 Super Code 阶段（评估风险、澄清、建模、写 spec、拆票、TDD、审查、收尾）；当用户调用 Super Code、不知道怎么开始、问这套能力或流程怎么用、从哪开始用、该走哪一步、先做什么、按什么顺序、要不要写 spec、还是直接改、该从哪一步开始，或想要整套轻量但有约束的研发流程时使用。当用户纠结某个阶段要不要做、能不能跳过、还是直接动手，或说按 Super Code 的流程跑一遍、用这套流程做这个重构时使用。
+description: Routes a software task to the right Super Code stage (classify, grill, model, requirements, planning, tdd, review, audit, loop, orchestrate, retro, learn) and picks only the next step. This is the pack's only router; stage skills use the sc- prefix to avoid name collisions. Use when the user invokes Super Code, asks how to start or which stage/order to use, or wants the lightweight-but-guarded development flow for a feature, refactor, bug fix, test, or release. Not for a request that already names a stage, nor for post-merge retro or lesson capture (use sc-retro / sc-learn). 中文：把研发任务路由到合适的 Super Code 阶段（评估风险、澄清、建模、写需求说明、规划交付项、TDD、审查、收尾）；当用户调用 Super Code、不知道怎么开始、问这套能力或流程怎么用、从哪开始用、该走哪一步、先做什么、按什么顺序、要不要写需求说明、还是直接改、该从哪一步开始，或想要整套轻量但有约束的研发流程时使用。当用户纠结某个阶段要不要做、能不能跳过、还是直接动手，或说按 Super Code 的流程跑一遍、用这套流程做这个重构时使用。
 ---
 
 # super-code: 路由
@@ -26,7 +26,7 @@ description: Routes a software task to the right Super Code stage (classify, gri
 用：
 
 - 用户显式调用 `/super-code`。
-- 用户问"这个需求该走哪一步""要不要写 spec""该怎么拆"。
+- 用户问"这个需求该走哪一步""要不要写需求说明""该怎么拆"。
 - 用户给了一个完整 feature / 重构 / 跨模块任务，但没说流程。
 - 一个任务跨了多个阶段，需要先定顺序。
 
@@ -61,36 +61,24 @@ description: Routes a software task to the right Super Code stage (classify, gri
 | --- | --- |
 | 想法模糊、需求有歧义 | `sc-grill` |
 | 需求清楚，但要改实体/schema/生命周期 | `sc-model` |
-| 模型已确认，要写清做什么 | `sc-spec` |
-| spec 已确认，要拆工作 | `sc-tickets` |
-| 有 ticket，要写代码 | `sc-tdd` |
+| 模型已确认，要写清做什么 | `sc-requirements` |
+| 技术方案已确定，需要制定实施计划 | `sc-plan` |
+| 有交付项，要写代码 | `sc-tdd` |
 | 代码写完，要审 | `sc-review` |
 | 合并前要深度审计整条分支 | `sc-audit` |
 | 要反复迭代直到完成 | `sc-loop` |
 | 整份已确认计划无人值守执行 | `sc-autopilot` |
-| 多张已确认的 ticket 要并行分发（满足下面清单） | `sc-orchestrate` |
+| 多个已确认的交付项 要并行分发（满足下面清单） | `sc-orchestrate` |
 | 已合并，要沉淀 | `sc-retro` → `sc-learn` |
 | 范围不明 | 先核对仓库和调用方，仍有关键歧义时只问影响验收的问题 |
 
-进入 `sc-orchestrate` 前只做建议，不自动启动；确认清单：ticket graph 无环、spec/seam 已确认、每个 worker 有独立 `pathsAllowed` 与 acceptance、有统一 `integrationBranch`、`finalReviewOwner` 为 `human`、用户明确接受更高 token 成本与更慢反馈。缺任一项就按默认单 dispatcher 走。该清单在 `sc-orchestrate` 的 `plan.json eligibility` 中由脚本强制。
+进入 `sc-orchestrate` 前只做建议，不自动启动；确认清单：交付项依赖图 无环、需求和验证入口已明确、每个 worker 有独立 `pathsAllowed` 与 acceptance、有统一 `integrationBranch`、`finalReviewOwner` 为 `human`、用户明确接受更高 token 成本与更慢反馈。缺任一项就按默认单 dispatcher 走。该清单在 `sc-orchestrate` 的 `plan.json eligibility` 中由脚本强制。
 
 用户明确要求「先做模型盘点 / 世界模型」时，即使小任务也建议 `sc-model` 的模型盘点（按改动范围做短表或全量）；这是用户 override，不是默认门。
 
-用户明确要求「EGM / Goldfish / 先审方案 / spec review / 评审设计文档」时，无论任务大小都建议 `sc-spec` 的 Goldfish spec review（Step 4.5）或 `sc-review` 的 spec review 模式；没批准前不进入 `sc-tdd`，普通小改动可省略。
+### Step 3: 规划实施并验收
 
-### Step 3: 声明跳过
-
-任何被跳过的阶段都要写原因，不能沉默跳过。写进 spec 的 `Skipped stages` 一节或 PR body：
-
-```text
-Skipped: sc-tickets（单 ticket，无需拆）, sc-model（无实体变更）
-```
-
-理由：沉默跳过会让下一次 agent 以为流程本来就没这一步。
-
-### Step 4: 按本次模式核对方案和验收
-
-router 不替用户回答 grill 的问题、不替用户确认 seam、不替用户批准 ticket 拆分。按当前模式处理方案和验收，其余授权边界保持不变。
+遵循[阶段交付](../../references/lifecycle.md)。用户要求先审方案时，在完成独立评审和必要的确认前不进入实现。其余任务按风险触发评审。按可观察结果分组，自动检查依赖。在授权内执行并复验完整需求，默认展示需求说明、技术方案、实施计划与验收结果。
 
 ## 阶段地图
 
@@ -98,13 +86,13 @@ router 不替用户回答 grill 的问题、不替用户确认 seam、不替用�
 sc-classify   识别变更风险（也可由本 router 内联完成）
 sc-grill      澄清 + 术语增量
 sc-model      聚合目录 / 逻辑 ER / 状态机 / 派生 ERD
-sc-spec       短 spec + seam 建议
-sc-tickets    tracer tickets + blocking edges
+sc-requirements       需求说明 + seam 建议
+sc-plan    交付项及其依赖
 sc-tdd        在确认的 seam 上红绿循环
 sc-review     Standards 轴 + Spec 轴（可选 Model drift / Security 轴）
 sc-audit      分支深度审计：风险轴 + 健康轴并行，汇总去重
 sc-loop       有界自迭代循环（默认 10 轮，硬上限 50）
-sc-orchestrate 按 ticket graph 编排 worker/verifier
+sc-orchestrate 按 交付项依赖图 编排 worker/verifier
 sc-retro      提取 1–3 条学习候选
 sc-learn      写 defect / learning record，按门槛晋升
 ```
@@ -137,5 +125,5 @@ sc-learn      写 defect / learning record，按门槛晋升
 
 ## See Also
 
-- `sc-grill`、`sc-model`、`sc-spec`、`sc-tickets`、`sc-tdd`、`sc-review`、`sc-retro`、`sc-learn`
+- `sc-grill`、`sc-model`、`sc-requirements`、`sc-plan`、`sc-tdd`、`sc-review`、`sc-retro`、`sc-learn`
 - 设计文档：`docs/design/super-code-design.md` 第 5 章（流程）与第 10 章（封装）

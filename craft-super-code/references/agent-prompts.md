@@ -2,7 +2,7 @@
 
 These are opt-in prompts distilled from the source discussion. Keep them here rather than pasting them into every `SKILL.md`: the stage skills already carry short Chinese versions tied to their gates. 这些是可选注入提示词；阶段 skill 里只保留短中文版和 gate，不要把全文塞进 agent 上下文。
 
-## 1. Stretch goal — `sc-spec`
+## 1. Stretch goal — `sc-requirements`
 
 ```text
 [Stretch goal] Restate the goal at an intentionally ambitious level (e.g. 100x faster, delete half the code), then attach a concrete checkable criterion. Explore a wider solution space, but do not claim success without measurable evidence.
@@ -10,7 +10,7 @@ These are opt-in prompts distilled from the source discussion. Keep them here ra
 
 中文：先把目标故意抬到离谱（快 100 倍 / 砍掉一半代码），再附一个可测量验收标准。允许扩大方案搜索，但不凭感觉宣称成功。状态是 non-committed，不占 3–6 条 acceptance criteria；只有人明确提升才并入正式验收。
 
-## 2. Restate before work — `sc-grill` / `sc-spec`
+## 2. Restate before work — `sc-grill` / `sc-requirements`
 
 ```text
 Restate in your own words what you think my goals are and what problem I'm trying to solve. Do not start work until I confirm or correct the restatement.
@@ -49,7 +49,7 @@ Audit all unstructured agent-facing text in this repo (AGENTS.md, skills, cursor
 
 `scripts/agent-text-audit.mjs` automates the **reporting half** of steps 1 and 4 (inventory + scorecard). It never deletes or rewrites text: step 2 (prune/enforce) and the delete decision in step 4 remain host/human actions with explicit approval.
 
-## 6. Explore broadly, implement minimally — `sc-tdd` / `sc-spec`
+## 6. Explore broadly, implement minimally — `sc-tdd` / `sc-requirements`
 
 > 用户没有提供英文原文；以下是按其表格措辞改写的英文版，不是原文引用。
 
@@ -57,7 +57,7 @@ Audit all unstructured agent-facing text in this repo (AGENTS.md, skills, cursor
 Explore the solution space before entering the red-green loop: compare several approaches, note the trade-offs, and record why the chosen one is the smallest sufficient implementation. Exploration is design-time; spike artifacts do not enter the final diff, which still contains only what the current test requires — no speculative features.
 ```
 
-中文：进入红绿循环前允许扩大方案搜索、比较多个方案并记录权衡；探索属于设计阶段，spike 产物不进入最终 diff，最终 diff 仍只包含当前测试所需的最小实现，不夹带投机特性。用户原表把它解释为「允许探索更大方案空间，最终实现仍受验收约束」。落地在 `sc-tdd` Step 1/Step 3 与 `sc-spec` 的 Implementation decisions，不新增阶段或硬门。
+中文：进入红绿循环前允许扩大方案搜索、比较多个方案并记录权衡；探索属于设计阶段，spike 产物不进入最终 diff，最终 diff 仍只包含当前测试所需的最小实现，不夹带投机特性。用户原表把它解释为「允许探索更大方案空间，最终实现仍受验收约束」。落地在 `sc-tdd` Step 1/Step 3 与 `sc-requirements` 的 Implementation decisions，不新增阶段或硬门。
 
 ## 7. Learn the jargon — `sc-grill`
 

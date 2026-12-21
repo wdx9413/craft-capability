@@ -45,8 +45,6 @@ const ARTIFACT_KEYS = [
   'docs/domain/aggregates.md',
   'docs/data/*.md',
   'CONTEXT-MAP.md',
-  '.tmp/craft/*/spec.md',
-  '.tmp/craft/*/issues/',
 ];
 const CI_PATHS = [
   '.github/workflows',
@@ -63,6 +61,8 @@ const TEST_CONFIG_PREFIXES = ['jest.config.', 'vitest.config.', 'pytest.ini'];
 
 /** 关键词 -> 阶段建议；按数组顺序取第一个命中的规则，仅建议不决策。 */
 const STAGE_SIGNALS = [
+  { stage: 'sc-plan', re: /实施计划|拆分交付|交付依赖/u },
+  { stage: 'sc-requirements', re: /需求说明|验收场景/u },
   { stage: 'sc-grill', re: /(模糊|不清|不明|澄清|发散|探讨|ambiguous|vague|unclear|clarify|clarification)/i },
   { stage: 'sc-model', re: /(schema|entity|entities|实体|模型|model|domain|领域|聚合|aggregate|er图|表结构)/i },
   { stage: 'sc-tdd', re: /(bug|test|测试|修复|fix|缺陷|回归|red|green)/i },
@@ -350,13 +350,6 @@ function hasMarkdown(dir) {
     .some((entry) => entry.isFile() && /\.md$/i.test(entry.name));
 }
 
-function hasArtifact(artifactRoot, predicate) {
-  if (!isDir(artifactRoot)) return false;
-  return fs.readdirSync(artifactRoot, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .some((entry) => predicate(path.join(artifactRoot, entry.name)));
-}
-
 function hasConfigWithPrefix(root, prefixes) {
   if (!isDir(root)) return false;
   return fs.readdirSync(root, { withFileTypes: true })
@@ -393,10 +386,6 @@ export function collectSignals(root, options = {}) {
   artifacts['docs/adr'] = isDir(path.join(root, 'docs', 'adr'));
   artifacts['docs/domain/aggregates.md'] = exists(path.join(root, 'docs', 'domain', 'aggregates.md'));
   artifacts['docs/data/*.md'] = hasMarkdown(path.join(root, 'docs', 'data'));
-  const temp = path.join(root, '.tmp', 'craft');
-  artifacts['.tmp/craft/*/spec.md'] = hasArtifact(temp, (child) => exists(path.join(child, 'spec.md')));
-  artifacts['.tmp/craft/*/issues/'] = hasArtifact(temp, (child) => isDir(path.join(child, 'issues')));
-
   const ci = CI_PATHS.some((p) => exists(path.join(root, p)));
   const pkg = readJsonSafe(path.join(root, 'package.json'));
   const hasTestScript = Boolean(pkg && pkg.scripts && typeof pkg.scripts.test === 'string' && pkg.scripts.test.trim());

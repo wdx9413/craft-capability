@@ -6,18 +6,65 @@ const hash = (value) => digest(JSON.stringify(value));
 const unique = (list) => Array.isArray(list) && new Set(list).size === list.length;
 const label = (s) => typeof s === 'string' && s.trim().length > 0 && s.length <= 500 && !sensitive(s);
 
-export function suggest(task) {
-  return [{ id: 'main',
-    goal: task.acceptanceItems[0],
-    scenarios: task.acceptanceItems,
-    files: task.scopeFiles,
+// Split only the proposed outcomes. Never infer business dependencies from wording.
+// Unassigned files are shared until the designer narrows the write sets.
+export function suggest({ acceptanceItems, scopeFiles }) {
+  const combined = () => [{ id: 'main',
+    goal: acceptanceItems.length === 1 ? acceptanceItems[0] : `联合验证 ${acceptanceItems.length} 个验收场景`,
+    scenarios: acceptanceItems,
+    files: scopeFiles,
     needs: [],
     check: '逐项验证实际入口与预期结果' }];
+  if (acceptanceItems.length === 1 || acceptanceItems.length > 64) return combined();
+  const mentions = acceptanceItems.map((s) => new Set(s.split(/[\s`，。、,]+/u)));
+  const shared = scopeFiles.filter((f) => !mentions.some((words) => words.has(f)));
+  const plan = acceptanceItems.map((goal, i) => {
+    const files = scopeFiles.filter((f) => mentions[i].has(f) || shared.includes(f));
+    return { id: `result-${i + 1}`,
+      goal,
+      scenarios: [goal],
+      files: files.length ? files : scopeFiles,
+      needs: [],
+      check: `从实际入口核验「${goal}」及异常反例`.slice(0, 500) };
+  });
+  return JSON.stringify(plan).length > 32000 ? combined() : plan;
+}
+
+// Advisory checks on topologically ordered outcomes. A shared invariant can justify overlap.
+export function assess(items) {
+  const ancestors = new Map();
+  const writers = new Map();
+  const signatures = new Map();
+  const notices = new Set();
+  for (const { id, goal, scenarios, files, needs, check } of items) {
+    if (scenarios.length > 1) notices.add(`${id} 含多个场景，确认能否独立验收并分别交付。`);
+    if ([goal, check].some((value) => /^(?:todo|待定|待补充|通过)$/iu.test(value.trim()))) {
+      notices.add(`${id} 请写明可观察结果、实际入口和失败条件。`);
+    }
+    const indirect = new Set(needs.flatMap((dep) => [...ancestors.get(dep)]));
+    for (const dep of needs) {
+      if (indirect.has(dep)) notices.add(`${id} 已间接依赖 ${dep}，检查是否需要直接依赖。`);
+    }
+    const upstream = new Set([...indirect, ...needs]);
+    ancestors.set(id, upstream);
+    const signature = hash([[...scenarios].sort(), [...files].sort()]);
+    if (signatures.has(signature)) {
+      notices.add(`${id} 和 ${signatures.get(signature)} 场景与写入范围相同，考虑合并或明确各自结果。`);
+    }
+    signatures.set(signature, id);
+    for (const file of files) {
+      const others = writers.get(file) ?? [];
+      const conflict = others.find((other) => !upstream.has(other));
+      if (conflict) notices.add(`${id} 和 ${conflict} 共享写入文件，需串行执行或划分文件范围。`);
+      writers.set(file, [...others, id]);
+    }
+  }
+  return [...notices];
 }
 
 // A stable topological order preserves the host's priority among available choices.
 export function organize(task, input) {
-  requireInput(Array.isArray(input) && input.length > 0 && input.length <= 64, '交付计划需要 1 至 64 个交付项');
+  requireInput(Array.isArray(input) && input.length > 0 && input.length <= 64, '实施计划需要 1 至 64 个交付项');
   const ids = new Set();
   const covered = new Set();
   const writes = new Set();
@@ -37,8 +84,8 @@ export function organize(task, input) {
     for (const f of files) writes.add(f);
     return { id, goal, scenarios, files, needs, check };
   });
-  requireInput(task.acceptanceItems.every((s) => covered.has(s)), '交付计划遗漏验收场景');
-  requireInput(task.scopeFiles.every((f) => writes.has(f)), '交付计划遗漏范围内文件');
+  requireInput(task.acceptanceItems.every((s) => covered.has(s)), '实施计划遗漏验收场景');
+  requireInput(task.scopeFiles.every((f) => writes.has(f)), '实施计划遗漏范围内文件');
   const ordered = [];
   const done = new Set();
   while (pending.length) {
@@ -48,7 +95,7 @@ export function organize(task, input) {
     done.add(item.id);
     ordered.push(item);
   }
-  requireInput(JSON.stringify(ordered).length <= 32000, '交付计划过长，请按里程碑缩小范围');
+  requireInput(JSON.stringify(ordered).length <= 32000, '实施计划过长，请按里程碑缩小范围');
   return ordered;
 }
 
@@ -58,6 +105,10 @@ function snapshot(root, file) {
   if (!stat) return null;
   requireInput(stat.isFile() && stat.size <= 16777216, '交付项需要可核验的普通文件');
   return digest(fs.readFileSync(name));
+}
+
+export function testSnapshot(root, tests) {
+  return hash(tests.map((file) => [file, snapshot(root, file)]));
 }
 
 // A checkpoint is local progress only. The final integrated diff still needs every native gate.
@@ -76,7 +127,9 @@ export function schedule(root, ordered, saved, key, changed) {
     const binding = hash([key, id, needs.map((dep) => completed.get(dep)),
       files.map((f) => snapshot(root, f))]);
     const receipt = saved[`deliver-${id}`];
-    const status = receipt?.binding === binding ? receipt.result : 'unverified';
+    const fresh = receipt?.binding === binding &&
+      (!receipt.tests || testSnapshot(root, receipt.tests) === receipt.testSnapshot);
+    const status = fresh ? receipt.result : 'unverified';
     if (status === 'pass') {
       completed.set(id, hash(receipt));
       continue;

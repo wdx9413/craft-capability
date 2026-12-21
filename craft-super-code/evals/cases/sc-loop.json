@@ -25,8 +25,8 @@
     ],
     "negative": [
       {
-        "prompt": "帮我把这个 spec 拆成 ticket",
-        "owner": "sc-tickets"
+        "prompt": "帮我把这个 需求说明 拆成 交付项",
+        "owner": "sc-plan"
       },
       {
         "prompt": "审一下这段 diff",

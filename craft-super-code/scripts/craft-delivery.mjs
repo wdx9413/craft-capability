@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { deliverySummary, efficiencySummary } from './lib/delivery-summary.mjs';
 import { sessionHealth } from './lib/session-health.mjs';
 import { recordStage } from './lib/lifecycle.mjs';
 import { evaluateDeliveryEvidence } from './lib/task-state.mjs';
@@ -52,7 +53,10 @@ runTool('delivery', ['run-mapped', 'impact', 'file', 'before', 'item', 'usage', 
     return joint(root, JSON.parse(opts.data || 'null'), opts.file, opts['run-mapped']);
   }
   if (cmd === 'session') return sessionHealth(root);
-  if (cmd === 'metrics') return { groups: metrics(root, opts['ctx-use-id']) };
+  if (cmd === 'metrics') {
+    const groups = metrics(root, opts['ctx-use-id']);
+    return { groups, summary: efficiencySummary(groups) };
+  }
   const taskId = opts['task-id'] || process.env.SC_TASK_ID || readTaskState(root).taskId;
   if (cmd === 'stage') {
     const validate = deliveryGuard(root, taskId);
@@ -70,9 +74,17 @@ runTool('delivery', ['run-mapped', 'impact', 'file', 'before', 'item', 'usage', 
   requireInput(!scan.error, 'Cannot inspect Git diff');
   const findings = identify(scan.findings);
   if (cmd === 'status') {
-    const state = evaluateDeliveryEvidence(root, { taskId });
+    let inspection;
+    const state = evaluateDeliveryEvidence(root, { taskId, inspect: (value) => { inspection = value; } });
+    const summary = deliverySummary(state);
+    const completed = state.stage?.completed ?? inspection?.completed ?? [];
+    const decisions = Object.fromEntries(completed.map((stage) => [stage, inspection.saved[stage].evidence]));
+    const text = [summary.goal, summary.status, summary.current, ...summary.guidance].filter(Boolean).join('\n');
     if (state.taskState.task?.lifecycle && state.fingerprint.clean) {
-      return { ready: false,
+      return { summary,
+        text,
+        decisions,
+        ready: false,
         productReady: false,
         progress: state.progress,
         pending: state.blockingCheck?.name,
@@ -82,6 +94,9 @@ runTool('delivery', ['run-mapped', 'impact', 'file', 'before', 'item', 'usage', 
     const ready = state.taskState.task.lifecycle ? state.ok : status.ready;
     const collaboration = taskSignals(root, taskId, {}, usageObservation(root, taskId));
     return { ...status,
+      summary,
+      decisions,
+      text,
       productReady: status.ready,
       ready,
       progress: state.progress,

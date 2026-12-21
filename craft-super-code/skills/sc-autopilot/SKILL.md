@@ -25,13 +25,13 @@ allowed-tools: Read Grep Glob Bash
 
 用：
 
-- 计划已确认（`plan.json` 通过 `orchestrate validate`），ticket 已过 `tickets-check`。
+- 计划已确认（`plan.json` 通过 `orchestrate validate`）。
 - 用户明确要求无人值守、连续执行、跑到完成。
 - 任务可拆成独立 `pathsAllowed` 的并行单元。
 
 不用：
 
-- 需求或设计还没定（先走 `sc-grill` / `sc-spec`）。
+- 需求或设计还没定（先走 `sc-grill` / `sc-requirements`）。
 - 需要人类判断的取舍（合并、发布、产品决策）。
 - 涉及不可逆动作（改生产数据、部署、付款）而没有事先授权。
 - 单文件小改（直接 `sc-tdd` 即可）。
@@ -42,10 +42,10 @@ allowed-tools: Read Grep Glob Bash
 
 ```bash
 node scripts/autopilot.mjs start --root . --plan <plan.json> \
-  --issues .tmp/craft/<effort>/issues --budget-tokens <N> --max-rounds 20
+  --budget-tokens <N> --max-rounds 20
 ```
 
-`start` 会拒绝：计划未通过 `orchestrate validate`、ticket 未通过 `tickets-check`、存在未闭环的 `rework` 状态。任一失败就先修再启动。
+`start` 会拒绝：计划未通过 `orchestrate validate`、存在未闭环的 `rework` 状态。任一失败就先修再启动。
 
 ### Step 1: 每轮只做一件事
 
@@ -119,7 +119,7 @@ node scripts/autopilot.mjs ruling --root . --text "<决定>" --why "<理由>" --
 
 ## Verification
 
-- [ ] `autopilot.mjs start` 的前置门全部通过（plan validate、tickets-check、无未闭环 rework）。
+- [ ] `autopilot.mjs start` 的前置门全部通过（plan validate、无未闭环 rework）。
 - [ ] 每个 `record --result done` 都有真实交接文件且质量门为绿。
 - [ ] 每次停下问人都属于四种升级情况之一，或由 `stop`（预算/轮数）触发。
 - [ ] 所有执行期裁决都写进 `rulings`，deferred 项都写进 `deferred`。

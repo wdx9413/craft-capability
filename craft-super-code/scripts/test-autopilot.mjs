@@ -178,7 +178,7 @@ test("start 成功并初始化 orchestration", () => {
     assert.equal(state.phase, "dispatch");
     assert.equal(state.plan, planPath);
     assert.equal(state.workspace, workspaceOf(dir));
-    assert.equal(state.issues, null);
+    assert.equal(Object.hasOwn(state, 'issues'), false);
     assert.equal(state.budget_tokens, 1000);
     assert.equal(state.spent_tokens, 0);
     assert.equal(state.rounds, 0);
@@ -229,34 +229,15 @@ test("重复 start 拒绝，--force 允许重置", () => {
   }
 });
 
-test("--issues 目录不存在时写 note 跳过；tickets-check 失败则拒绝", () => {
+test('拒绝已取消的外部目录参数，不允许绕开实施计划', () => {
   const dir = makeRoot();
   try {
-    const planPath = writePlan(dir);
-    const missing = path.join(dir, "missing-issues");
-    const skipped = run(["start", "--root", dir, "--plan", planPath, "--issues", missing, "--json"]);
-    assert.equal(skipped.code, 0, skipped.stderr);
-    const state = stateOf(dir);
-    assert.equal(state.issues, missing);
-    assert.equal(state.notes.length, 1);
-    assert.equal(state.notes[0].kind, "skip-issues");
-    assert.match(state.notes[0].text, /跳过 tickets-check/);
+    const plan = writePlan(dir);
+    const result = run(['start', '--root', dir, '--plan', plan, '--issues', 'unused', '--json']);
+    assert.equal(result.code, 2);
+    assert.match(result.stderr, /--issues/u);
   } finally {
     cleanup(dir);
-  }
-
-  const dir2 = makeRoot();
-  try {
-    const planPath = writePlan(dir2);
-    const issues = path.join(dir2, "issues");
-    fs.mkdirSync(issues, { recursive: true });
-    fs.writeFileSync(path.join(issues, "01-broken.md"), "# 坏的 ticket\n", "utf8");
-    const failed = run(["start", "--root", dir2, "--plan", planPath, "--issues", issues, "--json"]);
-    assert.equal(failed.code, 1);
-    assert.equal(failed.json.gate, "tickets-check");
-    assert.equal(stateOf(dir2), null);
-  } finally {
-    cleanup(dir2);
   }
 });
 

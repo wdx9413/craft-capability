@@ -2,7 +2,7 @@
 /**
  * handoff.mjs — 跨 session 交接清单工具（上下文压缩 / 换人 / 跨天续作）。
  *
- * 交接清单只描述"此刻到哪了"，不替代 spec。生成的 Markdown 带固定 frontmatter
+ * 交接清单只描述"此刻到哪了"，不替代需求说明。生成的 Markdown 带固定 frontmatter
  * 与六个固定节，外加自动采集的工作区上下文快照；未提供的正文内容写占位符，
  * 绝不编造。索引位于 .super-code/handoff-index.json，供 context-guard 与
  * SessionStart 续作指令读取。所有写入仅落在 --root 下的 .tmp/craft/ 与 .super-code/。
@@ -189,18 +189,12 @@ export function collectSnapshot(root) {
   const task = readJsonFile(path.join(root, '.craft', 'tmp', 'task-gate.json'));
   const mode = task?.mode === 'auto' ? 'auto' : 'manual';
 
-  const presentPaths = [];
-  for (const candidate of ["spec.md", "SPEC.md", "issues", "docs/spec", "spec"]) {
-    if (fs.existsSync(path.join(root, candidate))) presentPaths.push(candidate);
-  }
-
   return {
     branch,
     head,
     uncommitted,
     loop,
     mode,
-    spec_issues_paths: presentPaths.length > 0 ? presentPaths.join(", ") : "unavailable",
   };
 }
 
@@ -241,7 +235,6 @@ function renderSnapshot(snapshot) {
     `- 未提交文件 (git status --porcelain): ${snapshot.uncommitted}`,
     `- Loop 状态: ${snapshot.loop.status}; 迭代: ${snapshot.loop.iteration}; promise: ${snapshot.loop.promise}`,
     `- Mode: ${snapshot.mode}`,
-    `- spec/issues 路径: ${snapshot.spec_issues_paths}`,
   ];
   return `## Context snapshot\n\n${lines.join("\n")}`;
 }

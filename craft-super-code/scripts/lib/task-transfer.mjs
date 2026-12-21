@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import { digest, git, sensitive } from './worktree-snapshot.mjs';
 import { computeTargetFingerprint } from './diff-fingerprint.mjs';
 import { checkOwner, registry } from './continuity.mjs';
-import { checkReceiptFreshness, readTaskEvidence, readTaskState, recordTaskEvidence, sanitizeTaskId } from './task-state.mjs';
+import { organize } from './delivery-plan.mjs';
+import { evaluateDeliveryEvidence, checkReceiptFreshness, readTaskEvidence, readTaskState, recordTaskEvidence, sanitizeTaskId } from './task-state.mjs';
 import { requireInput } from './tool-cli.mjs';
 import { usageObservation } from './outcomes.mjs';
 import { productStatus } from './delivery.mjs';
@@ -34,7 +35,7 @@ function workspace(root, fp) {
     tree: digest(fs.realpathSync(root)),
     branch: fp.branch,
     head: fp.headSha,
-    diff: fp.digest };
+    diff: fp.digest ?? 'clean' };
 }
 
 function leaseState(root, branch, taskId) {
@@ -89,39 +90,51 @@ function references(root, task, fp) {
 }
 
 function validate(data) {
-  const legacy = data.schema === 'craft.task.brief.v1';
   const w = data.workspace;
-  requireInput((legacy || data.schema === schema) && typeof data.taskId === 'string' &&
+  requireInput(data.schema === schema && typeof data.taskId === 'string' &&
     sanitizeTaskId(data.taskId) && text(data.planHash) && Number.isSafeInteger(data.planVersion) && data.planVersion > 0 &&
     Array.isArray(data.constraints) && Array.isArray(data.acceptance) && w &&
     [w.branch, w.head, w.diff, data.original, data.objective, ...data.constraints, ...data.acceptance].every(text),
   'Invalid task brief fields');
-  if (legacy) return null;
+  const { plan } = data;
+  if (plan) {
+    requireInput(Array.isArray(plan.files) && plan.files.every(text) && Array.isArray(plan.completed),
+      'Invalid delivery plan');
+    const items = organize({ scopeFiles: plan.files, acceptanceItems: data.acceptance }, plan.items);
+    requireInput(plan.completed.every((id) => items.some((item) => item.id === id)), 'Unknown completed outcome');
+    requireInput(hash(items) === hash(plan.items) && items.every((item) => text(item.goal) && text(item.check)),
+      'Invalid delivery items');
+  }
   const { refs, note } = data;
   requireInput(isHash(w.project) && isHash(w.tree) && refs && !Array.isArray(refs) && typeof refs === 'object' &&
     Object.entries(refs).every(([k, v]) => ['verify', 'coverage', 'review', 'context', 'usage', 'acceptance'].includes(k) && isHash(v)),
   'Invalid task references');
-  if (note === null) return { refs, note };
+  if (note === null) return { refs, note, plan };
   requireInput(note && hosts.includes(note.host) && (note.session === null || isHash(note.session)) &&
     typeof note.at === 'string' && Number.isFinite(Date.parse(note.at)) && new Date(note.at).toISOString() === note.at, 'Invalid checkpoint');
-  return { refs, note: { host: note.host, session: note.session, at: note.at, progress: progress(note.progress) } };
+  return { refs, plan, note: { host: note.host, session: note.session, at: note.at, progress: progress(note.progress) } };
 }
 
 function brief(root, taskId) {
   const { task, stale } = readTaskState(root, { taskId });
   const fp = computeTargetFingerprint(root);
-  requireInput(task && !stale && fp.ok && fp.digest, 'Missing current task or workspace fingerprint');
+  requireInput(task && !stale && fp.ok, 'Missing current task or workspace fingerprint');
   const w = workspace(root, fp);
   const saved = receipt(root, task, fp, 'checkpoint');
   const note = saved && hash(w) === hash(saved.workspace) ?
     { host: saved.host, session: saved.session, at: saved.at, progress: saved.progress } : null;
+  const { progress: current } = evaluateDeliveryEvidence(root, { taskId });
+  const plan = current && { items: current.items,
+    files: task.scopeFiles,
+    completed: current.completed ?? [] };
   const result = { schema,
+    plan,
     taskId: task.taskId,
     planHash: task.planHash,
     planVersion: task.planVersion,
-    original: task.originalObjective || task.planSummary,
+    original: task.originalObjective,
     objective: task.planSummary,
-    constraints: task.constraints || [],
+    constraints: task.constraints,
     acceptance: task.acceptanceItems,
     workspace: w,
     refs: references(root, task, fp),
@@ -149,12 +162,12 @@ export function transfer(root, taskId, file, action) {
   const { task, stale } = readTaskState(root, { taskId: taskId || data.taskId });
   const w = workspace(root, fp);
   const projectMatches = w.project === data.workspace.project && Boolean(details);
-  const workspaceMatches = Boolean(projectMatches && fp.ok && fp.digest && w.tree === data.workspace.tree &&
+  const workspaceMatches = Boolean(projectMatches && fp.ok && w.tree === data.workspace.tree &&
     w.branch === data.workspace.branch && w.head === data.workspace.head && w.diff === data.workspace.diff);
   const objectiveMatches = Boolean(task && task.taskId === data.taskId && task.planSummary === data.objective &&
-    hash(task.constraints || []) === hash(data.constraints) && hash(task.acceptanceItems) === hash(data.acceptance));
+    hash(task.constraints) === hash(data.constraints) && hash(task.acceptanceItems) === hash(data.acceptance));
   const planMatches = Boolean(objectiveMatches && !stale && task.planHash === data.planHash && task.planVersion === data.planVersion
-    && (task.originalObjective || task.planSummary) === data.original);
+    && task.originalObjective === data.original);
   const lease = leaseState(root, fp.branch, data.taskId);
   const eligible = planMatches && workspaceMatches && lease !== 'mismatch';
   const local = eligible ? references(root, task, fp) : {};
@@ -168,7 +181,10 @@ export function transfer(root, taskId, file, action) {
     const record = eligible && receipt(root, task, fp, name);
     evidence[name] = record?.status || 'unverified';
   }
+  const active = eligible && details.plan && evaluateDeliveryEvidence(root, { taskId: data.taskId }).progress;
+  const resume = Boolean(active && hash(active.items) === hash(details.plan.items));
   return { readOnly: true,
+    resume: resume ? active : null,
     projectMatches,
     workspaceMatches,
     objectiveMatches,

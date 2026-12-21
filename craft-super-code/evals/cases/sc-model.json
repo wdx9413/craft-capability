@@ -25,7 +25,7 @@
     ],
     "negative": [
       {
-        "prompt": "帮我审一下这个 PR 有没有偏离 spec",
+        "prompt": "帮我审一下这个 PR 有没有偏离 需求说明",
         "owner": "sc-review"
       },
       {
@@ -33,12 +33,12 @@
         "owner": "sc-tdd"
       },
       {
-        "prompt": "把这个 spec 拆成几个可独立验证的 ticket",
-        "owner": "sc-tickets"
+        "prompt": "把这个 需求说明 拆成几个可独立验证的 交付项",
+        "owner": "sc-plan"
       },
       {
-        "prompt": "把这段需求综合成一份短 spec，写清验收标准和 seam",
-        "owner": "sc-spec"
+        "prompt": "把这段需求综合成一份需求说明，写清验收标准和 seam",
+        "owner": "sc-requirements"
       }
     ]
   },

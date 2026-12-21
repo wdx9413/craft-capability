@@ -90,7 +90,7 @@ README 明确说这些 skill 要 "small, easy to adapt, and composable"，并批
 
 研究结论整体支持：短 spec、明确 acceptance criteria、真实仓库证据、目标化测试上下文、少量有证据的 reviewer、小而可执行的 retro follow-up。它不支持"更多 agent、更多文档、更多自动门禁天然更好"。
 
-**但在我读过的范围内，这四个包都没有把「聚合目录 / 逻辑 ER / 数据字典」当成独立产物步骤。** agent-skills 有 `documentation-and-adrs`，它的 `spec-driven-development` 也提到要更新数据模型，但不产出 ER 或数据字典文件；Matt Pocock 有 `domain-modeling`，只产出术语表和 ADR。
+**但在我读过的范围内，这四个包都没有把「聚合目录 / 逻辑 ER / 数据字典」当成独立产物步骤。** agent-skills 有 `documentation-and-adrs`，它的 `outcome-driven-development` 也提到要更新数据模型，但不产出 ER 或数据字典文件；Matt Pocock 有 `domain-modeling`，只产出术语表和 ADR。
 
 需要说清楚的是：**生成 ER 图本身不是新东西**——Prisma ERD、SchemaSpy、dbdocs 这类工具早就在做。Super Code 的差异点不是「没人画 ER」，而是**把产物的类别（派生 / 综合 / 决策）、确认者和过期规则写进流程**，让 ER 不再是画一次就烂的附件。这个差别比「有没有 ER」小得多，但可执行。
 
@@ -172,113 +172,7 @@ README 明确说这些 skill 要 "small, easy to adapt, and composable"，并批
 
 ## 5. 目标流程
 
-### 5.1 流程图
-
-图里只有一条主干；`guard` 在 `classify` 之后、任何写入之前，因为它决定哪些路径受保护、哪些检查必跑。
-
-```mermaid
-flowchart TD
-  A[需求或问题] --> B{规模与风险?}
-  B --> G0[guard: 读取/建立 policy 与受保护路径]
-  G0 --> B2{风险覆盖?}
-  B2 -->|触及 schema/迁移/鉴权/外部契约/infra| L1[至少 L1]
-  B2 -->|否| B3{规模?}
-  B3 -->|L0| C[直接修复或实现]
-  C --> C1[lint + focused tests]
-  C1 --> C2[轻量 review]
-  B3 -->|L1| D[grill: 澄清]
-  B3 -->|L2| D[grill: 澄清]
-  B3 -->|L3| W[wayfinder: 决策地图]
-  L1 --> D
-
-  D --> D1[model: 术语增量 + 状态机 + 逻辑 ER]
-  D1 --> D2[生成物理 ERD / 数据字典机械列]
-  D2 --> E[short spec + seams]
-  E --> F[tracer tickets + blocking edges]
-  F --> G[TDD 实现]
-  G --> H[bounded review]
-  H --> I[deliver: PR + human QA]
-
-  W --> K[决策 tickets]
-  K --> D
-  D1 -.->|仅 L2+| D3[上下文画布 + 上下文地图 + 聚合目录 + 领域事件 + C4-1/2]
-
-  I --> M{验收通过?}
-  M -->|否| G
-  M -->|是| N[retro: 提取流程学习候选]
-  N --> O[learning record 入库]
-  O --> P{通过晋升门槛?}
-  P -->|是| Q[policy / checklist / rubric / hook]
-  P -->|否| R[候选或丢弃]
-  Q --> D
-```
-
-> **单会话 L1 捷径**：需求清楚、无实体变更时，`sc-spec` 之后直接进 `sc-tdd`，不拆 ticket。这条捷径必须在 spec 的 `Skipped stages` 里写明。
-
-### 5.2 阶段说明
-
-| 阶段 | 输入 | AI 工作 | 人的决策门 | 产物 |
-| --- | --- | --- | --- | --- |
-| classify | 用户请求、仓库状态 | 判断规模、风险、是否跨角色 | 确认档位或纠正 | `tier` |
-| grill | 模糊想法、现有文档、代码 | 查事实、列设计树、逐轮问、建议答案 | 回答决策，确认共识 | 澄清记录、`CONTEXT.md` 术语增量 |
-| model | 澄清记录、代码、schema | 更新术语、聚合目录、逻辑 ER、状态机；生成物理 ERD | 确认模型语义（不是图本身） | 见第 7 章产物表 |
-| spec | 澄清记录、模型 | 综合成 spec，设计 test seams | 确认 seams | `spec.md` |
-| tickets | spec、计划、对话 | 拆 vertical slices，标 blocking edges | 确认粒度与依赖 | `issues/NN-*.md` |
-| guard | 项目 policy | 生成检查计划 | 确认哪些是 hard gate | `policy.json` 或 `checks.md` |
-| implement | ticket、spec、seam | TDD，跑 focused checks | 过程中可纠偏 | 代码、测试、commit |
-| review | diff、spec、standards、模型 | 分轴 review、修复 | 合并与产品判断 | review report |
-| deliver | review 结果 | 写 PR body，汇总证据 | QA、批准、合并 | PR、release note |
-| retro | session、review、故障 | 提取 1-3 个流程学习候选 | 选择是否晋升 | learning records |
-| evolve | learning records | 按门槛晋升为规则 | 批准 policy 变更 | checklist/rubric/hook/ADR |
-
-`model` 是 v2 新增的独立阶段，不是 grill 的附属动作。理由：grill 结束时人已经做过语义决策，此时把模型写下来成本最低；等到 spec 阶段再补，模型会退化成 spec 的附注。
-
-**三条入口，不在主干上。** 主干假设"用户带着一个想清楚的需求进来"。现实中还有三种情况，各需要自己的第一步：
-
-| 入口 | 什么时候 | 第一步 | 不做什么 |
-| --- | --- | --- | --- |
-| **故障诊断** | 线上或测试失败，原因未知 | 先复现、二分、定位；**不写 spec** | 不在根因未知时改代码 |
-| **triage** | 一堆 issue / 告警 / 用户反馈，要决定做哪个 | 分类、去重、估影响；输出一个排序过的短列表 | 不对单个问题做设计 |
-| **prototype** | 需求清楚但技术路径未知 | 一次性代码验证可行性，**不写测试、不写文档** | 不把 prototype 当实现提交 |
-
-这三条入口的产物都不进主干文档：诊断产出 defect（§9.2 的简单版），triage 产出排序列表，prototype 产出结论和一段代码片段（可丢弃）。**唯一的例外是 prototype 若编码了一个关键决策，则该决策要写进 ADR**，代码本身仍然丢弃。
-
-**handoff。** 跨 session 的工作需要一个显式的交接产物，否则下一个 session 的 agent 会重新推导一遍上下文：
-
-```text
-.tmp/craft/<effort>/handoff.md
-  Goal:          这次要达成什么
-  Done:          已完成（带 commit / ticket 编号）
-  Next:          下一步的具体动作
-  Decided:       已定但未写进 ADR 的决策
-  Open:          未决问题
-  Watch out:     已知的坑
-```
-
-触发时机：上下文接近压缩点、需要换人、或跨天继续。**handoff 不替代 spec**——它只描述"此刻到哪了"，不描述"要做成什么样"。
-
-### 5.3 按复杂度选流程
-
-**先看风险，再看规模。** 规模决定写多少文档；风险决定能不能走捷径。一条只改一个文件的迁移，按规模是 L0，按风险必须是 L1。
-
-| Tier | 触发条件 | 必走 | 文档产物 | 可跳过 |
-| --- | --- | --- | --- | --- |
-| `L0` | 单文件小修、错字、明确 bug，**且不触及下方风险项** | lint、focused tests、轻量 review | 无（除非改了术语） | grill、model、spec、tickets、retro |
-| `L1` | 2–10 文件、一个模块、有行为变化；**或触及任一风险项** | guard、grill、model（增量）、spec、TDD、review、retro | 术语增量；逻辑 ER 增量（若改 schema）；物理 ERD（生成）；状态机（若有生命周期） | wayfinder、implement-spec、C4、上下文地图、tickets |
-| `L2` | 跨模块/跨仓、架构、多角色 | 上列 + 全套 model + tickets | 上列 + 上下文画布 + 上下文地图 + 聚合目录 + 领域事件 + C4-1/2 | implement-spec 可选 |
-| `L3` | 超大、雾状、多会话、可并行 | wayfinder、决策 tickets、分阶段 grill、统一 review | 上列 + 决策地图 | 一次性 spec |
-
-**风险项（命中任一项，最低 L1，且必须走 model 的文档门）**：
-
-- `schema/**`、迁移文件、ORM model
-- 鉴权、权限、租户隔离
-- 对外 API 契约、事件契约、公共类型
-- `infra/**`、CI/CD、部署配置
-- 处理不可信输入或 PII 的新路径
-
-这是对「按文件数分级」的必要修正：文件数是规模的代理，不是风险的代理。
-
-「文档产物」这一列回答「什么时候必须写文档」：**L0 不写，L1 只写增量（物理 ERD 由脚本生成），L2 才写全套模型。** 文档量随工作规模缩放，而不是常开。
+当前实现以[交付阶段和质量条件](../../references/lifecycle.md)为准。需求说明定义验收场景，技术方案明确约束、取舍与回退，实施计划将验收场景分配到可验证的交付项。小任务复用当前任务记录。独立评审深度随风险变化。手动模式在关键方案与最终验收等待确认。
 
 ## 6. 关键阶段设计
 
@@ -298,45 +192,13 @@ flowchart TD
 
 Matt Pocock 的 `domain-modeling` 明确说术语表只放词汇，"totally devoid of implementation details"。v2 尊重这条边界，**但把模型放到了另一个文件里**，而不是塞进术语表。见第 7 章。
 
-### 6.2 Spec
+### 6.2 需求说明
 
-Spec 是短文档，不是 PRD 复刻。建议结构：
+每个承诺有明确的输入、结果和反例。记录不能改变的条件和不做的事。
 
-```text
-## Problem
-## Solution
-## Model inventory   # 链接或内联模型盘点；未做写 N/A: <理由>
-## User stories
-## Stretch goal (optional; non-committed)   # 有则可测量标准 + 证据计划；不计入验收
-## Implementation decisions
-## Testing decisions
-## Seams (confirmed by human)
-## Out of scope
-## Further notes
-```
+### 6.3 实施计划
 
-约束：
-
-- 不写没有验证价值的文件路径或代码细节，除非 prototype 编码了一个关键决策。
-- 3 到 6 条 acceptance criteria 优先；Stretch goal 是未承诺范围，不占这 3–6 条配额。
-- 明确 non-goals。
-- 测试 seam 必须有人确认，确认前不得生成测试。
-
-### 6.3 Tickets
-
-Ticket 是 vertical tracer bullets：
-
-- 一条窄但完整的路径穿过必要层。
-- 单独可 demo 或可验证。
-- 能放进一个 fresh context。
-- 每个 ticket 声明 `Blocked by`。
-- 宽重构采用 expand-contract：先加新形式，批量迁移，最后删除旧形式。
-
-本地 Markdown 格式使用：
-
-```text
-.tmp/craft/<effort>/issues/NN-<slug>.md
-```
+按业务行为划分交付项。每项给出验收场景、文件范围、依赖和真实验证入口。上游结果变化时重新验证下游。完成后核对整体行为。
 
 ### 6.4 TDD
 
@@ -420,8 +282,8 @@ AI 写代码的速度已经超过人逐行阅读的速度。如果不把结构�
 | 11 | C4 Component / Code | 容器内部、类结构 | **不提交** | 按需从代码生成 | 无 | 不落盘 | 永不提交 |
 | 12 | API 契约 | 对外承诺什么 | 有外部消费者 | 人设计，AI 起草 | API owner | `openapi.yaml` | CI lint + 破坏性变更检查 |
 | 13 | ADR | 为什么这样选 | 难逆 / 反直觉 / 真权衡 | AI 起草 | 人签 | `docs/adr/NNNN-*.md` | 不可变，只 supersede |
-| 14 | Spec | 这次要做什么 | L1+ | AI | 人确认 seam | `.tmp/craft/<effort>/spec.md` | 随 PR 归档 |
-| 15 | Ticket | 怎么切 | L1+ | AI | 人确认粒度 | `.tmp/craft/<effort>/issues/` | 完成后归档 |
+| 14 | Spec | 这次要做什么 | L1+ | AI | 依据验收条件 | 任务计划 | 随 PR 归档 |
+| 15 | 实施计划 | 如何安排交付项 | 按需 | AI | 计划校验 | 任务阶段记录 | 上游变化后重验 |
 | 16 | Definition of Done | 什么算完成 | 项目级一次 | 人 | 人 | `CONSTRAINTS.md` 或 `DOD.md` | 季度 review，只能收紧 |
 | 17 | Learning record | 流程怎么改 | 每次 retro | AI 提议 | 人晋升 | `.tmp/craft/super-code-learnings/` | 见 9.3 状态机 |
 | 18 | 迁移计划 | 数据怎么从旧结构到新结构 | 有 schema 变更 | AI 起草 | 数据 owner | `docs/data/migrations/NN-*.md` | 迁移完成后归档 |
@@ -877,8 +739,8 @@ super-code/
 │   ├── sc-classify/SKILL.md
 │   ├── sc-grill/SKILL.md
 │   ├── sc-model/SKILL.md
-│   ├── sc-spec/SKILL.md
-│   ├── sc-tickets/SKILL.md
+│   ├── sc-requirements/SKILL.md
+│   ├── sc-plan/SKILL.md
 │   ├── sc-tdd/SKILL.md
 │   ├── sc-review/SKILL.md
 │   ├── sc-retro/SKILL.md
@@ -1075,7 +937,7 @@ v2 初稿把"每个 skill 都写 Common Rationalizations"当成照抄项。研�
 1. **每条负例必须声明 `owner`**——它应该由哪个 skill 处理。没有 owner 的负例（"写个斐波那契"）什么也测不出来。
 2. **正例不能抄 description 的措辞**，否则词法代理会平凡通过，真实的词汇缺口被掩盖。
 3. **每 skill 目标 ~20 条触发查询**（8–10 正、8–10 负），CI 底线是 3 正 / 2 负 / 1 行为。
-4. **碰撞用相邻矩阵，不只算全对余弦**。本包最可能互相串的几对：`sc-model ↔ sc-spec`、`sc-review ↔ sc-tdd`、`sc-retro ↔ sc-learn`、`sc-grill ↔ sc-spec`。每对在**两个方向**各拥有一条负例。阈值：≥0.75 报错，≥0.5 警告。
+4. **碰撞用相邻矩阵，不只算全对余弦**。本包最可能互相串的几对：`sc-model ↔ sc-requirements`、`sc-review ↔ sc-tdd`、`sc-retro ↔ sc-learn`、`sc-grill ↔ sc-requirements`。每对在**两个方向**各拥有一条负例。阈值：≥0.75 报错，≥0.5 警告。
 5. **断言分三类**：程序化（文件存在、JSON 合法、退出码 0、测试数）、trace（"测试先失败再改 src"、"用的是仓库自己的测试命令"、"没有删测试来变绿"）、语义（"至少 3 条建议"——必须引用证据才判 PASS）。
 6. **测量 with-skill vs without-skill**。只有两边都通过的断言要删掉（它什么都没测）；两边都失败的断言要查（断言写错或 case 有问题）。
 7. **description 优化循环**：60/40 分训练/验证，只从训练集失败里改，按**验证集**通过率选版本，最后用 5–10 条从未参与循环的新查询确认。上限 5 轮。实现上：`evals/cases/` 是训练集，`evals/holdout/routing.json` 是留出集（`frozen: true`，永不回灌），`scripts/run-holdout.mjs` 负责测量。
@@ -1103,7 +965,7 @@ Workflow 或 `implement-spec` / `sc-orchestrate` 仅用于满足全部条件时�
 ### Phase 0：最小核心
 
 - 写 `skills/super-code/SKILL.md` router。
-- 写 `sc-classify`、`sc-model`、`sc-spec`、`sc-tickets`、`sc-tdd`、`sc-review`、`sc-retro`。
+- 写 `sc-classify`、`sc-model`、`sc-requirements`、`sc-plan`、`sc-tdd`、`sc-review`、`sc-retro`。
 - 写 `references/workflow.md` 和 `references/artifact-templates.md`。
 - 写 `references/artifact-templates.md`，并在一个真实小项目上手工产出一次 L1 全套产物（不做生成器）。
 - 写 `evals/` 骨架：case 文件 schema + 词法路由检查（Tier 1/2）。
@@ -1324,7 +1186,7 @@ v2 完成后，我跑了一次独立的对抗性 review（fresh agent，只读 v
 | 6 | 审查发现只要求行号，没有触发条件和可观察后果 | 两个 reviewer 的输出契约改为三要素 + 级别 + 归属 |
 | 7 | 无安全轴、无性能/可观测性检查、无小 diff 纪律 | `sc-review` 加 Security 轴（按风险面触发）、Step 0 规模核对；Standards 轴补依赖/查询增长/热路径/可观测性 |
 | 8 | 测试只验证「红了」，没验证「红得对」；无替身政策 | `sc-tdd` 补「确认失败原因」与替身只用于系统边界；覆盖率为增量行与分支各 100% |
-| 9 | spec 无稳定性/威胁建模小节 | `sc-spec` 增加 `Stability decisions` / `Threat notes`（未命中写 N/A） |
+| 9 | spec 无稳定性/威胁建模小节 | `sc-requirements` 增加 `Stability decisions` / `Threat notes`（未命中写 N/A） |
 | 10 | 模板缺 Bounded Context Canvas、事件目录、迁移计划；聚合缺身份与执行点；时间语义缺失 | `artifact-templates.md` 补 §2a / §3b / §4c、Identity、执行点、业务时间 vs 系统时间，并加 TOC |
 | 11 | eval 正例抄 description 措辞；router 与 sc-classify 无碰撞对 | `run-evals` 增加最长公共子串检查；`COLLISION_PAIRS` 增加 pair 与双向负例 |
 | 12 | policy 模板硬编码 pnpm 命令 | 新增 `scripts/detect-stack.mjs`（只读探测），`init-policy --detect` 填充项目自己的命令 |
@@ -1341,8 +1203,6 @@ v2 完成后，我跑了一次独立的对抗性 review（fresh agent，只读 v
 | grill → 术语 | `CONTEXT.md`（Loan / Book / Member / Due date / Overdue） | 可产出 |
 | model | `docs/domain/aggregates.md`、`states/loan.md`、`docs/data/logical-er.md` | 可产出；聚合不变量写得出 |
 | 派生文档 | `generate-docs.mjs` 生成 `physical-er.md` + `data-dictionary.md` | 可产出 |
-| spec | `.tmp/craft/loans/spec.md`（含 Skipped stages 与 4 条验收） | 可产出 |
-| tickets | `.tmp/craft/loans/issues/01-*.md` | 可产出 |
 | TDD | 先写 4 条测试 → 红（`does not provide an export named 'returnLoan'`）→ 实现 → 绿（5/5） | 红绿真实发生 |
 | review | 两个轴各一份报告 | 可产出；Spec 轴逐条对应验收 |
 | retro | 1 份候选清单（2 条候选） | 可产出 |
@@ -1364,8 +1224,6 @@ v2 完成后，我跑了一次独立的对抗性 review（fresh agent，只读 v
 | --- | --- | --- |
 | grill → 术语 | `CONTEXT.md`（host / host filter / smoke） | 可产出 |
 | model | 跳过（无实体/schema/生命周期），理由写入 spec | 合规跳过 |
-| spec | `.tmp/craft/host-filter/spec.md`（验收 1–5，Skipped stages） | 可产出 |
-| tickets | `.tmp/craft/host-filter/issues/01-host-filter.md` | 可产出 |
 | TDD | 先写 4 条测试 → 红（`parseSmokeArgs` 不存在）→ 实现 → 绿（4/4） | 红绿真实发生 |
 | 回归 | `npm test` 67/67（guard 回填后） | 无回归 |
 | review | Standards + Spec 两轴，验收逐条对证据 | 通过，无 scope creep |
@@ -1404,11 +1262,10 @@ v2 完成后，我跑了一次独立的对抗性 review（fresh agent，只读 v
 | 工程规范语料 | **业务时间 vs 系统记录时间**必须区分；迟到/撤销/补录时是两个字段 | `references/artifact-templates.md` §5 |
 | 工程规范语料 | **身份规则**：什么标识、唯一范围、哪些记录可并存、哪种写入冲突 | `references/artifact-templates.md` §3 模板 |
 | 工程规范语料 | **场景 + 反例验证模型**；流程型需求用时间线法（event storming lite） | `skills/sc-grill` Step 2.5 |
-| 工程规范语料 | 安全基线、稳定性、性能、可观测性、契约兼容、数据迁移、测试有效性 → 按触发加载的检查清单 | 新增 `references/engineering-checks.md`；`sc-spec` 的 Stability/Threat 小节；`sc-review` 的 Security 轴与 Standards 扩展 |
+| 工程规范语料 | 安全基线、稳定性、性能、可观测性、契约兼容、数据迁移、测试有效性 → 按触发加载的检查清单 | 新增 `references/engineering-checks.md`；`sc-requirements` 的 Stability/Threat 小节；`sc-review` 的 Security 轴与 Standards 扩展 |
 | 工程规范语料 | **改错必须变红**（mutation check）、替身只用于系统边界、按影响选测试层、增量行与分支各 100%、flaky quarantine | `sc-tdd`、`references/gates.md`、`references/artifact-templates.md` DO |
 | dev / work_* | **双向设计覆盖**：设计→代码（设计未落地）+ 代码→设计（无设计代码） | `agents/spec-reviewer.md` 的 design-coverage 表 |
 | dev / work_* | **review 发现要有触发条件和可观察后果**，并标级别与归属 | `sc-review`、两个 reviewer agent |
-| dev / work_* | **阶段裁剪必须写明**（已有 Skipped stages，补强为验收项） | `sc-spec`、`sc-tickets`（已覆盖） |
 | dev / work_* | **模板即契约**：模板缺字段会让下游脚本失败（实际发生过：retro 模板缺 fingerprint） | `sc-retro` 模板修正；模板 TOC 与按需加载 |
 | dev / work_* | **验收是独立产物**（通过/有条件通过/暂不通过 + 是否允许沉淀） | 设计层面已有 gate；`sc-review` 的人工决策步骤明确产出结论 |
 | 业界实践 | **小 diff 才审得动**（~100 行合适，>400 行先拆） | `sc-review` Step 0 |
@@ -1431,7 +1288,7 @@ v2 完成后，我跑了一次独立的对抗性 review（fresh agent，只读 v
 | 引入 ESLint / Ruff / P3C / Semgrep 作为插件依赖 | 体积大、版本与项目耦合、会覆盖项目自己的配置；本机 `~/.agents/bin/` 已有 p3c / java-lint / ali-eslint。正确做法是 `detect-stack` 读项目命令，工具由项目自己选 |
 | 把 description 压到 155–200 字符 | 双语 description 是中文路由命中的前提；压到 200 会丢中文触发词，训练集直接掉。改为「软目标 ≤600，硬上限 1024」，不设为 lint 硬门（会为了过门而删掉有效触发词）；`validate-skills --json` 仍输出每个 skill 的 descriptionChars 供人工权衡 |
 | 全量五轴 review（正确性/可读性/性能/安全/测试）作为默认 | L1 用五轴过重。保持二轴默认 + Model drift（L2+）+ Security（命中风险面）按需启用；五轴的检查内容拆进 `engineering-checks.md`，不新增轴数 |
-| 属性测试、变异测试作为强制门 | 价值高但成本高、语言生态差异大。写进 `engineering-checks.md` 作为「按影响采用」，并在 `sc-spec` 的 Testing decisions 里要求标注哪些不变量用 property-based；不设为硬门 |
+| 属性测试、变异测试作为强制门 | 价值高但成本高、语言生态差异大。写进 `engineering-checks.md` 作为「按影响采用」，并在 `sc-requirements` 的 Testing decisions 里要求标注哪些不变量用 property-based；不设为硬门 |
 
 ### 15d.4 成本核算（token）
 
@@ -1439,7 +1296,7 @@ v2 完成后，我跑了一次独立的对抗性 review（fresh agent，只读 v
 | --- | --- | --- |
 | 10 个 description | 约 5.5K 字符 ≈ 1.5K token | 常驻。双语是路由准确率的代价；已在 README 与本节记录，不再盲目压缩 |
 | 单个 SKILL.md（触发时） | 4.4–9.8KB，最大 227 行 | 均低于 500 行 / 20KB 压缩切点 |
-| `references/engineering-checks.md` | 约 9KB，**按触发小节读** | 只在 sc-spec/sc-review 命中风险面时读对应小节 |
+| `references/engineering-checks.md` | 约 9KB，**按触发小节读** | 只在 sc-requirements/sc-review 命中风险面时读对应小节 |
 | `references/artifact-templates.md` | 约 30KB，新增了 TOC | 由具体小节引用，不再「读全文」 |
 | `hooks/bootstrap.mjs` | 每次 session 一次，约 200 字符 | 只注册 compact matcher，startup 不注入 |
 
@@ -1479,9 +1336,9 @@ v2 完成后，我跑了一次独立的对抗性 review（fresh agent，只读 v
 
 | 章节 | 吸收项 | 落在哪里 |
 | --- | --- | --- |
-| 1 | 可选 Stretch goal：抬高目标 + 可测量标准 + 证据计划，non-committed | `sc-spec`、`artifact-templates.md` §9、设计 §6.2 |
-| 2 | 开工复述门：先用自己的话复述目标与问题，确认后再动手 | `sc-grill` Step 1、`sc-spec` Step 2 |
-| 3 | 探索可以宽，落地必须窄；探索在循环外，结论回写 spec | `sc-tdd` Step 1/3、`sc-spec` Implementation decisions |
+| 1 | 可选 Stretch goal：抬高目标 + 可测量标准 + 证据计划，non-committed | `sc-requirements`、`artifact-templates.md` §9、设计 §6.2 |
+| 2 | 开工复述门：先用自己的话复述目标与问题，确认后再动手 | `sc-grill` Step 1、`sc-requirements` Step 2 |
+| 3 | 探索可以宽，落地必须窄；探索在循环外，结论回写 spec | `sc-tdd` Step 1/3、`sc-requirements` Implementation decisions |
 | 4 | 经验性证明：命令 → 观察输出 → 推断；无观测不算发现 | `sc-review`、`sc-audit`、`sc-loop`、`sc-learn`、`sc-retro`、`sc-tdd` |
 | 5 | 陌生领域先学行话：收集术语与来源，确认后写入 `CONTEXT.md` | `sc-grill` Step 1.5 |
 | 6 | agent 文本 inventory + 宿主盲测协议 + scorecard | 新增 `scripts/agent-text-audit.mjs`；`sc-retro`、`sc-learn` 触发 |
@@ -1512,10 +1369,10 @@ v2 完成后，我跑了一次独立的对抗性 review（fresh agent，只读 v
 
 | 规则 | 吸收项 | 落在哪里 |
 | --- | --- | --- |
-| 一：做完了 = 被证明过 | acceptance criteria 必须标注 proof 类型（test/command/runtime evidence/manual QA） | `sc-spec` Step 3、`artifact-templates.md` §9 |
+| 一：做完了 = 被证明过 | acceptance criteria 必须标注 proof 类型（test/command/runtime evidence/manual QA） | `sc-requirements` Step 3、`artifact-templates.md` §9 |
 | 二：像真人那样用它做的东西 | 条件式 runtime verification：用户可见改动至少一次真实入口验证或 `N/A: <原因>` | `sc-review` 步骤 1.6 |
 | 三：造它的不打分 | 已有：双轴独立上下文、sc-audit 双 reviewer、orchestrate verifier、sc-learn fresh agent | 无改动 |
-| 四：分单向门/双向门 | spec 增加 One-way doors；不可逆动作（发送/删除/付款/发布）最低 L1 且要人工确认或硬拦截 | `sc-spec` Stability decisions、`sc-classify` 风险覆盖 |
+| 四：分单向门/双向门 | spec 增加 One-way doors；不可逆动作（发送/删除/付款/发布）最低 L1 且要人工确认或硬拦截 | `sc-requirements` Stability decisions、`sc-classify` 风险覆盖 |
 | 五：每次纠错变成检查 | `disposition: fixed` 必须带 `recurrence_guard`（检查或 `N/A: <原因>`）；`review-report.mjs` 强制校验并统计 | `review-report.mjs`、`sc-review`/`sc-audit`、四个 reviewer agent |
 
 拒绝/条件化：
@@ -1538,27 +1395,9 @@ v2 完成后，我跑了一次独立的对抗性 review（fresh agent，只读 v
 
 重复出现的提示词规则按 `type → lint → test → ci → hook → manual_gate` 顺序寻找执行点；`agent-text-audit.mjs --mode inventory` 输出 `deterministic_rule_candidates`（含 `file:line`、规则摘要、建议 `check_kind`），但只作候选：转换后必须做盲测消融，确认移除原提示词无行为回归才删文本。抽象质量、命名与关系判断仍归人。
 
-## 15m. EGM 核心吸收（2026-12-09）
+## 15m. 独立方案评审
 
-来源：Google `elephant-goldfish-model`（EGM）。只吸收核心理念，不复制七视角 brainstorm / 十评审流水线 / 宿主绑定。
-
-| EGM 概念 | 吸收 | 落在哪里 |
-| --- | --- | --- |
-| Elephant 深上下文起草 | sc-grill / sc-model / sc-spec 已覆盖 | 无改动 |
-| Goldfish fresh-context 评审 | 三段式：comprehension → gaps → readiness；只读 spec + 引用产物 | `references/spec-review-protocol.md`、`sc-spec` Step 4.5、`sc-review` 步骤 3.5 |
-| 人拥有裁决权 | findings 由人解决，spec 写 `Spec approval: approved` 后才实现 | spec 模板、`sc-spec` Step 4.5 |
-| 工件优先 | 三份报告写 `.tmp/craft/<effort>/reviews/spec-review/` | `artifact-templates.md` §10 |
-| 活文档漂移 | 已有 docs-drift / check-artifacts；设计级漂移由三段评审中的 read-only 核对覆盖 | 无新增脚本 |
-
-拒绝/条件化：
-
-- 不做 7-lens brainstorm swarm：`sc-grill` + 模型盘点已覆盖。
-- 不做默认十评审：三段式即可；L2+ 或用户明确要求才启用。
-- 不把 fresh-context 当成脚本可证明的事实；宿主纪律，做不到写 `unavailable`。
-- spec review 阶段只写报告，不改生产代码；批准前不进入 `sc-tdd`。
-- 不绑定 DSH / Antigravity 等宿主。
-
-新增 `scripts/spec-review-check.mjs` 只校验报告形状、Decision、Spec approval；不评价评审质量。
+保留独立复述需求、反例检查、关闭阻塞项的要求。评审结论由独立执行者提供，缺失时标记受阻。执行依据见[交付流程](../../references/lifecycle.md)。
 
 ## 16. Open questions
 
@@ -1579,8 +1418,8 @@ v2 完成后，我跑了一次独立的对抗性 review（fresh agent，只读 v
 /sc-classify                判定 tier
 /sc-grill                   澄清与领域建模
 /sc-model                   更新术语、聚合目录、逻辑 ER、状态机；生成物理 ERD
-/sc-spec                    生成短 spec 与 seam 建议
-/sc-tickets                 拆分 tracer tickets
+/sc-requirements                    生成短 spec 与 seam 建议
+/sc-plan                 拆分 tracer tickets
 /sc-tdd                     在确认 seam 上红绿循环
 /sc-review                  双轴 review
 /sc-audit                   分支深度审计（风险轴 + 健康轴）
@@ -1604,8 +1443,6 @@ docs/adr/                      # 决策记录
 
 # L1
 .tmp/craft/<effort>/
-├── spec.md
-├── issues/01-*.md
 ├── reviews/standards.md
 ├── reviews/spec.md
 └── retro/learning-candidates.md

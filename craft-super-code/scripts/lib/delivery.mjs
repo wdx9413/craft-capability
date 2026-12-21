@@ -13,7 +13,7 @@ const hash = data => digest(JSON.stringify(data));
 const normalized = rows => [...rows].sort((a, b) => a.localeCompare(b));
 const same = (a, b) => hash(normalized(a)) === hash(normalized(b));
 const removable = new Set(['removed_assertion', 'removed_test_definition', 'deleted_test_file']);
-const testPath = /(?:^|\/)(?:tests?\/|__tests__\/|test[-_.])|(?:[.-](?:spec|test)\.|Test\.java$|_test\.)/iu;
+export const testPath = /(?:^|\/)(?:tests?\/|__tests__\/|test[-_.])|(?:[.-](?:spec|test)\.|Test\.java$|_test\.)/iu;
 
 export function concise(s) {
   requireInput(typeof s === 'string' && s.trim() && s.length <= 500 && !sensitive(s), 'Expected short, non-sensitive evidence');
@@ -45,7 +45,7 @@ function load(root, taskId, fp) {
   return { items, file, data, verify: read('verify'), review: read('review') };
 }
 
-function testMentioned(root, commands, test) {
+export function testMentioned(root, commands, test) {
   // A Node file with no recognizable assertion still counts as a pass in TAP.
   // This conservative screen does not establish that a particular branch ran.
   if (/\.[cm]?[jt]sx?$/u.test(test)) {
@@ -158,7 +158,12 @@ export function recordDelivery(root, taskId, action, actor, rows, findings = [])
         const link = data.rows.find(row => row.item === r.item);
         requireInput(Array.isArray(r.ids) && r.ids.length && link?.tests.includes(r.replacement) && fp.files.includes(r.replacement) &&
           testMentioned(root, verify.testCommands, r.replacement), 'Missing executed replacement in this diff');
-        return { ids: r.ids, item: r.item, reason: concise(r.reason), replacement: r.replacement };
+        const deleted = findings.filter((f) => f.rule === 'deleted_test_file' && r.ids.includes(f.id));
+        return { ids: r.ids,
+          deleted: deleted.map((f) => f.file),
+          item: r.item,
+          reason: concise(r.reason),
+          replacement: r.replacement };
       });
       data.retirement = { actor: who, decisions, commands: hash(verify.commands), reviewed: hash(review), ids };
     }

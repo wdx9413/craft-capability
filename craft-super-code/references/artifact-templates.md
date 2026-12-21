@@ -505,46 +505,13 @@ Deciders: @arch-owner
 - 备选方案、选择理由、风险与恢复条件
 - 交付顺序、每项验收入口、整体通过条件和上线后待验证事项
 
-## 10. Goldfish spec review 报告（EGM 精简版）
+## 10. 方案评审
 
-三段式报告均放在 `.tmp/craft/<effort>/reviews/spec-review/`，由 fresh-context 评审者只依据 spec + 引用产物写出；宿主无法提供 fresh context 时写 `unavailable`，不要伪造。
-
-```markdown
-# spec-comprehension.md
-## Goal
-## Scope
-## Architecture intent
-## Acceptance
-```
-
-```markdown
-# spec-gaps.md
-## Findings
-- [ ] <位置> — <未声明假设/边界条件/隐藏依赖/与代码或模型不一致> — <证据>
-## Evidence
-- <spec 行号、引用产物路径、代码或 CI 命令输出>
-```
-
-```markdown
-# spec-readiness.md
-## Checks
-- [ ] seam 已确认
-- [ ] 文件边界与 Target Scope 明确
-- [ ] acceptance criteria 都有 proof
-- [ ] One-way doors 有人工确认或硬拦截
-- [ ] Model inventory 存在或写了 N/A
-## Decision
-
-Decision: go
-```
-
-`Decision: no-go` 时人先解决问题；`spec.md` 写 `Spec approval: approved` 且 `scripts/spec-review-check.mjs` 通过后才能进入实现。
-
----
+独立评审者根据需求说明和技术方案复述目标，核查反例、未覆盖的约束及失败恢复。记录依据与阻塞项关闭情况。结论通过前不得将必要评审标记完成。
 
 ## 11. 交付项
 
-按[交付计划](lifecycle.md)的结构保存，按需展示以下内容。
+按[实施计划](lifecycle.md)的结构保存，按需展示以下内容。
 
 - 可独立验证的结果和对应验收场景
 - 所需输入、直接依赖和允许修改的文件

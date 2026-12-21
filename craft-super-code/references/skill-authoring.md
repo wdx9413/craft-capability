@@ -135,13 +135,13 @@ node scripts/run-behavioral-evals.mjs \
 
 ```
 ## 正面配方
-1. 先读 spec.md 确认 seam
+1. 从技术方案定位验收入口
 2. 写一条只走公共接口的失败测试
 3. 写最小实现使测试通过
 4. 确认无重构动作
 
 ## 契约
-- 输入: spec.md 中的 seam 定义
+- 输入: 技术方案确认的观察入口
 - 输出: tests/ 下的测试文件 + src/ 下的实现文件
 ```
 
@@ -170,8 +170,8 @@ node scripts/run-behavioral-evals.mjs \
 
 ## 不触发
 - 代码写完了，帮我对 diff 做双轴审查 → sc-review
-- 把澄清结果写成短 spec → sc-spec
-- 把 spec 拆成 ticket → sc-tickets
+- 把澄清结果写成需求说明 → sc-requirements
+- 把 spec 拆成 ticket → sc-plan
 ```
 
 ### 4.5 description 只写触发条件

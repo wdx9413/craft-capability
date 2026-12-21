@@ -32,7 +32,7 @@ function nextAction(root, taskId, evidence = evaluateDeliveryEvidence(root, { ta
   if (evidence.blockingCheck?.name === 'scope') return { action: 'revise_scope', mode };
   if (stage?.stage === 'deliver') return { action: 'deliver', mode, stage };
   if (stage?.before) return { action: stage.stage, mode, stage };
-  if (fingerprint.clean) return { action: 'implement', mode };
+  if (fingerprint.clean || evidence.blockingCheck?.name === 'implement') return { action: 'implement', mode };
   const scope = new Set(task.scopeFiles);
   if (fingerprint.files.some((file) => !scope.has(file))) return { action: 'revise_scope', mode };
   if (task.lifecycle && evidence.fileClasses.isPureDocs) {

@@ -36,7 +36,7 @@
 | --- | --- | --- | --- |
 | **长期资产**：领域、数据、架构、决策、运维 | `docs/` | 提交 | `docs/domain/aggregates.md`、`docs/data/logical-er.md`、`docs/architecture/c4-container.md`、`docs/adr/0007-*.md`、`docs/runbooks/*.md` |
 | **入口术语表** | `CONTEXT.md`（默认项目根） | 提交 | 单文件；`policy.docs.glossary` 可改成 `docs/CONTEXT.md` |
-| **单次需求的工作文档** | `.tmp/craft/<effort>/` | 不提交（或按项目规则） | `spec.md`、`issues/NN-*.md`、`reviews/standards.md`、`reviews/spec.md`、`defects/`、`handoff.md`、`retro.md` |
+| **单次需求的工作文档** | `.tmp/craft/<effort>/` | 不提交（或按项目规则） | 需求说明、实施计划、验收证据 |
 | **学习记录** | `.tmp/craft/super-code-learnings/` | 按项目规则 | `lr_YYYYMMDD_*.yaml` |
 | **本包自身的人读文档** | `docs/design/` | 提交 | 设计文档、实现记录 |
 | **本包的 skill 载荷** | `references/` | 提交 | 由 skill 按需加载，不给人当手册读 |

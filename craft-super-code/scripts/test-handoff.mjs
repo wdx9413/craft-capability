@@ -198,7 +198,7 @@ describe("handoff.mjs", () => {
     assert.ok(typeof snapshot.uncommitted === "string");
     assert.ok(snapshot.loop && typeof snapshot.loop.status === "string");
     assert.ok(typeof snapshot.mode === 'string');
-    assert.ok(typeof snapshot.spec_issues_paths === "string");
+    assert.ok(['manual', 'auto'].includes(snapshot.mode));
     // renderHandoff 使用可注入的 now，保证确定性。
     const rendered = renderHandoff({ root: project, reason: "manual", data: {}, now: () => FIXED_AT });
     assert.match(rendered.content, new RegExp(`^generated_at: "${FIXED_AT}"$`, "m"));

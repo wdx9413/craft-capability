@@ -15,7 +15,7 @@
       { "prompt": "这次迭代结束了，复盘一下流程哪里能改", "owner": "sc-retro" },
       { "prompt": "代码写完了，帮我对 diff 做双轴审查", "owner": "sc-review" },
       { "prompt": "把 Order 的状态机补上，再更新逻辑 ER", "owner": "sc-model" },
-      { "prompt": "把澄清结果写成短 spec，列验收标准", "owner": "sc-spec" }
+      { "prompt": "把澄清结果写成需求说明，列验收标准", "owner": "sc-requirements" }
     ]
   },
   "evals": [

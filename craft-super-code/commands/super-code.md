@@ -25,7 +25,7 @@ Super Code 的唯一入口。**不知道这套能力怎么用，就输这个命�
 
 1. 识别风险（文案 / 局部变更 / 跨模块 / 涉及状态或并发），用一行说明理由，允许用户纠正。
 2. 只选**下一步**，不要列出整条链。
-3. 跳过的阶段必须写原因（`spec.md` 的 `Skipped stages` 或 PR body）。
+3. 按实施计划执行并核对每个场景的验证结果。
 4. 默认手动确认，在方案和验收节点等待。明确要求自动完成时独立审查并复测。缺少权限或关键决策时暂停。
 
 ## 第一次使用
@@ -42,7 +42,7 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/init-policy.mjs" --dir . --detect
 
 ## 什么时候不用它
 
-- 已经明确要某个阶段：直接 `/sc-grill`、`/sc-model`、`/sc-spec`、`/sc-tickets`、`/sc-tdd`、`/sc-review`、`/sc-audit`、`/sc-loop`、`/sc-orchestrate`、`/sc-retro`、`/sc-learn`、`/sc-classify`。
+- 已经明确要某个阶段：直接 `/sc-grill`、`/sc-model`、`/sc-requirements`、`/sc-plan`、`/sc-tdd`、`/sc-review`、`/sc-audit`、`/sc-loop`、`/sc-orchestrate`、`/sc-retro`、`/sc-learn`、`/sc-classify`。
 - 文案小修：直接改，跑 lint 和 focused tests 即可。
 - 纯问答、查资料、解释代码：不需要流程。
 

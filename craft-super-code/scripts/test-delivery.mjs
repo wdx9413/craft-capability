@@ -1,3 +1,4 @@
+import { localProof, provenTests } from './lib/progress.mjs';
 import { digest } from './lib/worktree-snapshot.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -63,6 +64,10 @@ test('test retirement needs an exact reviewed finding and a replacement in the s
   fs.unlinkSync(path.join(root, 'test-old.mjs'));
   cli('map', [row]);
   assert.equal(verify().exitCode, 1);
+  const proof = (files) => localProof(root, readTaskState(root).task, computeTargetFingerprint(root),
+    { files }, readTaskEvidence(root, 'verify', { taskId: 'task' }));
+  const files = ['app.mjs', 'test-old.mjs'];
+  assert.equal(provenTests(root, proof(files), row.tests), false);
   const findings = cli('status', null, 'dev', 3).findings;
   assert.equal(findings[0].file, 'test-old.mjs');
   const request = [{ ids: findings.map(f => f.id), item: row.item, replacement: row.tests[0], reason: 'old switch retired, new setting observed instead' }];
@@ -72,6 +77,9 @@ test('test retirement needs an exact reviewed finding and a replacement in the s
   cli('retire', request, 'reviewer');
   assert.equal(verify().exitCode, 0);
   assert.equal(cli('status', null, 'dev', 3).verification.reviewedRemovals, findings.length);
+  assert.deepEqual(proof(['app.mjs']).tests, []);
+  assert.equal(provenTests(root, proof(files), row.tests), true);
+  assert.equal(provenTests(root, proof(files), ['test-other.mjs']), false);
   write('app.mjs', 'export default true; // changed');
   assert.equal(verify().exitCode, 1);
 });
@@ -124,7 +132,7 @@ for (const mode of ['manual', 'auto']) {
     const complete = (name) => {
       const { stage } = cli('advance');
       assert.equal(stage.stage, name);
-      cli('stage', { stage: name, binding: stage.binding, result: 'pass', evidence: stage.criteria.map((c) => c + ' 已验证') });
+      cli('stage', { stage: name, binding: stage.binding, result: 'pass', evidence: stage.criteria.map((c) => c + ' 设置页开关显示已开启') });
     };
     complete('requirements');
     complete('design');
@@ -242,7 +250,7 @@ test('portable task brief carries objectives but no authority, stale diff is rea
   cli('import', null, 'dev', 2, args);
 });
 
-test('legacy task state with no original objective or constraints remains readable', t => {
+test('task export refuses incomplete objectives and constraints', t => {
   const { root, cli } = fixture(t);
   const file = path.join(root, '.craft/tmp/tasks/task/state.json');
   const state = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -250,8 +258,8 @@ test('legacy task state with no original objective or constraints remains readab
   delete state.originalObjective;
   fs.writeFileSync(file, JSON.stringify(state));
   const brief = path.join(root, '.craft/tmp/legacy.json');
-  cli('export', null, 'dev', 0, ['--file', brief]);
-  assert.equal(cli('import', null, 'dev', 0, ['--file', brief]).objectiveMatches, true);
+  assert.match(cli('export', null, 'dev', 2, ['--file', brief]), /Invalid task brief/);
+  assert.equal(fs.existsSync(brief), false);
 });
 
 test('measure derives partial evidence from bound host records without claiming a full task', t => {
@@ -392,8 +400,8 @@ test('checkpoint across hosts and independent clones remains advisory', t => {
   cli('import', null, 'dev', 2, args);
   assert.doesNotMatch(cli('checkpoint', null, 'dev', 2, ['--data', 'private-invalid-json']), /private-invalid/u);
   save({ ...data, schema: 'craft.task.brief.v1' });
-  assert.equal(read().reported, null);
-  assert.equal(read().workspaceMatches, false);
+  assert.match(cli('import', null, 'dev', 2, args), /Invalid task brief/);
+  assert.equal(readTaskState(root).task.taskId, 'task');
   save(data);
   writeTaskState(root, { ...plan, planSummary: 'changed' });
   assert.equal(read().planMatches, false);
