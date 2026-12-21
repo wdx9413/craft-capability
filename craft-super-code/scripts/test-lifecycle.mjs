@@ -93,7 +93,7 @@ test('independent design, evidence freshness, audit, docs, QA and local experien
   complete('design');
   stage(next().stage, {}, 2, 'author');
   complete('design_review');
-  complete('tickets');
+  complete('outcomes');
   assert.equal(guard().continue, true);
   write('app.js', 'export const query = 42;');
   write('README.md', '查询成功返回订单');
@@ -227,4 +227,63 @@ test('verify forwards the active threshold pair and standalone defaults remain u
   assert.equal(verify().exitCode, 0);
   const receipt = JSON.parse(fs.readFileSync(path.join(root, '.craft/tmp/coverage-last.json'), 'utf8'));
   assert.deepEqual([receipt.lineThreshold, receipt.branchThreshold], [76, 82]);
+});
+
+test('ordinary plan schedules independent outcomes and refreshes affected work before integrated QA', (t) => {
+  const { plan, run, write, root } = repo(t);
+  plan(['--files', 'app.js,test-query.js,README.md', '--acceptance', '返回订单,解释错误']);
+  const next = () => run('craft-delivery', ['advance']);
+  const submit = (row, extra = {}, code = 0) => run('craft-delivery', ['stage', '--data', JSON.stringify({
+    stage: row.stage, binding: row.binding, result: 'pass', evidence: row.criteria.map((x) => `${x} 已核实`), ...extra })], code);
+  write('extra.js', 'outside');
+  assert.equal(next().action, 'revise_scope');
+  fs.unlinkSync(path.join(root, 'extra.js'));
+  submit(next().stage);
+  submit(next().stage);
+  const proposal = next().stage;
+  assert.equal(proposal.title, '交付计划');
+  assert.equal(proposal.suggested.length, 1);
+  submit(proposal, {}, 2);
+  const outcomes = [
+    { id: 'query', goal: '用户可查询订单', scenarios: ['返回订单'], files: ['app.js', 'test-query.js'], needs: [], check: '通过接口查询订单' },
+    { id: 'help', goal: '展示查询错误原因', scenarios: ['解释错误'], files: ['README.md'], needs: ['query'], check: '核对文档错误案例' },
+  ];
+  submit(proposal, { outcomes });
+  const first = next().stage;
+  assert.equal(first.current.id, 'query');
+  const guard = (name) => decideWriteGuard({ cwd: root,
+    hook_event_name: 'PreToolUse',
+    tool_name: 'Write',
+    tool_input: { file_path: path.join(root, name) } }, { env: { SC_TASK_ID: 'quality' } });
+  assert.equal(guard('README.md').hookSpecificOutput.permissionDecision, 'deny');
+  assert.equal(guard('app.js').continue, true);
+  assert.deepEqual(run('craft-delivery', ['status'], 3).progress.waiting, ['help']);
+  submit(first, {}, 2);
+  write('test-query.js', 'import assert from "node:assert"; assert.equal(2+2,4);');
+  write('app.js', 'new query');
+  submit(first, {}, 2);
+  submit(next().stage, { result: 'blocked', evidence: ['等待本地测试'] });
+  assert.equal(next().stage.status, 'blocked');
+  submit(next().stage);
+  write('README.md', '说明查询错误原因');
+  assert.equal(next().stage.current.id, 'help');
+  assert.equal(guard('app.js').continue, true);
+  submit(next().stage);
+  assert.equal(next().action, 'map');
+  assert.equal(evaluateDeliveryEvidence(root).ok, false);
+  write('extra.js', 'new scope');
+  assert.equal(next().action, 'revise_scope');
+  fs.unlinkSync(path.join(root, 'extra.js'));
+  const rows = ['返回订单', '解释错误'].map((item) => ({ item,
+    files: ['app.js'],
+    tests: ['test-query.js'],
+    entry: '查询入口',
+    expected: '订单结果' }));
+  recordDelivery(root, 'quality', 'map', 'author', rows);
+  assert.equal(next().action, 'map');
+  assert.equal(run('craft-delivery', ['status'], 3).progress.completed.length, 2);
+  write('app.js', 'better query');
+  assert.equal(next().stage.current.id, 'query');
+  submit(next().stage);
+  assert.equal(next().stage.current.id, 'help');
 });

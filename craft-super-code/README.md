@@ -9,6 +9,15 @@
 
 两种模式共用验证和评审标准，按实际变更补充检查。合并和发布须有明确授权。
 
+## 一次需求怎么完成
+
+- **需求说明**讲清用户要看到的变化、边界和验收例子。
+- **技术方案**说明关键选择、影响范围和失败后怎么恢复。
+- **交付计划**把能独立验证的结果列为交付项。比如“用户能查到自己的订单”是一项，数据库查询、接口实现和测试属于项内执行步骤。
+- **验收结果**列出实际观察、剩余风险和证据。改动使已验收的结果失效时，自动提示重验。
+
+小需求用一条任务记录即可。助手在技术方案完成后自动安排依赖和执行顺序。详见[交付计划与验收](references/lifecycle.md)。
+
 ## Doctor 插件健康检查
 
 Doctor 的实现与测试由 `craft-common-base` 统一维护。Super Code 保留命令入口。从市场根目录执行 `node plugins/craft-super-code/bin/craft-doctor.mjs codex plugins/craft-*` 可汇总检查所有插件。将 codex 换成 claude 可检查 Claude Code。不传插件目录时只检查当前包。其他插件独立安装后仍能运行各自包内的同名脚本，无需再安装 Super Code。
@@ -52,7 +61,7 @@ Go / Rust 目前只做额外探测，不属于承诺范围。
 ```text
 /super-code 这个需求该走哪一步
 这个改动跨了三个模块，我按什么顺序推进
-要不要写 spec，还是直接改
+这个需求需要先写方案吗
 ```
 
 也可以直接点名某个阶段（`/sc-grill`、`/sc-model`、`/sc-spec`、`/sc-tickets`、`/sc-tdd`、`/sc-review`、`/sc-retro`、`/sc-learn`、`/sc-classify`）。
@@ -97,7 +106,7 @@ references/       workflow、artifact-templates、policy、gates、learning、
 scripts/          除下列既有脚本外，新增约束化工具：
                   handoff（交接清单生成/校验/续作/归档）、brief（开工必读）、
                   redlines-check（红线机器校验）、rework（拦截后重修状态机）、
-                  classify（评估风险确定性信号）、tickets-check（ticket 结构与 DAG）、
+                  classify（评估风险确定性信号）、tickets-check（独立文件结构和依赖）、
                   rules-gc（陈旧规则扫描与受控归档）、review-evidence-check（证据门）、
                   gate-edit-check（放宽门检测）、contract-check（声明式完成契约）、
                   spec-archive / spec-converge（spec 生命周期）、
@@ -250,7 +259,7 @@ node scripts/init-docs.mjs --root .
 ## 文档
 
 - [设计文档](docs/design/super-code-design.md)：目标流程、产物登记表、强约束、知识沉淀、封装方式、落地路线。§15b 是对抗性 review 的 27 条处置，§15c 是实现与评测记录。
-- [产物模板](references/artifact-templates.md)：术语表、聚合目录、上下文地图、逻辑 ER / 物理 ERD、数据字典、状态机、C4、ADR、spec、ticket、defect 与 learning record、CONSTRAINTS.md。
+- [产物模板](references/artifact-templates.md)：术语表、聚合目录、上下文地图、逻辑 ER / 物理 ERD、数据字典、状态机、C4、ADR、需求说明、交付项、缺陷 与 learning record、CONSTRAINTS.md。
 - [工作流参考](references/workflow.md)、[policy](references/policy.md)、[门禁](references/gates.md)、[学习循环](references/learning.md)。
 - [工程检查基线](references/engineering-checks.md)：按触发面加载的安全、稳定性、性能、可观测性、契约、迁移、测试有效性清单。摘要自本机 `~/.agents/references/engineering-standards/`，不复制原文。
 - [文档规范](references/documentation.md)：中文/英文的分工（人读中文、机器读英文、专名保留英文）、文档放哪里（长期资产 `docs/`、单次需求 `.tmp/craft/`、术语表默认根目录）、推荐目录树。

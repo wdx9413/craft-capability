@@ -2,44 +2,21 @@
 
 配套 [`super-code-design.md`](../docs/design/super-code-design.md) 第 5 章。本文件是 `super-code` router 在需要展开流程时读取的参考，不常驻上下文。
 
-## 分支
+## 从目标到验收
 
-```text
-入口
-  ├─ 需求模糊       -> sc-grill -> (可选 prototype) -> sc-spec -> sc-tickets -> sc-tdd
-  ├─ 需求清楚且小   -> 直接 sc-tdd（在 spec 的 Skipped stages 写明跳过）
-  ├─ 已有 issue/告警 -> triage / 诊断 -> 定位后回到上两条之一
-  └─ 超大且雾状     -> wayfinder -> 决策 tickets -> 分阶段 sc-grill
+以[阶段交付](lifecycle.md)为准。手动模式确认关键决策和最终结果。自动模式在授权内继续，不逐项请求确认。
 
-公共尾部：sc-tdd -> sc-review -> deliver(PR + human QA)
-跨 session：handoff（上下文压缩前或换人时）
-```
-
-## 阶段与门
-
-| 阶段 | 技能 | 人的门 | 产物 |
-| --- | --- | --- | --- |
-| classify | `sc-classify` | 核对影响范围 | 检查项和理由 |
-| guard | policy | 确认受保护路径与 hard gate | `.super-code/policy.json` |
-| grill | `sc-grill` | 回答决策、确认共识 | 术语增量、模型草案 |
-| model | `sc-model` | 确认模型语义（跨模块变更硬门） | 聚合目录、逻辑 ER、状态机、物理 ERD |
-| spec | `sc-spec` | 确认 seam；命中风险面时确认 Stability / Threat 结论 | `spec.md` |
-| tickets | `sc-tickets` | 确认粒度与依赖 | `issues/NN-*.md` |
-| tdd | `sc-tdd` | 过程中可纠偏 | 代码、测试、commit |
-| review | `sc-review` | 合并与产品判断；命中风险面时看 Security 轴 | review report |
-| audit | `sc-audit` | 深度审计结论与分歧 | `reviews/audit.md` |
-| loop | `sc-loop` | 确认任务提示、完成条件与上限 | `.super-code/loop/state.json` |
-| autopilot | `sc-autopilot` | 确认计划、预算与轮数上限；升级四种情况 | `.super-code/autopilot/state.json` 与 `report.md` |
-| orchestrate | `sc-orchestrate` | 确认 plan 与合并 | `orchestration/plan.json`、`state.json` |
-| deliver | — | QA、批准、合并 | PR、release note |
-| retro | `sc-retro` | 选择是否晋升 | learning candidates |
-| learn | `sc-learn` | 批准晋升 | defect / learning record |
-
-loop 阶段的有界迭代语义与 Craft 图载体的关系，见中立用例表 [`loop-parity-cases.json`](loop-parity-cases.json)：`loop.mjs` 逐条 replay 这批用例，分 `shared`（两层共有）与 `loop-only`（仅 loop.mjs 有）两层；graph 侧的映射规则记录在表里，适配器尚未实现。loop 侧的 replay 测试是 `scripts/test-loop-parity.mjs`。
+| 阶段 | 执行与退出条件 |
+| --- | --- |
+| 需求说明 | 复用已有证据，列出业务变化、不变条件和可观察结果 |
+| 技术方案 | 说明取舍、影响、验证入口和恢复方式。按风险补充业务模型及独立方案评审 |
+| 交付计划 | 按结果组织交付项，检查场景、依赖和写入范围。单一结果直接执行 |
+| 实现与验证 | 按当前项编写失败测试、实现、验证。所有项完成后对完整差异检查映射和覆盖率 |
+| 交付验收 | 独立评审、按需审计、维护文档、独立 QA、按条件复盘与沉淀。发布需单独授权 |
 
 ## 工程检查
 
-`sc-spec` 与 `sc-review` 按本次改动的触发面读 [`engineering-checks.md`](engineering-checks.md) 的对应小节（安全 / 稳定性 / 性能 / 可观测性 / 契约 / 迁移 / 测试有效性），不要通读。未命中的小节在 spec 里写 `N/A: <理由>`。
+`sc-spec` 与 `sc-review` 按本次改动的触发面读 [`engineering-checks.md`](engineering-checks.md) 的对应小节（安全 / 稳定性 / 性能 / 可观测性 / 契约 / 迁移 / 测试有效性），不要通读。只展开相关风险。
 
 ## 三条入口
 
@@ -77,12 +54,6 @@ loop 阶段的有界迭代语义与 Craft 图载体的关系，见中立用例�
 
 恢复时核对工作目录、分支、HEAD、未提交差异、任务归属、最新用户指令和有效审批。交接只供参考，过期的通过记录不能替代当前差异的验证。不同需求从空白会话开始，重新确认范围。用户可忽略提醒继续工作。
 
-## 跳过规则
+## 按影响执行
 
-任何被跳过的阶段都要写原因，写进 spec 的 `Skipped stages` 或 PR body：
-
-```text
-Skipped: sc-tickets（单 ticket，无需拆）, sc-model（无实体变更）
-```
-
-沉默跳过等于删掉流程。
+纯文档或样式的小改动按运行时给出的阶段推进。需要的证据缺失时明确报告阻塞。不得把未执行的验证标成通过。

@@ -128,6 +128,7 @@ for (const mode of ['manual', 'auto']) {
     };
     complete('requirements');
     complete('design');
+    complete('outcomes');
     cli('map', [row]);
     verify();
     assert.equal(gate('acceptance', '--verify-exit', '0').blockingReason, 'missing_coverage');

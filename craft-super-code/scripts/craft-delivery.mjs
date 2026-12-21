@@ -72,7 +72,11 @@ runTool('delivery', ['run-mapped', 'impact', 'file', 'before', 'item', 'usage', 
   if (cmd === 'status') {
     const state = evaluateDeliveryEvidence(root, { taskId });
     if (state.taskState.task?.lifecycle && state.fingerprint.clean) {
-      return { ready: false, productReady: false, pending: state.blockingCheck?.name, code: 3 };
+      return { ready: false,
+        productReady: false,
+        progress: state.progress,
+        pending: state.blockingCheck?.name,
+        code: 3 };
     }
     const status = productStatus(root, taskId, state.fingerprint);
     const ready = state.taskState.task.lifecycle ? state.ok : status.ready;
@@ -80,6 +84,7 @@ runTool('delivery', ['run-mapped', 'impact', 'file', 'before', 'item', 'usage', 
     return { ...status,
       productReady: status.ready,
       ready,
+      progress: state.progress,
       pending: state.blockingCheck?.name,
       findings,
       collaboration,

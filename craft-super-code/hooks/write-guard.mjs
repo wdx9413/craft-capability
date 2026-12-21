@@ -135,7 +135,14 @@ export function decideWriteGuard(input, options = {}) {
     }
     if (gate?.lifecycle && state.effectiveApproved) {
       const pending = evaluateDeliveryEvidence(root, { taskId: gate.taskId }).stage;
-      if (pending?.before) return deny('Super Code: 请先完成 ' + pending.stage);
+      if (pending?.before) return deny(`Super Code: 请先完成 ${pending.title}`);
+      if (pending?.stage === 'deliver') {
+        const { current, progress } = pending;
+        const ready = new Set([current.id, ...progress.parallel, ...progress.completed]);
+        if (!progress.items.some((item) => ready.has(item.id) && item.files.includes(rel))) {
+          return deny('Super Code: 文件不属于当前可执行的交付项');
+        }
+      }
     }
     if (gate && !state.stale && !state.effectiveApproved && (gate.gate === "plan" || state.source === "task")) {
       const reason = `Super Code write-guard: 当前任务处于 WAIT_PLAN 人工门禁，尚未获得用户批准，禁止编辑 ${rel}。请先向用户呈现计划，获批后执行 craft-classify --gate plan --approve-plan 再修改。`;

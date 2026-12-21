@@ -29,6 +29,8 @@ function nextAction(root, taskId, evidence = evaluateDeliveryEvidence(root, { ta
   if (!task.acceptanceItems.length) return { action: 'define_acceptance', mode };
   if (taskGoal(task).constraints.includes('read_only')) return { action: 'check_read_only', mode };
   const stage = evidence.stage;
+  if (evidence.blockingCheck?.name === 'scope') return { action: 'revise_scope', mode };
+  if (stage?.stage === 'deliver') return { action: 'deliver', mode, stage };
   if (stage?.before) return { action: stage.stage, mode, stage };
   if (fingerprint.clean) return { action: 'implement', mode };
   const scope = new Set(task.scopeFiles);
@@ -40,7 +42,7 @@ function nextAction(root, taskId, evidence = evaluateDeliveryEvidence(root, { ta
     return { action: pending.status === 'fail' ? 'repair' : pending.name, mode, reason: pending.reason };
   }
   const status = productStatus(root, taskId, fingerprint);
-  if (!status.author) return { action: 'map', mode };
+  if (!status.author || evidence.blockingCheck?.name === 'map') return { action: 'map', mode };
   const tests = [...new Set(status.rows.flatMap((row) => row.tests))].sort();
   const binding = digest(JSON.stringify([taskId, task.planHash, task.planVersion, mode,
     fingerprint.headSha, fingerprint.digest, tests]));

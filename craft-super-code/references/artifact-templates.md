@@ -26,8 +26,8 @@ Owner: @handle（人，不是团队）
 - §6 状态机 `docs/domain/states/<entity>.md`
 - §7 C4 `docs/architecture/c4-*.md`
 - §8 ADR `docs/adr/NNNN-*.md`
-- §9 Spec `.tmp/craft/<effort>/spec.md`
-- §10 Ticket `.tmp/craft/<effort>/issues/NN-<slug>.md`
+- §9 需求说明与技术方案
+- §11 交付项
 - §11 Defect 与 learning record
 - §12 CONSTRAINTS.md
 
@@ -491,67 +491,19 @@ Deciders: @arch-owner
 
 ---
 
-## 9. Spec `.tmp/craft/<effort>/spec.md`
+## 9. 需求说明与技术方案
 
-```markdown
-# Spec：<一句话目标>
+按需记录。小改动直接引用任务里的验收条件，长期有效的规则更新到已有项目文档。
 
-Status: draft | confirmed
-Spec approval: pending | approved   # Goldfish review 启用时，approved 才能进入实现
-Mode: manual
+- 用户与目标、现状、成功指标
+- 必须保持的行为、非目标、授权边界
+- 验收场景，每项说明前提、动作、预期和异常结果
 
-## Problem
-用户/系统现在遇到什么。
+### 技术方案
 
-## Solution
-打算怎么做，一段话。
-
-## Model inventory
-链接或内联模型盘点结果（见 `CONTEXT-MAP.md` 的 `## 模型盘点` 或 `docs/domain/aggregates.md` 顶部小节）；未做写 `N/A: <理由>`。
-
-## User stories
-- 作为 <角色>，我要 <行为>，以便 <价值>。
-
-## Stretch goal (optional; non-committed)
-- 抬高的目标：<故意离谱的目标，例如 100x / 砍一半代码>
-- 可测量标准：<如何判定接近或达到>
-- 证据计划：<跑什么命令、采集什么输出>
-- 状态：exploratory；只有人明确提升后才可并入 Acceptance criteria。
-
-## Implementation decisions
-- ...
-
-## Testing decisions
-- 按影响选层：<unit / integration / e2e，及为什么>
-- 覆盖：<正常 / 边界 / 失败路径>
-- 不变量用 property-based 的：<列出，或 none>
-
-## Stability decisions
-- 未命中外部调用/消息/定时任务/并发写入时写：`N/A: <理由>`
-- 否则：超时 / 重试预算 / 幂等键 / 并发控制 / 降级行为
-- One-way doors：<发送邮件/消息、删除数据、付款、发布、不可逆迁移 → 人工确认或硬拦截；没有写 none>
-
-## Threat notes
-- 未命中认证/支付/PII/对外接口/上传/反序列化时写：`N/A: <理由>`
-- 否则：STRIDE 过一遍，列出防护点
-
-## Seams (confirmed by human)
-- [ ] <seam 名> — 观察什么行为，不观察什么
-
-## Acceptance criteria
-1. <criterion> — proof: test | command | runtime evidence | manual QA
-2. ...
-
-## Out of scope
-- ...
-
-## Skipped stages
-- wayfinder：不需要，工作不雾状。
-```
-
-`Skipped stages` 是强制的：跳过的阶段要写原因，不能沉默跳过。
-
----
+- 关键路径、沿用的接口和业务规则
+- 备选方案、选择理由、风险与恢复条件
+- 交付顺序、每项验收入口、整体通过条件和上线后待验证事项
 
 ## 10. Goldfish spec review 报告（EGM 精简版）
 
@@ -590,39 +542,13 @@ Decision: go
 
 ---
 
-## 11. Ticket `.tmp/craft/<effort>/issues/NN-<slug>.md`
+## 11. 交付项
 
-```markdown
-# 03 实现 Order 提交
+按[交付计划](lifecycle.md)的结构保存，按需展示以下内容。
 
-Blocked by: 01
-Mode: manual
-
-## 目标
-用户可以把 Draft 状态的 Order 提交为 Placed。
-
-## 验收
-- [ ] submit 后状态变为 Placed
-- [ ] 空 Order 提交返回明确错误
-- [ ] 已提交 Order 修改单价被拒绝
-- [ ] 发出 OrderPlaced 事件
-
-## Seam
-`OrderService.submit(orderId): Result<Order, SubmitError>`
-
-## 不做
-- 支付集成
-- 通知
-```
-
-规则：
-
-- 一个 ticket 一条垂直路径。
-- `Blocked by` 必填，无依赖写 `none`。
-- 验收条目可被测试直接映射。
-- `不做` 必填，防止 scope creep。
-
----
+- 可独立验证的结果和对应验收场景
+- 所需输入、直接依赖和允许修改的文件
+- 正常入口、失败条件、执行步骤和复验证据
 
 ## 12. Defect 与 learning record
 

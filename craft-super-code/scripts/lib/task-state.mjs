@@ -577,13 +577,20 @@ export function evaluateDeliveryEvidence(root, options = {}) {
     lifecycle = inspectStages(resolvedRoot, getTaskDir(resolvedRoot, taskId), task, fp,
       { verify: verifyRec, coverage: covRec, review: reviewRec }, product);
     const next = lifecycle.next;
-    if (fp.files.some((file) => !task.scopeFiles.includes(file))) ordered.unshift(['scope', { status: 'unverified', reason: 'revise_scope' }]);
-    if (next?.before) ordered.unshift([next.stage, { status: 'unverified', reason: next.stage }]);
+    const items = lifecycle.progress?.items;
+    if (product.author && items && product.rows.some((row) => items.some((item) =>
+      item.scenarios.includes(row.item) && !item.files.some((f) => row.files.includes(f))))) {
+      ordered.unshift(['map', { status: 'unverified', reason: 'scenario_files_mismatch' }]);
+    }
+    if (next?.before || next?.stage === 'deliver') ordered.unshift([next.stage, { status: 'unverified', reason: next.stage }]);
     else if (hasChanges) {
       if (next && ['audit', 'documentation'].includes(next.stage)) ordered.push([next.stage, { status: 'unverified', reason: next.stage }]);
       if (!product.ready) ordered.push(['qa', { status: 'unverified', reason: 'product_acceptance_pending' }]);
       else if (next && ['retro', 'learn'].includes(next.stage)) ordered.push([next.stage, { status: 'unverified', reason: next.stage }]);
     }
+  }
+  if (lifecycle && fp.files.some((file) => !task.scopeFiles.includes(file))) {
+    ordered.unshift(['scope', { status: 'unverified', reason: 'revise_scope' }]);
   }
   if (task?.lifecycle && fp.clean && task.acceptanceItems.length) {
     ordered.push(['implement', { status: 'unverified', reason: 'no_changes' }]);
@@ -615,6 +622,7 @@ export function evaluateDeliveryEvidence(root, options = {}) {
     fileClasses,
     checks,
     stage: lifecycle?.next,
+    progress: lifecycle?.progress,
     blockingCheck: blockingEntry ? { name: blockingEntry[0], ...blockingEntry[1] } : null,
   };
 }
