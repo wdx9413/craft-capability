@@ -1,21 +1,27 @@
+import fs from 'node:fs';
+import { safePath } from './tool-cli.mjs';
+import { linksImplementation } from './evidence-integrity.mjs';
 import { classifyChangedFiles } from './diff-fingerprint.mjs';
 import { testMentioned, testPath } from './delivery.mjs';
 import { checkReceiptFreshness } from './task-state.mjs';
 
 // Determine what must change from the approved scope, before looking at the actual diff.
+export function implementationFiles(root, files) {
+  const { docFiles } = classifyChangedFiles(root, { files });
+  return files.filter((file) => !docFiles.includes(file) && !testPath.test(file));
+}
+
 export function targets(root, files) {
+  const behavior = implementationFiles(root, files);
+  if (behavior.length) return behavior;
   const classified = classifyChangedFiles(root, { files });
-  const implementation = classified.executableFiles.filter((file) => !testPath.test(file));
-  if (implementation.length) return implementation;
-  if (classified.isPureDocs) return classified.docFiles;
-  const behavior = files.filter((file) => !classified.docFiles.includes(file) && !testPath.test(file));
-  return behavior.length ? behavior : classified.executableFiles;
+  return classified.isPureDocs ? classified.docFiles : classified.executableFiles;
 }
 
 export function localProof(root, task, fp, item, verify) {
   const expected = targets(root, item.files);
   const changed = expected.filter((f) => fp.files.includes(f));
-  if (!changed.length) return { reason: 'missing_implementation', expected };
+  if (!changed.length || changed.length !== expected.length) return { reason: 'missing_implementation', expected };
   if (classifyChangedFiles(root, { files: item.files }).isPureDocs) return { changed };
   const tests = new Set(item.files.filter((f) => testPath.test(f)));
   const fresh = verify?.ok && verify.status === 'pass' && verify.antiGaming === true &&
@@ -30,10 +36,14 @@ export function localProof(root, task, fp, item, verify) {
   return { changed,
     tests: [...tests],
     reason: fresh ? 'select_executed_tests' : 'verify_current_diff',
-    commands: fresh ? verify.testCommands : [] };
+    verification: fresh ? verify : null };
 }
 
 export function provenTests(root, proof, tests) {
   return Array.isArray(tests) && tests.length > 0 && proof.tests.every((file) => tests.includes(file)) &&
-    tests.every((name) => typeof name === 'string' && testPath.test(name) && testMentioned(root, proof.commands, name));
+    Boolean(proof.verification) &&
+    tests.every((name) => typeof name === 'string' && testPath.test(name) &&
+      testMentioned(root, proof.verification.testCommands, name)) &&
+    linksImplementation(proof.changed.filter((file) => fs.existsSync(safePath(root, file))),
+      tests, proof.verification);
 }

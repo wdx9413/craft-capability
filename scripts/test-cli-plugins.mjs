@@ -172,7 +172,10 @@ test("shipped Super Code hook generates a usable handoff outside the source tree
   const manual = plan();
   assert.equal(manual.status, 1);
   assert.equal(JSON.parse(manual.stdout).action, "WAIT_PLAN");
-  const auto = plan("--mode", "auto");
+  const pending = plan('--mode', 'auto');
+  assert.equal(pending.status, 1);
+  assert.equal(JSON.parse(pending.stdout).action, 'WAIT_PLAN');
+  const auto = plan('--mode', 'auto', '--approve-plan');
   assert.equal(auto.status, 0);
   assert.equal(JSON.parse(auto.stdout).action, "IMPLEMENT");
 });

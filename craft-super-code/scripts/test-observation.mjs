@@ -235,7 +235,7 @@ test('unreadable, absent and oversized execution proofs never authorize a mapped
   const dir = path.join(root, 'coverage');
   fs.mkdirSync(dir);
   const file = 'test-app.mjs';
-  write(file, 'assert.equal(1, 2);');
+  write(file, 'assert.equal(x, 2);');
   const cmd = `node --test ${file}`;
   assert.equal(readAssertions(root, dir, 'node --test'), false);
   assert.equal(readAssertions(root, dir, cmd), false);
@@ -248,7 +248,7 @@ test('unreadable, absent and oversized execution proofs never authorize a mapped
   assert.equal(result.assertionsRun, false);
   const { pathToFileURL } = await import('node:url');
   const proof = { url: pathToFileURL(fs.realpathSync(path.join(root, file))).href, functions: [{ ranges: [] }] };
-  write(file, 'assert.equal(1, 2);'.repeat(2001));
+  write(file, 'assert.equal(x, 2);'.repeat(2001));
   proof.functions[0].ranges = Array(2000).fill({ startOffset: 0, endOffset: 5, count: 1 });
   const over = collectAssertions(cmd, root, (folder) => {
     fs.writeFileSync(path.join(folder, 'large'), JSON.stringify({ result: [proof] }));
@@ -265,7 +265,7 @@ test('worker evidence has a per-file cap and a bounded aggregate budget', async 
   fs.mkdirSync(dir);
   const names = ['one.mjs', 'two.mjs'];
   const sources = names.map((name) => {
-    write(name, 'assert.equal(1, 1);');
+    write(name, 'assert.equal(x, 1);');
     return { url: pathToFileURL(fs.realpathSync(path.join(root, name))).href,
       functions: [{ ranges: [{ startOffset: 0, endOffset: 20, count: 1 }] }] };
   });

@@ -126,7 +126,7 @@ export function inspectStages(root, dir, task, fp, receipts, product) {
         if (work.next) {
           const proof = localProof(root, task, fp, work.next.current, receipts.verify);
           const required = { ...proof };
-          delete required.commands;
+          delete required.verification;
           return { next: { ...work.next, progress, required, completed }, progress, file, saved, proof };
         }
         key = hash([key, work.binding]);
@@ -179,7 +179,7 @@ export function recordStage(root, task, inspection, input, actor, validate) {
         requireInput(provenTests(root, proof, input.tests), '请在当前差异上验证交付项并指定实际运行的测试');
         entry.tests = input.tests;
         entry.testSnapshot = testSnapshot(root, entry.tests);
-        entry.verification = hash(proof.commands);
+        entry.verification = hash(proof.verification);
       }
       entry.files = proof.changed;
     }

@@ -1,4 +1,4 @@
-import { targets } from './lib/progress.mjs';
+import { localProof, targets } from './lib/progress.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -25,9 +25,9 @@ function repo(t) {
   write('app.js', 'old\n');
   git('add', '.');
   git('-c', 'user.name=test', '-c', 'user.email=fixture', 'commit', '-qm', 'init');
-  const run = (script, args, code = 0) => {
+  const run = (script, args, code = 0, session = 'author') => {
     const res = spawnSync(process.execPath, [fileURLToPath(new URL(script + '.mjs', import.meta.url)), ...args, '--json'], {
-      cwd: root, encoding: 'utf8', env: { ...process.env, SC_TASK_ID: 'quality', SC_SESSION_ID: 'author' } });
+      cwd: root, encoding: 'utf8', env: { ...process.env, SC_TASK_ID: 'quality', SC_SESSION_ID: session } });
     assert.equal(res.status, code, res.stderr + res.stdout);
     return res.stdout ? JSON.parse(res.stdout) : null;
   };
@@ -63,14 +63,14 @@ test('risk escalates design review and branch audit before delivery', (t) => {
   assert.ok(p.lifecycle.some((row) => row.stage === 'audit'));
   assert.equal(run('craft-delivery', ['status'], 3).pending, 'requirements');
   assert.equal(run('craft-delivery', ['advance']).action, 'requirements');
-  plan(['--public-api-change', '--files', 'app.js']);
+  plan(['--public-api-change', '--files', 'app.js', '--approve-plan']);
   assert.match(run('craft-delivery', ['advance']).stage.guidance.join(' '), /接口文档/u);
 });
 
 
 test('independent design, evidence freshness, audit, docs, QA and local experience', (t) => {
   const { root, write, run, plan } = repo(t);
-  write('test-query.js', 'import assert from "node:assert"; assert.equal(2+2,4);');
+  write('test-query.js', 'import assert from "node:assert"; import {query} from "./app.js"; assert.equal(query,42);');
   plan(['--public-api-change', '--files', 'app.js,README.md,test-query.js']);
   const guard = () => decideWriteGuard({ cwd: root, hook_event_name: 'PreToolUse', tool_name: 'Write', tool_input: { file_path: path.join(root, 'app.js') } }, { env: { SC_TASK_ID: 'quality' } });
   assert.equal(guard().hookSpecificOutput.permissionDecision, 'deny');
@@ -103,19 +103,38 @@ test('independent design, evidence freshness, audit, docs, QA and local experien
   write('README.md', '查询成功返回订单');
   assert.equal(next().action, 'map');
   const row = { item: '返回订单', files: ['app.js'], tests: ['test-query.js'], entry: '查询', expected: '订单' };
-  recordDelivery(root, 'quality', 'map', 'author', [row]);
+  const mapData = ['map', '--data', JSON.stringify([row]), '--actor'];
+  assert.throws(() => run('craft-delivery', [...mapData, 'other']), /实现会话/u);
+  run('craft-delivery', [...mapData, 'author']);
   const diffHash = computeTargetFingerprint(root).digest;
   const receipt = (name, data) => recordTaskEvidence(root, name, { diffHash, ok: true, status: 'pass', ...data }, { taskId: 'quality' });
-  receipt('verify', { antiGaming: true, testCommands: ['node --test test-query.js'] });
+  assert.equal(runVerify({ root,
+    taskId: 'quality',
+    mode: 'test',
+    antiGaming: true,
+    command: 'node --test test-query.js' }).exitCode, 0);
   assert.equal(next().action, 'coverage');
   receipt('coverage', { lines: { total: 1, covered: 1 }, branches: { total: 0, covered: 0 } });
   assert.equal(next().action, 'review');
-  receipt('review', { verdict: 'LGTM' });
+  const review = (actor, summary, code) => run('craft-review', ['--record-verdict', 'LGTM',
+    '--actor', actor, '--summary', summary], code);
+  review('reviewer', '已核对订单查询边界', 2);
+  review('author', 'LGTM', 2);
+  review('author', '已核对订单查询边界', 2);
+  receipt('review', { verdict: 'LGTM', actor: 'author' });
+  assert.equal(next().reason, 'independent_review_required');
+  const independent = (summary, code) => run('craft-review', ['--record-verdict', 'LGTM',
+    '--actor', 'reviewer', '--summary', summary], code, 'reviewer');
+  independent('LGTM', 2);
+  independent('', 2);
+  independent('已核对订单查询边界', 0);
   complete('audit');
   const docs = next().stage;
   stage(docs, {}, 2);
   stage(docs, { document: 'README.md' });
   assert.equal(next().action, 'qa');
+  assert.throws(() => run('craft-delivery', ['qa', '--actor', 'tester', '--data', JSON.stringify([{
+    item: '返回订单', result: 'pass', observed: '成功', evidence: '通过' }])]), /独立会话/u);
   const qa = (result) => recordDelivery(root, 'quality', 'qa', 'tester', [{ item: '返回订单', result, observed: '返回订单', evidence: '从查询入口回读' }]);
   qa('fail');
   assert.equal(next().action, 'repair');
@@ -131,6 +150,8 @@ test('independent design, evidence freshness, audit, docs, QA and local experien
   complete('learn');
   assert.equal(next().action, 'acceptance_gate');
   assert.equal(run('craft-delivery', ['status']).decisions.learn.length, 3);
+  receipt('review', { verdict: 'LGTM', actor: 'another-reviewer' });
+  assert.equal(run('craft-delivery', ['status'], 3).productReady, false);
   const draft = JSON.parse(fs.readFileSync(path.join(root, '.craft/tmp/ctx-drafts.jsonl'), 'utf8'));
   assert.equal(draft.taskId, 'quality');
   assert.equal(draft.source, 'retrospective');
@@ -174,7 +195,8 @@ test('missing acceptance, forced review and plan changes keep previous receipts 
   assert.equal(advance().action, 'review');
   recordTaskEvidence(root, 'review', { verdict: 'FINDINGS', status: 'fail', diffHash: computeTargetFingerprint(root).digest });
   assert.equal(advance().action, 'repair');
-  plan(['--files', 'README.md', '--branch-threshold', '80']);
+  assert.equal(plan(['--files', 'README.md', '--branch-threshold', '80'], 1).action, 'WAIT_PLAN');
+  plan(['--files', 'README.md', '--branch-threshold', '80', '--approve-plan']);
   plan(['--files', 'README.md', '--branch-threshold', '100']);
   assert.equal(advance().action, 'review');
 });
@@ -267,8 +289,8 @@ test('ordinary plan schedules independent outcomes and refreshes affected work b
   assert.equal(guard('app.js').continue, true);
   assert.deepEqual(run('craft-delivery', ['status'], 3).progress.waiting, ['help']);
   submit(first, {}, 2);
-  write('test-query.js', 'import assert from "node:assert"; assert.equal(2+2,4);');
-  write('app.js', 'new query');
+  write('test-query.js', 'import assert from "node:assert"; import {query} from "./app.js"; assert.equal(query,42);');
+  write('app.js', 'export const query = 42;');
   submit(first, {}, 2);
   submit(next().stage, { result: 'blocked', evidence: ['等待本地测试'] });
   assert.equal(next().stage.status, 'blocked');
@@ -305,7 +327,7 @@ test('ordinary plan schedules independent outcomes and refreshes affected work b
   recordDelivery(root, 'quality', 'map', 'author', rows);
   assert.equal(next().action, 'map');
   assert.equal(run('craft-delivery', ['status'], 3).progress.completed.length, 2);
-  write('app.js', 'better query');
+  write('app.js', 'export const query = Number(42);');
   assert.equal(run('craft-delivery', ['import', ...transfer]).resume, null);
   assert.equal(next().stage.current.id, 'query');
   submit(next().stage, { tests }, 2);
@@ -316,7 +338,7 @@ test('ordinary plan schedules independent outcomes and refreshes affected work b
 
 test('planned behavior cannot close on documentation, tests alone or a syntax-only verification', (t) => {
   const { plan, run, write, root } = repo(t);
-  plan(['--files', 'app.js,README.md,test-query.js']);
+  plan(['--files', 'app.js,extra.js,README.md,test-query.js']);
   const advance = () => run('craft-delivery', ['drive']);
   for (const stage of ['requirements', 'design', 'outcomes']) {
     const { binding, criteria } = advance().stage;
@@ -328,6 +350,7 @@ test('planned behavior cannot close on documentation, tests alone or a syntax-on
   const exportFile = ['--file', path.join(root, '.craft/tmp/before.json')];
   run('craft-delivery', ['export', ...exportFile]);
   assert.equal(run('craft-delivery', ['import', ...exportFile]).resume.items.length, 1);
+  assert.equal(advance().action, 'implement');
   write('README.md', '查询订单');
   assert.equal(advance().action, 'implement');
   const gate = () => run('classify', ['--gate', 'acceptance', '--mode', 'auto', '--verify-exit', '0'], 1);
@@ -336,6 +359,8 @@ test('planned behavior cannot close on documentation, tests alone or a syntax-on
   write('test-query.js', 'import assert from "node:assert"; assert.equal(2 + 2, 4);');
   assert.equal(advance().action, 'implement');
   write('app.js', 'export const query = 42;');
+  assert.deepEqual(advance().missing, ['extra.js']);
+  write('extra.js', 'export const second = 32;');
   assert.equal(advance().action, 'map');
   recordDelivery(root, 'quality', 'map', 'author', [{ item: '返回订单',
     files: ['README.md'],
@@ -343,9 +368,26 @@ test('planned behavior cannot close on documentation, tests alone or a syntax-on
     entry: '查询订单',
     expected: '返回订单' }]);
   assert.equal(evaluateDeliveryEvidence(root).blockingCheck.reason, 'scenario_files_mismatch');
+  const map = (files) => recordDelivery(root, 'quality', 'map', 'author', [{ item: '返回订单',
+    files,
+    tests: ['test-query.js'],
+    entry: '查询订单',
+    expected: '返回订单' }]);
+  map(['app.js']);
+  assert.equal(evaluateDeliveryEvidence(root).blockingCheck.reason, 'unmapped_implementation');
+  write('test-query.js', 'import assert from "node:assert"; import {query} from "./app.js"; assert.equal(query, 42);');
+  map(['app.js', 'extra.js']);
+  assert.equal(runVerify({ root,
+    taskId: 'quality',
+    mode: 'test',
+    antiGaming: true,
+    command: 'node --test test-query.js' }).exitCode, 0);
+  assert.equal(run('craft-delivery', ['advance']).reason, 'missing_test_or_execution_link');
 });
 
 test('distinguish configuration, test, documentation and implementation commitments', () => {
+  assert.equal(localProof('.', {}, { files: ['app.js'] }, { files: ['app.js', 'settings.json'] }).reason,
+    'missing_implementation');
   assert.deepEqual(targets('.', ['README.md', 'package.json', 'test-a.js']), ['package.json']);
   assert.deepEqual(targets('.', ['README.md', 'test-a.js']), ['test-a.js']);
   assert.deepEqual(targets('.', ['README.md']), ['README.md']);

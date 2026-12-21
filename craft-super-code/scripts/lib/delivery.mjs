@@ -1,3 +1,5 @@
+import { linksImplementation, testPath, validateObservations } from './evidence-integrity.mjs';
+export { testPath } from './evidence-integrity.mjs';
 // Product evidence is local to a task, approved plan and exact workspace diff.
 // Session labels are audit records, not authentication or release permission.
 import { assertionOffsets } from './assertion-evidence.mjs';
@@ -13,8 +15,6 @@ const hash = data => digest(JSON.stringify(data));
 const normalized = rows => [...rows].sort((a, b) => a.localeCompare(b));
 const same = (a, b) => hash(normalized(a)) === hash(normalized(b));
 const removable = new Set(['removed_assertion', 'removed_test_definition', 'deleted_test_file']);
-export const testPath = /(?:^|\/)(?:tests?\/|__tests__\/|test[-_.])|(?:[.-](?:spec|test)\.|Test\.java$|_test\.)/iu;
-
 export function concise(s) {
   requireInput(typeof s === 'string' && s.trim() && s.length <= 500 && !sensitive(s), 'Expected short, non-sensitive evidence');
   return s.trim();
@@ -42,7 +42,10 @@ function load(root, taskId, fp) {
     const receipt = readTaskEvidence(root, kind, state);
     return receipt?.diffHash === fp.digest && !receipt.mutatedDuringRun ? receipt : null;
   };
-  return { items, file, data, verify: read('verify'), review: read('review') };
+  const verify = read('verify');
+  const review = read('review');
+  const evidence = hash([verify, review, read('coverage'), data.rows, data.author]);
+  return { items, file, data, verify, review, evidence, managed: task.lifecycle };
 }
 
 export function testMentioned(root, commands, test) {
@@ -54,15 +57,18 @@ export function testMentioned(root, commands, test) {
   return commands?.some(cmd => cmd.split(/[\s'"]+/u).some(token => token.replace(/^\.\//u, '') === test));
 }
 
-function verified(root, data, verify) {
+function verified(root, data, verify, managed) {
   return data.rows && verify?.ok && verify.status === 'pass' && verify.antiGaming === true &&
-    data.rows.every((row) => row.tests.every((test) => testMentioned(root, verify.testCommands, test)));
+    data.rows.every((row) =>
+      row.tests.every((test) => testMentioned(root, verify.testCommands, test)) &&
+      (!managed || linksImplementation(row.files.filter((f) => fs.existsSync(safePath(root, f))),
+        row.tests, verify)));
 }
 
 export function productStatus(root, taskId, fp) {
-  const { data, items, verify, review } = load(root, taskId, fp);
-  const tested = Boolean(verified(root, data, verify));
-  const fresh = tested && data.verification === hash(verify);
+  const { data, items, verify, review, evidence, managed } = load(root, taskId, fp);
+  const tested = Boolean(verified(root, data, verify, managed));
+  const fresh = tested && data.verification === hash([evidence, data.qa, data.reviewer]);
   const retirement = verify?.retirement;
   const verification = tested ? { at: verify.at, diff: fp.digest, reviewedRemovals: retirement?.ids.length || 0 } : null;
   const rows = items.map(item => {
@@ -103,7 +109,7 @@ export function recordDelivery(root, taskId, action, actor, rows, findings = [])
   const fp = action === 'observe'
     ? evaluateDeliveryEvidence(root, { taskId }).fingerprint
     : computeTargetFingerprint(root);
-  const { file, data, items, verify, review } = load(root, taskId, fp);
+  const { file, data, items, verify, review, evidence, managed } = load(root, taskId, fp);
   const who = concise(actor).toLowerCase();
   requireInput(/^[\w.-]+$/u.test(who), 'Expected a session label');
   requireInput(Array.isArray(rows) && rows.length, 'Expected a nonempty evidence array');
@@ -128,6 +134,9 @@ export function recordDelivery(root, taskId, action, actor, rows, findings = [])
   if (action !== 'retire') requireInput(same(items, rows.map(r => r.item)), 'Map every acceptance item exactly once');
   if (action === 'map') {
     requireInput(!data.author || data.author === who, 'Wrong implementation owner');
+    if (managed && process.env.SC_SESSION_ID) {
+      requireInput(who === process.env.SC_SESSION_ID.toLowerCase(), '映射必须绑定当前实现会话');
+    }
     data.rows = checkMap(root, fp, rows);
     data.author = who;
     invalidateAcceptance(root, taskId);
@@ -138,17 +147,21 @@ export function recordDelivery(root, taskId, action, actor, rows, findings = [])
   } else {
     requireInput(data.rows && who !== data.author, 'Independent actor and current map required');
     if (action === 'qa') {
-      if (readTaskState(root, { taskId }).task.lifecycle) {
+      if (managed) {
+        requireInput(!process.env.SC_SESSION_ID || process.env.SC_SESSION_ID.toLowerCase() === who,
+          '验收必须由独立会话提交');
+        requireInput(who !== review?.actor, '评审和验收需相互独立');
         const pending = evaluateDeliveryEvidence(root, { taskId }).blockingCheck;
         requireInput(!pending || ['qa', 'retro', 'learn'].includes(pending.name), 'Complete earlier stages before QA');
       }
-      requireInput(verified(root, data, verify), 'Run anti-gaming verification naming each mapped test first');
+      requireInput(verified(root, data, verify, managed), 'Run anti-gaming verification naming each mapped test first');
       data.qa = rows.map(r => {
         requireInput(['pass', 'fail', 'blocked'].includes(r.result), 'Invalid QA result');
         return { item: r.item, result: r.result, observed: concise(r.observed), evidence: concise(r.evidence) };
       });
-      data.verification = hash(verify);
+      if (managed) validateObservations(data.qa);
       data.reviewer = who;
+      data.verification = hash([evidence, data.qa, data.reviewer]);
     } else {
       requireInput(action === 'retire' && review?.status === 'pass' && review.verdict === 'LGTM', 'Fresh independent diff review required');
       const ids = findings.map(f => f.id);

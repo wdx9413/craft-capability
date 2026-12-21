@@ -245,7 +245,9 @@ test('plan and acceptance gates distinguish waiting, repair, blocked and ready',
     assert.equal(report.ok, code === 0);
   };
   gate(['--gate', 'plan'], 1, 'WAIT_PLAN');
-  gate(['--mode', 'auto', '--gate', 'plan'], 0, 'IMPLEMENT');
+  gate(['--mode', 'auto', '--gate', 'plan'], 1, 'WAIT_PLAN');
+  gate(['--mode', 'auto', '--gate', 'plan'], 1, 'WAIT_PLAN');
+  gate(['--mode', 'auto', '--gate', 'plan', '--approve-plan'], 0, 'IMPLEMENT');
   const accept = ['--gate', 'acceptance'];
   gate([...accept, '--mode', 'manual', '--verify-exit', '0'], 1, 'BLOCKED');
   const auto = [...accept, '--mode', 'auto'];
@@ -289,7 +291,10 @@ test('plan gate persists task-gate.json with approval state without leaking auto
   const gApproved = JSON.parse(fs.readFileSync(path.join(root, '.craft', 'tmp', 'task-gate.json'), 'utf8'));
   assert.equal(gApproved.approved, true);
 
-  const rAuto = run(['--root', root, '--mode', 'auto', '--gate', 'plan', '--json']);
+  const waitForAuto = run(['--root', root, '--mode', 'auto', '--gate', 'plan', '--json']);
+  assert.equal(waitForAuto.code, 1);
+  assert.equal(JSON.parse(waitForAuto.stdout).action, 'WAIT_PLAN');
+  const rAuto = run(['--root', root, '--mode', 'auto', '--gate', 'plan', '--approve-plan', '--json']);
   assert.equal(rAuto.code, 0);
   const gAuto = JSON.parse(fs.readFileSync(path.join(root, '.craft', 'tmp', 'task-gate.json'), 'utf8'));
   assert.equal(gAuto.approved, true);
@@ -389,4 +394,64 @@ test('方案摘要只补充检查，不将原文作为命中词输出', () => {
   assert.deepEqual(report.riskHits, []);
   assert.ok(report.reasonCodes.includes('RISK_TOPIC'));
   assert.doesNotMatch(JSON.stringify(report), /调整公共/);
+});
+
+test('approved delivery commitments cannot be lowered by repeating a replan', () => {
+  const root = makeRoot();
+  const flags = ['--root', root, '--task-id', 'guard', '--gate', 'plan'];
+  const gate = (...args) => JSON.parse(run([...flags, '--json', ...args]).stdout);
+  const feature = ['--files', 'app.js,test-app.js', '--public-api-change', '--state-or-concurrency'];
+  const auto = ['--mode', 'auto', ...feature];
+  assert.equal(gate('--approve-plan', ...feature, '--line-threshold', '85').action, 'IMPLEMENT');
+  assert.match(gate(...auto).blockingReason, /手动/u);
+  assert.match(gate(...auto).blockingReason, /等待确认/u);
+  assert.equal(gate(...auto, '--approve-plan').action, 'IMPLEMENT');
+  assert.equal(gate(...auto, '--files', 'app.js,test-app.js,README.md').action, 'IMPLEMENT');
+  const lowered = gate('--mode', 'auto', '--files', 'README.md,test-app.js',
+    '--line-threshold', '80', '--branch-threshold', '75');
+  assert.equal(lowered.human_confirmation_required, true);
+  for (const reason of ['功能实现', '接口兼容', '状态与并发', '行覆盖率', '分支覆盖率']) {
+    assert.ok(lowered.blockingReason.includes(reason));
+  }
+  assert.equal(gate('--mode', 'auto', '--files', 'README.md').action, 'WAIT_PLAN');
+  assert.equal(gate(...auto, '--approve-plan').action, 'IMPLEMENT');
+  assert.equal(gate(...auto, '--files', 'test-app.js').action, 'WAIT_PLAN');
+  assert.equal(gate(...auto, '--approve-plan').action, 'IMPLEMENT');
+  assert.match(run([...flags, ...auto, '--files', 'README.md']).stdout, /功能实现/u);
+});
+
+test('an initial threshold and normal scope changes remain automatic', () => {
+  const root = makeRoot();
+  const gate = (...args) => JSON.parse(run(['--root', root, '--task-id', 'guard', '--json', '--gate',
+    'plan', '--mode', 'auto', ...args]).stdout);
+  assert.equal(gate('--files', 'app.js', '--line-threshold', '55').action, 'IMPLEMENT');
+  assert.equal(gate('--files', 'app.js,other.js', '--line-threshold', '60').action, 'IMPLEMENT');
+  assert.equal(gate('--files', 'app.js,other.js', '--line-threshold', '59').action, 'WAIT_PLAN');
+  assert.equal(gate('--files', 'other.js', '--approve-plan').action, 'IMPLEMENT');
+  assert.equal(gate('--files', 'other.js', '--branch-threshold', '80').action, 'WAIT_PLAN');
+});
+
+test('a partial implementation scope reduction needs explicit approval', () => {
+  const root = makeRoot();
+  const gate = (...args) => JSON.parse(run(['--root', root, '--task-id', 'reduce', '--json',
+    '--gate', 'plan', '--mode', 'auto', ...args]).stdout);
+  assert.equal(gate('--files', 'a.js,b.js').action, 'IMPLEMENT');
+  const file = path.join(root, '.craft/tmp/tasks/reduce/state.json');
+  const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+  delete data.thresholds;
+  fs.writeFileSync(file, JSON.stringify(data));
+  const reduced = gate('--files', 'a.js');
+  assert.equal(reduced.action, 'WAIT_PLAN');
+  assert.match(reduced.blockingReason, /移除了 1 个原定功能实现文件/u);
+  assert.equal(gate('--files', 'a.js', '--approve-plan').action, 'IMPLEMENT');
+});
+
+test('changing only configuration commitments needs confirmation too', () => {
+  const root = makeRoot();
+  const gate = (files, ...args) => JSON.parse(run(['--root', root, '--task-id', 'config', '--json',
+    '--gate', 'plan', '--mode', 'auto', '--files', files, ...args]).stdout);
+  assert.equal(gate('settings.json,README.md').action, 'IMPLEMENT');
+  assert.equal(gate('README.md').action, 'WAIT_PLAN');
+  assert.equal(gate('settings.json,app.js', '--approve-plan').action, 'IMPLEMENT');
+  assert.equal(gate('app.js').action, 'WAIT_PLAN');
 });

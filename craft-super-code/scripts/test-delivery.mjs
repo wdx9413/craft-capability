@@ -35,7 +35,7 @@ function fixture(t, parent = os.tmpdir()) {
     return result.stdout ? JSON.parse(result.stdout) : result.stderr;
   }
   const verify = opts => runVerify({ root, mode: 'test', command: 'node --test test-app.mjs', antiGaming: true, ...opts });
-  const review = () => recordTaskEvidence(root, 'review', { diffHash: computeTargetFingerprint(root).digest, status: 'pass', verdict: 'LGTM' });
+  const review = () => recordTaskEvidence(root, 'review', { diffHash: computeTargetFingerprint(root).digest, status: 'pass', verdict: 'LGTM', actor: 'reviewer' });
   const row = { item: 'switch', files: ['app.mjs'], tests: ['test-app.mjs'], entry: 'open settings', expected: 'switch is enabled' };
   const observation = { item: 'switch', result: 'pass', observed: 'switch enabled in settings', evidence: 'checked visible label and toggled' };
   return { root, cli, verify, review, row, observation, write, plan };
@@ -127,8 +127,8 @@ for (const mode of ['manual', 'auto']) {
       const result = spawnSync(process.execPath, [path.join(import.meta.dirname, 'classify.mjs'), '--root', root, '--json', '--mode', mode, '--task-id', 'task', '--acceptance', 'switch', '--files', 'app.mjs,test-app.mjs', '--gate', ...args], { cwd: root, encoding: 'utf8' });
       return JSON.parse(result.stdout);
     }
-    assert.equal(gate('plan').action, mode === 'manual' ? 'WAIT_PLAN' : 'IMPLEMENT');
-    if (mode === 'manual') assert.equal(gate('plan', '--approve-plan').action, 'IMPLEMENT');
+    assert.equal(gate('plan').action, 'WAIT_PLAN');
+    assert.equal(gate('plan', '--approve-plan').action, 'IMPLEMENT');
     const complete = (name) => {
       const { stage } = cli('advance');
       assert.equal(stage.stage, name);
@@ -151,6 +151,8 @@ for (const mode of ['manual', 'auto']) {
     complete('documentation');
     const pending = gate('acceptance', '--verify-exit', '0');
     assert.equal(pending.blockingReason, 'product_acceptance_pending', JSON.stringify(pending));
+    cli('qa', [observation], 'reviewer', 2);
+    cli('qa', [{ ...observation, observed: '通过' }], 'qa', 2);
     cli('qa', [observation], 'qa');
     complete('retro');
     assert.equal(gate('acceptance', '--verify-exit', '0').action, mode === 'manual' ? 'WAIT_ACCEPTANCE' : 'READY');

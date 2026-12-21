@@ -16,6 +16,7 @@
  */
 import fs from 'node:fs';
 import { lifecyclePlan } from './lib/lifecycle.mjs';
+import { implementationFiles } from './lib/progress.mjs';
 import { productStatus } from './lib/delivery.mjs';
 import {currentTaskId} from './lib/continuity.mjs';
 import path from 'node:path';
@@ -500,6 +501,29 @@ function gateAction(report, options) {
   return manual ? 'WAIT_ACCEPTANCE' : 'READY';
 }
 
+function replanReasons(root, previous, report, files) {
+  const reasons = [];
+  if (report.objectiveChanged) reasons.push('任务目标已变化');
+  if (report.droppedAcceptance.length) reasons.push('移除了原验收场景');
+  // WAIT_PLAN stores the proposed plan. Repeating it must not turn the proposal into approval.
+  if (!previous.approved) reasons.push('上次计划变更仍在等待确认');
+  if (previous.mode === 'manual' && report.mode === 'auto') reasons.push('手动确认改为自动完成');
+  if (!previous.approvedPlanHash) return reasons;
+  const retained = new Set(implementationFiles(root, files));
+  const removed = implementationFiles(root, previous.scopeFiles)
+    .filter((file) => !retained.has(file));
+  if (removed.length) reasons.push(`移除了 ${removed.length} 个原定功能实现文件`);
+  for (const check of previous.checks) {
+    if (!report.checks.includes(check)) reasons.push(`移除了${check}检查`);
+  }
+  for (const [key, name] of [['lineThreshold', '行'], ['branchThreshold', '分支']]) {
+    const before = previous.thresholds?.[key] ?? 100;
+    const after = report.thresholds[key];
+    if (after < before) reasons.push(`${name}覆盖率门槛从 ${before}% 降至 ${after}%`);
+  }
+  return reasons;
+}
+
 function formatText(report) {
   const yesNo = (value) => (value ? 'YES' : 'NO');
   const lines = [
@@ -520,6 +544,7 @@ function formatText(report) {
   if (report.contractHints?.length > 0) {
     lines.push(`contractHints: ${report.contractHints.map((h) => `${h.kind}(${h.command})`).join('; ')}`);
   }
+  if (report.confirmationReasons) lines.push(report.blockingReason);
   if (report.action) lines.push(`action: ${report.action}`);
   return lines.join('\n');
 }
@@ -651,9 +676,15 @@ export function main(argv = process.argv.slice(2)) {
     if (previous && previous.taskId === report.taskId) {
       report.objectiveChanged = previous.planSummary !== options.planSummary;
       report.droppedAcceptance = previous.acceptanceItems.filter(item => !options.acceptance.includes(item));
-      if (options.gate === 'plan' && !options.approvePlan && (report.objectiveChanged || report.droppedAcceptance.length)) {
-        report.action = 'WAIT_PLAN';
-        report.ok = false;
+      if (options.gate === 'plan' && !options.approvePlan) {
+        const reasons = replanReasons(root, previous, report, options.files);
+        if (reasons.length) {
+          report.action = 'WAIT_PLAN';
+          report.ok = false;
+          report.human_confirmation_required = true;
+          report.confirmationReasons = reasons;
+          report.blockingReason = `请确认计划变更。${reasons.join('。')}。`;
+        }
       }
     }
     persistTaskGate(root, report, options);

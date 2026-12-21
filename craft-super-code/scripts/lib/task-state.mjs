@@ -579,12 +579,21 @@ export function evaluateDeliveryEvidence(root, options = {}) {
       { verify: verifyRec, coverage: covRec, review: reviewRec }, product);
     const next = lifecycle.next;
     const items = lifecycle.progress?.items;
+    if (product.author && review.status === 'pass' && (!reviewRec.actor || reviewRec.actor === product.author)) {
+      ordered.unshift(['review', { status: 'unverified', reason: 'independent_review_required' }]);
+    }
     if (product.author && items && product.rows.some((row) => items.some((item) =>
       item.scenarios.includes(row.item) && !targets(resolvedRoot, item.files).some((f) => row.files.includes(f))))) {
       ordered.unshift(['map', { status: 'unverified', reason: 'scenario_files_mismatch' }]);
     }
-    if (hasChanges && !targets(resolvedRoot, task.scopeFiles).some((file) => fp.files.includes(file))) {
-      ordered.unshift(['implement', { status: 'unverified', reason: 'missing_implementation' }]);
+    if (product.author && ordered[0][0] !== 'map' && targets(resolvedRoot, fp.files).some((file) =>
+      !product.rows.some((row) => row.files.includes(file)))) {
+      ordered.unshift(['map', { status: 'unverified', reason: 'unmapped_implementation' }]);
+    }
+    const missing = targets(resolvedRoot, task.scopeFiles)
+      .filter((file) => !fp.files.includes(file));
+    if (hasChanges && missing.length) {
+      ordered.unshift(['implement', { status: 'unverified', reason: 'missing_implementation', missing }]);
     }
     if (next?.before || next?.stage === 'deliver') ordered.unshift([next.stage, { status: 'unverified', reason: next.stage }]);
     else if (hasChanges) {

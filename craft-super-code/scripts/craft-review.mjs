@@ -22,6 +22,7 @@ import { loadCraftConfig } from "craft-common-base/craft-config";
 import { recordTrace } from "craft-common-base/trace";
 import { LocalJsonSettingsSource } from "craft-common-settings/settings-source";
 import { Sanitizer, EXTENDED_RULES } from '@craft/capability-datasec/rules';
+import { productStatus } from './lib/delivery.mjs';
 import { computeTargetFingerprint } from "./lib/diff-fingerprint.mjs";
 import { readTaskState, recordTaskEvidence } from "./lib/task-state.mjs";
 import { loadSecurityGuidance } from "./lib/security-patterns.mjs";
@@ -128,6 +129,7 @@ export function parseReviewArgs(argv) {
     backend: "auto",
     files: [],
     codeOnly: false,
+    actor: null,
     recordVerdict: null,
     summary: "",
     dryRun: false,
@@ -147,6 +149,7 @@ export function parseReviewArgs(argv) {
     else if (arg === "--backend") args.backend = argv[++i] || "";
     else if (arg === "--files") args.files = String(argv[++i] || "").split(",").map((s) => s.trim()).filter(Boolean);
     else if (arg === "--code-only") args.codeOnly = true;
+    else if (arg === '--actor') args.actor = argv[++i];
     else if (arg === "--record-verdict") args.recordVerdict = String(argv[++i] || "").toUpperCase();
     else if (arg === "--summary") args.summary = argv[++i] || "";
     else if (arg === "--dry-run") args.dryRun = true;
@@ -378,11 +381,22 @@ export async function runReview(options, deps = {}) {
       ? fp.digest
       : (deps.diff !== undefined ? createHash("sha256").update(String(deps.diff || "")).digest("hex").slice(0, 16) : null);
     const verdict = options.recordVerdict;
+    const actor = (options.actor || process.env.SC_SESSION_ID || '').toLowerCase();
+    const { task } = readTaskState(repoRoot, { taskId });
+    if (task?.lifecycle && task.acceptanceItems.length && verdict === 'LGTM') {
+      if (productStatus(repoRoot, taskId, fp).author === actor ||
+          !/^[\w.-]{1,128}$/u.test(actor) || (process.env.SC_SESSION_ID &&
+          actor !== process.env.SC_SESSION_ID.toLowerCase()) || !options.summary?.trim() ||
+          /^(?:LGTM|pass|ok|通过|已验证)$/iu.test(options.summary.trim())) {
+        return { exitCode: 2, verdict: 'UNVERIFIED', text: '独立评审者需使用自己的会话身份和具体检查结论' };
+      }
+    }
     const modelLabel = options.model || "subagent";
     const summary = options.summary || verdict;
     const status = options.files?.length || options.codeOnly || !diffHash ? "unverified" : (verdict === "LGTM" ? "pass" : "fail");
     persistReviewOutcome(repoRoot, {
       verdict,
+      actor,
       model: modelLabel,
       diffHash,
       beforeDigest: fp.digest,
@@ -521,6 +535,7 @@ export async function runReview(options, deps = {}) {
   const status = mutatedDuringRun || rawDiff.trim() !== diff.trim() || !diffHash ? "unverified" : (allLgtm ? "pass" : "fail");
   persistReviewOutcome(repoRoot, {
     verdict,
+    actor: modelLabel?.toLowerCase(),
     model: modelLabel,
     diffHash,
     beforeDigest: beforeFp.digest,
@@ -573,7 +588,7 @@ export async function main(argv = process.argv.slice(2)) {
     return 2;
   }
   if (options.help) {
-    process.stdout.write("Usage: craft-review [--root DIR] [--base REF|--staged] [--req TEXT] [--impact TEXT] [--context-file FILE] [--backend auto|api|codex|claude] [--model ID] [--record-verdict LGTM|FINDINGS --summary TEXT] [--dry-run] [--json]\n");
+    process.stdout.write('Usage: craft-review [--root DIR] [--base REF|--staged] [--req TEXT] [--impact TEXT] [--context-file FILE] [--backend auto|api|codex|claude] [--model ID] [--record-verdict LGTM|FINDINGS --actor SESSION --summary TEXT] [--dry-run] [--json]\n');
     return 0;
   }
   const result = await runReview(options);

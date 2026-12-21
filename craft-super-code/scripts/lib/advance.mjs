@@ -32,7 +32,10 @@ function nextAction(root, taskId, evidence = evaluateDeliveryEvidence(root, { ta
   if (evidence.blockingCheck?.name === 'scope') return { action: 'revise_scope', mode };
   if (stage?.stage === 'deliver') return { action: 'deliver', mode, stage };
   if (stage?.before) return { action: stage.stage, mode, stage };
-  if (fingerprint.clean || evidence.blockingCheck?.name === 'implement') return { action: 'implement', mode };
+  if (fingerprint.clean) return { action: 'implement', mode };
+  if (evidence.blockingCheck?.name === 'implement') {
+    return { action: 'implement', mode, missing: evidence.blockingCheck.missing };
+  }
   const scope = new Set(task.scopeFiles);
   if (fingerprint.files.some((file) => !scope.has(file))) return { action: 'revise_scope', mode };
   if (task.lifecycle && evidence.fileClasses.isPureDocs) {
@@ -53,7 +56,9 @@ function nextAction(root, taskId, evidence = evaluateDeliveryEvidence(root, { ta
   if (!status.verification || checks.verify.status === 'unverified') {
     const runnable = checks.verify.status !== 'pass'
       && tests.every((file) => scope.has(file) && /^[\w][\w./-]*\.[cm]?js$/u.test(file));
-    return { ...step(runnable ? 'verify' : 'verify_external', checks.verify.reason), tests };
+    return { ...step(runnable ? 'verify' : 'verify_external', checks.verify.status === 'pass'
+      ? 'missing_test_or_execution_link' : checks.verify.reason),
+    tests };
   }
   if (stage && evidence.blockingCheck?.name === stage.stage) return { action: stage.stage, mode, stage };
   if (evidence.blockingCheck && evidence.blockingCheck.name !== 'qa') {

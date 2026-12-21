@@ -411,6 +411,7 @@ export function runVerify(options, deps = {}) {
   let combinedRaw = "";
   const testCommands = [];
   const assertionEvidence = [];
+  const nodeExecution = [];
   for (const cmd of commands) {
     const res = runAntiGaming && /^node --test /u.test(cmd)
       ? collectAssertions(cmd, repoRoot, (directory) => execFn(cmd, repoRoot, timeoutMs, directory))
@@ -424,6 +425,7 @@ export function runVerify(options, deps = {}) {
         /^(?:node --test |(?:python3? -m )?pytest |go test |(?:npx )?(?:vitest|jest) )/u.test(cmd) &&
         !/[;&|<>\x60$\r\n]|--(?:test-name-pattern|test-skip-pattern|test-only|test-shard|grep|filter|shard|changedSince|onlyChanged|collect-only|listTests|testNamePattern)|\s-(?:[kt]|m(?!\s+pytest\b)|(?:run|skip)\b)/u.test(cmd) && /(?:\b[1-9]\d* passed\b|(?:ℹ|#) pass [1-9]\d*\b|^ok\s+\S+\s+[\d.]+s)/mu.test(raw)) {
       testCommands.push(cmd);
+      if (res.nodeExecution) nodeExecution.push(res.nodeExecution);
     }
     combinedRaw += `${raw}\n`;
     if (res.exitCode !== 0) {
@@ -628,6 +630,7 @@ export function runVerify(options, deps = {}) {
     ...evidenceMeta,
     testCommands,
     assertionEvidence,
+    nodeExecution,
     antiGaming: runAntiGaming,
     retirement,
     ctxUseId: options.ctxUseId,
@@ -659,6 +662,7 @@ export function runVerify(options, deps = {}) {
     breakerOpen: false,
     text: passText,
     assertionEvidence,
+    nodeExecution,
     ...(activeCtxIds.length > 0 ? { ctxSessionIds: activeCtxIds } : {}),
     ...(capturedDraft ? { capturedDraft } : {}),
   };
