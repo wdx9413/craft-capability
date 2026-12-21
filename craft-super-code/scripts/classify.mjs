@@ -15,6 +15,10 @@
  * 2 用法/IO 错误。--json 时 stdout 仅输出单行 JSON，日志与错误走 stderr。
  */
 import fs from 'node:fs';
+import { knowledgeEntries } from 'craft-common-base/context-assets';
+import { detect } from './detect-stack.mjs';
+import { projectPolicy } from './lib/project-policy.mjs';
+import { documentImpact } from './lib/document-impact.mjs';
 import { readBaseline } from './lib/source-baseline.mjs';
 import { lifecyclePlan } from './lib/lifecycle.mjs';
 import { implementationFiles } from './lib/progress.mjs';
@@ -450,6 +454,7 @@ export function collectSignals(root, options = {}) {
   const acceptanceItems = Array.isArray(options.acceptanceItems) ? options.acceptanceItems : [];
   const thresholds = options.thresholds;
   const planHash = computePlanHash({
+    configuration: options.configuration,
     requirementsBaseline: options.requirementsBaseline,
     thresholds,
     constraints: options.constraints,
@@ -483,6 +488,7 @@ export function collectSignals(root, options = {}) {
     artifacts,
     ci,
     tests,
+    protectedPatterns,
     protectedHits,
     riskHits,
     checks,
@@ -539,7 +545,9 @@ function formatText(report) {
   const yesNo = (value) => (value ? 'YES' : 'NO');
   const lines = [
     `classify: root=${report.root}`,
-    `stack: ${report.stack ? JSON.stringify(report.stack) : '(none)'}`,
+    'stack: ' + JSON.stringify(report.stack || report.project.stack.languages),
+    'knowledge: ' + report.project.knowledge.join(', '),
+    'coverage: ' + JSON.stringify(report.configuration.thresholds) + ' ' + JSON.stringify(report.configuration.sources),
     `artifacts: ${ARTIFACT_KEYS.map((key) => `${key}=${yesNo(report.artifacts[key])}`).join('  ')}`,
     `ci: ${yesNo(report.ci)}  tests: ${yesNo(report.tests)}`,
     `protectedHits: ${report.protectedHits.join(', ') || '(none)'}`,
@@ -566,6 +574,7 @@ function persistTaskGate(root, report, options) {
       const evidence = evaluateDeliveryEvidence(root, { taskId: report.taskId });
       const task = evidence.taskState.task;
       const samePlan = evidence.taskState.effectiveApproved && task.planHash === report.planHash && task.mode === report.mode;
+      report.maintenance = evidence.maintenance;
       report.approved = Boolean(samePlan);
       report.planVersion = task?.planVersion;
       report.deliveryStatus = samePlan ? evidence.deliveryStatus : 'pending';
@@ -603,6 +612,7 @@ function persistTaskGate(root, report, options) {
         taskId: report.taskId,
         planHash: report.planHash,
         thresholds: report.thresholds,
+        configuration: report.configuration,
         requirementsBaseline: report.requirementsBaseline,
         lifecycle: true,
         planSummary: options.planSummary || '',
@@ -665,10 +675,8 @@ export function main(argv = process.argv.slice(2)) {
     if (!options.acceptance.length) options.acceptance = prior.task.acceptanceItems;
     options.requirementsFile ??= prior.task.requirementsBaseline?.file;
   }
-  const thresholds = {
-    lineThreshold: options.lineThreshold ?? prior.task?.thresholds?.lineThreshold ?? 100,
-    branchThreshold: options.branchThreshold ?? prior.task?.thresholds?.branchThreshold ?? 100,
-  };
+  const configuration = projectPolicy(root, options, prior.stale ? undefined : prior.task?.configuration, !options.gate);
+  const { thresholds } = configuration;
   let requirementsBaseline;
   let sourceError;
   if (options.requirementsFile) {
@@ -680,6 +688,7 @@ export function main(argv = process.argv.slice(2)) {
     }
   }
   const report = collectSignals(root, {
+    configuration,
     requirementsBaseline,
     thresholds,
     mode: options.mode,
@@ -693,6 +702,23 @@ export function main(argv = process.argv.slice(2)) {
     constraints: options.constraints,
     acceptanceItems: options.acceptance,
   });
+  report.configuration = configuration;
+  const entries = ['AGENTS.md','README.md',...Object.values(configuration.docs)];
+  const present = knowledgeEntries(root,options.files,Object.values(configuration.docs));
+  const detected = detect(root);
+  // Project commands can contain private values. Only expose script entry names here.
+  if (detected.languages.includes('javascript/typescript')) {
+    const scripts = readJsonSafe(path.join(root,'package.json'))?.scripts ?? {};
+    for (const [key,value] of Object.entries(detected.commands)) {
+      if (!value) continue;
+      const name = Object.keys(scripts).find(n => scripts[n] === value && /^[a-z][a-z0-9:._-]*$/i.test(n));
+      detected.commands[key] = name ? 'package.json#scripts.' + name : 'package.json#scripts';
+    }
+  }
+  report.project = {stack:detected, knowledge:present, missing:entries.filter(f=>!present.includes(f)),
+    impact:documentImpact(options.files,options.planSummary), context:'unverified',
+    protectedPaths:report.protectedPatterns,
+    branch:report.branch, root, ci:report.ci, checks:report.checks};
   if (options.gate) {
     report.action = gateAction(report, options);
     report.ok = ['IMPLEMENT', 'READY'].includes(report.action);
@@ -712,6 +738,10 @@ export function main(argv = process.argv.slice(2)) {
       }
     }
     const baseline = previous?.requirementsBaseline;
+    if (options.gate === 'acceptance' && previous?.configuration && previous.taskId === report.taskId &&
+        JSON.stringify(configuration) !== JSON.stringify(previous.configuration)) {
+      sourceError = '项目配置已变化，请重新确认计划并验证';
+    }
     if (sourceError) {
       report.action = 'BLOCKED';
       report.ok = false;

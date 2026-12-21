@@ -1,3 +1,4 @@
+import { knowledgeEntries } from 'craft-common-base/context-assets';
 import { posix } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { repositoryFiles } from './repository-files.ts';
@@ -53,6 +54,7 @@ export function inspectProject(root: string, command: string, target: string, li
     truncated: candidates.length > limit };
   if (command === 'field' || command === 'contracts') return { ...coverage, candidates: candidates.slice(0, limit) };
   return { ...coverage,
+    knowledge: knowledgeEntries(root, target ? [target] : [...modules.keys()].slice(0,limit)),
     manifests,
     languages: Object.fromEntries(languages),
     modules: Object.fromEntries(modules),

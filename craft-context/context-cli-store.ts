@@ -43,7 +43,8 @@ export type ContextEntryStatus = "active" | "stale" | "superseded";
 export type ContextTrustState = "draft" | "candidate" | "trial" | "active" | "paused" | "stale" | "superseded" | "forgotten";
 export type ContextFeedbackOutcome = "hit" | "fail" | "misleading" | "unknown";
 
-export type NoteSubjectType = "device" | "directory" | "file";
+import { knowledgeEntries, NOTE_SUBJECTS, trustedNote, type NoteSubjectType } from 'craft-common-base/context-assets';
+export type { NoteSubjectType };
 
 export interface ContextRelation {
   readonly sourceRevision?: number;
@@ -229,7 +230,11 @@ export interface ContextSearchResponse {
   readonly recallId?: string;
 }
 
+const verifiedInternally = Symbol('verified by promotion workflow');
 export interface ContextUpsertInput {
+  readonly [verifiedInternally]?: true;
+  readonly confirmedByUser?: boolean;
+  readonly confirmShare?: boolean;
   readonly expiresAt?: string;
   readonly member: ContextMember;
   readonly concept: ConceptKind;
@@ -1280,6 +1285,7 @@ export class CraftContextStore {
         ...(meta.worktree_path ? { worktreePath: JSON.parse(meta.worktree_path) } : {}),
         ...(meta.relations ? { relations: JSON.parse(meta.relations) } : {}),
         ...(meta.source_digest ? { sourceDigest: meta.source_digest } : {}),
+        ...(NOTE_SUBJECTS.includes(meta.subject_type as NoteSubjectType) ? {subjectType:meta.subject_type as NoteSubjectType} : {}),
         ...(meta.target_path ? { targetPath: meta.target_path } : {}),
         ...(meta.scenario_key ? { scenarioKey: meta.scenario_key } : {}),
         ...(meta.always_top === "true" ? { alwaysTop: true } : {}),
@@ -1361,6 +1367,7 @@ export class CraftContextStore {
       ...(norm.worktreePath && norm.scopeTier === 'local' ? [`worktree_path: ${JSON.stringify(norm.worktreePath)}`] : []),
       ...(norm.relations?.length ? [`relations: ${JSON.stringify(norm.relations)}`] : []),
       ...(norm.sourceDigest ? [`source_digest: ${norm.sourceDigest}`] : []),
+      ...(norm.subjectType ? [`subject_type: ${norm.subjectType}`] : []),
       ...(norm.targetPath ? [`target_path: ${norm.targetPath}`] : []),
       ...(norm.scenarioKey ? [`scenario_key: ${norm.scenarioKey}`] : []),
       ...(norm.alwaysTop ? ["always_top: true"] : []),
@@ -1385,12 +1392,65 @@ export class CraftContextStore {
     return null;
   }
 
+  private projectScope(entry: ContextIndexEntry, activeScopeTags: Set<string>) {
+      const scopeTagLower = entry.scopeTag.toLowerCase();
+      const isProjectScoped = /^(?:project|repo)\//u.test(scopeTagLower);
+      const foreignByRepoId = Boolean(isProjectScoped && entry.repoId
+        && entry.repoId !== this.repoId
+        && entry.repoId !== this.legacyRepoId);
+      const sameByRepoId = Boolean(isProjectScoped && entry.repoId
+        && (entry.repoId === this.repoId || entry.repoId === this.legacyRepoId));
+      const scopeExact = !foreignByRepoId && (sameByRepoId || activeScopeTags.has(scopeTagLower)) ? 1 : 0;
+      const isForeignProjectScope = isProjectScoped && (foreignByRepoId || scopeExact === 0);
+      const boundLocal = entry.scopeTier === 'local' && this.projectDir && entry.repoId && (!entry.targetPath || entry.repoId === this.legacyRepoId);
+      return {scopeExact,isForeignProjectScope,boundLocal};
+  }
+
+  profile(target?: string, review = false) {
+    const { entries } = this.loadAllActive({ includeDrafts: true, includeStale: true });
+    const hidden = new Map<string,string>();
+    for (const event of this.readLocalEvents()) if (event.type === 'visibility' && event.visibility)
+      hidden.set(event.entryId+'@'+event.revision,event.visibility);
+    const tags = new Set([this.defaultRepoScope,'repo/'+path.basename(this.repoRoot).toLowerCase(),'device/'+process.platform]);
+    const local = entries.filter(e => {
+      const scope = this.projectScope(e,tags);
+      return (!scope.isForeignProjectScope || scope.boundLocal) &&
+      (!e.scopeTag.startsWith('device/') || tags.has(e.scopeTag.toLowerCase())) &&
+      e.scopeTier !== 'global' && !e.memoryTask &&
+      !['archive','hide'].includes(hidden.get(e.id+'@'+e.revision) || '') &&
+      (!e.worktreePath || path.resolve(this.repoRoot,e.worktreePath) === this.repoRoot);
+    });
+    const check = this.sourceCheck(local);
+    const prefix = path.resolve(this.repoRoot, target || '.');
+    const items = local.flatMap(entry => {
+      const file = path.resolve(this.repoRoot, entry.targetPath || '.');
+      if (target && file !== prefix && !file.startsWith(prefix + path.sep)) return [];
+      const reason = check(entry) || (!entry.sourceDigest && !entry.evidenceRefs?.length &&
+        !entry.relations?.some(r=>r.kind==='derives_from') ? 'missing-source' : null) || (entry.expiresAt && !(Date.parse(entry.expiresAt) > Date.now()) ? 'expired' :
+        !entry.verified ? 'unverified' : entry.trustState !== 'active' ? entry.trustState : null);
+      return Boolean(reason) === review ? [{ ...entry, blockedBy: reason }] : [];
+    });
+    const documents = knowledgeEntries(this.repoRoot, target ? [target] : []);
+    return { project: this.defaultRepoScope, documents, review, items };
+  }
+
   /** Cache only during a single operation. A pending node blocks dependency cycles. */
   private sourceCheck(entries: ContextIndexEntry[]) {
     const sources = new Map(entries.map((entry) => [entry.id, entry]));
+    const disputed = new Set<string>();
+    for (const e of entries) for (const link of e.relations ?? []) {
+      if (link.kind === 'contradicts' && e.member !== 'experience' && e.trustState === 'active') {
+        disputed.add(e.id);
+        disputed.add(link.targetId);
+      }
+    }
     const checked = new Map<string, string | null>();
     const check = (entry: ContextIndexEntry, depth = 0): string | null => {
-      if (depth > 64) return entry.id;
+      if (depth > 64 || disputed.has(entry.id) || (entry.member === 'notes' && entry.consecutiveFails > 0) ||
+          (depth && entry.expiresAt && !(Date.parse(entry.expiresAt) > Date.now())) ||
+          (depth && (!entry.verified || entry.trustState !== 'active')) ||
+          (entry.member === 'notes' && entry.trustState === 'active' &&
+           !trustedNote(entry.status, entry.verified, Boolean(entry.sourceDigest || entry.evidenceRefs?.length)))) return entry.id;
       if (checked.has(entry.id)) return checked.get(entry.id)!;
       checked.set(entry.id, entry.id);
       if (entry.worktreePath
@@ -1588,16 +1648,7 @@ export class CraftContextStore {
     for (const entry of entries) {
       const preference = visibility.get(entry.id + '@' + entry.revision);
       if (preference === 'archive' || (preference === 'hide' && !options.previewOnly)) continue;
-      const scopeTagLower = entry.scopeTag.toLowerCase();
-      const isProjectScoped = /^(?:project|repo)\//u.test(scopeTagLower);
-      const foreignByRepoId = Boolean(isProjectScoped && entry.repoId
-        && entry.repoId !== this.repoId
-        && entry.repoId !== this.legacyRepoId);
-      const sameByRepoId = Boolean(isProjectScoped && entry.repoId
-        && (entry.repoId === this.repoId || entry.repoId === this.legacyRepoId));
-      const scopeExact = !foreignByRepoId && (sameByRepoId || activeScopeTags.has(scopeTagLower)) ? 1 : 0;
-      const isForeignProjectScope = isProjectScoped && (foreignByRepoId || scopeExact === 0);
-      const boundLocal = entry.scopeTier === 'local' && this.projectDir && entry.repoId && (!entry.targetPath || entry.repoId === this.legacyRepoId);
+      const {scopeExact,isForeignProjectScope,boundLocal} = this.projectScope(entry,activeScopeTags);
       if (isForeignProjectScope && !boundLocal && options.allProjects !== true) continue;
 
       const body = bodyById.get(entry.id) ?? entry.summary;
@@ -1980,14 +2031,52 @@ export class CraftContextStore {
    * Enforce 4 write redlines + datasec redaction + optimistic revision check +
    * mandatory Top 1-2 Upsert (`UPDATE` / `SUPERSEDE`) before persisting.
    */
+  private persistVerified(input: ContextUpsertInput): ContextUpsertResponse {
+    return this.upsert({...input,[verifiedInternally]:true});
+  }
+
   upsert(input: ContextUpsertInput): ContextUpsertResponse {
+    if (!input[verifiedInternally] && input.verified && !input.draft && !input.confirmedByUser &&
+        (input.member === 'knowledge' || input.member === 'experience')) {
+      const quote = input.sections.conclusion.trim();
+      const matches = quote.length >= 4 && quote === input.summary.trim();
+      const file = input.targetPath;
+      const cited = matches && file && sourceDigest(this.repoRoot,file) &&
+        fs.readFileSync(path.resolve(this.repoRoot,file),'utf8').includes(quote);
+      const derived = matches && input.relations?.some(link => {
+        if (link.kind !== 'derives_from') return false;
+        const source = this.show(link.targetId).entry;
+        return source?.verified && source.trustState === 'active' && source.summary === quote;
+      });
+      if (!cited && !derived) {
+        if (input.scopeTier !== 'local') return {ok:false,status:'rejected',message:'Missing project evidence'};
+        input = {...input,draft:true};
+      }
+    }
+    if (input.confirmedByUser && input.verified) input = {...input, evidenceId: input.evidenceId || 'user-confirmation'};
+    if (input.member === 'notes') {
+      if (!NOTE_SUBJECTS.includes(input.subjectType ?? 'note')) {
+        return {ok:false, status:'rejected', message:'Unknown note subject'};
+      }
+      if (input.verified && !input.draft && !input.confirmedByUser) {
+        const file = input.targetPath;
+        const quote = input.sections.conclusion.trim();
+        if (input.subjectType === 'device' || !file || !sourceDigest(this.repoRoot, file) ||
+            quote.length < 4 || quote !== input.summary.trim() ||
+            !fs.readFileSync(path.resolve(this.repoRoot,file),'utf8').includes(quote)) {
+          return {ok:false, status:'rejected', message:'Use a private draft or cite a matching project source'};
+        }
+      }
+    }
     if (!VALID_MEMBERS.has(input.member)) {
       return { ok: false, status: "rejected", message: `invalid member: ${input.member}` };
     }
     if (!isConceptKind(input.concept)) {
       return { ok: false, status: "rejected", message: `invalid concept kind: ${input.concept}` };
     }
-    if (input.draft === true && input.scopeTier === "team") {
+    if (input.scopeTier === 'team' && !input.confirmShare)
+      return {ok:false,status:'rejected',message:'Explicit team sharing confirmation required'};
+    if ((input.draft === true || input.trustState === 'draft') && input.scopeTier === "team") {
       return { ok: false, status: "rejected", message: "draft observations can only be saved to local/global scope, not team" };
     }
 
@@ -2000,6 +2089,8 @@ export class CraftContextStore {
     const binding = temporary ? { memoryTask: input.taskId,
       expiresAt: new Date(input.expiresAt ?? Date.now() + 86400000).toISOString() } : {};
     const isDraft = input.draft === true || input.trustState === "draft";
+    if (input.member === 'memory' && !isDraft && !temporary && !input.confirmedByUser)
+      return {ok:false,status:'rejected',message:'Durable memory requires user confirmation'};
     const summaryClean = sanitizeNoteText(input.summary).trim().replace(/\s+/gu, " ").slice(0, 120);
     const sanitizedSections: ThreeSectionNoteInput = {
       conclusion: sanitizeNoteText(input.sections.conclusion || (isDraft ? summaryClean : "")),
@@ -2041,7 +2132,7 @@ export class CraftContextStore {
       ? {
         evidenceId: input.evidenceId,
         ...(input.taskId ? { taskId: input.taskId } : {}),
-        kind: "verify",
+        kind: input.confirmedByUser && input.evidenceId === "user-confirmation" ? "user_confirmed" : "verify",
         summary: sanitizeNoteText(input.sections.verification || "verified"),
         recordedAt: nowIso,
       }
@@ -2623,7 +2714,7 @@ export class CraftContextStore {
           || entry.member !== 'experience' || entry.concept !== 'procedure' || entry.targetPath
           || !global.accessible || global.entries.some((e) => e.summary === entry.summary)) throw Error('Use suspended global template');
       reopenProof(this.globalDir, proofKey, apply, () => {
-        const result = this.upsert({ scopeTier: 'global',
+        const result = this.persistVerified({ scopeTier: 'global',
           member: 'experience',
           concept: 'procedure',
           summary: entry.summary,
@@ -2678,7 +2769,7 @@ export class CraftContextStore {
       this.writeTierEntries('global', global.entries);
     }
     if (!ready || global.entries.some((item) => item.summary === summary) || this.isTombstoned(this.readTierTombstones('global'), undefined, entry.summary)) return;
-    this.upsert({ scopeTier: 'global',
+    this.persistVerified({ scopeTier: 'global',
       member: 'experience',
       concept: 'procedure',
       summary,
@@ -2895,7 +2986,7 @@ export class CraftContextStore {
     // Optional split-scenario entry for counter-example (so both scenarios recall the right entry!)
     let splitEntry: ContextIndexEntry | undefined;
     if (options.splitScenario) {
-      const splitRes = this.upsert({
+      const splitRes = this.persistVerified({
         member: current.member,
         concept: current.concept,
         scopeTier: current.scopeTier,
@@ -3696,7 +3787,7 @@ export class CraftContextStore {
     ]).get(candidate.tags[0]);
     const summary = `回归验证已从失败恢复，复用前请核对触发条件（${candidate.candidateId}）`;
     if (this.isTombstoned(this.readAllTombstones(), undefined, summary)) return;
-    const result = this.upsert({
+    const result = this.persistVerified({
       member: 'experience',
       concept: 'procedure',
       scopeTier: 'local',
@@ -4052,10 +4143,11 @@ export class CraftContextStore {
         ? (distinctEvidence >= 2 ? "active" : "trial")
         : "active";
 
-      const upsertRes = this.upsert({
+      const upsertRes = this.persistVerified({
         member: cand.member,
         concept: cand.concept,
         scopeTier: targetScope,
+        confirmShare: input.confirmShare,
         scopeTag: cand.scopeTag,
         tags: cand.tags,
         summary: cand.summary,
@@ -4166,10 +4258,11 @@ export class CraftContextStore {
       const conclusionMatch = /^做法结论[：:]\s*(.+)$/mu.exec(body);
       const boundaryMatch = /^触发边界[：:]\s*(.+)$/mu.exec(body);
       const verifyMatch = /^验证方式[：:]\s*(.+)$/mu.exec(body);
-      const created = this.upsert({
+      const created = this.persistVerified({
         member: current.member,
         concept: current.concept,
         scopeTier: targetScope,
+        confirmShare: input.confirmShare,
         scopeTag: current.scopeTag,
         tags: current.tags,
         summary: current.summary,

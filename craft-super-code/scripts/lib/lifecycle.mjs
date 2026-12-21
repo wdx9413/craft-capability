@@ -1,3 +1,4 @@
+import { missingDocuments, documentImpact, substantive, relevantDocument } from './document-impact.mjs';
 import { localProof, provenTests } from './progress.mjs';
 import { suggest, organize, schedule, assess, testSnapshot } from './delivery-plan.mjs';
 // Native checks keep their own receipts. Semantic work is dispatched to the host.
@@ -17,7 +18,7 @@ const criteria = {
   coverage: ['增量单元测试行、分支分别达到计划阈值'],
   review: ['当前增量独立评审通过'],
   audit: ['分支基线与范围', '风险与异常路径', '可维护性与依赖方向', '阻塞项关闭依据'],
-  documentation: ['文档影响与更新理由', '逐项核对实现和文档'],
+  documentation: ['按变更说明文档影响或无需更新的理由', '核对权威来源、代码、回归结果与受影响的历史知识'],
   qa: ['独立验收每个场景及可观察结果'],
   retro: ['问题或无异常的证据', '根因与反例', '预防措施或无需沉淀的依据'],
   learn: ['适用范围', '复验方式', '失效条件'],
@@ -100,7 +101,9 @@ export function inspectStages(root, dir, task, fp, receipts, product) {
         reasons,
         completed,
         documents: fp.files.filter((f) => docs.test(f)),
-        requiresDocument: task.checks.includes('接口兼容'),
+        impact: documentImpact(fp.files,task.planSummary),
+        requiresDocument: task.checks.includes('接口兼容') ||
+          documentImpact(fp.files,task.planSummary).targets.some(key=>['contracts','domain'].includes(key) || task.configuration?.authoritative?.includes(key)),
         documentTargets: task.scopeFiles.filter((f) => docs.test(f)),
         scenarios: task.acceptanceItems };
       if (stage === 'design' || stage === 'requirements') {
@@ -158,13 +161,24 @@ export function recordStage(root, task, inspection, input, actor, validate) {
     '请提供可复核的事实，不要重复检查项');
   requireInput(lesson === undefined || (stage === 'retro' && result === 'pass' && valid(lesson)), 'Invalid retrospective lesson');
   if (stage === 'documentation' && result === 'pass' && (next.requiresDocument || document !== undefined)) {
-    requireInput(next.documents.includes(document) && task.scopeFiles.includes(document), 'Update the approved document first');
-    const name = safePath(root, document);
-    const stat = fs.statSync(name);
-    requireInput(stat.isFile() && stat.size <= 1048576 && fs.readFileSync(name, 'utf8').trim().length >= 4, 'Missing document content');
+    const files = Array.isArray(document) ? document : [document];
+    const {docs, authoritative} = task.configuration ?? {};
+    requireInput(files.length && !missingDocuments(files,next.impact,docs,authoritative).length, 'Missing affected document');
+    for (const file of files) {
+      requireInput(next.documents.includes(file) && task.scopeFiles.includes(file), 'Update the approved document first');
+      requireInput(relevantDocument(file, next.impact, docs, authoritative), 'Document does not match affected area');
+      const name = safePath(root, file);
+      const stat = fs.statSync(name);
+      requireInput(stat.isFile() && stat.size <= 1048576 && substantive(root,file,task.baseSha), 'Missing document content');
+    }
   }
   requireInput(document === undefined || (stage === 'documentation' && result === 'pass'), 'Unexpected document');
   const entry = { actor: who, binding: next.binding, result, evidence, lesson, document, at: new Date().toISOString() };
+  if (stage === 'documentation') {
+    entry.impact = next.impact;
+    entry.maintenance = result === 'pass' ? (document ? 'updated' : 'unnecessary') :
+      result === 'fail' ? 'pending' : 'unknown';
+  }
   let slot = stage;
   if (stage === 'outcomes' && result === 'pass') {
     const proposed = task.acceptanceItems.length === 1 && input.outcomes === undefined

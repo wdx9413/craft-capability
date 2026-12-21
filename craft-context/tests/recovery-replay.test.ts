@@ -67,7 +67,7 @@ test('learn scores only adopted matching checks and retires repeated independent
   assert.equal(current().trustState, 'active');
   const failure = { ok: false, status: 'fail', exitCode: 1, signature };
   const unrelated = store.upsert({
-    member: 'experience',
+    member: 'experience', confirmedByUser: true,
     concept: 'procedure',
     scopeTier: 'local',
     scopeTag: store.defaultRepoScope,
@@ -169,7 +169,7 @@ test('host reconciles each task independently, skips unchanged inputs and expose
   fs.unlinkSync(ledger);
   hook();
   assert.equal(store.show(id).entry?.hitCount, 1);
-  const general = store.upsert({ member: 'experience',
+  const general = store.upsert({ member: 'experience', confirmedByUser: true,
     concept: 'procedure',
     scopeTier: 'local',
     scopeTag: store.defaultRepoScope,

@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { meetsThreshold, evaluateDeliveryEvidence, readTaskState, recordTaskEvidence } from './lib/task-state.mjs';
+import { writeTaskState, meetsThreshold, evaluateDeliveryEvidence, readTaskState, recordTaskEvidence } from './lib/task-state.mjs';
 import { evaluateDiffCoverage } from './craft-coverage.mjs';
 import { CraftContextStore } from '../../craft-context/context-cli-store.ts';
 import { decideWriteGuard } from '../hooks/write-guard.mjs';
@@ -392,4 +392,83 @@ test('distinguish configuration, test, documentation and implementation commitme
   assert.deepEqual(targets('.', ['README.md', 'test-a.js']), ['test-a.js']);
   assert.deepEqual(targets('.', ['README.md']), ['README.md']);
   assert.deepEqual(targets('.', ['test-a.js', 'query.js', 'README.md']), ['query.js']);
+});
+
+test('policy drift invalidates the task, coverage and acceptance together',t=>{
+  const {root,plan,write,run}=repo(t);
+  fs.mkdirSync(path.join(root,'.super-code'));
+  const policy=n=>write('.super-code/policy.json',JSON.stringify({coverage:{lineThreshold:n}}));
+  policy(90);
+  assert.equal(plan([]).thresholds.lineThreshold,90);
+  write('app.js','changed\n');
+  write('.craft/cov.info','SF:app.js\nDA:1,1\nend_of_record\n');
+  policy(92);
+  assert.equal(readTaskState(root).effectiveApproved,false);
+  assert.equal(evaluateDeliveryEvidence(root).checks.coverage.reason,'configuration_changed');
+  assert.equal(run('classify',['--mode','auto','--gate','acceptance','--verify-exit','0'],1).action,'BLOCKED');
+  const result=spawnSync(process.execPath,[path.join(import.meta.dirname,'craft-coverage.mjs'),'--task-id','quality',
+    '--coverage','.craft/cov.info'],{cwd:root,encoding:'utf8'});
+  assert.equal(result.status,2);
+  assert.match(result.stdout+result.stderr,/Configuration changed/);
+});
+
+import { projectPolicy } from './lib/project-policy.mjs';
+import { substantive } from './lib/document-impact.mjs';
+
+test('each configured authority needs a substantive update', t=>{
+  const {root,write}=repo(t);
+  const scan=(cwd=root)=>JSON.parse(spawnSync(process.execPath,[path.join(import.meta.dirname,'docs-drift.mjs'),'--json'],{cwd,encoding:'utf8'}).stdout);
+  const offline=fs.mkdtempSync(path.join(os.tmpdir(),'offline-'));
+  t.after(()=>fs.rmSync(offline,{recursive:true,force:true}));
+  assert.equal(scan(offline).maintenance,'unknown');
+  for(const dir of ['.super-code','guide','schema']) fs.mkdirSync(path.join(root,dir));
+  write('.super-code/policy.json',JSON.stringify({docs:{domain:'guide',contracts:'schema'}}));
+  const documents=['guide/rule.md','schema/api.md'];
+  write(documents[0],'Rule text\nUpdated: yesterday');
+  write('README.md','[rule](rules.ts) [top](#top)');
+  write('rules.ts','old');
+  const git=(...args)=>execFileSync('git',args,{cwd:root});
+  git('add','.');
+  git('commit','-qm','base');
+  assert.equal(scan().maintenance,'no-code-change');
+  write('other.ts','other');
+  assert.equal(scan().maintenance,'unknown');
+  write('rules.ts','new');
+  write('rpc.proto','message');
+  write(documents[0],'Rule text\nUpdated: today');
+  assert.equal(substantive(root,documents[0]),false);
+  assert.ok(scan().findings.some(f=>f.kind==='source-changed'));
+  write('README.md','[bad](missing)');
+  assert.ok(scan().summary.errors>=2);
+  write('README.md','[new](rules.ts)');
+  write(documents[1],'RPC spec');
+  assert.deepEqual(scan().findings.find(f=>f.kind==='missing-document-update').missing,['domain']);
+  write(documents[0],'Rule revised');
+  const report=scan();
+  assert.equal(report.maintenance,'updated-needs-review');
+  const task={scopeFiles:documents,configuration:projectPolicy(root)};
+  const next={stage:'documentation',binding:'current',criteria:['impact'],documents,impact:report.impact,requiresDocument:true};
+  const inspection={next,saved:{},file:path.join(root,'receipt.json')};
+  const record=(document,result='pass')=>recordStage(root,task,inspection,
+    {...next,document,result,evidence:['verified both sources']},process.env.SC_SESSION_ID || 'writer',()=>{});
+  assert.throws(()=>record([]));
+  assert.throws(()=>record(documents[0]),/Missing affected/);
+  record(documents);
+  record(undefined,'blocked');
+  record(undefined,'fail');
+  next.requiresDocument=false;
+  record();
+  delete task.configuration;
+  assert.throws(()=>record(documents[1]),/does not match/);
+  write(documents[1],'x');
+  assert.equal(substantive(root,documents[1]),false);
+});
+
+test('a branch change prevents carrying over task overrides',t=>{
+  const {root,plan}=repo(t);
+  plan(['--line-threshold','85']);
+  execFileSync('git',['checkout','-qb','other'],{cwd:root});
+  assert.equal(plan().configuration.thresholds.lineThreshold,100);
+  writeTaskState(root,{taskId:'quality',planSummary:'refreshed'});
+  assert.equal(readTaskState(root).task.configuration.thresholds.lineThreshold,100);
 });

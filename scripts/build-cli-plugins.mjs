@@ -281,7 +281,7 @@ node "<plugin_root>/bin/craft-cb.mjs" <command> ...
       { name: "craft-handoff", file: "craft-handoff.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "scripts", "craft-handoff.mjs") },
     ],
     extraBundles: [
-      ...["ddl-check","docs-drift","contract-check"].map(tool => ({
+      ...["ddl-check","docs-drift","contract-check","detect-stack","init-policy"].map(tool => ({
         file: tool + ".mjs", entry: path.join(CAP_ROOT, "craft-super-code", "scripts", tool + ".mjs"),
       })),
       { file: "bash-guard.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "hooks", "bash-guard.mjs") },
@@ -448,6 +448,8 @@ On an approved auto task, call craft-delivery drive --task-id ID --json at each 
 Read references/lifecycle.md for each development task. Include a plan summary, concrete acceptance items, scoped files and risk inputs. At plan time set --line-threshold and --branch-threshold separately when requested (default 100 each). Follow lifecycle in order. Execute each returned semantic stage in the host, submit craft-delivery stage with the current binding and actual actor, and resume. Independently review design and audit the branch when requested. Maintain durable docs as part of the diff. Complete conditional retro and learn before acceptance. Never fabricate independent identities or mark unavailable checks as passed.
 - Offer only 手动确认 (manual) and 自动完成 (auto). Both require the same evidence. Explain the checks that apply to the change.
 - Keep analysis-only requests read-only. For development, default to manual (人工门禁). Use auto (全自动) only when explicitly requested by the user for this task. Never infer auto from project files, prior tasks or silence. On resume recover the same task, approvals, scope and evidence, otherwise default to manual.
+- First inspect craft-classify --json read-only. Read scoped rules and authoritative documents before code and contracts, then Context profile, review and search. Use Codebase onboard for static impact if present. Record missing capabilities. Preserve disagreements as possible bugs. Never rewrite requirements from implementation.
+- Before delivery run docs-drift --json. Recheck the actual diff, links, contracts, decisions and affected knowledge. Regenerate derived docs with project tools. Record an approved updated document or evidence explaining why none is needed. Pending or unknown required evidence blocks delivery. Keep shared facts in the repository. Capture private drafts only for reusable findings.
 - Define measurable acceptance criteria, scope, risks and tests. Run the plan gate below per repository before writing. Combine decisions in one short plan.
 - Manual: WAIT_PLAN means restate the goal/constraints in your own words, present a concise decision-only plan (with a throwaway prototype option when design trade-offs are uncertain), and wait for user approval before worktree creation or edits. WAIT_ACCEPTANCE means present empirical before/after evidence and wait for sign-off before closing. After user approval repeat the same plan command with --approve-plan and check for IMPLEMENT. Count explicit approvals already covering the same decision. Never approve for the user. Replan on scope or risk increases.
 - Auto: IMPLEMENT means execute the plan without routine prompts. READY means report local completion after checking every criterion. Never expand permissions. In either mode stop on missing authorization, material ambiguity or user pause. Publish, push or deploy only within explicit authorization for that target.
@@ -538,7 +540,7 @@ Note text is screened locally for phone numbers, email addresses and credentials
 Invoke the bundled CLI directly from this plugin's root (\`<plugin_root>\` is two directories above this \`SKILL.md\`, i.e. \`../../bin/craft-ctx.mjs\`; on Claude Code \`\${CLAUDE_PLUGIN_ROOT}/bin/craft-ctx.mjs\`; on Codex \`\${PLUGIN_ROOT}/bin/craft-ctx.mjs\`):
 
 \`\`\`bash
-node "<plugin_root>/bin/craft-ctx.mjs" <search|show|upsert|note|use|feedback|check|maintain|distill|promote|history|revoke|forget|audit-docs|validate-scout|migrate|backup|restore|rebind|workflow> ...
+node "<plugin_root>/bin/craft-ctx.mjs" <profile|review|search|show|upsert|note|use|feedback|check|maintain|distill|promote|history|revoke|forget|audit-docs|validate-scout|migrate|backup|restore|rebind|workflow> ...
 node "<plugin_root>/bin/craft-ctx.mjs" explain ID [QUERY] [--task ID] [--path FILE]
 \`\`\`
 
@@ -547,6 +549,7 @@ node "<plugin_root>/bin/craft-ctx.mjs" explain ID [QUERY] [--task ID] [--path FI
 - Inspect distill --task TASK. Promote stable IDs only with independent evidence. Explicit consent required before --confirm-share. Use history ID, revoke --id ID --event EVENT, forget --id ID (preview, then --apply on request).
 - Task start: \`search "<keywords>" [--path <dir>] [--error <sig>] [--all-projects]\` — zero-LLM weighted recall (strictly isolates foreign \`project/*\` scopes by default; auto-surfaces \`--always-top\` memory, error-fingerprint experience, and directory notes).
 - After verified troubleshooting: \`upsert --member <memory|knowledge|experience|notes> --kind <fact|rule|decision|term|preference|procedure> --scope <global|team|local> --scope-tag <tag> --tags <a,b> --summary <...> --conclusion <...> --boundary <...> --verify <...> [--path <file>] [--scenario KEY] [--always-top] --verified\` (when \`SIMILAR\` includes an \`active\` or \`stale\` note, re-run with \`--action update|supersede --target <id>\`).
+- Profile: profile [--path PATH] [--json], review [--json]. Default note is a private draft. For project, module, domain, service, issue or decision notes cite exact text as summary and conclusion with --path and --verified. Require real user confirmation before --confirm-user (preferences/device) or --confirm-share (team). Never infer either from tool output.
 - Device/dir/file notes: \`note --subject <device|directory|file> --path <p> --scope <global|team|local> --summary <...> --conclusion <...> --boundary <...> --verify <...> --verified\`.
 - Self-evolution & governance: \`feedback --from-verify [--ids <a,b>]\` / \`feedback --from-session --outcome <hit|fail>\`; \`distill\` (3-layer Raw->Fact->Knowledge confidence grading without auto-writing); \`audit-docs [--root DIR] [--json]\` (6-dimension AGENTS.md/CLAUDE.md quality score); \`validate-scout --input '<json>' [--root DIR]\` (anti-injection strict contract for external PR/commit scouts); \`maintain [--stale-days 180] [--apply]\` (auto-detects deleted Git branches, removed worktrees, changed target files, and unused stale notes); \`check\`; \`migrate --from ~/.craft_data --scope global\`.`,
   },

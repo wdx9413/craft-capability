@@ -135,6 +135,7 @@ test('policy.stack 读取；policy 缺失或损坏时 stack 为 null 且不报�
   const broken = makeRoot();
   write(broken, '.super-code/policy.json', '{ not json');
   const report = runJson(broken);
+  assert.equal(report.configuration.invalid, true);
   assert.equal(report.stack, null);
   assert.equal(report.ok, true);
 });
@@ -464,4 +465,14 @@ test('source baseline requires one file and a gate', () => {
   }
   assert.equal(run(['--root', root, flag, 'a']).code, 2);
   assert.equal(runJson(root).requirementsBaseline, null);
+});
+
+test('project summary only discloses script names',()=>{
+  const root=makeRoot();
+  write(root,'package.json','{}');
+  runJson(root);
+  write(root,'package.json',JSON.stringify({scripts:{'private check':'c8 node script',test:'node private-runner','docs:generate':'node private-docs'},packageManager:'npm'}));
+  const report=runJson(root);
+  assert.equal(report.project.stack.commands.test,'package.json#scripts.test');
+  assert.doesNotMatch(JSON.stringify(report),/private-runner|private-docs/);
 });

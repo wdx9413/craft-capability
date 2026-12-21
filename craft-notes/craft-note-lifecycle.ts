@@ -21,7 +21,8 @@ export const NOTE_LOCAL_ATTESTATION_POLICY = "craft.notes-local-confirmation.v1"
 export function notesLocalSelfAttestedEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.CRAFT_LOCAL_SELF_ATTESTED === "1" && !env.CRAFT_TRUSTED_EVALUATORS;
 }
-export type NoteSubjectType = "device" | "directory" | "file";
+import { trustedNote, type NoteSubjectType } from 'craft-common-base/context-assets';
+export type { NoteSubjectType };
 export type NoteStatus = "candidate" | "confirmed" | "needs_review" | "revoked" | "legacy_unreviewed";
 export interface CraftNoteRecord {
   id: string; subject_type: NoteSubjectType; subject_key: string; text: string; status: NoteStatus;
@@ -586,7 +587,7 @@ export class CraftNotesRegistry {
     const device = args.device_id === undefined ? null : deviceId(args.device_id);
     const project = args.project_id === undefined ? null : String(args.project_id);
     const path = args.path === undefined ? null : absolutePath(args.path);
-    return { items: this.store.list("craft_note", 1000, r => (r.status === "confirmed" || r.status === "legacy_unreviewed")
+    return { items: this.store.list("craft_note", 1000, r => trustedNote(String(r.status), Boolean(r.verified_at), r.freshness !== 'needs_review')
       && this.#deviceEnabled(String(r.device_id ?? "local")) && (device === null || r.device_id === device)
       && (r.subject_type === "device" || project === null || r.project_id === undefined || r.project_id === project)
       && (r.subject_type === "device" ? (device === null ? r.device_id === "local" : r.device_id === device)

@@ -16,7 +16,7 @@ test('project storage follows the git common directory and migrates only on appl
   fs.mkdirSync(main);
   const legacy = store(main).tierDir('local');
   const entry = store(main).upsert({
-    member: 'memory',
+    member: 'memory', confirmedByUser: true,
     concept: 'rule',
     scopeTier: 'local',
     scopeTag: `device/${process.platform}`,
@@ -39,7 +39,7 @@ test('project storage follows the git common directory and migrates only on appl
   assert.ok(store(wt).show(entry.id).ok);
   assert.ok(fs.existsSync(path.join(legacy, 'index.yaml')));
   assert.equal(migrate('--apply').exitCode, 1);
-  const local = store(main).upsert({ member: 'notes',
+  const local = store(main).upsert({ member: 'notes', confirmedByUser: true,
     concept: 'rule',
     scopeTier: 'local',
     scopeTag: store(main).defaultRepoScope,
@@ -72,7 +72,7 @@ test('two projects independently verify a portable conclusion without sharing pr
   const observer = setup('observer');
   function learn(project: string, variant = 'valid') {
     const store = setup(project);
-    const entry = store.upsert({ member: 'experience',
+    const entry = store.upsert({ member: 'experience', confirmedByUser: true,
       concept: 'procedure',
       trustState: 'trial',
       scopeTier: 'local',
@@ -161,7 +161,7 @@ test('a changed source excludes the entire derived chain on recall', (t) => {
   fs.writeFileSync(path.join(base, 'source'), 'start');
   let parent = '';
   for (const summary of ['源文档', '间接引用', '最终结论']) {
-    const row = store.upsert({ member: 'knowledge',
+    const row = store.upsert({ member: 'knowledge', confirmedByUser: true,
       concept: 'rule',
       scopeTier: 'local',
       scopeTag: store.defaultRepoScope,
@@ -263,7 +263,7 @@ test('depth limits exclude an unbounded derivation chain', (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chain-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
   const store = new CraftContextStore(root, { globalDir: path.join(root, 'user') });
-  const sample = store.upsert({ member: 'knowledge',
+  const sample = store.upsert({ member: 'knowledge', confirmedByUser: true,
     concept: 'rule',
     scopeTier: 'local',
     scopeTag: store.defaultRepoScope,
@@ -349,7 +349,7 @@ test('merging legacy stores rejects conflicts and excludes forgotten entries', (
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
   const globalDir = path.join(root, 'global');
   const store = () => new CraftContextStore(root, { globalDir });
-  const write = (summary: string) => store().upsert({ member: 'memory',
+  const write = (summary: string) => store().upsert({ member: 'memory', confirmedByUser: true,
     concept: 'rule',
     scopeTier: 'local',
     scopeTag: store().defaultRepoScope,
@@ -466,7 +466,7 @@ test('private reviews bind generic text and scope before independent projects ca
   fs.writeFileSync(file, raw);
   const prove = (name: string, scope: string) => {
     const store = project(name);
-    const entry = store.upsert({ member: 'experience',
+    const entry = store.upsert({ member: 'experience', confirmedByUser: true,
       concept: 'procedure',
       trustState: 'trial',
       scopeTier: 'local',
@@ -521,7 +521,7 @@ test('explicit counterexamples supersede neutral feedback once and survive index
   const globalDir = path.join(root, 'personal');
   const store = new CraftContextStore(root, { globalDir });
   const entry = store.upsert({
-    member: 'experience',
+    member: 'experience', confirmedByUser: true,
     concept: 'procedure',
     scopeTier: 'local',
     scopeTag: store.defaultRepoScope,

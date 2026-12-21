@@ -576,7 +576,7 @@ test("sparse and legacy rows take every documented default branch", async () => 
     });
     const candidates = f.notes.candidateList().items;
     assert.equal(candidates.some(item => item.id === "legacy-file"), true);
-    assert.equal(f.notes.resolve({ path: legacyPath }).items.some(item => item.id === "legacy-file"), true);
+    assert.equal(f.notes.resolve({ path: legacyPath }).items.some(item => item.id === "legacy-file"), false);
     assert.equal(f.notes.resolve({ path: legacyPath, device_id: "local" }).items.some(item => item.id === "legacy-file"), false);
     const unnamed = f.store.save("craft_note", "unnamed", {
       id: "unnamed", subject_type: "directory", subject_key: `local:${unnamedPath}`, text: "t", status: "candidate",
@@ -677,7 +677,7 @@ test("implicit local notes resolve without an explicit device row", async () => 
   try {
     opened.store.save("craft_note", "implicit", {
       id: "implicit", subject_type: "directory", subject_key: `local:${join(opened.root, "implicit")}`,
-      text: "implicit", status: "confirmed", created_at: "2026-01-01T00:00:00.000Z",
+      text: "implicit", status: "confirmed", verified_at: "2026-01-01T00:00:00.000Z", created_at: "2026-01-01T00:00:00.000Z",
       updated_at: "2026-01-01T00:00:00.000Z",
     });
     const notes = new CraftNotesRegistry(opened.store);

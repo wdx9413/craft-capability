@@ -17,7 +17,7 @@ test('code evidence gates adoption, maintenance and revision-by-revision revalid
   const cli = (...args: string[]) => runCraftCtx([...args, '--json', '--global-dir', globalDir], root);
   const save = (summary: string, ...args: string[]) => {
     const result = cli('upsert', '--member', 'knowledge', '--kind', 'rule', '--summary', summary,
-      '--conclusion', summary, '--boundary', 'checkout', '--verify', 'local test', '--verified', '--force-new', ...args);
+      '--conclusion', summary, '--boundary', 'checkout', '--verify', 'local test', '--verified', '--confirm-user', '--force-new', ...args);
     assert.equal(result.exitCode, 0, result.output);
     return JSON.parse(result.output).entry.id;
   };
@@ -102,7 +102,7 @@ test('effect counts adopted tasks separately from displays, retries and revoked 
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const globalDir = path.join(root, 'personal');
   const store = new CraftContextStore(root, { globalDir });
-  const { id } = store.upsert({ member: 'experience',
+  const { id } = store.upsert({ member: 'experience', confirmedByUser: true,
     concept: 'procedure',
     scopeTier: 'local',
     scopeTag: store.defaultRepoScope,

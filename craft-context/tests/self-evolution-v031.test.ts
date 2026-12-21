@@ -251,13 +251,13 @@ test("Breakpoint 1, 2, 3 regression suite: Decided/Decisions identical candidate
 
     // ---------- Breakpoint 2: Stale 2020 & unrelated task verify-last.json ----------
     const e1 = store.upsert({
-      member: "experience", concept: "procedure", scopeTier: "local", scopeTag: store.defaultRepoScope,
+      member: "experience", confirmedByUser: true, concept: "procedure", scopeTier: "local", scopeTag: store.defaultRepoScope,
       tags: ["bp2", "alpha"], summary: "断点二测试条目 Alpha",
       sections: { conclusion: "Alpha 必须显式配置超时时间", boundary: "服务 A", verification: "单测 PASS" },
       verified: true, forceNew: true,
     }).entry!;
     const e2 = store.upsert({
-      member: "experience", concept: "procedure", scopeTier: "local", scopeTag: store.defaultRepoScope,
+      member: "experience", confirmedByUser: true, concept: "procedure", scopeTier: "local", scopeTag: store.defaultRepoScope,
       tags: ["bp2", "beta"], summary: "断点二测试条目 Beta",
       sections: { conclusion: "Beta 必须开启连接保活避免断开", boundary: "服务 B", verification: "单测 PASS" },
       verified: true, forceNew: true,
@@ -376,7 +376,7 @@ test("Pure reads never mutate team files, hook records only displayed truncated 
 
     // Save project-scoped entry into globalDir from repoA
     const globalProj = storeA.upsert({
-      member: "knowledge", concept: "rule", scopeTier: "global", scopeTag: "repo/same-name",
+      member: "knowledge", confirmedByUser: true, concept: "rule", scopeTier: "global", scopeTag: "repo/same-name",
       tags: ["isolation"], summary: "仅属于 dir-a/same-name 的专有构建约束",
       sections: { conclusion: "dir-a 构建必须开启 STRICT_MODE=1", boundary: "dir-a/same-name", verification: "CI PASS" },
       verified: true,
@@ -389,13 +389,13 @@ test("Pure reads never mutate team files, hook records only displayed truncated 
     assert.deepEqual(storeB.explain(globalProj.id, 'STRICT_MODE').reasons, ['outside-query-scope-or-rank']);
     // Pure reads (search, show, history, hook) NEVER mutate team/index.yaml
     const team1 = storeA.upsert({
-      member: "knowledge", concept: "rule", scopeTier: "team", scopeTag: storeA.defaultRepoScope,
+      member: "knowledge", confirmedByUser: true, concept: "rule", scopeTier: "team", confirmShare: true, scopeTag: storeA.defaultRepoScope,
       tags: ["teamread"], summary: "团队规范一：必须通过事务代理调用数据库写入并记录完整审计日志",
       sections: { conclusion: "写入路径一律走事务代理并附带完整审计字段以保证可追溯性", boundary: "全部核心写服务模块", verification: "TeamAuditTest PASS" },
       verified: true, forceNew: true,
     }).entry!;
     const team2 = storeA.upsert({
-      member: "knowledge", concept: "rule", scopeTier: "team", scopeTag: storeA.defaultRepoScope,
+      member: "knowledge", confirmedByUser: true, concept: "rule", scopeTier: "team", confirmShare: true, scopeTag: storeA.defaultRepoScope,
       tags: ["teamread"], summary: "团队规范二：禁止在循环中发起远程同步 RPC 调用避免雪崩",
       sections: { conclusion: "批量拉取远端数据必须合并为单次批处理接口调用并设置超时", boundary: "所有 RPC 消费方", verification: "RpcBatchTest PASS" },
       verified: true, forceNew: true,
@@ -454,7 +454,7 @@ test("Storage resilience & governance: optimistic revision conflict, index corru
 
     // 1. Optimistic revision conflict on update, supersede, and promote
     const baseEntry = store.upsert({
-      member: "knowledge", concept: "rule", scopeTier: "local", scopeTag: store.defaultRepoScope,
+      member: "knowledge", confirmedByUser: true, concept: "rule", scopeTier: "local", scopeTag: store.defaultRepoScope,
       tags: ["auth", "jwt"], summary: "JWT authentication tokens must verify issuer claim",
       sections: { conclusion: "Always validate iss and aud claims during JWT authentication", boundary: "All auth middleware", verification: "AuthTest PASS" },
       verified: true, sourceSummary: "security review", evidenceId: "ev-auth-1", taskId: "task-1",
@@ -466,7 +466,7 @@ test("Storage resilience & governance: optimistic revision conflict, index corru
       "upsert", "--member", "knowledge", "--kind", "rule", "--scope", "local", "--tags", "auth,jwt",
       "--summary", "JWT authentication tokens must verify issuer and audience",
       "--conclusion", "Always validate iss, aud, and exp during JWT authentication",
-      "--boundary", "All auth middleware", "--verify", "AuthTest PASS", "--verified",
+      "--boundary", "All auth middleware", "--verify", "AuthTest PASS", "--verified", "--confirm-user",
       "--action", "update", "--target", baseEntry.id, "--expected-revision", "1",
       "--root", root, "--global-dir", globalDir, "--json",
     ]);
@@ -484,7 +484,7 @@ test("Storage resilience & governance: optimistic revision conflict, index corru
     assert.equal(JSON.parse(updConflict.output).status, "revision_conflict");
 
     const supConflict = store.upsert({
-      member: "knowledge", concept: "rule", scopeTier: "local", scopeTag: store.defaultRepoScope,
+      member: "knowledge", confirmedByUser: true, concept: "rule", scopeTier: "local", scopeTag: store.defaultRepoScope,
       tags: ["auth"], summary: "Supersede conflict", sections: { conclusion: "X", boundary: "Y", verification: "Z" },
       verified: true, action: "supersede", targetId: baseEntry.id, expectedRevision: 1,
     });
@@ -510,7 +510,7 @@ test("Storage resilience & governance: optimistic revision conflict, index corru
 
     // Disable synonyms -> Chinese "鉴权" no longer matches English-only JWT entry unless scopeExact applies; test on a global/user entry!
     const globalEnOnly = store.upsert({
-      member: "knowledge", concept: "rule", scopeTier: "global", scopeTag: "global/shared",
+      member: "knowledge", confirmedByUser: true, concept: "rule", scopeTier: "global", scopeTag: "global/shared",
       tags: ["cache"], summary: "Redis TTL must be jittered",
       sections: { conclusion: "Add random jitter to Redis cache TTL to avoid stampede", boundary: "High traffic cache", verification: "LoadTest PASS" },
       verified: true, forceNew: true,
@@ -523,7 +523,7 @@ test("Storage resilience & governance: optimistic revision conflict, index corru
 
     // 3. Feedback `unknown` is neutral, `misleading` pauses + flags derived entry, and `revoke` restores state
     const derivedEntry = store.upsert({
-      member: "notes", concept: "rule", scopeTier: "local", scopeTag: store.defaultRepoScope,
+      member: "notes", confirmedByUser: true, concept: "rule", scopeTier: "local", scopeTag: store.defaultRepoScope,
       tags: ["auth"], summary: "派生自 JWT 规则的网关检查清单",
       sections: { conclusion: "网关转发前校验 JWT 签发者", boundary: "api-gateway", verification: "GatewayTest PASS" },
       verified: true, sourceSummary: "derived", relations: [{ kind: "derives_from", targetId: baseEntry.id }], forceNew: true,
@@ -566,7 +566,7 @@ test("Storage resilience & governance: optimistic revision conflict, index corru
 
     // Conflict pause during candidate promotion
     store.upsert({
-      member: "knowledge", concept: "rule", scopeTier: "local", scopeTag: store.defaultRepoScope,
+      member: "knowledge", confirmedByUser: true, concept: "rule", scopeTier: "local", scopeTag: store.defaultRepoScope,
       tags: ["decision"], summary: "Use pnpm for package installs",
       sections: { conclusion: "本项目必须使用 pnpm 管理依赖", boundary: "全仓", verification: "CI PASS" },
       verified: true, forceNew: true,
@@ -605,7 +605,7 @@ test("Storage resilience & governance: optimistic revision conflict, index corru
     const candForget = store.distill().candidates.find((c) => c.summary.includes(secretPhrase))!;
     const promotedForget = store.promote({ candidateId: candForget.candidateId, scopeTier: "local" }).entry!;
     const derivedForget = store.upsert({
-      member: "notes", concept: "rule", scopeTier: "local", scopeTag: store.defaultRepoScope,
+      member: "notes", confirmedByUser: true, concept: "rule", scopeTier: "local", scopeTag: store.defaultRepoScope,
       tags: ["release"], summary: "派生发布窗口提醒",
       sections: { conclusion: "派生提醒内容", boundary: "release", verification: "ok" },
       verified: true, relations: [{ kind: "derives_from", targetId: promotedForget.id }], forceNew: true,
@@ -672,7 +672,7 @@ test('knowledge checks uncommitted sources and session display history, archives
   const source = path.join(f.root, targetPath);
   fs.writeFileSync(source, 'export const x = 1;');
   const entry = store.upsert({
-    member: 'knowledge',
+    member: 'knowledge', confirmedByUser: true,
     concept: 'rule',
     scopeTier: 'local',
     scopeTag: store.defaultRepoScope,
@@ -717,7 +717,7 @@ test('workflow requires three independent adoptions and never auto-enables a dra
   const store = new CraftContextStore(f.root, { globalDir: f.globalDir });
   const cli = (...args: string[]) => runCraftCtx([...args, '--global-dir', f.globalDir, '--json'], f.root);
   assert.equal(cli('workflow').exitCode, 1);
-  const { id } = store.upsert({ member: 'experience',
+  const { id } = store.upsert({ member: 'experience', confirmedByUser: true,
     concept: 'procedure',
     scopeTier: 'local',
     scopeTag: store.defaultRepoScope,
@@ -814,7 +814,7 @@ test('source digest survives index recovery, directories are not file sources', 
   const store = new CraftContextStore(f.root, { globalDir: f.globalDir });
   const file = path.join(f.root, 'main.ts');
   fs.writeFileSync(file, 'first');
-  const entry = store.upsert({ member: 'knowledge',
+  const entry = store.upsert({ member: 'knowledge', confirmedByUser: true,
     concept: 'rule',
     scopeTier: 'local',
     scopeTag: store.defaultRepoScope,
@@ -835,7 +835,7 @@ test('legacy recall without revision or display entries uses revision one', t =>
   t.after(f.cleanup);
   const store = new CraftContextStore(f.root, { globalDir: f.globalDir });
   const entry = store.upsert({
-    member: 'experience',
+    member: 'experience', confirmedByUser: true,
     concept: 'procedure',
     scopeTier: 'local',
     scopeTag: store.defaultRepoScope,
@@ -920,7 +920,7 @@ test('file notes follow exact content only with a current revision and explicit 
   const store = new CraftContextStore(f.root, { globalDir: f.globalDir });
   const old = path.join(f.root, 'old.ts');
   fs.writeFileSync(old, 'original');
-  const { id } = store.upsert({ member: 'notes',
+  const { id } = store.upsert({ member: 'notes', confirmedByUser: true,
     concept: 'rule',
     scopeTier: 'local',
     scopeTag: store.defaultRepoScope,
@@ -931,7 +931,7 @@ test('file notes follow exact content only with a current revision and explicit 
     sections: { conclusion: '先检查编译器版本', boundary: '本地构建', verification: '测试通过' },
     verified: true }).entry!;
   assert.throws(() => store.noteSuggestions('missing'));
-  const related = store.upsert({ member: 'notes',
+  const related = store.upsert({ member: 'notes', confirmedByUser: true,
     concept: 'rule',
     scopeTier: 'local',
     scopeTag: store.defaultRepoScope,
@@ -992,7 +992,7 @@ test('same-repository backup restores missing notes at exact revisions using an 
   const f = makeTempDirs('v2-recovery');
   t.after(f.cleanup);
   const store = new CraftContextStore(f.root, { globalDir: f.globalDir });
-  const { id, file } = store.upsert({ member: 'experience',
+  const { id, file } = store.upsert({ member: 'experience', confirmedByUser: true,
     concept: 'procedure',
     scopeTier: 'local',
     scopeTag: store.defaultRepoScope,
@@ -1032,7 +1032,7 @@ test('personal visibility is revision scoped and cannot revive a forgotten entry
   const f = makeTempDirs('visibility');
   t.after(f.cleanup);
   const store = new CraftContextStore(f.root, { globalDir: f.globalDir });
-  const create = (summary: string) => store.upsert({ summary,
+  const create = (summary: string) => store.upsert({ summary, confirmedByUser: true,
     member: 'knowledge',
     concept: 'rule',
     scopeTier: 'local',

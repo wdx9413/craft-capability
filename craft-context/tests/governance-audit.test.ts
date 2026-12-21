@@ -115,7 +115,7 @@ test("self-evolution loop closes: upsert consumes drafts, precision fail spares 
     "utf8",
   );
   const up1 = store.upsert({
-    member: "experience",
+    member: "experience", confirmedByUser: true,
     concept: "procedure",
     scopeTier: "local",
     scopeTag: `repo/${path.basename(repo).toLowerCase()}`,
@@ -133,7 +133,7 @@ test("self-evolution loop closes: upsert consumes drafts, precision fail spares 
 
   // Add an unrelated note (innocent bystander)
   const up2 = store.upsert({
-    member: "knowledge",
+    member: "knowledge", confirmedByUser: true,
     concept: "rule",
     scopeTier: "local",
     scopeTag: `repo/${path.basename(repo).toLowerCase()}`,
@@ -213,7 +213,7 @@ test("craft-ctx maintain auto-detects and expires deleted git branch and removed
 
   const store = new CraftContextStore(repo, { globalDir });
   const upBr = store.upsert({
-    member: "notes",
+    member: "notes", confirmedByUser: true,
     concept: "fact",
     scopeTier: "global",
     scopeTag: `repo/${path.basename(repo).toLowerCase()}`,
@@ -224,7 +224,7 @@ test("craft-ctx maintain auto-detects and expires deleted git branch and removed
     verified: true,
   });
   const upWt = store.upsert({
-    member: "notes",
+    member: "notes", confirmedByUser: true,
     concept: "fact",
     scopeTier: "local",
     scopeTag: `repo/${path.basename(repo).toLowerCase()}`,

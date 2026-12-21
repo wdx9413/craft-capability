@@ -128,7 +128,13 @@ function matchingSegment(command, patterns) {
 
 function detectNode(root, result) {
   const pkgPath = path.join(root, 'package.json');
-  if (!fs.existsSync(pkgPath)) return;
+  if (!fs.existsSync(pkgPath)) {
+    if (fs.existsSync(path.join(root,'tsconfig.json'))) {
+      result.languages.push('typescript');
+      result.typescript = true;
+    }
+    return;
+  }
   result.languages.push('javascript/typescript');
   const pkg = readJson(pkgPath) || {};
   const scripts = pkg.scripts && typeof pkg.scripts === 'object' ? pkg.scripts : {};
@@ -564,7 +570,7 @@ function main() {
 }
 
 const invokedDirectly =
-  Boolean(process.argv[1]) &&
+  Boolean(process.argv[1]) && path.basename(process.argv[1]) === 'detect-stack.mjs' &&
   path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
 if (invokedDirectly) {

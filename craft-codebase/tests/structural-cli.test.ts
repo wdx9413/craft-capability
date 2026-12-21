@@ -376,3 +376,14 @@ test('architecture checks explicit forbidden directory edges and identifies unsc
   assert.equal(report.truncated, true);
   assert.equal(JSON.parse(check('store').output).candidates.length, 2);
 });
+
+import { execFileSync } from 'node:child_process';
+import { inspectProject } from '../profile.ts';
+
+test('codebase can navigate a specific module or the repository',t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'navigate-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  execFileSync('git',['init','-q'],{cwd:root});
+  fs.writeFileSync(path.join(root,'README.md'),'project');
+  for (const target of ['','module']) assert.ok('knowledge' in inspectProject(root,'profile',target));
+});

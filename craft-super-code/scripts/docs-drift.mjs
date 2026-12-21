@@ -12,6 +12,9 @@
  * Exit codes: 0 pass (warnings allowed), 1 errors (or stale with --strict),
  * 2 usage/IO.
  */
+import { computeTargetFingerprint } from './lib/diff-fingerprint.mjs';
+import { projectPolicy } from './lib/project-policy.mjs';
+import { missingDocuments, documentImpact, relevantDocument, substantive } from './lib/document-impact.mjs';
 import fs from "node:fs";
 import path from "node:path";
 import { ageDays, readJson, relativePath, walkFiles } from "./lib/quality.mjs";
@@ -107,10 +110,14 @@ function main() {
   }
 
   const root = path.resolve(options.root);
+  const {docs,authoritative} = projectPolicy(root);
+  const fp = computeTargetFingerprint(root);
+  const impact = documentImpact(fp.files);
   const files = walkFiles(root)
     .filter((file) => isMarkdown(file))
     .map((file) => relativePath(root, file))
-    .filter((file) => file === "CONTEXT.md" || file === "CONSTRAINTS.md" || file === "DOD.md" || file.startsWith("docs/"));
+    .filter((file) => file === "CONTEXT.md" || file === "CONSTRAINTS.md" || file === "DOD.md" || file.startsWith("docs/") ||
+      ['AGENTS.md','README.md'].includes(file) || Object.values(docs).some(dir=>file.startsWith(dir+'/')));
   const findings = [];
 
   for (const file of files) {
@@ -120,6 +127,18 @@ function main() {
     const verified = head.match(VERIFIED_RE);
     const owner = head.match(OWNER_RE);
 
+    for (const link of text.matchAll(LINK_RE)) {
+      const raw = link[1].split('#')[0].trim();
+      if (isExemptLinkTarget(raw)) continue;
+      const target = path.relative(root,path.resolve(root,path.dirname(file),raw));
+      if (impact.sources.includes(target) && !fp.files.includes(file)) {
+        findings.push({kind:'source-changed',file,target,severity:'error'});
+      }
+    }
+    if (['README.md','AGENTS.md'].includes(file)) {
+      findings.push(...checkLinks(root,file,text).map(f=>({...f,severity:'error'})));
+      continue;
+    }
     if (!status) findings.push({ kind: "missing-status", severity: "warning", file });
     if (!owner) findings.push({ kind: "missing-owner", severity: "warning", file });
     if (!verified) {
@@ -133,6 +152,12 @@ function main() {
     findings.push(...checkLinks(root, file, text).map((finding) => ({ ...finding, severity: "error" })));
   }
 
+  const changedDocs = files.filter(f=>fp.files.includes(f) && relevantDocument(f,impact,docs,authoritative));
+  const updated = fp.ok ? changedDocs.filter(file=>substantive(root,file,fp.baseSha)) : [];
+  const missing = missingDocuments(updated,impact,docs,authoritative);
+  const required = impact.targets.some(k=>['domain','contracts'].includes(k));
+  if (fp.ok && (missing.length || (required && !updated.length)))
+    findings.push({kind:'missing-document-update',missing,file:impact.sources.join(', '),severity:'error'});
   const errors = findings.filter((finding) => finding.severity === "error");
   const stale = findings.filter((finding) => finding.kind === "stale");
   const warnings = findings.filter((finding) => finding.severity === "warning");
@@ -140,6 +165,8 @@ function main() {
   const report = {
     schema: "super-code.docs-drift.v1",
     root,
+    impact, updated, maintenance: !fp.ok ? 'unknown' : errors.length ? 'pending' :
+      updated.length ? 'updated-needs-review' : impact.sources.length ? 'unknown' : 'no-code-change',
     scanned: files.length,
     findings,
     summary: { errors: errors.length, stale: stale.length, warnings: warnings.length },

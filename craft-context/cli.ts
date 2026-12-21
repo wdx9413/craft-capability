@@ -53,7 +53,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
   if (!cmd || cmd === "--help" || cmd === "-h") {
     return {
       exitCode: 0,
-      output: 'Usage: craft-ctx <search|show|upsert|note|suggest|visibility|use|resolve-use|feedback|distill|promote|effect|history|revoke|forget|check|maintain|migrate|migrate-project|learn|reconcile|review-rule|recheck|health|conflicts|workflow|rebind|explain|export|backup|import|restore> [options]',
+      output: 'Usage: craft-ctx <profile|review|audit-docs|search|show|upsert|note|suggest|visibility|use|resolve-use|feedback|distill|promote|effect|history|revoke|forget|check|maintain|migrate|migrate-project|learn|reconcile|review-rule|recheck|health|conflicts|workflow|rebind|explain|export|backup|import|restore> [options]',
     };
   }
 
@@ -111,6 +111,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
   let sessionId: string | undefined;
   let counterExample: string | undefined;
   let narrowBoundary: string | undefined;
+  let confirmedByUser = false;
   let confirmShare = false;
   const relations: ContextRelation[] = [];
   let inputJson = "";
@@ -170,6 +171,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
     else if (arg === "--session") sessionId = argv[++i] ?? "";
     else if (arg === "--counter-example") counterExample = argv[++i] ?? "";
     else if (arg === "--narrow-boundary") narrowBoundary = argv[++i] ?? "";
+    else if (arg === "--confirm-user") confirmedByUser = true;
     else if (arg === "--confirm-share") confirmShare = true;
     else if (arg === "--derives-from") relations.push({ kind: "derives_from", targetId: argv[++i] ?? "" });
     else if (arg === "--supports") relations.push({ kind: "supports", targetId: argv[++i] ?? "" });
@@ -214,6 +216,16 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
       const result = store.workflow(entry, positional[0] ?? 'status', inputJson, apply);
       return { exitCode: 0, output: JSON.stringify(result) };
     }
+  if (cmd === 'profile' || cmd === 'review') {
+    const view = store.profile(targetPath, cmd === 'review');
+    return {exitCode:0, output:json ? JSON.stringify(view) : [
+      '# ' + view.project + (view.review ? ' 待复核' : ' 项目档案'),
+      ...view.documents.map(file => '- ' + file),
+      ...view.items.map(e => '- [' + (e.subjectType ?? e.member) + '] ' + e.summary +
+        ' · ' + e.id + ' @' + e.revision + ' · ' + (e.targetPath || e.sourceSummary || '来源待确认') +
+        (e.blockedBy ? ' · 待复核 ' + e.blockedBy : ''))
+    ].join('\n')};
+  }
   if (cmd === "search") {
     const query = positional.join(" ");
     const res = store.search(query, {
@@ -273,11 +285,16 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
 
   if (cmd === "upsert" || cmd === "note") {
     const isNote = cmd === "note";
-    const resolvedSubject = isNote ? (subjectType ?? "directory") : subjectType;
+    const resolvedSubject = isNote ? (subjectType ?? "note") : subjectType;
     const resolvedScopeTag = resolvedSubject === "device" ? `device/${process.platform}` : (scopeTag || store.defaultRepoScope);
     const resolvedAction = (actionRaw ?? "create") as "create" | "update" | "supersede";
     const resolvedTier: ContextScopeTier = scopeTier ?? "local";
+    if (resolvedTier === 'team' && !confirmShare) return {exitCode:2,output:'Explicit --confirm-share required'};
+    if (!isNote && member === 'memory' && !draft && !confirmedByUser && !(taskId && (expiresAt || /这次|暂时|本次|仅本轮/.test(summary + boundary))))
+      return {exitCode:2,output:'Explicit --confirm-user required for durable memory'};
+    if (isNote && !verified) draft = true;
     const res = store.upsert({
+      confirmedByUser, confirmShare,
       member: isNote ? "notes" : member,
       concept: isNote ? "rule" : kind,
       scopeTier: resolvedTier,
@@ -653,7 +670,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
 
   return { exitCode: 2, output: `craft-ctx: unsupported command ${cmd}` };
   };
-  if (['show', 'history', 'check', 'search', 'resolve-use'].includes(cmd)) return execute();
+  if (['profile', 'review', 'audit-docs', 'show', 'history', 'check', 'search', 'resolve-use'].includes(cmd)) return execute();
   try { return dryRun ? execute() : store.withWriter(execute); }
   catch (err) { return {exitCode:1,output:"craft-ctx: " + (err as Error).message}; }
 }

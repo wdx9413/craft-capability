@@ -14,6 +14,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { recordTrace } from "craft-common-base/trace";
 import { isInternalMetaPath, classifyChangedFiles, computeTargetFingerprint } from './lib/diff-fingerprint.mjs';
+import { projectPolicy } from './lib/project-policy.mjs';
 import { meetsThreshold, readTaskState, recordTaskEvidence } from './lib/task-state.mjs';
 
 class UsageError extends Error {}
@@ -234,8 +235,7 @@ export function parseCoverageArgs(argv) {
     taskId: null,
     diff: null,
     includeUntracked: false,
-    lineThreshold: 100,
-    branchThreshold: 100,
+
     json: false,
     help: false,
   };
@@ -263,10 +263,10 @@ export function parseCoverageArgs(argv) {
     if (!["workspace", "staged", "commit"].includes(args.scope)) {
       throw new UsageError(`invalid --scope: ${args.scope}`);
     }
-    if (!Number.isFinite(args.lineThreshold) || args.lineThreshold < 0 || args.lineThreshold > 100) {
+    if (!Number.isFinite(args.lineThreshold ?? 100) || args.lineThreshold < 0 || args.lineThreshold > 100) {
       throw new UsageError("--line-threshold must be 0..100");
     }
-    if (!Number.isFinite(args.branchThreshold) || args.branchThreshold < 0 || args.branchThreshold > 100) {
+    if (!Number.isFinite(args.branchThreshold ?? 100) || args.branchThreshold < 0 || args.branchThreshold > 100) {
       throw new UsageError("--branch-threshold must be 0..100");
     }
   }
@@ -313,7 +313,11 @@ export function runCoverageGate(options) {
       return { exitCode: 2, text: 'Cannot verify generated plugin copies against the requested build' };
     }
   }
-  const thresholds = taskId ? readTaskState(root, { taskId }).task?.thresholds : options;
+  const task = taskId ? readTaskState(root, { taskId }).task : null;
+  const config = projectPolicy(root, task ? {} : options, task?.configuration);
+  if (task?.configuration && JSON.stringify(config) !== JSON.stringify(task.configuration))
+    return {exitCode:2,text:'Configuration changed. Replan before verification.'};
+  const thresholds = task?.thresholds ?? config.thresholds;
   const evalRes = evaluateDiffCoverage(covMap, changed, thresholds);
   const afterFp = computeTargetFingerprint(root, { scope, baseRef });
   const mutatedDuringRun = Boolean(beforeFp.ok && afterFp.ok && beforeFp.digest !== afterFp.digest);

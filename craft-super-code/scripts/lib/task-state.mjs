@@ -1,3 +1,4 @@
+import { projectPolicy } from './project-policy.mjs';
 import { baselineProblem } from './source-baseline.mjs';
 import { targets } from './progress.mjs';
 import { inspectStages } from './lifecycle.mjs';
@@ -90,6 +91,7 @@ export function computePlanHash({
   keywords = [],
   checks = [],
   thresholds,
+  configuration,
   requirementsBaseline,
   constraints = [],
   acceptanceItems = [],
@@ -97,6 +99,7 @@ export function computePlanHash({
   stateOrConcurrency = false,
 } = {}) {
   const canonical = {
+    ...(configuration ? {configuration} : {}),
     ...(requirementsBaseline ? { requirementsBaseline } : {}),
     ...(constraints.length ? { constraints: [...new Set(constraints)].sort() } : {}),
     planSummary: String(planSummary || "").trim(),
@@ -203,6 +206,12 @@ export function readTaskState(root, options = {}) {
   }
 
   const freshness = evaluateTaskFreshness(task, { currentBranch, nowMs, ttlMs });
+  if (task.configuration && JSON.stringify(task.configuration) !==
+      JSON.stringify(projectPolicy(resolvedRoot, {}, task.configuration, true))) {
+    freshness.planChanged = true;
+    freshness.effectiveApproved = false;
+    freshness.staleReasons.push('configuration_changed');
+  }
   return {
     exists: true,
     source,
@@ -242,6 +251,7 @@ export function writeTaskState(root, input, options = {}) {
     files: input.scopeFiles || input.files || [],
     keywords: input.keywords || [],
     thresholds: input.thresholds ?? prev?.thresholds,
+    configuration: input.configuration ?? prev?.configuration,
     requirementsBaseline: input.requirementsBaseline ?? prev?.requirementsBaseline,
     checks: input.checks ?? prev?.checks ?? [],
     constraints: input.constraints ?? prev?.constraints ?? [],
@@ -273,6 +283,7 @@ export function writeTaskState(root, input, options = {}) {
     planVersion,
     planHash: nextPlanHash,
     thresholds: input.thresholds ?? prev?.thresholds,
+    configuration: input.configuration ?? prev?.configuration,
     requirementsBaseline: input.requirementsBaseline ?? prev?.requirementsBaseline,
     lifecycle: input.lifecycle ?? prev?.lifecycle,
     retrospective: planChanged ? ['replan'] : prev?.retrospective,
@@ -526,6 +537,9 @@ export function evaluateDeliveryEvidence(root, options = {}) {
     coverage = { status: "not_applicable", reason: "no_executable_source", required: false, receipt: covRec };
   } else if (fp.status === "unknown") {
     coverage = { status: "unverified", reason: "target_unknown", required: covRequired, reasons: fp.unknownReasons, receipt: covRec };
+  } else if (task?.configuration && JSON.stringify(task.configuration) !==
+      JSON.stringify(projectPolicy(resolvedRoot, {}, task.configuration, true))) {
+    coverage = {status:'unverified', reason:'configuration_changed', required:true, receipt:covRec};
   } else if (!covRec) {
     coverage = { status: 'unverified', reason: 'missing_coverage', required: true, receipt: null };
   } else if (covRec.ok !== true || covRec.status === "fail" || [covRec.lines,covRec.branches].some(
@@ -645,6 +659,9 @@ export function evaluateDeliveryEvidence(root, options = {}) {
     fingerprint: fp,
     fileClasses,
     checks,
+    maintenance: lifecycle?.completed?.includes('documentation')
+      ? lifecycle.saved.documentation.maintenance
+      : lifecycle?.next?.stage === 'documentation' && lifecycle.next.status !== 'blocked' ? 'pending' : 'unknown',
     stage: lifecycle?.next,
     progress: lifecycle?.progress,
     blockingCheck: blockingEntry ? { name: blockingEntry[0], ...blockingEntry[1] } : null,

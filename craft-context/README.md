@@ -1,6 +1,17 @@
 # Craft Context
 
-Memory 记录明确的持久偏好，Note 绑定设备、目录或文件，Experience 记录有验证依据的操作和反例，Knowledge 记录有来源的事实与决定。用户指令及实际权限始终优先。Git 项目默认在 `~/.craft-context/projects/<项目标识>` 保存私有数据，同仓工作树共享。个人全局目录为 `~/.craft-context`，团队目录为仓内 `.craft/context/team`。不要提交 .craft/tmp。显式设置 `CRAFT_CTX_PROJECT_BINDING` 为相同的非空标识可将多个仓库绑定到同一私有目录。绑定不会合并原有索引。非 Git 目录沿用仓内存储。
+Memory 记录明确的持久偏好，Note 组织对象档案与普通笔记，Experience 记录有验证依据的操作和反例，Knowledge 记录有来源的事实与决定。用户指令及实际权限始终优先。Git 项目默认在 `~/.craft-context/projects/<项目标识>` 保存私有数据，同仓工作树共享。个人全局目录为 `~/.craft-context`，团队目录为仓内 `.craft/context/team`。不要提交 .craft/tmp。显式设置 `CRAFT_CTX_PROJECT_BINDING` 为相同的非空标识可将多个仓库绑定到同一私有目录。绑定不会合并原有索引。非 Git 目录沿用仓内存储。
+
+## 档案与复核
+
+用 `craft-ctx profile [--path src/billing] [--json]` 查看项目资料和记录，用 `craft-ctx review` 查看待复核项。两者默认输出 Markdown。用 `show ID`、`history ID` 和 `explain ID` 核实正文、修订和阻断原因。路径筛选匹配文件或子树。项目视图不列个人全局记录和临时任务偏好。
+
+```sh
+craft-ctx note --subject issue --summary '支付失败后偶发重复回调'
+craft-ctx note --subject domain --path docs/domain/order.md --summary '退款请求必须幂等' --conclusion '退款请求必须幂等' --boundary '已支付订单' --verify '核对订单规则原文' --verified
+```
+
+对象可选 project、module、domain、service、directory、file、device、issue、decision、note。未指定时保存普通笔记。未核实的内容保留为私有草稿。未获明确用户确认时，知识、经验和已验证笔记默认要求摘要与结论相同，且是项目来源中的原文。派生知识可引用同结论的活动来源。证据核验后的内部经验晋升沿用独立流程。文件摘要只证明来源未变。派生关系用 `--derives-from ID`，来源修订后逐级复核。相似内容优先用 `--action update --target ID --expected-revision N`。用户明确确认持久偏好或设备信息后才可传 `--confirm-user`，用户同意团队共享后才可传 `--confirm-share`。这些参数记录调用方声明，不能证明身份。不要对临时要求使用持久偏好确认。
 
 ## 迁移已有私有索引
 

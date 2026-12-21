@@ -247,3 +247,19 @@ test('launch alone retains source lease until verified acceptance', async t => {
   assert.equal(accepted.mode, 'accepted');
   assert.notEqual(registry(root)[0].lease.key, before.key);
 });
+
+test('explicit resume follows a Git worktree move only for the same owner and unchanged HEAD', t=>{
+  const {root,tmp,cli,git}=fixture(t);
+  const task=cli(root,'start','--topic','knowledge','--owner','alice');
+  const next=path.join(tmp,'relocated');
+  git(root,'worktree','move',task.worktreePath,next);
+  assert.throws(()=>cli(next,'resume','--task',task.taskId,'--owner','bob'),/occupied/);
+  assert.throws(()=>cli(root,'resume','--task',task.taskId,'--owner','alice'),/missing/);
+  const updated=cli(next,'resume','--task',task.taskId,'--owner','alice');
+  assert.equal(updated.worktreePath,next);
+  assert.equal(updated.taskId,task.taskId);
+  const other=path.join(tmp,'other');
+  git(root,'worktree','move',next,other);
+  git(other,'commit','--allow-empty','-qm','changed');
+  assert.throws(()=>cli(other,'resume','--task',task.taskId,'--owner','alice'),/missing/);
+});

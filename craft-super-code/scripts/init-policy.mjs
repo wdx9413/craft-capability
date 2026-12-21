@@ -125,6 +125,7 @@ function buildPolicy(detected) {
   return {
     version: 1,
     stack: stackOf(detected),
+    coverage: { lineThreshold: 100, branchThreshold: 100 },
     docs: {
       glossary: 'CONTEXT.md',
       contextMap: 'CONTEXT-MAP.md',

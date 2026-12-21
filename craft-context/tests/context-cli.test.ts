@@ -16,9 +16,9 @@ test("craft-ctx enforces 4 redlines, datasec redaction, Top-2 Upsert dedup, weig
 
     // Redline 1: static code fact rejected
     const staticRej = store.upsert({
-      member: "knowledge",
+      member: "knowledge", confirmedByUser: true,
       concept: "fact",
-      scopeTier: "team",
+      scopeTier: "team", confirmShare: true,
       scopeTag: "repo/demo",
       tags: ["schema"],
       summary: "表 orders 包含 id 字段",
@@ -30,7 +30,7 @@ test("craft-ctx enforces 4 redlines, datasec redaction, Top-2 Upsert dedup, weig
 
     // Redline 3: transient flake rejected
     const flakeRej = store.upsert({
-      member: "experience",
+      member: "experience", confirmedByUser: true,
       concept: "procedure",
       scopeTier: "local",
       scopeTag: "device/darwin",
@@ -44,7 +44,7 @@ test("craft-ctx enforces 4 redlines, datasec redaction, Top-2 Upsert dedup, weig
     // Valid create across members (notes + experience + knowledge) with datasec redaction on phone
     const providerKey = 'sk-' + 'x'.repeat(25);
     const created1 = store.upsert({
-      member: "notes",
+      member: "notes", confirmedByUser: true,
       concept: "rule",
       scopeTier: "global",
       scopeTag: `device/${process.platform}`,
@@ -61,9 +61,9 @@ test("craft-ctx enforces 4 redlines, datasec redaction, Top-2 Upsert dedup, weig
     assert.equal(created1.status, "created");
 
     const created2 = store.upsert({
-      member: "knowledge",
+      member: "knowledge", confirmedByUser: true,
       concept: "decision",
-      scopeTier: "team",
+      scopeTier: "team", confirmShare: true,
       scopeTag: `repo/${path.basename(root).toLowerCase()}`,
       tags: ["spring", "tx"],
       summary: "禁止同类内部直接调用 @Transactional 方法",
@@ -78,9 +78,9 @@ test("craft-ctx enforces 4 redlines, datasec redaction, Top-2 Upsert dedup, weig
 
     // Duplicate check forces UPDATE or SUPERSEDE instead of blind create
     const dup = store.upsert({
-      member: "knowledge",
+      member: "knowledge", confirmedByUser: true,
       concept: "decision",
-      scopeTier: "team",
+      scopeTier: "team", confirmShare: true,
       scopeTag: `repo/${path.basename(root).toLowerCase()}`,
       tags: ["spring", "tx"],
       summary: "禁止同类内部调用 @Transactional 方法避免失效",
@@ -98,9 +98,9 @@ test("craft-ctx enforces 4 redlines, datasec redaction, Top-2 Upsert dedup, weig
 
     // SUPERSEDE archives old entry and links supersedes
     const superseded = store.upsert({
-      member: "knowledge",
+      member: "knowledge", confirmedByUser: true,
       concept: "decision",
-      scopeTier: "team",
+      scopeTier: "team", confirmShare: true,
       scopeTag: `repo/${path.basename(root).toLowerCase()}`,
       tags: ["spring", "tx"],
       summary: "Spring 事务方法需拆分 Bean 禁止同类自调用",
@@ -143,9 +143,9 @@ test("craft-ctx enforces 4 redlines, datasec redaction, Top-2 Upsert dedup, weig
 
     // UPDATE revives a stale note with verified fix
     const revived = store.upsert({
-      member: "knowledge",
+      member: "knowledge", confirmedByUser: true,
       concept: "decision",
-      scopeTier: "team",
+      scopeTier: "team", confirmShare: true,
       scopeTag: `repo/${path.basename(root).toLowerCase()}`,
       tags: ["spring", "tx"],
       summary: "Spring 事务拆 Bean 并显式指定 rollbackFor=Exception",
@@ -198,9 +198,9 @@ test("craft-ctx enforces 4 redlines, datasec redaction, Top-2 Upsert dedup, weig
 
     // craft-notes directory path auto-matching + craft-experience scenario matching
     const dirNote = runCraftCtx([
-      "note", "--subject", "directory", "--path", "services/billing", "--scope", "team",
+      "note", "--subject", "directory", "--path", "services/billing", "--scope", "team", "--confirm-share",
       "--summary", "billing 目录禁止直接连主库写操作", "--conclusion", "billing 目录写操作必须走 Outbox 异步表",
-      "--boundary", "services/billing 下所有 Service", "--verify", "BillingOutboxTest PASS", "--verified",
+      "--boundary", "services/billing 下所有 Service", "--verify", "BillingOutboxTest PASS", "--verified", "--confirm-user",
       "--root", root, "--global-dir", globalDir,
     ]);
     assert.equal(dirNote.exitCode, 0);
@@ -224,14 +224,14 @@ test("craft-ctx enforces 4 redlines, datasec redaction, Top-2 Upsert dedup, weig
 
     // craft-ctx check detects conflicting rules via craft-common-ontology checkConceptConsistency
     runCraftCtx([
-      "upsert", "--member", "knowledge", "--kind", "rule", "--scope", "team", "--scope-tag", "repo/conflict",
+      "upsert", "--member", "knowledge", "--kind", "rule", "--scope", "team", "--confirm-share", "--scope-tag", "repo/conflict",
       "--tags", "pkg", "--summary", "Use pnpm", "--conclusion", "本项目必须使用 pnpm 管理依赖避免锁文件冲突",
-      "--boundary", "全仓依赖管理", "--verify", "CI 通过", "--verified", "--force-new", "--root", root, "--global-dir", globalDir,
+      "--boundary", "全仓依赖管理", "--verify", "CI 通过", "--verified", "--confirm-user", "--force-new", "--root", root, "--global-dir", globalDir,
     ]);
     runCraftCtx([
-      "upsert", "--member", "knowledge", "--kind", "rule", "--scope", "team", "--scope-tag", "repo/conflict",
+      "upsert", "--member", "knowledge", "--kind", "rule", "--scope", "team", "--confirm-share", "--scope-tag", "repo/conflict",
       "--tags", "pkg", "--summary", "Never use pnpm", "--conclusion", "严禁在该子仓使用 pnpm 避免工具链冲突",
-      "--boundary", "全仓依赖管理", "--verify", "CI 通过", "--verified", "--force-new", "--root", root, "--global-dir", globalDir,
+      "--boundary", "全仓依赖管理", "--verify", "CI 通过", "--verified", "--confirm-user", "--force-new", "--root", root, "--global-dir", globalDir,
     ]);
     const checkRes = runCraftCtx(["check", "--root", root, "--global-dir", globalDir]);
     assert.equal(checkRes.exitCode, 1);
@@ -250,9 +250,9 @@ test("craft-ctx full self-evolution loop: session feedback, stale revival dedup,
 
     // 1. Create an experience note with scenarioKey and targetPath
     const created = store.upsert({
-      member: "experience",
+      member: "experience", confirmedByUser: true,
       concept: "procedure",
-      scopeTier: "team",
+      scopeTier: "team", confirmShare: true,
       scopeTag: `repo/${path.basename(root).toLowerCase()}`,
       tags: ["gradle", "build"],
       summary: "Gradle daemon OOM 需设置 org.gradle.jvmargs=-Xmx2g",
@@ -289,21 +289,21 @@ test("craft-ctx full self-evolution loop: session feedback, stale revival dedup,
 
     // 4. Attempting to create a similar note catches the STALE entry so it can be revived instead of duplicated
     const dupStale = runCraftCtx([
-      "upsert", "--member", "experience", "--kind", "procedure", "--scope", "team",
+      "upsert", "--member", "experience", "--kind", "procedure", "--scope", "team", "--confirm-share",
       "--scope-tag", `repo/${path.basename(root).toLowerCase()}`, "--tags", "gradle,build",
       "--summary", "Gradle daemon OOM 需设置 Xmx4g 与 Metaspace",
       "--conclusion", "将 org.gradle.jvmargs 提升到 -Xmx4g -XX:MaxMetaspaceSize=1g",
       "--boundary", "本地大仓 Gradle 编译阶段", "--verify", "./gradlew test PASS",
-      "--verified", "--root", root, "--global-dir", globalDir,
+      "--verified", "--confirm-user", "--root", root, "--global-dir", globalDir,
     ]);
     assert.equal(dupStale.exitCode, 1);
     assert.match(dupStale.output, new RegExp(`SIMILAR \\| ${id} \\[stale\\]`));
 
     // 5. UPDATE revives the stale note and updates scenarioKey / targetPath / subjectType / relations
     const revived = store.upsert({
-      member: "experience",
+      member: "experience", confirmedByUser: true,
       concept: "procedure",
-      scopeTier: "team",
+      scopeTier: "team", confirmShare: true,
       scopeTag: `repo/${path.basename(root).toLowerCase()}`,
       tags: ["gradle", "build"],
       summary: "Gradle daemon OOM 需设置 Xmx4g 与 Metaspace",
@@ -335,15 +335,15 @@ test("craft-ctx full self-evolution loop: session feedback, stale revival dedup,
 
     // 7. Writing a conflicting knowledge rule immediately surfaces a non-blocking CONFLICT warning
     const k1 = runCraftCtx([
-      "upsert", "--member", "knowledge", "--kind", "rule", "--scope", "team", "--scope-tag", "repo/k",
+      "upsert", "--member", "knowledge", "--kind", "rule", "--scope", "team", "--confirm-share", "--scope-tag", "repo/k",
       "--tags", "deps", "--summary", "Use yarn", "--conclusion", "子仓库必须统一使用 yarn 安装依赖",
-      "--boundary", "所有前端包", "--verify", "CI PASS", "--verified", "--force-new", "--root", root, "--global-dir", globalDir,
+      "--boundary", "所有前端包", "--verify", "CI PASS", "--verified", "--confirm-user", "--force-new", "--root", root, "--global-dir", globalDir,
     ]);
     assert.equal(k1.exitCode, 0);
     const k2 = runCraftCtx([
-      "upsert", "--member", "knowledge", "--kind", "rule", "--scope", "team", "--scope-tag", "repo/k",
+      "upsert", "--member", "knowledge", "--kind", "rule", "--scope", "team", "--confirm-share", "--scope-tag", "repo/k",
       "--tags", "deps", "--summary", "Never use yarn", "--conclusion", "禁止在该仓库使用 yarn 避免锁文件冲突",
-      "--boundary", "所有前端包", "--verify", "CI PASS", "--verified", "--force-new", "--root", root, "--global-dir", globalDir,
+      "--boundary", "所有前端包", "--verify", "CI PASS", "--verified", "--confirm-user", "--force-new", "--root", root, "--global-dir", globalDir,
     ]);
     assert.equal(k2.exitCode, 0);
     assert.match(k2.output, /CONFLICT \| conflicting_rule/);
@@ -376,7 +376,7 @@ test("craft-ctx fixes same-repo false-positive dedup, supports --from-verify/--i
 
     // Two completely unrelated notes in the SAME repo scope must NOT trigger duplicate_check_required
     const n1 = store.upsert({
-      member: "experience",
+      member: "experience", confirmedByUser: true,
       concept: "procedure",
       scopeTier: "local",
       scopeTag: repoScope,
@@ -392,7 +392,7 @@ test("craft-ctx fixes same-repo false-positive dedup, supports --from-verify/--i
     assert.deepEqual(store.findSimilar("local", repoScope, [], "   "), []);
 
     const n2 = store.upsert({
-      member: "knowledge",
+      member: "knowledge", confirmedByUser: true,
       concept: "rule",
       scopeTier: "local",
       scopeTag: repoScope,
@@ -407,7 +407,7 @@ test("craft-ctx fixes same-repo false-positive dedup, supports --from-verify/--i
 
     // Old unused note (>180d) triggers aged_unused
     const n3 = store.upsert({
-      member: "memory",
+      member: "memory", confirmedByUser: true,
       concept: "preference",
       scopeTier: "local",
       scopeTag: repoScope,
@@ -425,9 +425,9 @@ test("craft-ctx fixes same-repo false-positive dedup, supports --from-verify/--i
 
     // Body conclusion conflict detection (different summaries, opposite conclusions)
     const c1 = store.upsert({
-      member: "knowledge",
+      member: "knowledge", confirmedByUser: true,
       concept: "rule",
-      scopeTier: "team",
+      scopeTier: "team", confirmShare: true,
       scopeTag: "repo/body-conflict",
       tags: ["security"],
       summary: "动态执行规则A",
@@ -436,9 +436,9 @@ test("craft-ctx fixes same-repo false-positive dedup, supports --from-verify/--i
       forceNew: true,
     });
     const c2 = store.upsert({
-      member: "knowledge",
+      member: "knowledge", confirmedByUser: true,
       concept: "rule",
-      scopeTier: "team",
+      scopeTier: "team", confirmShare: true,
       scopeTag: "repo/body-conflict",
       tags: ["security"],
       summary: "动态执行规则B",
@@ -505,7 +505,7 @@ test("craft-ctx fixes same-repo false-positive dedup, supports --from-verify/--i
 
     // Update without targetPath preserves existing targetPath & re-records sourceHead
     const updKeepPath = store.upsert({
-      member: "experience",
+      member: "experience", confirmedByUser: true,
       concept: "procedure",
       scopeTier: "local",
       scopeTag: repoScope,
@@ -539,7 +539,7 @@ test("craft-ctx fixes same-repo false-positive dedup, supports --from-verify/--i
 
     // Revive n2 so target_missing is also exercised by maintain
     store.upsert({
-      member: "knowledge",
+      member: "knowledge", confirmedByUser: true,
       concept: "rule",
       scopeTier: "local",
       scopeTag: repoScope,
@@ -566,7 +566,7 @@ test("craft-ctx fixes same-repo false-positive dedup, supports --from-verify/--i
     try {
       const cleanStore = new CraftContextStore(cleanRoot, { globalDir: cleanGlobal });
       const nonGitNote = cleanStore.upsert({
-        member: "notes",
+        member: "notes", confirmedByUser: true,
         concept: "rule",
         scopeTier: "local",
         scopeTag: "repo/clean",
@@ -596,7 +596,7 @@ test("craft-ctx fixes same-repo false-positive dedup, supports --from-verify/--i
     const staticThree = runCraftCtx([
       "upsert", "--member", "knowledge", "--kind", "fact", "--scope", "local", "--scope-tag", repoScope,
       "--tags", "stack", "--summary", "本项目使用 React", "--conclusion", "本项目使用 React",
-      "--boundary", "前端目录", "--verify", "查看 package.json", "--verified", "--root", root, "--global-dir", globalDir,
+      "--boundary", "前端目录", "--verify", "查看 package.json", "--verified", "--confirm-user", "--root", root, "--global-dir", globalDir,
     ]);
     assert.equal(staticThree.exitCode, 1);
     assert.match(staticThree.output, /static_code_fact/);
@@ -634,7 +634,7 @@ test("craft-ctx fixes same-repo false-positive dedup, supports --from-verify/--i
 
       // Foreign project scope notes are strictly isolated by default, and down-weighted when --all-projects is enabled
       const localSame = store.upsert({
-        member: "knowledge",
+        member: "knowledge", confirmedByUser: true,
         concept: "rule",
         scopeTier: "local",
         scopeTag: repoScope,
@@ -658,33 +658,33 @@ test("craft-ctx fixes same-repo false-positive dedup, supports --from-verify/--i
         "upsert", "--member", "memory", "--kind", "preference", "--scope", "global", "--scope-tag", "global/user",
         "--tags", "style", "--summary", "回复必须结论先行并附文件路径",
         "--conclusion", "简体中文结论先行，代码引用给可点击路径", "--boundary", "全部会话", "--verify", "用户明确偏好",
-        "--verified", "--always-top", "--root", root, "--global-dir", globalDir,
+        "--verified", "--confirm-user", "--always-top", "--root", root, "--global-dir", globalDir,
       ]);
       assert.equal(memTop.exitCode, 0);
       const expErr = runCraftCtx([
         "upsert", "--member", "experience", "--kind", "procedure", "--scope", "local", "--scope-tag", repoScope,
         "--tags", "maven,skiptests", "--scenario", "skipTests", "--summary", "Maven 单测被 skipTests 跳过需加 -DskipTests=false",
         "--conclusion", "运行 mvn test -DskipTests=false 覆盖 pom 默认 skipTests=true", "--boundary", "Java Maven 模块", "--verify", "mvn test PASS",
-        "--verified", "--force-new", "--root", root, "--global-dir", globalDir,
+        "--verified", "--confirm-user", "--force-new", "--root", root, "--global-dir", globalDir,
       ]);
       assert.equal(expErr.exitCode, 0);
       const expNoScenario = runCraftCtx([
         "upsert", "--member", "experience", "--kind", "procedure", "--scope", "local",
         "--tags", "sqlite", "--summary", "SQLite 锁超时设置 busy_timeout",
         "--conclusion", "配置 busy_timeout=5000 避免锁表失败", "--boundary", "本地库", "--verify", "单测 PASS",
-        "--verified", "--force-new", "--root", root, "--global-dir", globalDir,
+        "--verified", "--confirm-user", "--force-new", "--root", root, "--global-dir", globalDir,
       ]);
       assert.equal(expNoScenario.exitCode, 0);
       const dirNote = runCraftCtx([
         "note", "--subject", "directory", "--path", ".", "--scope", "local",
         "--summary", "根目录执行全量构建前需先清理临时缓存", "--conclusion", "先清理 .craft/tmp 残留后再跑全量校验",
-        "--boundary", "工作区根目录", "--verify", "构建通过", "--verified", "--force-new", "--root", root, "--global-dir", globalDir,
+        "--boundary", "工作区根目录", "--verify", "构建通过", "--verified", "--confirm-user", "--force-new", "--root", root, "--global-dir", globalDir,
       ]);
       assert.equal(dirNote.exitCode, 0);
       const devNote = runCraftCtx([
         "note", "--subject", "device", "--path", "/opt/homebrew", "--scope", "global",
         "--summary", "本机跑容器测试需开启 Colima 后台", "--conclusion", "运行集成测试前先执行 colima start",
-        "--boundary", "本机容器测试", "--verify", "docker ps PASS", "--verified", "--force-new", "--root", root, "--global-dir", globalDir,
+        "--boundary", "本机容器测试", "--verify", "docker ps PASS", "--verified", "--confirm-user", "--force-new", "--root", root, "--global-dir", globalDir,
       ]);
       assert.equal(devNote.exitCode, 0);
 
