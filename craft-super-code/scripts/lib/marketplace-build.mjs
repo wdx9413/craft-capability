@@ -63,8 +63,9 @@ export function marketplaceBuild(directory, expected, changed) {
   const files = [];
   for (const file of changed.keys()) {
     const match = /^plugins\/(craft-(?:context|codebase|super-code|usage|slim|datasec))\/bin\/[\w-]+\.mjs$/u.exec(file);
-    if (!match) continue;
-    const name = match[1];
+    // The handoff entry is bundled separately from bin by build-cli-plugins.
+    const name = file === 'plugins/craft-super-code/scripts/handoff.mjs' ? 'craft-super-code' : match?.[1];
+    if (!name) continue;
     if (!verified.has(name)) throw Error('Package missing from build');
     if (!read(root, file).equals(read(source, 'dist/' + file))) throw Error('Changed generated file');
     files.push(file);

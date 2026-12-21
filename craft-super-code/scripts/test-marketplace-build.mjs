@@ -27,8 +27,9 @@ test('coverage verifies pinned build copies and still measures handwritten chang
   const common = init('craft-common');
   const root = path.join(base, init('craft-marketplace').name);
   const dist = path.join(base, cap.name, 'dist');
-  const plugin = 'plugins/craft-context';
-  const files = ['bin/check.mjs', 'bin/verify.mjs'];
+  const plugin = 'plugins/craft-super-code';
+  const files = ['bin/check.mjs', 'bin/verify.mjs', 'scripts/handoff.mjs'];
+  for (const dir of [dist, root]) fs.mkdirSync(path.join(dir, plugin, 'scripts'), { recursive: true });
   const hash = createHash('sha256');
   for (const dir of [dist, root]) fs.mkdirSync(path.join(dir, plugin, 'bin'), { recursive: true });
   for (const file of files) {
@@ -40,7 +41,7 @@ test('coverage verifies pinned build copies and still measures handwritten chang
     source_state: 'committed',
     source_commit: cap.commit,
     build_inputs: [cap, common],
-    cli_plugins: { 'craft-context': { files: 2, payload_digest: hash.digest('hex') } } };
+    cli_plugins: { 'craft-super-code': { files: 3, payload_digest: hash.digest('hex') } } };
   const save = () => fs.writeFileSync(path.join(root, 'release.json'), JSON.stringify(release));
   save();
   const testFile = path.join(root, 'test.mjs');
@@ -50,7 +51,7 @@ test('coverage verifies pinned build copies and still measures handwritten chang
   measure(1);
   const args = ['--coverage', coverage, '--root', root, '--include-untracked', '--task-id', 'test'];
   const source = path.join(base, cap.name);
-  const proof = buildPin(source, ['craft-context']);
+  const proof = buildPin(source, ['craft-super-code']);
   assert.throws(() => buildPin(source, ['../other']), /Unexpected package/);
   const pin = ['--marketplace-build', proof.pin];
   const options = parseCoverageArgs([...args, ...pin]);
@@ -62,7 +63,13 @@ test('coverage verifies pinned build copies and still measures handwritten chang
   const passed = gate();
   assert.equal(passed.exitCode, 0);
   assert.equal(passed.report.lines.total, 1);
-  assert.equal(passed.report.generated.files.length, 2);
+  assert.equal(passed.report.generated.files.length, 3);
+  const entry = path.join(root, plugin, 'scripts/handoff.mjs');
+  fs.appendFileSync(entry, 'changed');
+  assert.equal(gate().exitCode, 2);
+  fs.copyFileSync(path.join(dist, plugin, 'scripts/handoff.mjs'), entry);
+  const other = new Map([['plugins/craft-super-code/scripts/custom.mjs', []]]);
+  assert.deepEqual(marketplaceBuild(root, proof.pin, other).files, []);
   measure(0);
   assert.equal(gate().exitCode, 1);
   measure(1);
@@ -90,10 +97,10 @@ test('coverage verifies pinned build copies and still measures handwritten chang
   fs.unlinkSync(dirty);
   fs.appendFileSync(path.join(dist, plugin, files[0]), 'modified');
   assert.throws(check, /Unexpected release/);
-  const altered = buildPin(source, ['craft-context']);
+  const altered = buildPin(source, ['craft-super-code']);
   assert.throws(() => marketplaceBuild(root, altered.pin, changed), /digest mismatch/);
   fs.copyFileSync(path.join(dist, plugin, files[0]), first);
-  release.cli_plugins['craft-context'].payload_digest = altered.records[0][2];
+  release.cli_plugins['craft-super-code'].payload_digest = altered.records[0][2];
   save();
   assert.throws(check, /Unexpected release/);
   const folder = path.join(dist, plugin);
