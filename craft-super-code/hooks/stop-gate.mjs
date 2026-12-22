@@ -87,11 +87,18 @@ export function decideStopGate(input, options = {}) {
         missing_review: "尚未对当前增量改动执行子代理 Code Review",
         review_findings: "FINDINGS", stale_diff_hash: "有新改动，需重新验证",
       };
+      const commandForIssue = (name) => {
+        if (name === "verify") return "craft-verify.mjs";
+        if (name === "coverage") return "craft-coverage.mjs";
+        if (name === "review") return "craft-review.mjs";
+        if (name === "scope" || name === "acceptance" || name === "requirements_source") return "craft-classify.mjs";
+        return "craft-delivery.mjs";
+      };
       const reason = reasons[issue.reason] || issue.reason;
       recordTrace({ plugin: "craft-super-code", cmd: "stop-gate", host, outcome: "denied",
         durationMs: performance.now() - started, repoRoot: root, metrics: { reason: issue.reason } }, { env });
       const suggestion = signal ? ` ${signal}。可先准备交接，保留未通过的检查。` : '';
-      return block(`Super Code: ${reason}。请重新运行 craft-${issue.name}.mjs。${suggestion}`);
+      return block(`Super Code: ${reason}。请重新运行 ${commandForIssue(issue.name)}。${suggestion}`);
     }
     // A clean diff can still be waiting for manual acceptance.
     const pending = report.deliveryStatus === 'passed' && (state.task?.mode === 'manual' ||

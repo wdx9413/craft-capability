@@ -9,6 +9,7 @@
  * Never touches pipes, redirects, subshells, extra chained commands, or write commands.
  */
 import { EXTENDED_RULES, Sanitizer } from '../craft-datasec/rules.ts';
+import { resolveActiveRules } from '../craft-datasec/cli.ts';
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -134,9 +135,15 @@ function detectSingleCommandHint(cmd) {
   if (/^git\s+status\b/u.test(cmd)) return "status";
   if (/^git\s+log\b/u.test(cmd)) return "log";
   if (/^(?:rg|grep|ag)\b/u.test(cmd)) return "grep";
-  if (/^(?:find|ls|tree)\b/u.test(cmd)) return "list";
+  if (/^(?:ls|tree)\b/u.test(cmd)) return "list";
+  if (/^find\b/u.test(cmd)) {
+    if (/(?:^|\s)(?:-exec|-execdir|-ok|-okdir|-delete)\b/u.test(cmd)) return null;
+    return "list";
+  }
   if (/^(?:pytest|eslint|tsc)\b/u.test(cmd)) return "log";
-  if (/^(?:npm|pnpm|yarn|go|cargo|mvn|gradle|npx|vitest|jest)\s+.*\b(?:test|lint|check|build|typecheck)\b/u.test(cmd)) return "log";
+  if (/^node\s+.*--test\b/u.test(cmd)) return "log";
+  if (/^python3?\s+-m\s+pytest\b/u.test(cmd)) return "log";
+  if (/^(?:npm|pnpm|yarn|go|cargo|mvn|gradle|npx|vitest|jest)\s+.*\b(?:test|lint|check|build|typecheck|vet|verify|compile|clippy)\b/u.test(cmd)) return "log";
 
   const kubectlMatch = /^kubectl\s+(?:(?:(?:-n|--namespace|--context)(?:\s+\S+|=\S+))\s+)*(get|describe|logs)\b/u.exec(cmd);
   if (kubectlMatch) {
@@ -225,9 +232,22 @@ export function decideSlimHook(payload, options = {}) {
     : payload?.tool_input?.[cmdField];
 
   if (typeof command !== 'string') return {};
-  const scan = new Sanitizer(EXTENDED_RULES, () => '');
-  try { scan.text(command); } catch { return {}; }
-  if (scan.count || command.includes('[CRAFT_')) return {};
+  const repoRoot = isAntigravity
+    ? (Array.isArray(payload?.workspacePaths) ? payload.workspacePaths[0] : undefined)
+    : (typeof payload?.cwd === 'string' ? payload.cwd : undefined);
+  // Defer to craft-datasec whenever ANY active datasec rule (builtin, env-enabled, custom) or extended rule matches,
+  // preventing PreToolUse overwrite races from restoring unredacted arguments.
+  let scanCount = 0;
+  try {
+    const activeDatasecRules = resolveActiveRules(repoRoot, env);
+    const combinedRules = [...activeDatasecRules, ...EXTENDED_RULES];
+    const scan = new Sanitizer(combinedRules, () => '');
+    scan.text(command);
+    scanCount = scan.count;
+  } catch {
+    return {};
+  }
+  if (scanCount || command.includes('[CRAFT_')) return {};
   const analysis = analyzeSlimCommand(command);
   if (!analysis) return {};
 

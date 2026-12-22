@@ -184,7 +184,7 @@ test('repair changes its search roots, budget and strategy without expanding sco
   assert.equal(call({ action: 'review', failures: 0 }).impact.business.focus.limit, 4096);
 });
 
-test('Claude failure and redaction traces distinguish stop requests from redaction', (t) => {
+test('Claude failure and redaction traces keep non-blocking failures distinct from redaction', (t) => {
   const root = workspace(t);
   const env = { CRAFT_TRACE_DIR: root, CRAFT_DATASEC_DIR: root };
   const id = 'claudeFixture';
@@ -192,14 +192,14 @@ test('Claude failure and redaction traces distinguish stop requests from redacti
     const data = JSON.stringify({ hook_event_name: cmd, ...input });
     return JSON.parse(runDataSecCli(['claude', cmd], data, env).stdout);
   };
-  assert.equal(invoke('PostToolUseFailure', { session_id: id }).continue, false);
+  assert.deepEqual(invoke('PostToolUseFailure', { session_id: id }), {});
   const output = invoke('PostToolUse', { session_id: id,
     tool_name: 'Read',
     tool_response: { stdout: ['sample', 'example.invalid'].join('@') } });
   assert.ok(output.hookSpecificOutput.updatedToolOutput);
   const traces = fs.readdirSync(root).filter((file) => file.endsWith('.jsonl')).flatMap((file) =>
     fs.readFileSync(path.join(root, file), 'utf8').trim().split('\n').map(JSON.parse));
-  assert.deepEqual(traces.map((row) => row.metrics.decision), ['stop_requested', 'redacted']);
+  assert.deepEqual(traces.map((row) => row.metrics.decision), ['allow', 'redacted']);
   const help = execFileSync(process.execPath, [path.join(import.meta.dirname, 'craft-delivery.mjs'), '--help'],
     { cwd: root, env: { ...env, PATH: process.env.PATH }, encoding: 'utf8' });
   assert.match(help, /session/u);

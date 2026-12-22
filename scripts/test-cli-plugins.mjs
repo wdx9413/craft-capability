@@ -119,7 +119,8 @@ test("shipped Super Code hook generates a usable handoff outside the source tree
   const ablation = runAblationComparison(plugins);
   assert.equal(ablation.profiles.length, 3);
   assert.equal(ablation.profiles.find((p) => p.profile === "domain_only")?.passRate, 100);
-  assert.ok(!ablation.bloatWarnings.some((w) => w.skill === "craft-clarify"), `craft-clarify bloat warning: ${JSON.stringify(ablation.bloatWarnings)}`);
+  assert.ok((ablation.profiles.find((p) => p.profile === "full")?.passRate ?? 0) >= 94);
+  assert.deepEqual(ablation.bloatWarnings, [], `skill bloat warnings: ${JSON.stringify(ablation.bloatWarnings)}`);
   const rec = recommendPluginsForRepo(root);
   assert.ok(rec.recommendations.some((r) => r.plugin === "craft-context"));
   const slimDir = path.join(plugins, "craft-slim");

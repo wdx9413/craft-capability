@@ -8,12 +8,40 @@
  *
  * No background daemon or persistent idle process is kept alive.
  */
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-export const DEFAULT_LSP_QUERY_TIMEOUT_MS = 5_000;
+const envTimeout = Number(process.env.CRAFT_LSP_TIMEOUT_MS);
+export const DEFAULT_LSP_QUERY_TIMEOUT_MS = Number.isFinite(envTimeout) && envTimeout >= 500 ? envTimeout : 12_000;
+
+const KNOWN_LSP_CANDIDATES: Readonly<Record<string, readonly { command: string; args: readonly string[] }[]>> = {
+  typescript: [{ command: "typescript-language-server", args: ["--stdio"] }],
+  javascript: [{ command: "typescript-language-server", args: ["--stdio"] }],
+  python: [
+    { command: "pyright-langserver", args: ["--stdio"] },
+    { command: "pylsp", args: [] },
+  ],
+  go: [{ command: "gopls", args: [] }],
+  java: [{ command: "jdtls", args: [] }],
+};
+
+/** Best-effort detection of an installed local LSP binary on PATH when `.craft/config.yaml` omits an explicit entry. */
+export function detectInstalledLspServer(
+  language: string,
+  env: NodeJS.ProcessEnv = process.env,
+): { readonly command: string; readonly args: readonly string[] } | undefined {
+  if (env.CRAFT_LSP_AUTODETECT === "off") return undefined;
+  const candidates = KNOWN_LSP_CANDIDATES[language];
+  if (!candidates) return undefined;
+  const finder = process.platform === "win32" ? "where" : "which";
+  for (const cand of candidates) {
+    const res = spawnSync(finder, [cand.command], { env, encoding: "utf8", timeout: 1_000 });
+    if (res.status === 0 && (res.stdout || "").trim()) return cand;
+  }
+  return undefined;
+}
 
 export type LspPositionEncoding = "utf-16" | "utf-8";
 

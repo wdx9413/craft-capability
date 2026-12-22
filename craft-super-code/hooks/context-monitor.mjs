@@ -116,7 +116,7 @@ export function handleContextMonitor(input, options = {}) {
       (counts.compact === 0 && counts.turns + Number(preview) >= FALLBACK_TURNS);
     // Antigravity Stop cannot display a message without restarting the loop.
     if (preview && !due) return {};
-    counts.shown = due && !compact && options.host !== 'antigravity';
+    counts.shown = due && !compact && !(options.stop && options.host === 'antigravity');
     counts.pending = Boolean(due && !counts.shown);
     if (counts.shown) counts.next = counts.compact + 2;
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -145,14 +145,16 @@ export function processRawContextMonitor(raw, options = {}) {
   }
 }
 
-export async function runContextMonitorCli({ stdin = process.stdin, stdout = process.stdout } = {}) {
+export async function runContextMonitorCli({ stdin = process.stdin, stdout = process.stdout, argv = process.argv.slice(2) } = {}) {
   if (stdin.isTTY) {
     stdout.write("{}\n");
     return;
   }
+  const hostIdx = argv.indexOf("--host");
+  const host = hostIdx >= 0 && argv[hostIdx + 1] ? argv[hostIdx + 1] : undefined;
   let raw = "";
   for await (const chunk of stdin) raw += chunk;
-  stdout.write(`${JSON.stringify(processRawContextMonitor(raw))}\n`);
+  stdout.write(`${JSON.stringify(processRawContextMonitor(raw, host ? { host } : {}))}\n`);
 }
 
 const invokedDirectly = fs.existsSync(process.argv[1]) && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url) && path.basename(process.argv[1]) === 'context-monitor.mjs';

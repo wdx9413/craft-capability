@@ -21,6 +21,8 @@ export interface ParsedSymbol {
   readonly endLine: number;
   readonly docStartLine: number;
   readonly signature: string;
+  readonly parentSymbol?: string;
+  readonly qualifiedName?: string;
 }
 
 export interface ParsedReference {
@@ -423,19 +425,21 @@ export function extractImports(content: string, language: SupportedLanguage): Pa
 }
 
 const JAVA_TYPE_RE = /^\s*(?:(?:public|protected|private|abstract|final|static|sealed|non-sealed)\s+)*(class|interface|record|enum)\s+([A-Za-z_][\w$]*)/u;
-const JAVA_METHOD_RE = /^\s*(?:(?:public|protected|private|static|final|abstract|synchronized|native|default)\s+)+(?:<[^>]+>\s+)?(?:[\w$<>,.?[\]\s]+?\s+)?([A-Za-z_][\w$]*)\s*\([^;]*\)\s*(?:throws\s+[\w.,\s]+)?\s*(?:\{|;)?\s*$/u;
-const JAVA_CONTROL = new Set(["if", "for", "while", "switch", "catch", "try", "else", "return", "new", "throw", "synchronized"]);
+const JAVA_METHOD_WITH_RETURN_RE = /^\s*(?:(?:public|protected|private|static|final|abstract|synchronized|native|default)\s+)*(?:<[^>]+>\s+)?([A-Za-z_][\w$<>,.?[\]]*(?:\s*\[\s*\])*)\s+([A-Za-z_][\w$]*)\s*\([^;]*\)\s*(?:throws\s+[\w.,\s]+)?\s*(?:\{|;)\s*$/u;
+const JAVA_CTOR_RE = /^\s*(?:(?:public|protected|private)\s+)*([A-Za-z_][\w$]*)\s*\([^;]*\)\s*(?:throws\s+[\w.,\s]+)?\s*\{\s*$/u;
+const JAVA_CONTROL = new Set(["if", "for", "while", "switch", "catch", "try", "else", "return", "new", "throw", "synchronized", "assert", "package", "import", "case", "yield"]);
 
 const TS_DECL_RE = /^\s*(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(function|class|interface|type|enum)\s+([A-Za-z_$][\w$]*)/u;
 const TS_ARROW_RE = /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s+)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*(?::[^=]+)?=>/u;
 const TS_METHOD_RE = /^\s*(?:(?:public|private|protected|static|readonly|override|async|get|set)\s+)*([A-Za-z_$][\w$]*)\s*(?:<[^>]+>)?\s*\([^)]*\)\s*(?::[^{;]+)?\s*\{/u;
-const TS_CONTROL = new Set(["if", "for", "while", "switch", "catch", "function", "constructor", "return", "super"]);
+const TS_CONTROL = new Set(["if", "for", "while", "switch", "catch", "function", "constructor", "return", "super", "else", "try"]);
 
 const PY_CLASS_RE = /^\s*class\s+([A-Za-z_]\w*)/u;
 const PY_DEF_RE = /^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(/u;
 
-const GO_TYPE_RE = /^\s*type\s+([A-Za-z_]\w*)\s+(struct|interface)\b/u;
-const GO_FUNC_RE = /^\s*func\s+(?:\([^)]+\)\s*)?([A-Za-z_]\w*)\s*(?:\[[^\]]+\])?\s*\(/u;
+const GO_TYPE_RE = /^\s*type\s+([A-Za-z_]\w*)\s*(?:\[[^\]]+\]\s*)?(?:=\s*)?(struct|interface|\S+)/u;
+const GO_GROUP_TYPE_RE = /^\s*([A-Za-z_]\w*)\s*(?:\[[^\]]+\]\s*)?(?:=\s*)?(struct|interface|\S+)/u;
+const GO_FUNC_RE = /^\s*func\s+(?:\(([^)]+)\)\s*)?([A-Za-z_]\w*)\s*(?:\[[^\]]+\])?\s*\(/u;
 
 const CALL_TOKEN_RE = /\b([A-Za-z_$][\w$]*)\s*\(/gu;
 const SKIP_CALLS = new Set([
@@ -443,20 +447,69 @@ const SKIP_CALLS = new Set([
   "function", "class", "def", "func", "import", "from", "require", "print", "println", "len", "make", "append",
 ]);
 
-function extractReferences(lines: readonly string[], declNamesByLine: ReadonlyMap<number, ReadonlySet<string>>): ParsedReference[] {
+/** Join up to `maxLookahead` lines when an opening `(` has not closed on the declaration start line. */
+function joinMultiLineHeader(codeLines: readonly string[], startIndex: number, maxLookahead = 8): string {
+  const first = codeLines[startIndex]!;
+  if (!first.includes("(")) return first;
+  let depth = 0;
+  for (const ch of first) {
+    if (ch === "(") depth += 1;
+    else if (ch === ")") depth -= 1;
+  }
+  if (depth <= 0) return first;
+  let combined = first.trimEnd();
+  const end = Math.min(codeLines.length - 1, startIndex + maxLookahead);
+  for (let j = startIndex + 1; j <= end; j += 1) {
+    const next = codeLines[j]!.trim();
+    if (!next) continue;
+    combined += ` ${next}`;
+    for (const ch of next) {
+      if (ch === "(") depth += 1;
+      else if (ch === ")") depth -= 1;
+    }
+    if (depth <= 0 && (next.includes("{") || next.endsWith(";") || next.includes("=>") || next.endsWith(")"))) {
+      break;
+    }
+  }
+  return combined;
+}
+
+function enclosingParent(containers: readonly { name: string; endLine: number }[], lineNo: number): string | undefined {
+  for (let k = containers.length - 1; k >= 0; k -= 1) {
+    if (lineNo <= containers[k]!.endLine) return containers[k]!.name;
+  }
+  return undefined;
+}
+
+function extractGoReceiverType(receiver: string | undefined): string | undefined {
+  if (!receiver) return undefined;
+  const parts = receiver.trim().split(/\s+/u);
+  const rawType = parts[parts.length - 1] ?? "";
+  const cleaned = rawType.replace(/^\*/u, "").replace(/\[.*$/u, "").trim();
+  return /^[A-Za-z_]\w*$/u.test(cleaned) ? cleaned : undefined;
+}
+
+function extractReferences(
+  codeLines: readonly string[],
+  rawLines: readonly string[],
+  declNamesByLine: ReadonlyMap<number, ReadonlySet<string>>,
+  skipLines: ReadonlySet<number>,
+): ParsedReference[] {
   const refs: ParsedReference[] = [];
-  for (let i = 0; i < lines.length; i += 1) {
+  for (let i = 0; i < codeLines.length; i += 1) {
     const lineNo = i + 1;
+    if (skipLines.has(lineNo)) continue;
     const declaredHere = declNamesByLine.get(lineNo);
-    const raw = lines[i]!;
-    const trimmed = raw.trim();
-    if (!trimmed || trimmed.startsWith("//") || trimmed.startsWith("#") || trimmed.startsWith("*") || trimmed.startsWith("/*")) continue;
+    const code = codeLines[i]!;
+    const trimmedCode = code.trim();
+    if (!trimmedCode || trimmedCode.startsWith("//") || trimmedCode.startsWith("#") || trimmedCode.startsWith("*") || trimmedCode.startsWith("/*")) continue;
+    const trimmedRaw = (rawLines[i] ?? code).trim();
     const seenOnLine = new Set<string>();
-    for (const match of raw.matchAll(CALL_TOKEN_RE)) {
+    for (const match of code.matchAll(CALL_TOKEN_RE)) {
       const name = match[1]!;
       if (SKIP_CALLS.has(name) || name.length < 2 || seenOnLine.has(name) || declaredHere?.has(name)) continue;
       seenOnLine.add(name);
-      refs.push({ symbolName: name, line: lineNo, snippet: trimmed.slice(0, 120) });
+      refs.push({ symbolName: name, line: lineNo, snippet: trimmedRaw.slice(0, 120) });
     }
   }
   return refs;
@@ -471,42 +524,80 @@ export function parseSourceStructure(filePath: string, content: string, language
   const codeLines = lang === "python" ? lines : stripCCommentsPreservingLines(normalized).split("\n");
   const symbols: ParsedSymbol[] = [];
   const declNamesByLine = new Map<number, Set<string>>();
+  const skipRefLines = new Set<number>();
+  const containers: Array<{ name: string; endLine: number }> = [];
   const recordDecl = (lineNo: number, name: string): void => {
     const set = declNamesByLine.get(lineNo) ?? new Set<string>();
     set.add(name);
     declNamesByLine.set(lineNo, set);
   };
+  const pushSymbol = (sym: Omit<ParsedSymbol, "parentSymbol" | "qualifiedName">, explicitParent?: string): void => {
+    const parent = explicitParent ?? (sym.kind === "method" || sym.kind === "constructor" ? enclosingParent(containers, sym.startLine) : undefined);
+    symbols.push({
+      ...sym,
+      ...(parent ? { parentSymbol: parent, qualifiedName: `${parent}.${sym.name}` } : { qualifiedName: sym.name }),
+    });
+    if (["class", "interface", "record", "struct", "enum"].includes(sym.kind)) {
+      containers.push({ name: sym.name, endLine: sym.endLine });
+    }
+    recordDecl(sym.startLine, sym.name);
+  };
 
   let pyTripleQuote: "\"\"\"" | "'''" | null = null;
+  let inGoTypeGroup = false;
+  let javaMethodEndLine = 0;
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = codeLines[i]!;
+    const lineNo = i + 1;
     if (lang === "python") {
       if (pyTripleQuote) {
+        skipRefLines.add(lineNo);
         pyTripleQuote = scanPythonTripleQuoteState(line, pyTripleQuote);
         continue;
       }
-      pyTripleQuote = scanPythonTripleQuoteState(line, null);
+      const nextTriple = scanPythonTripleQuoteState(line, null);
+      if (nextTriple) {
+        skipRefLines.add(lineNo);
+        pyTripleQuote = nextTriple;
+        continue;
+      }
+      if (/^\s*(?:"""[\s\S]*"""|'''[\s\S]*''')\s*$/u.test(line)) {
+        skipRefLines.add(lineNo);
+        continue;
+      }
     }
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith("#")) continue;
-    const lineNo = i + 1;
 
     if (lang === "java") {
       const typeMatch = line.match(JAVA_TYPE_RE);
       if (typeMatch) {
         const kind = typeMatch[1] as SymbolCategory;
         const name = typeMatch[2]!;
-        symbols.push({ name, kind, startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
-        recordDecl(lineNo, name);
+        pushSymbol({ name, kind, startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
         continue;
       }
-      const methodMatch = line.match(JAVA_METHOD_RE);
-      if (methodMatch && !JAVA_CONTROL.has(methodMatch[1]!)) {
-        const name = methodMatch[1]!;
-        const kind: SymbolCategory = /^[A-Z]/u.test(name) ? "constructor" : "method";
-        symbols.push({ name, kind, startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
-        recordDecl(lineNo, name);
+      // Do not match method declarations while inside a method/constructor body.
+      if (lineNo <= javaMethodEndLine) continue;
+      const parent = enclosingParent(containers, lineNo);
+      const header = joinMultiLineHeader(codeLines, i);
+      if (!header.includes("=") && !trimmed.startsWith("@")) {
+        const retMatch = header.match(JAVA_METHOD_WITH_RETURN_RE);
+        if (retMatch && !JAVA_CONTROL.has(retMatch[1]!) && !JAVA_CONTROL.has(retMatch[2]!)) {
+          const name = retMatch[2]!;
+          const endLine = header.trimEnd().endsWith(";") ? lineNo : findBraceBlockEnd(lines, i, lang);
+          if (endLine > lineNo) javaMethodEndLine = endLine;
+          pushSymbol({ name, kind: "method", startLine: lineNo, endLine, docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(header) });
+          continue;
+        }
+        const ctorMatch = parent ? header.match(JAVA_CTOR_RE) : null;
+        if (ctorMatch && ctorMatch[1] === parent && !JAVA_CONTROL.has(ctorMatch[1]!)) {
+          const name = ctorMatch[1]!;
+          const endLine = findBraceBlockEnd(lines, i, lang);
+          if (endLine > lineNo) javaMethodEndLine = endLine;
+          pushSymbol({ name, kind: "constructor", startLine: lineNo, endLine, docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(header) });
+        }
       }
       continue;
     }
@@ -516,22 +607,20 @@ export function parseSourceStructure(filePath: string, content: string, language
       if (declMatch) {
         const kind = declMatch[1] as SymbolCategory;
         const name = declMatch[2]!;
-        symbols.push({ name, kind, startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
-        recordDecl(lineNo, name);
+        pushSymbol({ name, kind, startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
         continue;
       }
-      const arrowMatch = line.match(TS_ARROW_RE);
+      const header = joinMultiLineHeader(codeLines, i);
+      const arrowMatch = header.match(TS_ARROW_RE);
       if (arrowMatch) {
         const name = arrowMatch[1]!;
-        symbols.push({ name, kind: "function", startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
-        recordDecl(lineNo, name);
+        pushSymbol({ name, kind: "function", startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(header) });
         continue;
       }
-      const methodMatch = line.match(TS_METHOD_RE);
+      const methodMatch = header.match(TS_METHOD_RE);
       if (methodMatch && !TS_CONTROL.has(methodMatch[1]!)) {
         const name = methodMatch[1]!;
-        symbols.push({ name, kind: "method", startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
-        recordDecl(lineNo, name);
+        pushSymbol({ name, kind: "method", startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(header) });
       }
       continue;
     }
@@ -540,35 +629,58 @@ export function parseSourceStructure(filePath: string, content: string, language
       const clsMatch = line.match(PY_CLASS_RE);
       if (clsMatch) {
         const name = clsMatch[1]!;
-        symbols.push({ name, kind: "class", startLine: lineNo, endLine: findPythonBlockEnd(lines, i), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
-        recordDecl(lineNo, name);
+        pushSymbol({ name, kind: "class", startLine: lineNo, endLine: findPythonBlockEnd(lines, i), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
         continue;
       }
       const defMatch = line.match(PY_DEF_RE);
       if (defMatch) {
         const name = defMatch[1]!;
         const isMethod = (line.length - line.trimStart().length) > 0;
-        symbols.push({ name, kind: isMethod ? "method" : "function", startLine: lineNo, endLine: findPythonBlockEnd(lines, i), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
-        recordDecl(lineNo, name);
+        pushSymbol({ name, kind: isMethod ? "method" : "function", startLine: lineNo, endLine: findPythonBlockEnd(lines, i), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
       }
       continue;
     }
 
     if (lang === "go") {
+      if (/^\s*type\s*\(\s*$/u.test(line)) {
+        inGoTypeGroup = true;
+        continue;
+      }
+      if (inGoTypeGroup) {
+        if (/^\s*\)\s*$/u.test(line) && !enclosingParent(containers, lineNo)) {
+          inGoTypeGroup = false;
+          continue;
+        }
+        if (enclosingParent(containers, lineNo)) continue;
+        const groupMatch = line.match(GO_GROUP_TYPE_RE);
+        if (groupMatch) {
+          const name = groupMatch[1]!;
+          const rawKind = groupMatch[2]!;
+          const kind: SymbolCategory = rawKind === "struct" || rawKind === "interface" ? rawKind : "type";
+          const endLine = rawKind === "struct" || rawKind === "interface" ? findBraceBlockEnd(lines, i, lang) : lineNo;
+          pushSymbol({ name, kind, startLine: lineNo, endLine, docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
+          continue;
+        }
+      }
       const typeMatch = line.match(GO_TYPE_RE);
       if (typeMatch) {
         const name = typeMatch[1]!;
-        const kind = typeMatch[2] as SymbolCategory;
-        symbols.push({ name, kind, startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
-        recordDecl(lineNo, name);
+        const rawKind = typeMatch[2]!;
+        const kind: SymbolCategory = rawKind === "struct" || rawKind === "interface" ? rawKind : "type";
+        const endLine = rawKind === "struct" || rawKind === "interface" ? findBraceBlockEnd(lines, i, lang) : lineNo;
+        pushSymbol({ name, kind, startLine: lineNo, endLine, docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
         continue;
       }
-      const funcMatch = line.match(GO_FUNC_RE);
+      const header = joinMultiLineHeader(codeLines, i);
+      const funcMatch = header.match(GO_FUNC_RE);
       if (funcMatch) {
-        const name = funcMatch[1]!;
-        const isMethod = /^\s*func\s*\(/u.test(line);
-        symbols.push({ name, kind: isMethod ? "method" : "function", startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
-        recordDecl(lineNo, name);
+        const receiverType = extractGoReceiverType(funcMatch[1]);
+        const name = funcMatch[2]!;
+        const isMethod = Boolean(funcMatch[1]);
+        pushSymbol(
+          { name, kind: isMethod ? "method" : "function", startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(header) },
+          receiverType,
+        );
       }
     }
   }
@@ -576,7 +688,7 @@ export function parseSourceStructure(filePath: string, content: string, language
   return {
     language: lang,
     symbols,
-    references: extractReferences(lines, declNamesByLine),
+    references: extractReferences(codeLines, lines, declNamesByLine, skipRefLines),
     imports: extractImports(normalized, lang),
   };
 }

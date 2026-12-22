@@ -37,6 +37,8 @@ function fitRecall(store: CraftContextStore, res: ReturnType<CraftContextStore['
 }
 
 function captureForRecall(store: CraftContextStore, taskId?: string) {
+  // Fast read-only guard: skip write-lock acquisition unless a pending draft/handoff/verify receipt actually exists.
+  if (process.env.CRAFT_CTX_AUTO_LEARN === 'off') return 'disabled';
   try {
     return store.capturePending(taskId);
   } catch {

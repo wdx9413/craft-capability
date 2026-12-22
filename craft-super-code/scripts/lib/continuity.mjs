@@ -33,17 +33,82 @@ export function registry(root) {
   return load(storePath(root, false));
 }
 
+const LOCK_STALE_MS = 15_000;
+const LOCK_RETRIES = 5;
+const LOCK_BACKOFF_MS = 30;
+const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepSync(ms) {
+  Atomics.wait(SLEEP_BUF, 0, 0, ms);
+}
+
+function isPidAlive(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+function acquireLock(lock) {
+  const token = `${process.pid}:${Date.now()}:${randomUUID().slice(0, 8)}`;
+  let lastError;
+  for (let attempt = 0; attempt <= LOCK_RETRIES; attempt += 1) {
+    try {
+      fs.writeFileSync(lock, token, { flag: 'wx', mode: 0o600 });
+      return token;
+    } catch (err) {
+      if (err?.code !== 'EEXIST') throw err;
+      lastError = err;
+      let recovered = false;
+      try {
+        const stat = fs.lstatSync(lock);
+        const raw = fs.readFileSync(lock, 'utf8').trim();
+        const pid = Number(raw.split(':')[0]);
+        const ageMs = Date.now() - stat.mtimeMs;
+        if (ageMs > LOCK_STALE_MS || (Number.isSafeInteger(pid) && pid > 0 && !isPidAlive(pid))) {
+          fs.unlinkSync(lock);
+          recovered = true;
+        }
+      } catch (inspectErr) {
+        if (inspectErr?.code === 'ENOENT') recovered = true;
+      }
+      if (recovered) {
+        try {
+          fs.writeFileSync(lock, token, { flag: 'wx', mode: 0o600 });
+          return token;
+        } catch (retryErr) {
+          if (retryErr?.code !== 'EEXIST') throw retryErr;
+          lastError = retryErr;
+        }
+      }
+      if (attempt < LOCK_RETRIES) sleepSync(LOCK_BACKOFF_MS * (attempt + 1));
+    }
+  }
+  throw lastError || Error(`Failed to acquire lock: ${lock}`);
+}
+
+function releaseLock(lock, token) {
+  try {
+    if (fs.readFileSync(lock, 'utf8').trim() === token) fs.unlinkSync(lock);
+  } catch { /* already released or replaced */ }
+}
+
 function transaction(root, fn) {
   const dir = storePath(root, true);
   const lock = path.join(dir, 'writer.lock');
-  fs.writeFileSync(lock, String(process.pid), { flag: 'wx', mode: 0o600 });
+  const token = acquireLock(lock);
   try {
     const tasks = load(dir);
     const save = () => atomic(path.join(dir, 'worktrees.json'), JSON.stringify({ version: 1, tasks }));
     const value = fn(tasks, dir, save);
     save();
     return value;
-  } finally { fs.unlinkSync(lock); }
+  } finally {
+    releaseLock(lock, token);
+  }
 }
 
 function event(task, kind) {
@@ -339,8 +404,7 @@ export function transferLeases(repos, source, owner, host, validate, consume) {
   try {
     for (const dir of [...stores.keys()].sort()) {
       const lock = path.join(dir, 'writer.lock');
-      fs.writeFileSync(lock, String(process.pid), { flag: 'wx', mode: 0o600 });
-      locks.push(lock);
+      locks.push([lock, acquireLock(lock)]);
     }
     validate();
     for (const [dir, entries] of stores) {
@@ -362,6 +426,6 @@ export function transferLeases(repos, source, owner, host, validate, consume) {
     for (const [file, original] of originals) atomic(file, original);
     throw error;
   } finally {
-    for (const lock of locks) fs.unlinkSync(lock);
+    for (const [lock, token] of locks) releaseLock(lock, token);
   }
 }

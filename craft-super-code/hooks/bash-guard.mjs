@@ -320,6 +320,31 @@ function commandIndex(tokens) {
       index++;
       continue;
     }
+    const cmdBase = baseName(token);
+    if (/(?:^|[\\/])(?:craft-)?slim(?:\.mjs)?$/i.test(token)) {
+      const sep = tokens.indexOf("--", index + 1);
+      if (sep !== -1 && sep + 1 < tokens.length) {
+        index = sep + 1;
+        continue;
+      }
+    }
+    if (cmdBase === "node" || cmdBase === "node.exe") {
+      let scriptIdx = index + 1;
+      while (scriptIdx < tokens.length && tokens[scriptIdx].startsWith("-")) {
+        const flag = tokens[scriptIdx];
+        scriptIdx++;
+        if (/^(?:-r|--require|--import|--loader|--conditions|-C|--env-file)$/i.test(flag) && scriptIdx < tokens.length) {
+          scriptIdx++;
+        }
+      }
+      if (scriptIdx < tokens.length && /(?:^|[\\/])(?:craft-)?slim(?:\.mjs)?$/i.test(tokens[scriptIdx])) {
+        const sep = tokens.indexOf("--", scriptIdx + 1);
+        if (sep !== -1 && sep + 1 < tokens.length) {
+          index = sep + 1;
+          continue;
+        }
+      }
+    }
     if (WRAPPERS.has(token.toLowerCase())) {
       index++;
       while (index < tokens.length && tokens[index].startsWith("-")) {

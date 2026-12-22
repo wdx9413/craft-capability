@@ -97,13 +97,8 @@ function handleAntigravityEvent(
   rules: readonly Rule[],
 ): object {
   const conversationId = typeof payload.conversationId === "string" ? payload.conversationId : "";
-  if (event === "Stop") {
-    if (conversationId) {
-      try { TokenVault.removeSession(root, conversationId, "antigravity"); } catch { /* ignore */ }
-    }
-    return {};
-  }
-  // PreInvocation and PostToolUse cannot rewrite payloads in place on Antigravity; never block.
+  // Antigravity Stop fires at the end of each turn rather than session termination;
+  // keep TokenVault intact so subsequent turns can restore tokens (cleaned up by 7-day TTL).
   if (event !== "PreToolUse") return {};
 
   const toolCall = payload.toolCall && typeof payload.toolCall === "object" && !Array.isArray(payload.toolCall)
@@ -214,8 +209,11 @@ export function runDataSecCli(args: readonly string[], raw: string, env: NodeJS.
         return { exitCode: 2, stderr: 'Cannot inspect input safely. Use a bounded local text file or staged text.\n' };
       }
     }
+    const doctorProbe = env.CRAFT_DATASEC_PROFILE === 'strict'
+      ? 'password=synthetic'
+      : `contact=${['138', '0013', '8000'].join('')} email=${['synthetic', 'example.invalid'].join('@')}`;
     const scan = new Sanitizer(rules, () => '[REDACTED]', () => false);
-    const safe = scan.text(cmd === 'doctor' ? 'password=synthetic' : raw);
+    const safe = scan.text(cmd === 'doctor' ? doctorProbe : raw);
     const result = cmd === 'protect' ? safe : JSON.stringify({
       ...(cmd === 'audit' ? { at: new Date().toISOString(), target: 'stdin', result: scan.count ? 'detected' : 'clear' } : {}),
       rules: enabledRuleNames(rules),
@@ -275,7 +273,7 @@ export function runDataSecCli(args: readonly string[], raw: string, env: NodeJS.
         host: "antigravity",
         outcome: "ok",
         durationMs: performance.now() - started,
-        repoRoot: typeof parsed.cwd === "string" ? parsed.cwd : undefined,
+        repoRoot,
         metrics: { mode, decision },
       }, { env });
       return { exitCode: 0, stdout: `${JSON.stringify(out)}\n` };
@@ -317,7 +315,7 @@ export function runDataSecCli(args: readonly string[], raw: string, env: NodeJS.
       cmd: event,
       host,
       outcome: "ok",
-      repoRoot: process.cwd(),
+      repoRoot: repoRoot ?? process.cwd(),
       durationMs: performance.now() - started,
       metrics: {
         session_hash: sessionMetric(repoRoot, input.session_id),

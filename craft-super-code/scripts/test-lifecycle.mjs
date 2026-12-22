@@ -71,7 +71,7 @@ test('risk escalates design review and branch audit before delivery', (t) => {
 test('independent design, evidence freshness, audit, docs, QA and local experience', (t) => {
   const { root, write, run, plan } = repo(t);
   write('test-query.js', 'import assert from "node:assert"; import {query} from "./app.js"; assert.equal(query,42);');
-  plan(['--public-api-change', '--files', 'app.js,README.md,test-query.js']);
+  plan(['--public-api-change', '--strict-lifecycle', '--files', 'app.js,README.md,test-query.js']);
   const guard = () => decideWriteGuard({ cwd: root, hook_event_name: 'PreToolUse', tool_name: 'Write', tool_input: { file_path: path.join(root, 'app.js') } }, { env: { SC_TASK_ID: 'quality' } });
   assert.equal(guard().hookSpecificOutput.permissionDecision, 'deny');
   const next = () => run('craft-delivery', ['advance']);
@@ -261,7 +261,7 @@ test('verify forwards the active threshold pair and standalone defaults remain u
 
 test('ordinary plan schedules independent outcomes and refreshes affected work before integrated QA', (t) => {
   const { plan, run, write, root } = repo(t);
-  plan(['--files', 'app.js,test-query.js,README.md', '--acceptance', '返回订单,解释错误']);
+  plan(['--strict-lifecycle', '--files', 'app.js,test-query.js,README.md', '--acceptance', '返回订单,解释错误']);
   const next = () => run('craft-delivery', ['advance']);
   const submit = (row, extra = {}, code = 0) => run('craft-delivery', ['stage', '--data', JSON.stringify({
     stage: row.stage, binding: row.binding, result: 'pass', evidence: row.criteria.map((x) => `${x} 从查询入口核对订单与错误提示`), ...extra })], code);

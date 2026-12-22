@@ -1,14 +1,15 @@
 {
   "name": "craft-capability",
-  "version": "0.39.0",
+  "version": "0.40.0",
   "private": true,
   "description": "Workspace for independently packaged Craft capabilities",
   "scripts": {
     "typecheck:datasec": "pnpm --filter @craft/capability-datasec typecheck",
     "build": "pnpm --filter @craft/capability-memory --filter @craft/capability-datasec --filter @craft/capability-codebase --filter @craft/capability-usage --filter @craft/craft-notes run build && pnpm --filter @craft/capability-knowledge run build && pnpm --filter @craft/capability-context --filter @craft/capability-experience run build",
     "typecheck": "pnpm --filter \"./*\" run typecheck",
-    "test:coverage": "py scripts/coverage-inventory.py",
-    "test:coverage:list": "py scripts/coverage-inventory.py --list",
+    "typecheck:local": "for d in craft-codebase craft-context craft-datasec craft-usage; do ./node_modules/.bin/tsc -p \"$d/tsconfig.json\" --noEmit || exit 1; done",
+    "test:coverage": "python3 scripts/coverage-inventory.py",
+    "test:coverage:list": "python3 scripts/coverage-inventory.py --list",
     "test:e2e": "node ../craft-eval/scripts/ci/plugin-matrix.mjs",
     "test:e2e:legacy": "node ../.tools/verify-craft-coverage.mjs",
     "typecheck:usage": "pnpm --filter @craft/capability-usage typecheck",

@@ -286,6 +286,7 @@ export function writeTaskState(root, input, options = {}) {
     configuration: input.configuration ?? prev?.configuration,
     requirementsBaseline: input.requirementsBaseline ?? prev?.requirementsBaseline,
     lifecycle: input.lifecycle ?? prev?.lifecycle,
+    strictLifecycle: input.strictLifecycle ?? prev?.strictLifecycle,
     retrospective: planChanged ? ['replan'] : prev?.retrospective,
     approvedPlanHash,
     approvedAt: approved ? nowIso : null,

@@ -13,5 +13,5 @@
     "types": ["node"],
     "erasableSyntaxOnly": true
   },
-  "include": ["./rules.ts", "./vault.ts", "./hook.ts", "./tests/script-preflight.test.ts", "./tests/ocr.test.ts"]
+  "include": ["./rules.ts", "./vault.ts", "./hook.ts", "./cli.ts", "./custom-rules.ts", "./command-output.ts", "./local-check.ts", "./structured.ts", "./tests/script-preflight.test.ts", "./tests/ocr.test.ts"]
 }

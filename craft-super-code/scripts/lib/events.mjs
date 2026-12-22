@@ -42,7 +42,10 @@ export function notice(root, state, event, signals, env, intent, validate) {
     atomic(file, JSON.stringify({ plan: task.planHash, topic: category(intent) }));
     return '已标记用户纠正的知识类别，复核项目证据后再采纳。';
   }
-  if (event === 'edit' && selected.length) return '文件已编辑，下次运行 craft-delivery run 时核对变化和受影响测试。';
+  if (event === 'edit' && selected.length) {
+    const cmd = task.mode === 'auto' ? 'craft-delivery drive' : 'craft-delivery run';
+    return `文件已编辑，下次运行 ${cmd} 时核对变化和受影响测试。`;
+  }
   if (event === 'failure' && selected.length) return '工具失败，先核对首个失败位置和相关测试，避免重复执行。';
   return '';
 }

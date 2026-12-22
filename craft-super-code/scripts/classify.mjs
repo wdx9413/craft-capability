@@ -196,6 +196,7 @@ function usage() {
   --plan-summary TEXT  当前方案摘要，参与 planHash 计算
   --acceptance LIST  逗号分隔的验收项列表，参与 planHash 计算
   --require-coverage  标记本次任务必须执行增量覆盖率门禁
+  --strict-lifecycle  启用 15 阶段严格前置生命周期门禁（默认关闭，auto 获批后可直接实施）
   --help           显示本帮助
 
 输出：stack、artifacts、ci、tests、protectedHits、riskHits、checks、
@@ -285,6 +286,9 @@ function parseArgs(argv) {
       }
       case '--require-coverage':
         args.requireCoverage = true;
+        break;
+      case '--strict-lifecycle':
+        args.strictLifecycle = true;
         break;
       case '--callers': {
         const value = Number(argv[++i]);
@@ -615,6 +619,7 @@ function persistTaskGate(root, report, options) {
         configuration: report.configuration,
         requirementsBaseline: report.requirementsBaseline,
         lifecycle: true,
+        strictLifecycle: Boolean(options.strictLifecycle),
         planSummary: options.planSummary || '',
         gate: options.gate,
         mode: report.mode,

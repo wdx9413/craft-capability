@@ -41,10 +41,27 @@ export function resolveAntigravityLogRoots(env: Record<string, string | undefine
   ];
 }
 
-function detectPluginBucket(text: string): CraftPlugin | null {
-  if (/\bcraft-cb(?:\.mjs)?\b|craft_codebase|craft-codebase/iu.test(text)) return "craft-codebase";
-  if (/\bcraft-(?:verify|review|classify)(?:\.mjs)?\b|craft-super-code|super-code/iu.test(text)) return "craft-super-code";
-  if (/\bcraft-ctx(?:\.mjs)?\b|craft_context|craft-context/iu.test(text)) return "craft-context";
+function detectPluginBucket(obj: Record<string, unknown>): CraftPlugin | null {
+  const structuredParts: string[] = [];
+  for (const key of ["tool_name", "toolName", "name", "plugin", "skill", "server", "command", "cmd", "path"]) {
+    const val = obj[key];
+    if (typeof val === "string" && val) structuredParts.push(val);
+  }
+  for (const nestedKey of ["tool_call", "toolCall", "tool_input", "args", "metadata"]) {
+    const nested = obj[nestedKey];
+    if (nested && typeof nested === "object") structuredParts.push(JSON.stringify(nested));
+  }
+  const structured = structuredParts.join(" ");
+  if (/\bcraft-cb(?:\.mjs)?\b|craft_codebase|craft-codebase/iu.test(structured)) return "craft-codebase";
+  if (/\bcraft-(?:verify|review|classify|delivery|worktree|security|coverage|handoff|clarify)(?:\.mjs)?\b|craft-super-code/iu.test(structured)) return "craft-super-code";
+  if (/\bcraft-ctx(?:\.mjs)?\b|craft_context|craft-context/iu.test(structured)) return "craft-context";
+  // In free-form content, only attribute explicit CLI binary invocations (avoid false positives from prose mentions).
+  const content = typeof obj.content === "string" ? obj.content : "";
+  if (content) {
+    if (/\bcraft-cb(?:\.mjs)?\b/iu.test(content)) return "craft-codebase";
+    if (/\bcraft-(?:verify|review|classify|delivery|worktree|security|coverage|handoff)(?:\.mjs)?\b/iu.test(content)) return "craft-super-code";
+    if (/\bcraft-ctx(?:\.mjs)?\b/iu.test(content)) return "craft-context";
+  }
   return null;
 }
 
@@ -71,7 +88,7 @@ function extractUsage(raw: Record<string, unknown>): TokenUsage | null {
 }
 
 /** Parse Antigravity JSONL transcript lines into host-neutral usage/cost records. */
-export function parseAntigravityLines(lines: readonly string[], conversationId = ""): ParsedAntigravity {
+export function parseAntigravityLines(lines: readonly string[], conversationId = "", fallbackAt = new Date(0).toISOString()): ParsedAntigravity {
   const usageById = new Map<string, UsageRecord>();
   const contextCosts: ContextCostEvent[] = [];
   const instructions: InstructionInjection[] = [];
@@ -93,9 +110,8 @@ export function parseAntigravityLines(lines: readonly string[], conversationId =
       ? obj.created_at
       : (typeof obj.timestamp === "string"
         ? obj.timestamp
-        : (typeof obj.at === "string" ? obj.at : new Date(0).toISOString()));
-    const serialized = JSON.stringify(obj);
-    const bucket = detectPluginBucket(serialized);
+        : (typeof obj.at === "string" ? obj.at : fallbackAt));
+    const bucket = detectPluginBucket(obj);
 
     if (obj.type === "instruction" && typeof obj.path === "string") {
       const chars = asNum(obj.chars) ?? (typeof obj.content === "string" ? obj.content.length : 0);
@@ -168,12 +184,12 @@ export async function readAntigravityLogs(
     for (const convId of entries) {
       const logPath = join(root, convId, ".system_generated", "logs", "transcript.jsonl");
       try {
+        const st = await stat(logPath);
         if (fromMs !== undefined && Number.isFinite(fromMs)) {
-          const st = await stat(logPath);
           if (st.isFile() && st.mtimeMs < fromMs - 86_400_000) continue;
         }
         const content = await readFile(logPath, "utf8");
-        const parsed = parseAntigravityLines(content.split(/\r?\n/u), convId);
+        const parsed = parseAntigravityLines(content.split(/\r?\n/u), convId, new Date(st.mtimeMs).toISOString());
         allUsage.push(...parsed.usage);
         allCosts.push(...parsed.contextCosts);
         allInstructions.push(...parsed.instructions);

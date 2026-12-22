@@ -112,8 +112,9 @@ function summarizeHighlights(plugin: TracePlugin, events: readonly TraceEvent[])
     const denied = events.filter((e) => e.outcome === "denied").length;
     const asked = events.filter((e) => e.outcome === "asked").length;
     const redacted = events.filter((e) => e.metrics.decision === "redacted").length;
+    const allowed = events.filter((e) => e.metrics.decision === "allow").length;
     const errors = events.filter((e) => e.outcome === "error").length;
-    return { denied, asked, redacted, errors };
+    return { denied, asked, redacted, allowed, errors };
   }
   return {};
 }
@@ -150,6 +151,11 @@ function summarizeTasks(events: readonly TraceEvent[]): TaskTotals[] {
     const sum = (key: string, rows = group) =>
       rows.length && rows.every(e => Number.isFinite(e.metrics[key]) && numMetric(e,key) >= 0)
         ? rows.reduce((n,e) => n + numMetric(e,key), 0) : null;
+    const sumPresent = (key: string, rows = group) => {
+      const matched = rows.filter(e => e.metrics[key] !== undefined);
+      return matched.length && matched.every(e => Number.isFinite(e.metrics[key]) && numMetric(e, key) >= 0)
+        ? matched.reduce((n, e) => n + numMetric(e, key), 0) : null;
+    };
     const compressed = slim.filter(e => e.cmd !== 'expand');
     const expanded = slim.filter(e => e.cmd === 'expand');
     const raw = sum('raw_chars', compressed);
@@ -162,7 +168,7 @@ function summarizeTasks(events: readonly TraceEvent[]): TaskTotals[] {
       duration_ms: group.reduce((n,e) => n + e.duration_ms, 0),
       net_saved_chars: saved,
       estimated_saved_tokens: saved === null ? null : Math.trunc(saved / 3),
-      measured_tokens: sum("measured_tokens"), retries: sum("retries"), cost_usd: sum("cost_usd"),
+      measured_tokens: sumPresent("measured_tokens"), retries: sumPresent("retries"), cost_usd: sumPresent("cost_usd"),
     };
   });
 }

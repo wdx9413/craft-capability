@@ -39,7 +39,30 @@ function extractTargetPath(toolInput) {
   return patchMatch ? patchMatch[1].trim() : "";
 }
 
-function extractWriteContent(toolInput) {
+function extractPatchContentForFile(patchText, targetPath) {
+  const lines = String(patchText || "").split(/\r?\n/u);
+  const normTarget = targetPath ? String(targetPath).replace(/\\/gu, "/").replace(/^\.\//u, "") : "";
+  const added = [];
+  let currentFile = null;
+  let hasFileHeader = false;
+  for (const line of lines) {
+    const header = /^\*\*\*[ \t]+(?:(?:Update|Add|Delete) File|Move to):[ \t]*(.+)$/u.exec(line);
+    if (header) {
+      hasFileHeader = true;
+      currentFile = header[1].trim().replace(/\\/gu, "/").replace(/^\.\//u, "");
+      continue;
+    }
+    if (line.startsWith("*** ")) continue;
+    if (line.startsWith("+") && !line.startsWith("+++")) {
+      if (!normTarget || !hasFileHeader || currentFile === normTarget) {
+        added.push(line.slice(1));
+      }
+    }
+  }
+  return added.join("\n");
+}
+
+function extractWriteContent(toolInput, targetPath = "") {
   if (!toolInput || typeof toolInput !== "object") return "";
   const chunks = [];
   for (const key of ["Content", "content", "Replacement", "new_string", "new_source", "newText"]) {
@@ -54,11 +77,7 @@ function extractWriteContent(toolInput) {
   }
   const patchText = typeof toolInput.input === "string" ? toolInput.input : (typeof toolInput.patch === "string" ? toolInput.patch : "");
   if (patchText) {
-    const added = patchText
-      .split(/\r?\n/u)
-      .filter((line) => line.startsWith("+") && !line.startsWith("+++"))
-      .map((line) => line.slice(1))
-      .join("\n");
+    const added = extractPatchContentForFile(patchText, targetPath);
     if (added.trim()) chunks.push(added);
   }
   return chunks.join("\n");
@@ -90,27 +109,35 @@ export function decideWriteGuard(input, options = {}) {
   if (!WRITE_TOOLS.has(toolName.toLowerCase())) return allow();
 
   const toolInput = input?.tool_input || input?.toolCall?.args;
+  const root = path.resolve(input?.cwd || options.root || (Array.isArray(input?.workspacePaths) ? input.workspacePaths[0] : "") || process.cwd());
   if (toolName.toLowerCase() === 'apply_patch' && !options.checkedTarget) {
     const patch = toolInput?.input ?? toolInput?.patch ?? '';
-    const paths = new Set(Array.from(String(patch).matchAll(/^\*\*\*[ \t]+(?:(?:Update|Add|Delete) File|Move to):[ \t]*(.+)$/gm),
-      match => match[1].trim()));
-    for (const checkedTarget of paths) {
-      const decision = decideWriteGuard(input, { ...options, checkedTarget });
-      if (decision.decision === 'deny' || decision.hookSpecificOutput?.permissionDecision === 'deny') return decision;
+    const paths = [...new Set(Array.from(String(patch).matchAll(/^\*\*\*[ \t]+(?:(?:Update|Add|Delete) File|Move to):[ \t]*(.+)$/gm),
+      match => match[1].trim()))];
+    if (paths.length) {
+      const checkedRepos = new Set();
+      const preloadedState = readTaskState(root, { taskId: env.SC_TASK_ID });
+      for (const checkedTarget of paths) {
+        const decision = decideWriteGuard(input, { ...options, checkedTarget, checkedRepos, preloadedState });
+        if (decision.decision === 'deny' || decision.hookSpecificOutput?.permissionDecision === 'deny') return decision;
+      }
+      return allow();
     }
-    if (paths.size) return allow();
   }
   const rawTarget = options.checkedTarget || extractTargetPath(toolInput);
   if (!rawTarget) return allow();
 
   const started = performance.now();
-  const root = path.resolve(input?.cwd || options.root || (Array.isArray(input?.workspacePaths) ? input.workspacePaths[0] : "") || process.cwd());
   if (env.SC_CONTINUITY !== "off") {
     try {
-      let target = path.dirname(path.resolve(root,rawTarget));
-      while (!fs.existsSync(path.join(target,".git")) && path.dirname(target)!==target) target=path.dirname(target);
-      checkOwner(fs.existsSync(path.join(target,".git")) ? target : root,ownerFor(input,env),true);
-    } catch (error) { return deny("Super Code: "+error.message); }
+      let target = path.dirname(path.resolve(root, rawTarget));
+      while (!fs.existsSync(path.join(target, ".git")) && path.dirname(target) !== target) target = path.dirname(target);
+      const repoDir = fs.existsSync(path.join(target, ".git")) ? target : root;
+      if (!options.checkedRepos || !options.checkedRepos.has(repoDir)) {
+        checkOwner(repoDir, ownerFor(input, env), true);
+        options.checkedRepos?.add(repoDir);
+      }
+    } catch (error) { return deny("Super Code: " + error.message); }
   }
   const rel = toRelPosix(rawTarget, root);
   const host = isAntigravity ? "antigravity" : options.host;
@@ -125,7 +152,7 @@ export function decideWriteGuard(input, options = {}) {
   // Redline 2: Enforce pending manual Plan Gate before editing repository code (allow .craft/.super-code/.tmp/craft metadata).
   const isMetaPath = /^(?:\.craft|\.super-code|\.tmp\/craft)\//u.test(rel);
   if (!isMetaPath) {
-    const state = readTaskState(root, { taskId: env.SC_TASK_ID });
+    const state = options.preloadedState || readTaskState(root, { taskId: env.SC_TASK_ID });
     const gate = state.task;
     if (gate && !state.stale && Array.isArray(gate.constraints)) {
       if (gate.constraints.some(item => /^(?:read-only|只读|禁止写入)$/iu.test(item))) return deny('Super Code: 当前任务只读');
@@ -133,7 +160,8 @@ export function decideWriteGuard(input, options = {}) {
         return deny('Super Code: 目标超出本次批准的文件范围');
       }
     }
-    if (gate?.lifecycle && state.effectiveApproved) {
+    const enforceStrictLifecycle = gate?.strictLifecycle === true || Boolean(gate?.requirementsBaseline) || env.SC_STRICT_LIFECYCLE === '1';
+    if (gate?.lifecycle && enforceStrictLifecycle && state.effectiveApproved) {
       const evidence = evaluateDeliveryEvidence(root, { taskId: gate.taskId });
       if (evidence.blockingCheck?.name === 'requirements_source') {
         return deny(evidence.blockingCheck.reason);
@@ -157,7 +185,7 @@ export function decideWriteGuard(input, options = {}) {
 
   // Redline 3: Hard-block SQL injection, RDS/DBProxy redlines, and dangerous security sinks for automatic rewrite.
   if (!isMetaPath && String(env.SC_SEC_GUARD || "").trim().toLowerCase() !== "off") {
-    const candidateContent = extractWriteContent(toolInput);
+    const candidateContent = extractWriteContent(toolInput, options.checkedTarget || "");
     if (candidateContent) {
       const secFindings = scanContentForSecurity(rel, candidateContent, { repoRoot: root })
         .filter((f) => f.action === "block");

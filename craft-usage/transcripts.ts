@@ -161,11 +161,11 @@ export function isCraftCodebaseServer(server: string): boolean {
   return server === CRAFT_CODEBASE || server.startsWith(`plugin:${CRAFT_CODEBASE}:`);
 }
 
-/** Detect Craft CLI plugin invocations (`craft-cb`, `craft-verify`, `craft-review`, `craft-classify`, `craft-ctx`) inside shell commands. */
+/** Detect Craft CLI plugin invocations inside shell commands. */
 export function detectCraftCliBuckets(commandText: string): CraftBucket[] {
   const buckets: CraftBucket[] = [];
   if (/\bcraft-cb(?:\.mjs)?\b/iu.test(commandText)) buckets.push(CRAFT_CODEBASE);
-  if (/\bcraft-(?:verify|review|classify)(?:\.mjs)?\b/iu.test(commandText)) buckets.push(CRAFT_SUPER_CODE);
+  if (/\bcraft-(?:verify|review|classify|delivery|worktree|security|coverage|handoff|ddl-check|loop|git|contract|diagnose|tools)(?:\.mjs)?\b/iu.test(commandText)) buckets.push(CRAFT_SUPER_CODE);
   if (/\bcraft-ctx(?:\.mjs)?\b/iu.test(commandText)) buckets.push(CRAFT_CONTEXT);
   return buckets;
 }
@@ -391,6 +391,10 @@ export function parseCodexLines(lines: readonly string[]): ParsedCodex {
   const craftCodebaseTurns = new Set<string>();
   /** Turns that called craft-super-code specifically (e.g. via CLI). */
   const craftSuperCodeTurns = new Set<string>();
+  const hasTokenUsageRecord = records.some(
+    (obj) => obj.type === "token_usage_record" && isRecord(obj.payload) && codexUsage(obj.payload.usage) !== undefined,
+  );
+  const seenTokenCountSnapshots = new Set<string>();
   let currentTurn = "";
 
   for (const obj of records) {
@@ -429,6 +433,33 @@ export function parseCodexLines(lines: readonly string[]): ParsedCodex {
         model: rawModel === undefined ? "(unknown)" : normalizeModel(rawModel),
         usage: usageRaw,
         ...taskMetadata(payload),
+        craftTurn: false,
+        craftCodebaseTurn: false,
+        craftBuckets: [],
+      });
+      continue;
+    }
+
+    // Fallback for upstream Codex CLI `event_msg:token_count` only when `token_usage_record` is absent in the session.
+    if (!hasTokenUsageRecord && obj.type === "event_msg" && isRecord(obj.payload) && obj.payload.type === "token_count" && isRecord(obj.payload.info)) {
+      const lastUsage = codexUsage(obj.payload.info.last_token_usage);
+      const at = asString(obj.timestamp);
+      if (!lastUsage || !at) continue;
+      const turnId = asString(obj.payload.turn_id) ?? currentTurn;
+      const snapshotSig = obj.payload.info.total_token_usage
+        ? JSON.stringify(obj.payload.info.total_token_usage)
+        : `${turnId}:${JSON.stringify(lastUsage)}`;
+      if (seenTokenCountSnapshots.has(snapshotSig)) continue;
+      seenTokenCountSnapshots.add(snapshotSig);
+      const rawModel = asString(obj.payload.model) ?? turnModels.get(turnId);
+      const id = asString(obj.payload.response_id) ?? `codex-tc-${turnId || "turn"}-${seenTokenCountSnapshots.size}`;
+      usage.push({
+        id,
+        at,
+        turnId,
+        model: rawModel === undefined ? "(unknown)" : normalizeModel(rawModel),
+        usage: lastUsage,
+        ...taskMetadata(obj.payload),
         craftTurn: false,
         craftCodebaseTurn: false,
         craftBuckets: [],

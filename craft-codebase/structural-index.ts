@@ -354,7 +354,8 @@ export class StructuralCodebaseIndex {
         start_line INTEGER NOT NULL,
         end_line INTEGER NOT NULL,
         doc_start_line INTEGER NOT NULL,
-        signature TEXT NOT NULL
+        signature TEXT NOT NULL,
+        qualified_name TEXT
       );
       CREATE INDEX IF NOT EXISTS idx_symbols_name ON symbols(name);
       CREATE INDEX IF NOT EXISTS idx_symbols_path ON symbols(rel_path);
@@ -381,6 +382,12 @@ export class StructuralCodebaseIndex {
     if (!cols.some((c) => c.name === "imports_indexed")) {
       this.#db.exec("ALTER TABLE files ADD COLUMN imports_indexed INTEGER NOT NULL DEFAULT 0");
     }
+    const symCols = this.#db.prepare("PRAGMA table_info(symbols)").all() as Array<{ name: string }>;
+    if (!symCols.some((c) => c.name === "qualified_name")) {
+      this.#db.exec("ALTER TABLE symbols ADD COLUMN qualified_name TEXT");
+      this.#db.exec("UPDATE files SET imports_indexed = 0");
+    }
+    this.#db.exec("CREATE INDEX IF NOT EXISTS idx_symbols_qname ON symbols(qualified_name)");
   }
 
   behavior(mode: string, target: string, limit?: number) {
@@ -430,7 +437,7 @@ export class StructuralCodebaseIndex {
     const deleteSymbols = this.#db.prepare("DELETE FROM symbols WHERE rel_path = ?");
     const deleteRefs = this.#db.prepare("DELETE FROM refs WHERE rel_path = ?");
     const deleteImports = this.#db.prepare("DELETE FROM imports WHERE rel_path = ?");
-    const insertSymbol = this.#db.prepare("INSERT INTO symbols (rel_path, name, kind, start_line, end_line, doc_start_line, signature) VALUES (?, ?, ?, ?, ?, ?, ?)");
+    const insertSymbol = this.#db.prepare("INSERT INTO symbols (rel_path, name, kind, start_line, end_line, doc_start_line, signature, qualified_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
     const insertRef = this.#db.prepare("INSERT INTO refs (rel_path, symbol_name, line, snippet) VALUES (?, ?, ?, ?)");
     const insertImport = this.#db.prepare("INSERT INTO imports (rel_path, target, kind, line) VALUES (?, ?, ?, ?)");
 
@@ -462,7 +469,7 @@ export class StructuralCodebaseIndex {
         deleteRefs.run(rel);
         deleteImports.run(rel);
         for (const sym of result.symbols) {
-          insertSymbol.run(rel, sym.name, sym.kind, sym.startLine, sym.endLine, sym.docStartLine, sym.signature);
+          insertSymbol.run(rel, sym.name, sym.kind, sym.startLine, sym.endLine, sym.docStartLine, sym.signature, sym.qualifiedName ?? sym.name);
         }
         for (const ref of result.references) {
           insertRef.run(rel, ref.symbolName, ref.line, ref.snippet);
@@ -507,9 +514,14 @@ export class StructuralCodebaseIndex {
   /** Structured symbol definition lookup used by `symbol` and `--lsp` positioning. */
   findSymbolLocations(name: string, scopeRel?: string): SymbolLocation[] {
     this.sync(scopeRel);
-    const rows = this.#db.prepare(
-      "SELECT rel_path, name, kind, start_line, end_line, signature FROM symbols WHERE name = ? ORDER BY rel_path ASC, start_line ASC",
-    ).all(name) as Array<{ rel_path: string; name: string; kind: string; start_line: number; end_line: number; signature: string }>;
+    const isQualified = name.includes(".");
+    const rows = (isQualified
+      ? this.#db.prepare(
+        "SELECT rel_path, name, kind, start_line, end_line, signature FROM symbols WHERE qualified_name = ? ORDER BY rel_path ASC, start_line ASC",
+      ).all(name)
+      : this.#db.prepare(
+        "SELECT rel_path, name, kind, start_line, end_line, signature FROM symbols WHERE name = ? ORDER BY rel_path ASC, start_line ASC",
+      ).all(name)) as Array<{ rel_path: string; name: string; kind: string; start_line: number; end_line: number; signature: string }>;
     const filtered = scopeRel
       ? rows.filter((r) => r.rel_path === scopeRel || r.rel_path.startsWith(`${scopeRel.replace(/\/+$/u, "")}/`))
       : rows;

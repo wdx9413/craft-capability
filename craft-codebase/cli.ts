@@ -17,7 +17,7 @@ import { fileURLToPath } from "node:url";
 import { loadCraftConfig } from "craft-common-base/craft-config";
 import { recordTrace } from "craft-common-base/trace";
 import { StructuralCodebaseIndex } from "./structural-index.ts";
-import { LazyLspBroker } from "./lsp-broker.ts";
+import { detectInstalledLspServer, LazyLspBroker, type LspSemanticItem } from "./lsp-broker.ts";
 import { detectLanguage } from "./structural-parser.ts";
 import { formatArchHotspots, scanArchHotspots } from "./arch-hotspots.ts";
 
@@ -229,42 +229,70 @@ export async function runCraftCbAsync(
   if (base.exitCode !== 0) return base;
 
   const index = new StructuralCodebaseIndex(opts.root);
-  let lang: string | null = null;
-  let definition;
-  let locations: unknown = [];
+  let defs: ReturnType<StructuralCodebaseIndex["findSymbolLocations"]> = [];
   try {
-    const defs = index.findSymbolLocations(target, opts.positional[2]);
-    if (defs.length === 1) {
-      definition = defs[0];
-      lang = detectLanguage(definition!.relPath);
-    }
+    defs = index.findSymbolLocations(target, opts.positional[2]);
   } finally {
     index.close();
   }
 
   const lspStarted = performance.now();
-  const lspCfg = lang ? loadCraftConfig(path.resolve(opts.root)).codebase.lsp?.[lang] : undefined;
+  const cfgLsp = loadCraftConfig(path.resolve(opts.root)).codebase.lsp ?? {};
+  const bareSymbol = target.includes(".") ? target.slice(target.lastIndexOf(".") + 1) : target;
+  const locations: LspSemanticItem[] = [];
+  const seenLocs = new Set<string>();
+  const primaryLang = defs.length > 0 ? detectLanguage(defs[0]!.relPath) : null;
   let lspNote: string;
   let lspMode: "lsp" | "fallback" = "fallback";
-  if (!definition || !lang || !lspCfg) {
-    lspNote = `[syntactic] LSP not configured for ${lang ?? "unknown"} in .craft/config.yaml`;
-  } else {
-    const res = await broker.querySymbol(
-      {
-        language: lang,
-        command: lspCfg.command,
-        args: lspCfg.args,
-        cwd: path.resolve(opts.root),
-        queryTimeoutMs: lspCfg.queryTimeoutMs,
-      },
-      { relPath: definition.relPath, line: definition.startLine, symbolName: target },
-    );
-    locations = res.items;
+  let lastFallbackReason: string | null = null;
+  let anyConfigured = false;
+  let usedLang = primaryLang;
+
+  try {
+    for (const definition of defs.slice(0, 5)) {
+      const lang = detectLanguage(definition.relPath);
+      if (!lang) continue;
+      const explicitCfg = cfgLsp[lang];
+      const detected = explicitCfg ? undefined : (Object.keys(cfgLsp).length === 0 ? detectInstalledLspServer(lang) : undefined);
+      const server = explicitCfg ?? detected;
+      if (!server) continue;
+      anyConfigured = true;
+      usedLang = lang;
+      const res = await broker.querySymbol(
+        {
+          language: lang,
+          command: server.command,
+          args: server.args,
+          cwd: path.resolve(opts.root),
+          queryTimeoutMs: explicitCfg?.queryTimeoutMs,
+        },
+        { relPath: definition.relPath, line: definition.startLine, symbolName: bareSymbol },
+      );
+      if (res.mode === "lsp") {
+        lspMode = "lsp";
+        for (const item of res.items) {
+          const key = `${item.kind}:${item.location}`;
+          if (!seenLocs.has(key)) {
+            seenLocs.add(key);
+            locations.push(item);
+          }
+        }
+      } else if (res.reason) {
+        lastFallbackReason = res.reason;
+      }
+    }
+  } finally {
     broker.dispose();
-    lspMode = res.mode === "lsp" ? "lsp" : "fallback";
-    lspNote = res.mode === "lsp"
-      ? `[lsp:${lang}] ${res.items.length} semantic implementation/reference item(s) ${res.items.map(i => i.location).join(", ")}`
-      : `[syntactic] LSP fallback (${res.reason ?? "unavailable"})`;
+  }
+
+  if (defs.length === 0) {
+    lspNote = `[syntactic] LSP skipped: symbol "${target}" not found in structural index`;
+  } else if (!anyConfigured) {
+    lspNote = `[syntactic] LSP not configured for ${usedLang ?? "unknown"} in .craft/config.yaml`;
+  } else if (lspMode === "lsp") {
+    lspNote = `[lsp:${usedLang ?? "unknown"}] ${locations.length} semantic implementation/reference item(s) ${locations.map(i => i.location).join(", ")}`;
+  } else {
+    lspNote = `[syntactic] LSP fallback (${lastFallbackReason ?? "unavailable"})`;
   }
   recordTrace({
     plugin: "craft-codebase",
@@ -272,7 +300,7 @@ export async function runCraftCbAsync(
     outcome: lspMode === "lsp" ? "ok" : "skipped",
     durationMs: performance.now() - lspStarted,
     repoRoot: opts.root,
-    metrics: { lang: lang ?? "unknown", lsp_used: lspMode === "lsp", lsp_fallback: lspMode !== "lsp" },
+    metrics: { lang: usedLang ?? "unknown", defs_queried: Math.min(defs.length, 5), lsp_used: lspMode === "lsp", lsp_fallback: lspMode !== "lsp" },
   });
 
   if (opts.json) {
