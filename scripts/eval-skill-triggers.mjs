@@ -14,8 +14,12 @@ export const SKILL_TRIGGER_BENCHMARK = [
   { skill: "craft-security", query: "audit our API changes for IDOR, SSRF, XSS and unsafe yaml deserialization", shouldTrigger: true },
   { skill: "craft-security", query: "format markdown spacing in README.md", shouldTrigger: false },
   // craft-super-code
-  { skill: "craft-super-code", query: "implement checkout feature with manual plan gate, git worktree, verify and 100% diff coverage", shouldTrigger: true },
+  { skill: "craft-super-code", query: "implement checkout feature with auto mode, git worktree, verify and 100% diff coverage", shouldTrigger: true },
   { skill: "craft-super-code", query: "what is the capital of France?", shouldTrigger: false },
+  // craft-clarify
+  { skill: "craft-clarify", query: "brainstorming and grill-with-docs to clarify ambiguous requirements and align CONTEXT.md domain docs", shouldTrigger: true },
+  { skill: "craft-clarify", query: "需求澄清 头脑风暴 方案发散 设计前沿提问", shouldTrigger: true },
+  { skill: "craft-clarify", query: "check my token spend over the last 7 days", shouldTrigger: false },
   // craft-codebase
   { skill: "craft-codebase", query: "find callers and call impact for OrderService.create and scan git hotspots for shallow modules", shouldTrigger: true },
   { skill: "craft-codebase", query: "check my token spend over the last 7 days", shouldTrigger: false },

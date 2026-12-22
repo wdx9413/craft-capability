@@ -22,7 +22,7 @@ test('bootstrap and policy describe the workflow without setting task consent', 
   assert.equal(policy.mode, undefined);
   assert.equal(run('check-artifacts', '--json').status, 0);
   const payload = JSON.stringify({ hook_event_name: 'SessionStart', source: 'compact' });
-  assert.match(run('../hooks/bootstrap', payload).stdout, /Auto requires explicit consent/u);
+  assert.match(run('../hooks/bootstrap', payload).stdout, /Auto is default within authorized scope/u);
   fs.writeFileSync(path.join(root, 'package.json'), '{}');
   assert.match(JSON.stringify(recommendPluginsForRepo(root)), /manual and automatic workflows/u);
   fs.mkdirSync(path.join(root, '.craft/tmp/tasks/old'), { recursive: true });

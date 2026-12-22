@@ -74,7 +74,7 @@ test('根目录不存在返回退出码 2', () => {
   assert.equal(result.stdout, '');
 });
 
-test('空项目：无风险命中时 信号齐全且要求人工确认', () => {
+test('空项目：无风险命中时信号齐全且默认自动模式', () => {
   const root = makeRoot();
   const report = runJson(root);
   assert.equal(report.ok, true);
@@ -86,7 +86,8 @@ test('空项目：无风险命中时 信号齐全且要求人工确认', () => {
   assert.equal(report.tests, false);
   assert.deepEqual(report.reasonCodes, ['ARTIFACT_GAP']);
   assert.equal(report.nextStageSuggestion, 'sc-classify');
-  assert.equal(report.human_confirmation_required, true);
+  assert.equal(report.mode, 'auto');
+  assert.equal(report.human_confirmation_required, false);
   for (const value of Object.values(report.artifacts)) assert.equal(value, false);
 });
 
@@ -96,7 +97,8 @@ test('默认受保护路径命中：带 RISK_PATH', () => {
   assert.ok(report.checks.includes('安全边界'));
   assert.deepEqual(report.protectedHits, ['src/infra/db.ts', 'migrations/001_init.sql']);
   assert.ok(report.reasonCodes.includes('RISK_PATH'));
-  assert.equal(report.human_confirmation_required, true);
+  assert.equal(report.human_confirmation_required, false);
+  assert.equal(runJson(root, ['--mode', 'manual', '--files', 'src/infra/db.ts']).human_confirmation_required, true);
 });
 
 test('policy.protectedPaths 与默认清单取并集，不做去重遗漏', () => {
@@ -184,7 +186,8 @@ test('CI 与测试基础设施按多种约定识别', () => {
 
 test('阶段建议按关键词给出粗建议，无信号时回落到 sc-classify', () => {
   const cases = [
-    ['需求比较模糊，先澄清', 'sc-grill'],
+    ['需求比较模糊，先澄清', 'craft-clarify'],
+    ['头脑风暴一下方案权衡', 'craft-clarify'],
     ['schema 调整，新增 entity', 'sc-model'],
     ['修复一个 bug，补测试', 'sc-tdd'],
     ['做一次 review', 'sc-review'],
@@ -210,30 +213,34 @@ test('多个命中去重，且 protectedPath 与 riskTopic 同时给两个 reaso
   assert.ok(report.checks.includes('安全边界'));
 });
 
-test('文本模式同时打印命中与人工确认提示', () => {
+test('文本模式同时打印命中与默认自动/显式人工确认提示', () => {
   const root = makeRoot();
   const result = run(['--root', root, '--files', 'migrations/x.sql']);
   assert.equal(result.code, 0);
-  assert.match(result.stdout, /手动确认.*安全边界/);
-  assert.match(result.stdout, /human_confirmation_required: true/);
+  assert.match(result.stdout, /自动完成.*安全边界/);
+  assert.match(result.stdout, /human_confirmation_required: false/);
   assert.match(result.stdout, /migrations\/x\.sql/);
+  const manual = run(['--root', root, '--mode', 'manual', '--files', 'migrations/x.sql']);
+  assert.equal(manual.code, 0);
+  assert.match(manual.stdout, /手动确认.*安全边界/);
+  assert.match(manual.stdout, /human_confirmation_required: true/);
 });
 
 test.after(() => {
   for (const root of roots) fs.rmSync(root, { recursive: true, force: true });
 });
 
-test('manual is task-local by default, even with project auto settings or a previous auto run', () => {
+test('auto is task-local by default, while explicit manual requires confirmation', () => {
   const root = makeRoot();
-  write(root, '.super-code/policy.json', JSON.stringify({ mode: 'auto' }));
-  const auto = runJson(root, ['--mode', 'auto', '--callers', '6']);
+  write(root, '.super-code/policy.json', JSON.stringify({ mode: 'manual' }));
+  const auto = runJson(root, ['--callers', '6']);
   assert.equal(auto.mode, 'auto');
   assert.equal(auto.human_confirmation_required, false);
   assert.ok(auto.checks.includes('调用方回归'));
-  const manual = runJson(root);
+  const manual = runJson(root, ['--mode', 'manual']);
   assert.equal(manual.mode, 'manual');
   assert.equal(manual.human_confirmation_required, true);
-  assert.match(run(['--root', root, '--mode', 'auto']).stdout, /human_confirmation_required: false/);
+  assert.match(run(['--root', root, '--mode', 'manual']).stdout, /human_confirmation_required: true/);
 });
 
 test('plan and acceptance gates distinguish waiting, repair, blocked and ready', () => {
@@ -245,7 +252,7 @@ test('plan and acceptance gates distinguish waiting, repair, blocked and ready',
     assert.equal(report.action, action);
     assert.equal(report.ok, code === 0);
   };
-  gate(['--gate', 'plan'], 1, 'WAIT_PLAN');
+  gate(['--mode', 'manual', '--gate', 'plan'], 1, 'WAIT_PLAN');
   gate(['--mode', 'auto', '--gate', 'plan'], 1, 'WAIT_PLAN');
   gate(['--mode', 'auto', '--gate', 'plan'], 1, 'WAIT_PLAN');
   gate(['--mode', 'auto', '--gate', 'plan', '--approve-plan'], 0, 'IMPLEMENT');
@@ -266,7 +273,7 @@ test('plan and acceptance gates distinguish waiting, repair, blocked and ready',
   gate([...accept, '--verify-exit', '1'], 1, 'REPAIR');
   gate([...accept, '--verify-exit', '0', '--review-verdict', 'DRY_RUN'], 1, 'BLOCKED');
   gate([...migration, '--review-verdict', 'LGTM'], 1, 'BLOCKED');
-  assert.match(run(['--root', root, '--gate', 'plan']).stdout, /WAIT_PLAN/);
+  assert.match(run(['--root', root, '--mode', 'manual', '--gate', 'plan']).stdout, /WAIT_PLAN/);
 });
 
 test('ambiguous modes or malformed gate evidence fail closed', () => {
@@ -278,15 +285,15 @@ test('ambiguous modes or malformed gate evidence fail closed', () => {
   }
 });
 
-test('plan gate persists task-gate.json with approval state without leaking auto mode', () => {
+test('plan gate persists task-gate.json with approval state for manual and default auto mode', () => {
   const root = makeRoot();
-  const rWait = run(['--root', root, '--gate', 'plan', '--files', 'a.ts', '--json']);
+  const rWait = run(['--root', root, '--mode', 'manual', '--gate', 'plan', '--files', 'a.ts', '--json']);
   assert.equal(rWait.code, 1);
   const gWait = JSON.parse(fs.readFileSync(path.join(root, '.craft', 'tmp', 'task-gate.json'), 'utf8'));
   assert.equal(gWait.approved, false);
   assert.equal(gWait.action, 'WAIT_PLAN');
 
-  const rApproved = run(['--root', root, '--gate', 'plan', '--approve-plan', '--files', 'a.ts', '--json']);
+  const rApproved = run(['--root', root, '--mode', 'manual', '--gate', 'plan', '--approve-plan', '--files', 'a.ts', '--json']);
   assert.equal(rApproved.code, 0);
   assert.equal(JSON.parse(rApproved.stdout).action, 'IMPLEMENT');
   const gApproved = JSON.parse(fs.readFileSync(path.join(root, '.craft', 'tmp', 'task-gate.json'), 'utf8'));
@@ -299,6 +306,13 @@ test('plan gate persists task-gate.json with approval state without leaking auto
   assert.equal(rAuto.code, 0);
   const gAuto = JSON.parse(fs.readFileSync(path.join(root, '.craft', 'tmp', 'task-gate.json'), 'utf8'));
   assert.equal(gAuto.approved, true);
+
+  // Default auto mode approves fresh plan directly
+  const autoRoot = makeRoot();
+  const freshAuto = run(['--root', autoRoot, '--gate', 'plan', '--files', 'a.ts', '--json']);
+  assert.equal(freshAuto.code, 0);
+  assert.equal(JSON.parse(freshAuto.stdout).mode, 'auto');
+  assert.equal(JSON.parse(freshAuto.stdout).action, 'IMPLEMENT');
 
   // Non-writable .craft cannot persist authorization
   const blockedRoot = makeRoot();
@@ -354,11 +368,12 @@ test('replanning keeps constraints and explicit vetoes, drift reopens approval',
 test('only manual and auto are accepted and share the same checks', () => {
   const root = makeRoot();
   const flags = ['--public-api-change', '--state-or-concurrency', '--callers', '8'];
-  const manual = runJson(root, flags);
-  const auto = runJson(root, ['--mode', 'auto', ...flags]);
+  const auto = runJson(root, flags);
+  const manual = runJson(root, ['--mode', 'manual', ...flags]);
   assert.deepEqual(manual.checks, auto.checks);
   assert.equal(manual.planHash, auto.planHash);
-  assert.match(run(['--root', root, ...flags]).stdout, /手动确认.*接口兼容.*状态与并发.*调用方回归/);
+  assert.match(run(['--root', root, ...flags]).stdout, /自动完成.*接口兼容.*状态与并发.*调用方回归/);
+  assert.match(run(['--root', root, '--mode', 'manual', ...flags]).stdout, /手动确认.*接口兼容.*状态与并发.*调用方回归/);
   for (const value of ['L1', 'L2', 'L3', 'L4', 'L5']) {
     assert.equal(run(['--root', root, '--mode', value]).code, 2);
     assert.equal(run(['--root', root, '--min-tier', value]).code, 2);
@@ -373,7 +388,7 @@ test('中文风险与接口、并发检查在两种模式下保持一致', () =>
   assert.deepEqual(report.riskHits, ['调整鉴权', '租户隔离', '公开接口', '个人信息', '不可信输入', '权限校验']);
   assert.deepEqual(report.checks.slice(4), ['接口兼容', '状态与并发', '安全边界']);
   assert.deepEqual(report.contractHints.map((item) => item.kind), ['public-api']);
-  assert.deepEqual(runJson(root, ['--mode', 'auto', ...flags]).checks, report.checks);
+  assert.deepEqual(runJson(root, ['--mode', 'manual', ...flags]).checks, report.checks);
 });
 
 test('英文风险按完整词匹配，项目主题不接受截断词', () => {
@@ -403,7 +418,7 @@ test('approved delivery commitments cannot be lowered by repeating a replan', ()
   const gate = (...args) => JSON.parse(run([...flags, '--json', ...args]).stdout);
   const feature = ['--files', 'app.js,test-app.js', '--public-api-change', '--state-or-concurrency'];
   const auto = ['--mode', 'auto', ...feature];
-  assert.equal(gate('--approve-plan', ...feature, '--line-threshold', '85').action, 'IMPLEMENT');
+  assert.equal(gate('--mode', 'manual', '--approve-plan', ...feature, '--line-threshold', '85').action, 'IMPLEMENT');
   assert.match(gate(...auto).blockingReason, /手动/u);
   assert.match(gate(...auto).blockingReason, /等待确认/u);
   assert.equal(gate(...auto, '--approve-plan').action, 'IMPLEMENT');

@@ -290,7 +290,7 @@ export function writeTaskState(root, input, options = {}) {
     approvedPlanHash,
     approvedAt: approved ? nowIso : null,
     gate: input.gate || prev?.gate || "plan",
-    mode: input.mode || prev?.mode || "manual",
+    mode: input.mode || prev?.mode || "auto",
     action: input.action || prev?.action || (approved ? "IMPLEMENT" : "WAIT_PLAN"),
     checks: input.checks ?? prev?.checks ?? [],
     approved,

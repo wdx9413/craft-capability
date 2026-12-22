@@ -194,7 +194,7 @@ function policySection(root, modeOption) {
   const gates = policy.gates && typeof policy.gates === 'object' && !Array.isArray(policy.gates)
     ? policy.gates
     : {};
-  const mode = modeOption ?? 'manual';
+  const mode = modeOption ?? 'auto';
   const protectedPaths = Array.isArray(policy.protectedPaths) ? policy.protectedPaths : [];
   const lines = [
     `policy 文件：.super-code/policy.json`,

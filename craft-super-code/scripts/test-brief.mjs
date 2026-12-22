@@ -82,7 +82,7 @@ test('generate：有 policy 与标记红线时生成完整 BRIEF 并带注入的
     assert.doesNotMatch(text, /这里不应被读取/);
     assert.match(text, /- 手动确认/);
     assert.match(text, /- 合并、发布/);
-    assert.match(text, /mode: manual/);
+    assert.match(text, /mode: auto/);
     assert.match(text, /requireModelConfirmation: true/);
     assert.match(text, /- infra\/\*\*/);
     assert.match(text, /- \[ \] 已读红线/);
@@ -118,7 +118,7 @@ test('generate：--mode 覆盖 policy.mode，--output 自定义路径，--json �
   try {
     const root = writeProject(path.join(tmp, 'project'), { constraints: MARKED_CONSTRAINTS, policy: POLICY });
     const jsonResult = cli([
-      'generate', '--root', root, '--mode', 'auto', '--output', path.join(root, '.tmp/craft', 'custom.md'), '--json',
+      'generate', '--root', root, '--mode', 'manual', '--output', path.join(root, '.tmp/craft', 'custom.md'), '--json',
     ]);
     assert.equal(jsonResult.code, 0, jsonResult.stderr);
     const lines = jsonResult.stdout.trim().split(/\r?\n/);
@@ -127,7 +127,7 @@ test('generate：--mode 覆盖 policy.mode，--output 自定义路径，--json �
     assert.equal(parsed.ok, true);
     assert.equal(parsed.path, path.join(root, '.tmp/craft', 'custom.md'));
     const text = fs.readFileSync(parsed.path, 'utf8');
-    assert.match(text, /mode: auto/);
+    assert.match(text, /mode: manual/);
     assert.equal(fs.existsSync(path.join(root, '.super-code', 'BRIEF.md')), false);
     const outside = cli(['generate', '--root', root, '--output', path.join(tmp, 'outside.md')]);
     assert.equal(outside.code, 2);

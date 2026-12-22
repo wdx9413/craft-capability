@@ -96,7 +96,7 @@ function writeTriHostManifests(pluginDir, { name, description, commands, hasHook
   };
   // Antigravity native manifest: enforce strict allowlist so unknown fields are never silently dropped.
   const antigravity = {
-    ...(name === 'craft-super-code' ? { suggestedPrompts: ['使用 craft-rollover 准备交接，保留当前会话'] } : {}),
+    ...(name === 'craft-super-code' ? { suggestedPrompts: ['使用 craft-clarify 澄清模糊需求与方案权衡', '使用 craft-rollover 准备交接，保留当前会话'] } : {}),
     name,
     version: VERSION,
     description,
@@ -136,10 +136,15 @@ function writeHooks(pluginDir, { claudeHooks, codexHooks, antigravityHooks }) {
   }
 }
 
+function formatYamlScalar(value) {
+  const text = String(value);
+  return /[:#\n\r]|^[\s!&*?|>'"%@`[\]{},-]/u.test(text) ? JSON.stringify(text) : text;
+}
+
 function writeSkill(pluginDir, skillName, description, body, references = {}) {
   const skillDir = path.join(pluginDir, "skills", skillName);
   fs.mkdirSync(skillDir, { recursive: true });
-  const content = `---\nname: ${skillName}\ndescription: ${description}\n---\n\n${body.trim()}\n`;
+  const content = `---\nname: ${skillName}\ndescription: ${formatYamlScalar(description)}\n---\n\n${body.trim()}\n`;
   fs.writeFileSync(path.join(skillDir, "SKILL.md"), content, "utf8");
   for (const [relPath, refContent] of Object.entries(references)) {
     const full = path.join(skillDir, "references", relPath);
@@ -199,7 +204,7 @@ const SUPER_CODE_STANDARDS_REF = `# 开工必读：工程红线、编码与验�
 
 const SUPER_CODE_CHECKS_REF = `# Checks for both modes
 
-1. Establish a baseline and state acceptance criteria. Manual waits for plan approval. Auto requires an explicit request for this task.
+1. Establish a baseline, run pre-plan \`craft-clarify\` checks (auto-pass when clear, pause on material ambiguity), and state acceptance criteria. Auto is default within authorized scope; explicit manual mode waits for plan and acceptance approval.
 2. For changed contracts inspect callers, compatibility and tests. For shared state, schema or concurrency include rollback, failure and race scenarios. Review protected paths and sensitive data boundaries.
 3. Reproduce, implement, run project checks and craft-verify --anti-gaming, measure executable diff line and branch coverage. Check DDL when applicable.
 4. Confirm the review endpoint is authorized for the diff. Select a model with \`--model ID\` when multiple local models exist. Default diff covers unstaged tracked edits only. Use \`--staged\` for staged changes and \`--base REF\` for commits. Account separately for untracked files. Never count empty, truncated or unavailable reviews as complete.
@@ -255,15 +260,15 @@ node "<plugin_root>/bin/craft-cb.mjs" <command> ...
   },
   {
     name: "craft-super-code",
-    description: 'Manual approval by default, task-scoped auto mode, risk-based checks, 4-language log-dehydrating verification (craft-verify), 3-strike circuit breaker, isolated cross-model review (craft-review), and optional safety hooks.',
+    description: 'Auto mode by default with explicit manual gate option, pre-plan craft-clarify, risk-based checks, 4-language log-dehydrating verification (craft-verify), 3-strike circuit breaker, isolated cross-model review (craft-review), and optional safety hooks.',
     codexInterface: {
       displayName: "Super Code",
-      shortDescription: '默认手动确认，也可以要求自动完成。检查强度随改动风险自动调整。',
-      longDescription: '用确定性脚本封装构建/测试日志脱水、反作弊门禁、三振熔断器、高风险改动的独立审查与高危命令防护。',
+      shortDescription: '默认自动完成，需要时可指定手动确认；前置需求澄清与风险驱动验证。',
+      longDescription: '内置前置需求澄清与方案发散（craft-clarify），用确定性脚本封装构建/测试日志脱水、反作弊门禁、三振熔断器、高风险改动的独立审查与高危命令防护。',
       developerName: "wdx9413",
       category: "Coding",
-      defaultPrompt: ['使用手动确认模式分析需求，说明方案与验证范围。'],
-      capabilities: ['risk-based checks', 'Dehydrated verify & 3-strike breaker', 'Independent review'],
+      defaultPrompt: ['先按 craft-clarify 自查需求歧义，无歧义时用默认自动模式实施并验证。'],
+      capabilities: ['Pre-plan craft-clarify', 'Auto-by-default & risk-based checks', 'Dehydrated verify & independent review'],
     },
     commands: [
       ...['git', 'contract', 'diagnose', 'delivery', 'doctor', 'tools'].map(tool => ({
@@ -361,9 +366,39 @@ node "<plugin_root>/bin/craft-cb.mjs" <command> ...
       'feedback.md': fs.readFileSync(path.join(CAP_ROOT, 'craft-super-code/references/feedback.md'), 'utf8'),
       "ecosystem-routing.md": fs.readFileSync(path.join(CAP_ROOT,"craft-super-code/references/ecosystem-routing.md"),"utf8"),
       'lifecycle.md': fs.readFileSync(path.join(CAP_ROOT, 'craft-super-code/references/lifecycle.md'), 'utf8'),
+      'clarify.md': fs.readFileSync(path.join(CAP_ROOT, 'craft-super-code/references/clarify.md'), 'utf8'),
       'checks.md': SUPER_CODE_CHECKS_REF,
       'standards.md': SUPER_CODE_STANDARDS_REF },
     extraSkills: [
+      {
+        name: "craft-clarify",
+        description: "Brainstorming and grill-with-docs requirement clarification — verify facts from code and docs first, explore trade-offs, ask all independent design-frontier questions per round with recommended answers, check counterexamples, and update CONTEXT.md / domain docs / ADR as needed. 需求澄清、头脑风暴、方案发散、拷问需求、设计前沿提问与领域建模。",
+        references: {
+          'clarify.md': fs.readFileSync(path.join(CAP_ROOT, 'craft-super-code/references/clarify.md'), 'utf8'),
+        },
+        body: `# craft-clarify
+
+Brainstorming + grill-with-docs clarification skill. Use manually to stress-test fuzzy ideas, compare options, and align domain terminology/models, or automatically inside \`craft-super-code\` before the \`plan\` gate. Read \`references/clarify.md\` for full templates and rules.
+
+## Modes
+- **Manual interactive mode** (user invokes \`craft-clarify\` or asks to brainstorm / grill / clarify first): work the design tree in rounds until the frontier is empty and the user confirms shared understanding. Never edit implementation code or answer decisions for the user. End with a concise decision handoff (goal, non-goals, confirmed decisions, acceptance scenarios with counterexamples, doc increments) ready for \`craft-super-code\`.
+- **Automatic pre-plan mode** (embedded in \`craft-super-code\` before \`plan\`): silently verify facts from the repo and check for decision gaps first.
+  - **Clear (no material decision gap)**: do NOT interrupt the user; pass verified facts, aligned terms, and explicit assumptions straight into \`plan\` and \`requirements\` evidence and continue.
+  - **Ambiguous (material gap)**: stop and ask the user in BOTH \`auto\` and \`manual\` modes when goal/acceptance is vague, a concrete counterexample admits >=2 reasonable business interpretations, terminology/model/contract boundaries conflict, or a hard-to-reverse trade-off is unsettled.
+
+## Workflow
+1. **Verify facts first (never ask what you can look up)**: read scoped rules, \`CONTEXT.md\` / \`GLOSSARY.md\`, \`docs/domain/\`, \`docs/data/\`, \`docs/adr/\`, API contracts, source/schema, and \`craft-context\`. Dispatch read-only subagents for parallel fact-finding when needed without blocking already-settled frontier questions.
+2. **Brainstorm options when open-ended**: propose 2-3 materially different approaches with trade-offs, non-goals, and a recommendation; offer a throwaway prototype when design trade-offs are uncertain.
+3. **Grill the design frontier in rounds**:
+   - Ask **all mutually independent frontier questions in one round** (minimize back-and-forth); defer downstream questions that depend on unsettled answers to the next round.
+   - Number each question (\`Q1\`, \`Q2\`...) and include a fact-backed **recommended answer** clearly marked for user decision.
+   - For unfamiliar domains, bundle candidate jargon + sources into one confirmation item before naming entities.
+   - Validate with a concrete happy path plus a sharp **counterexample** (and separate business-event time vs system-recorded time when late/reversal flows apply).
+4. **Update docs incrementally (with-docs, lightweight)**:
+   - Update existing \`CONTEXT.md\` / \`GLOSSARY.md\` with vocabulary only (never field/table/API implementation details).
+   - Update existing domain/state/logical-ER docs only when entities, lifecycles, or persistence boundaries change; never hand-edit generated physical ERDs.
+   - Write an ADR only when a choice is hard to reverse, non-obvious without context, and involves a real trade-off.`,
+      },
       {
         name: "craft-code-review",
         description: "Isolated read-only subagent incremental code & security review on git diff (Spec, Standards, SQLi/Security, Silent Failures, Test Quality, Coverage). 手动或自动子代理增量代码与安全评审。",
@@ -435,7 +470,7 @@ node "<plugin_root>/bin/craft-security.mjs" guidance [--root .] [--json]
 「换个会话继续」或明确点选即授权本次切换，不重复询问。始终先生成最新快照，暂停旧会话写入。Codex 在宿主继承目录等于 workspaceRoot 且支持 create_thread 时，用返回的 title 和 prompt 原样创建一次，不 fork。Antigravity 明确切换时可在上述准备命令加 --launch。显示宿主返回的入口，有聚焦能力则打开。仅创建成功不能声称已接管，用同一 CLI 的 rollover --status TICKET --json 回读，accepted 后才报告完成。pending 期间旧会话暂停写入，expired 需重新准备。创建结果不明先核实，禁止重复启动。无法原生启动时才展示返回的 command。永不主动释放租约或归档。`,
       },
     ],
-    skillDesc: 'AI-native engineering workflow with manual gates by default or explicit auto mode, risk-based checks, hard SQLi & security auto-fix write guard, log-dehydrating verify, configurable diff coverage, append-only loop ledger, and isolated diff review. Use whenever implementing features, fixing bugs, refactoring, verifying code, running security checks, or managing git worktree delivery. 人工门禁、全自动研发、SQL注入硬拦截自动修复、分级验证与审查。',
+    skillDesc: 'AI-native engineering workflow with auto mode by default or explicit manual gates, pre-plan craft-clarify, risk-based checks, hard SQLi & security auto-fix write guard, log-dehydrating verify, configurable diff coverage, loop ledger, and isolated diff review. Use for implementing features, fixing bugs, refactoring, verifying code, security checks, or git worktree delivery. 默认全自动研发、按需人工门禁、前置澄清、SQL注入硬拦截自动修复、分级验证与审查。',
     skillBody: `# craft-super-code
 
 Use bin/craft-git.mjs, craft-contract.mjs and craft-diagnose.mjs as detailed in references/cli-tools.md. For ecosystemHints read references/ecosystem-routing.md.
@@ -446,9 +481,9 @@ On an approved auto task, call craft-delivery drive --task-id ID --json at each 
 ## Task modes and gates
 向用户展示需求说明、技术方案、实施计划和验收结果。使用 stage.title 和实际目标。由宿主自动把验收场景组织成可验收的交付项，维护项内执行步骤。多场景在 outcomes 阶段提交结构化 outcomes，按 deliver 返回的当前项实现，用 craft-verify --anti-gaming 执行测试并刷新绑定，功能项在 stage 数据中列出实际 tests，完成后执行整体映射和独立验收。
 Read references/lifecycle.md for each development task. Include a plan summary, concrete acceptance items, scoped files and risk inputs. At plan time set --line-threshold and --branch-threshold separately when requested (default 100 each). Follow lifecycle in order. Execute each returned semantic stage in the host, submit craft-delivery stage with the current binding and actual actor, and resume. Independently review design and audit the branch when requested. Maintain durable docs as part of the diff. Complete conditional retro and learn before acceptance. Never fabricate independent identities or mark unavailable checks as passed.
-- Offer only 手动确认 (manual) and 自动完成 (auto). Both require the same evidence. Explain the checks that apply to the change.
-- Keep analysis-only requests read-only. For development, default to manual (人工门禁). Use auto (全自动) only when explicitly requested by the user for this task. Never infer auto from project files, prior tasks or silence. On resume recover the same task, approvals, scope and evidence, otherwise default to manual.
-- First inspect craft-classify --json read-only. Read scoped rules and authoritative documents before code and contracts, then Context profile, review and search. Use Codebase onboard for static impact if present. Record missing capabilities. Preserve disagreements as possible bugs. Never rewrite requirements from implementation.
+- Offer only 自动完成 (auto, default) and 手动确认 (manual, explicit). Both require the same evidence. Explain the checks that apply to the change.
+- Keep analysis-only requests read-only. For development, default to auto (全自动). Use manual (人工门禁) when the user asks to review the plan or acceptance before proceeding. On resume recover the same task, approvals, scope and evidence, otherwise default to auto.
+- Before the plan gate, automatically run \`craft-clarify\` pre-plan checks (read \`references/clarify.md\`): inspect \`craft-classify --json\` read-only, read scoped rules, authoritative docs, code/contracts, Context profile/search and Codebase impact first. If no material ambiguity or counterexample conflict remains (Clear), continue without interrupting the user and carry verified facts and assumptions into plan and \`requirements\`. If material ambiguity, counterexample divergence, term conflict, or a high-impact trade-off exists (Ambiguous), stop in BOTH \`auto\` and \`manual\` modes and ask all independent design-frontier questions in one round with recommended answers before proceeding. Preserve disagreements as possible bugs. Never rewrite requirements from implementation.
 - Before delivery run docs-drift --json. Recheck the actual diff, links, contracts, decisions and affected knowledge. Regenerate derived docs with project tools. Record an approved updated document or evidence explaining why none is needed. Pending or unknown required evidence blocks delivery. Keep shared facts in the repository. Capture private drafts only for reusable findings.
 - Define measurable acceptance criteria, scope, risks and tests. Run the plan gate below per repository before writing. Combine decisions in one short plan.
 - Manual: WAIT_PLAN means restate the goal/constraints in your own words, present a concise decision-only plan (with a throwaway prototype option when design trade-offs are uncertain), and wait for user approval before worktree creation or edits. WAIT_ACCEPTANCE means present empirical before/after evidence and wait for sign-off before closing. After user approval repeat the same plan command with --approve-plan and check for IMPLEMENT. Count explicit approvals already covering the same decision. Never approve for the user. Replan on scope or risk increases.
@@ -472,7 +507,7 @@ Read references/lifecycle.md for each development task. Include a plan summary, 
 - **Git delivery** Use craft-git worktree and stage only for approved files. Never force-push. Respect explicit local-only scope. Preview target merges first, verify merged content, and ask the user before pushing to remote target branches.
 - Close the self-evolution loop: when \`craft-verify.mjs\` reports \`ctx_session\`, run \`craft-ctx feedback --from-verify\`; when \`draft_captured\` appears after a failure-to-pass recovery, review via \`craft-ctx maintain\` and \`upsert\` verified durable lessons. For multi-iteration tasks, track bounded state via \`craft-loop.mjs\`.
 - **Context-centric subagents (do not split by job role)**: keep simple single-repo work in the main loop; delegate read-only subagents as tool-style helpers (returning distilled findings + file:line while the main loop owns state) ONLY when: (1) high-noise multi-repo exploration/log triage would pollute the main context, (2) independent directions (>=2 repos or backend/frontend/DB) benefit from parallel exploration, (3) tool/instruction conflicts persist after lazy loading, or (4) independent Verifier / incremental diff review (\`craft-code-review\`) needs a fresh context without author confirmation bias.
-- Read \`references/standards.md\` before writing code for engineering redlines, TDD, and the planned diff line/branch thresholds. Hardware gates: \`write-guard\` blocks generated/lockfile hand-edits and unapproved \`WAIT_PLAN\` edits; \`stop-gate\` intercepts unverified/failed work and missing/stale incremental code review. Use craft-code-review for manual diff review. Let the host compact. Never force a switch. Use craft-rollover for automatic offers, 准备交接 and 换个会话继续. Only the last starts a new session.
+- Read \`references/standards.md\` before writing code for engineering redlines, TDD, and the planned diff line/branch thresholds. Hardware gates: \`write-guard\` blocks generated/lockfile hand-edits and unapproved \`WAIT_PLAN\` edits; \`stop-gate\` intercepts unverified/failed work and missing/stale incremental code review. Use craft-clarify for standalone brainstorming, design-frontier grilling, and domain doc alignment. Use craft-code-review for manual diff review. Let the host compact. Never force a switch. Use craft-rollover for automatic offers, 准备交接 and 换个会话继续. Only the last starts a new session.
 - Note for **Codex** users: Codex enforces content-hash trust on plugin hooks; run \`/hooks\` inside Codex once after installing or updating plugins to approve hooks.
 
 Invoke the bundled CLIs directly from this plugin's root (\`<plugin_root>\` is two directories above this \`SKILL.md\`, i.e. \`../../bin/\`; on Claude Code \`\${CLAUDE_PLUGIN_ROOT}/bin/\`; on Codex \`\${PLUGIN_ROOT}/bin/\`):
@@ -492,7 +527,7 @@ node "<plugin_root>/bin/craft-handoff.mjs" <generate|validate|resume|clear|brief
 
 Keep the same task ID and acceptance items at both gates. For behavior changes use craft-delivery map, run craft-verify --anti-gaming with explicit test paths, then request independent craft-product-qa before acceptance. See references/cli-tools.md for evidence, test retirement and outcome metrics.
 
-These are separate invocations. Set MODE to manual or auto. Replace example files and caller count with actual inputs, including --keywords, --public-api-change or --state-or-concurrency where applicable. Capture VERIFY_EXIT immediately after verification. Append --review-verdict VALUE from review JSON whenever reviewed. A gate exit of 1 requires reading action. Exit 2 means invalid input. Never run past a pending gate.
+These are separate invocations. Set MODE to auto (default) or manual. Replace example files and caller count with actual inputs, including --keywords, --public-api-change or --state-or-concurrency where applicable. Capture VERIFY_EXIT immediately after verification. Append --review-verdict VALUE from review JSON whenever reviewed. A gate exit of 1 requires reading action. Exit 2 means invalid input. Never run past a pending gate.
 
 ## Checks for both modes
 Follow references/checks.md. Use the checks array to plan targeted regressions, including callers, concurrency and protected paths. Require independent review and product QA for behavior changes in both modes.`,

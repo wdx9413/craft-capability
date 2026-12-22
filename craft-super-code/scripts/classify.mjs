@@ -4,7 +4,7 @@
  *
  * 只读扫描项目根目录，采集可用于判档的客观信号：技术栈、已有产物、CI/测试
  * 基础设施、受保护路径命中、风险主题和针对实际变更的检查建议。
- * 阶段建议。默认人工门禁，全自动仅对本次显式调用生效。
+ * 阶段建议。默认自动完成，需要人工门禁时显式指定 --mode manual。
  *
  * 用法：
  *   node scripts/classify.mjs [--root DIR] [--json]
@@ -69,7 +69,7 @@ const TEST_CONFIG_PREFIXES = ['jest.config.', 'vitest.config.', 'pytest.ini'];
 const STAGE_SIGNALS = [
   { stage: 'sc-plan', re: /实施计划|拆分交付|交付依赖/u },
   { stage: 'sc-requirements', re: /需求说明|验收场景/u },
-  { stage: 'sc-grill', re: /(模糊|不清|不明|澄清|发散|探讨|ambiguous|vague|unclear|clarify|clarification)/i },
+  { stage: 'craft-clarify', re: /(模糊|不清|不明|澄清|发散|探讨|头脑风暴|拷问|ambiguous|vague|unclear|clarify|clarification|brainstorm|grill)/i },
   { stage: 'sc-model', re: /(schema|entity|entities|实体|模型|model|domain|领域|聚合|aggregate|er图|表结构)/i },
   { stage: 'sc-tdd', re: /(bug|test|测试|修复|fix|缺陷|回归|red|green)/i },
   { stage: 'sc-review', re: /(review|审查|评审|audit)/i },
@@ -183,7 +183,7 @@ function usage() {
   --requirements-file FILE   对照仓内原始需求 JSON，绑定后自动沿用
   --files LIST     逗号分隔的待改文件路径，用于受保护路径命中
   --keywords LIST  逗号分隔的需求关键词，用于风险主题与阶段建议
-  --mode manual|auto  默认为手动确认，明确要求全自动时使用 auto
+  --mode manual|auto  默认为自动完成（auto），需要人工门禁确认时使用 manual
   --gate plan|acceptance  开工或验收门禁。省略时只采集判档信号
   --verify-exit 0|1|2|3  当前改动的实际验证退出码
   --review-verdict VALUE  评审结果取自 craft-review --json
@@ -498,8 +498,8 @@ export function collectSignals(root, options = {}) {
     ecosystemHints,
     contractHints,
     nextStageSuggestion: suggestStage(keywords),
-    mode: options.mode === 'auto' ? 'auto' : 'manual',
-    human_confirmation_required: options.mode !== 'auto',
+    mode: options.mode === 'manual' ? 'manual' : 'auto',
+    human_confirmation_required: options.mode === 'manual',
   };
 }
 

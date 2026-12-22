@@ -69,7 +69,7 @@ function generate(data, extra = []) {
 
 describe("handoff.mjs", () => {
   it("generate 写出全字段 frontmatter、六个固定节与 Context snapshot，并建索引", () => {
-    write(path.join(project, '.super-code', 'policy.json'), JSON.stringify({ mode: 'auto' }));
+    write(path.join(project, '.super-code', 'policy.json'), JSON.stringify({ mode: 'manual' }));
     const result = generate(null, ["--reason", "compact"]);
     assert.equal(result.code, 0, result.stderr);
     const file = path.join(project, '.tmp', 'craft', 'super-code-handoff', 'handoff.md');
@@ -82,14 +82,14 @@ describe("handoff.mjs", () => {
     assert.match(content, /^reason: "compact"$/m);
     assert.match(content, /^status: "active"$/m);
     assert.match(content, /^generated_at: "2024-01-02T03:04:05\.000Z"$/m);
-    assert.match(content, /^mode: "manual"$/m);
+    assert.match(content, /^mode: "auto"$/m);
     assert.match(content, /^head: "(unavailable|[a-f0-9]+)"$/m);
     for (const heading of ["Goal", "Done", "Next", "Decided", "Open", "Watch out", "Context snapshot"]) {
       assert.match(content, new RegExp(`^## ${heading.replace(" ", "\\s+")}$`, "m"), `缺少节 ${heading}`);
     }
     assert.match(content, /- \(待补充\)/);
     assert.match(content, /- Git 分支: /);
-    assert.match(content, /- Mode: manual/);
+    assert.match(content, /- Mode: auto/);
     const index = JSON.parse(fs.readFileSync(path.join(project, ".super-code", "handoff-index.json"), "utf8"));
     assert.equal(index.status, "active");
     assert.equal(index.generated_at, FIXED_AT);
@@ -106,15 +106,15 @@ describe("handoff.mjs", () => {
       decided: "使用零依赖 Node.js",
       open: ["是否需要归档策略"],
       watch_out: "不要提交临时文件",
-      mode: 'manual',
+      mode: 'auto',
       branch: "feature/handoff",
       head: "abc123",
     };
-    write(path.join(project, '.craft', 'tmp', 'task-gate.json'), JSON.stringify({ mode: 'auto' }));
+    write(path.join(project, '.craft', 'tmp', 'task-gate.json'), JSON.stringify({ mode: 'manual' }));
     const result = generate(data);
     assert.equal(result.code, 0, result.stderr);
     const content = fs.readFileSync(path.join(project, '.tmp', 'craft', 'super-code-handoff', 'handoff.md'), 'utf8');
-    assert.match(content, /^mode: "auto"$/m);
+    assert.match(content, /^mode: "manual"$/m);
     assert.match(content, /^branch: "feature\/handoff"$/m);
     assert.match(content, /^head: "abc123"$/m);
     assert.match(content, /## Goal\n\n完成上下文监控/);

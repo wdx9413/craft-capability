@@ -56,7 +56,7 @@ Runtime 默认只读。部署、修改配置、重放产生副作用的请求及
 
 ### 当前实现与设计目标
 
-截至 0.38.2，[craft-diagnose](../craft-super-code/scripts/craft-diagnose.mjs) 支持本地环境检查、从文件、标准输入或任务验证日志聚合错误，以及维护任务假设。[craft-tools](../craft-super-code/scripts/craft-tools.mjs) 能发现本地可执行工具。发现工具只证明本机能找到它。
+截至 0.39.0，[craft-diagnose](../craft-super-code/scripts/craft-diagnose.mjs) 支持本地环境检查、从文件、标准输入或任务验证日志聚合错误，以及维护任务假设。[craft-tools](../craft-super-code/scripts/craft-tools.mjs) 能发现本地可执行工具。发现工具只证明本机能找到它。
 
 [交付记录](../craft-super-code/scripts/lib/delivery.mjs) 支持登记外部阶段观察，并以 `reported:` 标注。登记结果仍需核对来源。上文的跨来源自动关联、实际版本识别和修复前后对比属于设计目标，当前没有独立的 `craft-runtime` 插件或命令。
 
