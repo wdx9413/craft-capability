@@ -169,6 +169,20 @@ test("shipped Super Code hook generates a usable handoff outside the source tree
   assert.equal(slimHookClaude.status, 0, `claude slim-hook failed: ${slimHookClaude.stderr}`);
   assert.equal(slimHookClaude.stderr, "");
   assert.match(JSON.parse(slimHookClaude.stdout).hookSpecificOutput.updatedInput.command, /craft-slim\.mjs" --hint status -- git status/);
+  // Verify lazy node:sqlite in datasec & context hooks (zero ExperimentalWarning: SQLite on normal invocations)
+  const datasecHookRes = spawnSync(process.execPath, [fs.realpathSync(path.join(plugins, "craft-datasec/bin/hook.mjs")), "codex", "PreToolUse"], {
+    cwd: root, input: JSON.stringify({ cwd: root, tool_name: "exec_command", tool_input: { cmd: "git status" } }), encoding: "utf8",
+  });
+  assert.equal(datasecHookRes.status, 0);
+  assert.doesNotMatch(datasecHookRes.stderr, /ExperimentalWarning: SQLite/);
+  const ctxHookRes = spawnSync(process.execPath, [fs.realpathSync(path.join(plugins, "craft-context/bin/craft-ctx-hook.mjs"))], {
+    cwd: root, env: { ...fixtureEnv, CRAFT_CTX_GLOBAL_DIR: path.join(root, "empty-ctx") }, input: JSON.stringify({ cwd: root, session_id: "s1", prompt: "hello" }), encoding: "utf8",
+  });
+  assert.equal(ctxHookRes.status, 0);
+  assert.doesNotMatch(ctxHookRes.stderr, /ExperimentalWarning: SQLite/);
+  // Verify thin fast-path launchers for stop-gate.mjs and context-monitor.mjs are lightweight (<5KB)
+  assert.ok(fs.statSync(path.join(dir, "bin/stop-gate.mjs")).size < 5000);
+  assert.ok(fs.statSync(path.join(dir, "bin/context-monitor.mjs")).size < 5000);
   const agHooks = JSON.parse(fs.readFileSync(path.join(dir, "hooks.json"), "utf8"));
   assert.ok(Array.isArray(agHooks["craft-super-code-bash-guard"]?.SessionStart));
   assert.ok(Array.isArray(agHooks["craft-super-code-bash-guard"]?.PreInvocation));

@@ -127,6 +127,7 @@ function buildPolicy(detected) {
     stack: stackOf(detected),
     coverage: { lineThreshold: 100, branchThreshold: 100 },
     review: { mode: 'smart', maxSmallFiles: 2, maxSmallLines: 80 },
+    git: { isolation: 'auto', reuseActiveBranch: true },
     docs: {
       language: 'zh-CN',
       glossary: 'CONTEXT.md',

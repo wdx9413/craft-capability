@@ -38,6 +38,23 @@ function resolveWorkspaceRoot(payload) {
   return process.cwd();
 }
 
+function hasExtraWorktreesOrTasks(root) {
+  const gitPath = path.join(root, ".git");
+  const stat = fs.lstatSync(gitPath, { throwIfNoEntry: false });
+  if (!stat || stat.isFile()) return true;
+  if (!stat.isDirectory()) return false;
+  const wtDir = path.join(gitPath, "worktrees");
+  if (fs.existsSync(wtDir)) {
+    try {
+      if (fs.readdirSync(wtDir).length > 0) return true;
+    } catch {
+      return true;
+    }
+  }
+  return fs.existsSync(path.join(gitPath, "craft", "worktrees.json"))
+    || fs.existsSync(path.join(gitPath, "craft", "tasks.json"));
+}
+
 export function buildRecoverySummary(root, nowMs = Date.now()) {
   const lines = [];
   const state = readTaskState(root,{taskId:process.env.SC_TASK_ID,nowMs});
@@ -68,11 +85,13 @@ export function buildRecoverySummary(root, nowMs = Date.now()) {
     }
   }
 
-  try {
-    const wtSummary = summarizeActiveWorktrees(root);
-    if (wtSummary) lines.push(wtSummary);
-  } catch {
-    // fail open if git is unavailable
+  if (hasExtraWorktreesOrTasks(root)) {
+    try {
+      const wtSummary = summarizeActiveWorktrees(root);
+      if (wtSummary) lines.push(wtSummary);
+    } catch {
+      // fail open if git is unavailable
+    }
   }
 
   return lines.length > 0 ? lines.join("\n").slice(0, MAX_SUMMARY_CHARS) : "";
@@ -96,7 +115,7 @@ export function handleSessionStart(payload, hostHint, nowMs = Date.now()) {
   try {
     if (!payload.agent_id && process.env.SC_CONTINUITY !== 'off')
       sessionWorkspace(process.env, ownerFor(payload), root, true);
-    hookTask(root,payload,"open");
+    if (hasExtraWorktreesOrTasks(root)) hookTask(root, payload, "open");
   }
   catch (error) { warning = "Continuity: "+error.message+"\n"; }
   let summary = warning + buildRecoverySummary(root, nowMs);
@@ -154,7 +173,7 @@ export async function runSessionStartCli({ stdin = process.stdin, stdout = proce
   stdout.write(`${JSON.stringify(processRawSessionStart(raw, hostHint))}\n`);
 }
 
-const invokedDirectly = fs.existsSync(process.argv[1]) && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
+const invokedDirectly = Boolean(process.argv[1]) && fs.existsSync(process.argv[1]) && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
 if (invokedDirectly) {
   const hostHint = process.argv[2] === "antigravity" ? "antigravity" : undefined;
   await runSessionStartCli({ hostHint });

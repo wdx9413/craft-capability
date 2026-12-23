@@ -21,6 +21,7 @@ import {
   listActiveWorktrees,
   loadGitTopologyConfig,
   resolveBranchDecision,
+  resolveMultiRepoDecision,
 } from "./lib/git-topology.mjs";
 import { loadDomainOverlays } from "./lib/overlays.mjs";
 
@@ -34,7 +35,7 @@ const USAGE = [
   "  recover --task ID [--snapshot HASH] [--apply --path NEW_DIR]",
   "  status   [--root DIR] [--json]",
   "  topology [--root DIR] [--json]",
-  "  resolve  [--root DIR] [--type feature|bugfix|hotfix|refactor|docs] [--topic TEXT] [--branch NAME] [--new] [--json]",
+  "  resolve  [--root DIR] [--type feature|bugfix|hotfix|refactor|docs] [--topic TEXT] [--branch NAME] [--group NAME] [--isolation auto|branch|worktree] [--new] [--json]",
   "  register --branch NAME [--path DIR] --topic TEXT [--type TYPE] [--root DIR] [--json]",
   "  cleanup  [--branch NAME] [--apply] [--force] [--root DIR] [--json]",
   "  overlays [--stage all|plan|implement|verify|review] [--files a,b] [--root DIR] [--json]",
@@ -65,7 +66,7 @@ function run(argv) {
 
   for (let i = 1; i < argv.length; i += 1) {
     const arg = argv[i];
-    if (["--owner","--task","--progress","--next","--context","--decision","--ticket","--snapshot","--days","--host"].includes(arg)) {
+    if (["--owner","--task","--progress","--next","--context","--decision","--ticket","--snapshot","--days","--host","--group","--isolation"].includes(arg)) {
       const value=argv[++i];
       if (!value || value.startsWith("--")) throw Error("Missing value "+arg);
       opts[arg.slice(2)]=value;
@@ -134,7 +135,16 @@ function run(argv) {
   }
 
   if (cmd === "resolve") {
-    const decision = resolveBranchDecision(root, opts);
+    const resolved = resolveMultiRepoDecision(root, opts);
+    if (resolved.multiRepo) {
+      return {
+        exitCode: 0,
+        output: json
+          ? JSON.stringify(resolved, null, 2)
+          : resolved.repos.map((r) => `DECISION | ${r.name} | ${r.action} | branch=${r.branch} | path=${r.worktreePath} | ${r.reason}`).join("\n"),
+      };
+    }
+    const decision = resolved.decision;
     return {
       exitCode: 0,
       output: json

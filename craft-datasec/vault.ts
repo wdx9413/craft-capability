@@ -1,8 +1,18 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from "node:crypto";
 import { constants, closeSync, existsSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { createRequire } from "node:module";
 import { basename, join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "node:sqlite";
 import { TOKEN_PREFIX } from "./rules.ts";
+
+let cachedDatabaseSync: typeof DatabaseSync | undefined;
+function getDatabaseSync(): typeof DatabaseSync {
+  if (!cachedDatabaseSync) {
+    const req = createRequire(import.meta.url);
+    cachedDatabaseSync = (req("node:sqlite") as { DatabaseSync: typeof DatabaseSync }).DatabaseSync;
+  }
+  return cachedDatabaseSync;
+}
 
 const TOKEN = new RegExp(`\\[${TOKEN_PREFIX}[a-z0-9_]+_[a-f0-9]{32}\\]`, "g");
 const TOKEN_SHAPE = new RegExp(`^\\[${TOKEN_PREFIX}[a-z0-9_]+_[a-f0-9]{32}\\]$`);
@@ -199,7 +209,8 @@ export class TokenVault {
     const file = join(this.directory, "mappings.sqlite");
     if (existsSync(file)) {
       closeSync(openPrivate(file));
-      const database = new DatabaseSync(file, { readOnly: true });
+      const SqliteDb = getDatabaseSync();
+      const database = new SqliteDb(file, { readOnly: true });
       try {
         database.exec("PRAGMA busy_timeout=1500;");
         const mappings = database.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='mappings'").get();
@@ -236,7 +247,8 @@ export class TokenVault {
     let database: DatabaseSync | undefined;
     try {
       closeSync(openPrivate(file));
-      database = new DatabaseSync(file, { readOnly: true });
+      const SqliteDb = getDatabaseSync();
+      database = new SqliteDb(file, { readOnly: true });
       database.exec("PRAGMA busy_timeout=1500;");
       if (!database.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='mappings'").get()) return;
       const rows = database.prepare("SELECT token, name, value FROM mappings").all() as Array<{ token: string; name: string; value: string }>;

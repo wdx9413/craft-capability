@@ -261,7 +261,7 @@ export async function runWriteGuardCli({ stdin = process.stdin, stdout = process
   stdout.write(`${JSON.stringify(processRawWriteGuard(raw, { host }))}\n`);
 }
 
-const invokedDirectly = fs.existsSync(process.argv[1]) && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
+const invokedDirectly = Boolean(process.argv[1]) && fs.existsSync(process.argv[1]) && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
 if (invokedDirectly) {
   const hostIdx = process.argv.indexOf("--host");
   const host = hostIdx >= 0 ? process.argv[hostIdx + 1] : undefined;

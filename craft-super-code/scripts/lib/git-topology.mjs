@@ -448,6 +448,66 @@ export function resolveBranchDecision(repoRoot, options = {}) {
   const workflow = config.workflows[demandType] || config.workflows.feature;
   const topic = String(options.topic || "").trim();
   const specifiedBranch = String(options.branch || "").trim();
+  const group = String(options.group || "").trim();
+
+  // Resolve isolation mode: explicit option > env > .super-code/policy.json > config.isolation > "auto"
+  let policyIsolation = "";
+  try {
+    const policyPath = path.join(absRoot, ".super-code", "policy.json");
+    if (fs.existsSync(policyPath)) {
+      const parsedPolicy = JSON.parse(fs.readFileSync(policyPath, "utf8"));
+      if (typeof parsedPolicy?.git?.isolation === "string") policyIsolation = parsedPolicy.git.isolation;
+    }
+  } catch { /* ignore malformed policy */ }
+  const rawIsolation = String(options.isolation || process.env.SC_GIT_ISOLATION || policyIsolation || config.isolation || "auto").trim().toLowerCase();
+  const isolation = ["auto", "branch", "worktree"].includes(rawIsolation) ? rawIsolation : "auto";
+
+  if (!specifiedBranch && group) {
+    const normalizedGroupBranch = /^(?:feat|fix|hotfix|refactor|docs)\//u.test(group)
+      ? group
+      : `${workflow.prefix.replace(/csc-$/u, "")}${slugifyTopic(group)}`;
+    const existingWt = worktrees.find((w) => w.branch === normalizedGroupBranch || (w.branch && w.branch.endsWith(`-${slugifyTopic(group)}`)));
+    if (existingWt) {
+      return {
+        action: existingWt.branch === currentBranch ? "reuse_current" : "reuse_existing_worktree",
+        branch: existingWt.branch,
+        worktreePath: existingWt.path,
+        group,
+        isolation,
+        workflow,
+        config,
+        reason: `问题组 ${group} 命中已有分支/worktree（${existingWt.branch}），直接复用保持同分支对齐`,
+      };
+    }
+    const localRef = runGit(absRoot, ["show-ref", "--verify", "--quiet", `refs/heads/${normalizedGroupBranch}`]);
+    if (localRef.ok || isolation === "branch") {
+      return {
+        action: "checkout_branch",
+        branch: normalizedGroupBranch,
+        baseBranch: workflow.base,
+        worktreePath: absRoot,
+        group,
+        isolation,
+        workflow,
+        config,
+        reason: localRef.ok
+          ? `问题组 ${group} 命中已有本地分支 ${normalizedGroupBranch}，直接切分支复用`
+          : `问题组 ${group} 按纯分支模式（isolation=branch）在当前目录使用统一分支 ${normalizedGroupBranch}`,
+      };
+    }
+    return {
+      action: "create_worktree",
+      branch: normalizedGroupBranch,
+      baseBranch: workflow.base,
+      worktreePath: path.join(path.resolve(absRoot, config.worktreeRoot), slugifyTopic(group)),
+      promoteChain: workflow.promote,
+      group,
+      isolation,
+      workflow,
+      config,
+      reason: `问题组 ${group} 新建统一分支 ${normalizedGroupBranch}（同组多子仓复用同一分支名）`,
+    };
+  }
 
   if (!specifiedBranch && options.ticket) {
     const tasks=registry(absRoot).filter(t=>!t.archivedAt && t.ticket===options.ticket);
@@ -567,15 +627,70 @@ export function resolveBranchDecision(repoRoot, options = {}) {
   }
   const newBranch = workflow.prefix + slug;
   const newPath = path.join(parent, slug);
+  if (isolation === "branch") {
+    return {
+      action: "checkout_branch",
+      branch: newBranch,
+      baseBranch: workflow.base,
+      worktreePath: absRoot,
+      promoteChain: workflow.promote,
+      isolation,
+      workflow,
+      config,
+      reason: `当前配置为纯分支模式（isolation=branch），在当前目录从 ${workflow.base} 切出分支 ${newBranch}（不建 .worktrees）`,
+    };
+  }
   return {
     action: "create_worktree",
     branch: newBranch,
     baseBranch: workflow.base,
     worktreePath: newPath,
     promoteChain: workflow.promote,
+    isolation,
     workflow,
     config,
     reason: `当前位于 ${currentBranch || "detached HEAD"}，按 ${demandType} 工作流从 ${workflow.base} 切隔离分支 ${newBranch}`,
+  };
+}
+
+/**
+ * Resolve branch/worktree alignment across a multi-repo parent workspace (e.g. `eval-all/`
+ * containing independent child Git repos) when the parent itself is not a Git repository.
+ */
+export function resolveMultiRepoDecision(workspaceRoot, options = {}) {
+  const absRoot = path.resolve(workspaceRoot);
+  if (fs.existsSync(path.join(absRoot, ".git"))) {
+    return { multiRepo: false, decision: resolveBranchDecision(absRoot, options) };
+  }
+  const childRepos = [];
+  try {
+    for (const entry of fs.readdirSync(absRoot, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+      const childPath = path.join(absRoot, entry.name);
+      if (fs.existsSync(path.join(childPath, ".git"))) {
+        const decision = resolveBranchDecision(childPath, options);
+        childRepos.push({
+          name: entry.name,
+          path: childPath,
+          action: decision.action,
+          branch: decision.branch ?? null,
+          worktreePath: decision.worktreePath ?? childPath,
+          reason: decision.reason,
+        });
+      }
+    }
+  } catch {
+    // fall through
+  }
+  if (childRepos.length === 0) {
+    return { multiRepo: false, decision: resolveBranchDecision(absRoot, options) };
+  }
+  return {
+    multiRepo: true,
+    root: absRoot,
+    group: options.group || null,
+    branch: options.branch || null,
+    repos: childRepos,
   };
 }
 

@@ -160,7 +160,7 @@ export async function runContextMonitorCli({ stdin = process.stdin, stdout = pro
   stdout.write(`${JSON.stringify(processRawContextMonitor(raw, host ? { host } : {}))}\n`);
 }
 
-const invokedDirectly = fs.existsSync(process.argv[1]) && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url) && path.basename(process.argv[1]) === 'context-monitor.mjs';
+const invokedDirectly = Boolean(process.argv[1]) && fs.existsSync(process.argv[1]) && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url) && path.basename(process.argv[1]) === 'context-monitor.mjs';
 if (invokedDirectly) {
   await runContextMonitorCli();
 }

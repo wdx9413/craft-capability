@@ -675,7 +675,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
   catch (err) { return {exitCode:1,output:"craft-ctx: " + (err as Error).message}; }
 }
 
-const invokedDirectly = existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
+const invokedDirectly = Boolean(process.argv[1]) && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
 if (invokedDirectly) {
   const result = runCraftCtx(process.argv.slice(2));
   process.stdout.write(`${result.output}\n`);

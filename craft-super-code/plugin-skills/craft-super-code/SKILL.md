@@ -7,7 +7,7 @@
 
 1. **按任务体量选路径（不要一刀切）**：
    - **轻改动 / 排查 / 文档 / 单测 / 低风险小修（≤2 文件且 ≤80 行、不涉及安全/SQL/DDL/核心契约）**：直接阅读修改并跑定向测试即可，不必走 `worktree` / `classify` / `coverage` / 独立子代理 Review。
-   - **常规与复杂改动**：先按需用 `craft-clarify` 自查歧义——清晰则直接推进，存在关键分歧时在 `auto`/`manual` 下均停下来一次性问清；涉及多文件或隔离开发时再用 `craft-worktree.mjs resolve`（遵守 user-specified branch，复用活跃 Git worktree，或新建 `feat/csc-...` / `fix/csc-...`）。
+   - **常规与复杂改动**：先按需用 `craft-clarify` 自查歧义——清晰则直接推进，存在关键分歧时在 `auto`/`manual` 下均停下来一次性问清；涉及多文件或隔离开发时再用 `craft-worktree.mjs resolve`（遵守 user-specified branch，复用活跃 Git worktree，同问题组多子仓可用 `--group <name>` 对齐同名分支，也可在 `.super-code/policy.json` 配 `git.isolation: "branch"` 直接切分支不建 worktree，或新建 `feat/csc-...` / `fix/csc-...`）。
 2. **把耗时动作留到合适时机**：
    - 开发中间阶段专注实现与快速定向验证；**待改动基本定型、准备交付前**再集中跑 `craft-verify.mjs --anti-gaming` 与增量覆盖率。
    - 独立子代理 `craft-code-review` 默认按风险/规模智能触发（`review.mode=smart`：纯文档/纯测试/低风险小改默认自审放行，大改动或高风险路径在交付前审 **1 次**即可；可在 `.super-code/policy.json` 的 `review` 或 `SC_AUTO_REVIEW=always|smart|off` 调整）。

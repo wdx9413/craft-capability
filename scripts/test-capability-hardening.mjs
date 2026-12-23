@@ -8,7 +8,7 @@ import { decideWriteGuard } from "../craft-super-code/hooks/write-guard.mjs";
 import { decideStopGate } from "../craft-super-code/hooks/stop-gate.mjs";
 import { startTask, checkOwner } from "../craft-super-code/scripts/lib/continuity.mjs";
 import { writeTaskState, recordTaskEvidence, evaluateDeliveryEvidence } from "../craft-super-code/scripts/lib/task-state.mjs";
-import { resolveBranchDecision } from "../craft-super-code/scripts/lib/git-topology.mjs";
+import { resolveBranchDecision, resolveMultiRepoDecision } from "../craft-super-code/scripts/lib/git-topology.mjs";
 import { decideSlimHook, analyzeSlimCommand } from "../craft-slim/hook.mjs";
 import { runDataSecCli } from "../craft-datasec/cli.ts";
 import { TokenVault } from "../craft-datasec/vault.ts";
@@ -423,4 +423,25 @@ test("smart review skips low-risk small diffs & pure tests while blocking large 
   assert.equal(reused.reuseReason, "sole_active_worktree");
   const explicitNew = resolveBranchDecision(wtRepo, { demandType: "bugfix", topic: "全新独立需求", forceNew: true });
   assert.equal(explicitNew.action, "create_worktree");
+
+  // 7) git.isolation="branch" checks out branch directly without .worktrees, and multi-repo --group aligns sibling repos
+  const multiRoot = fs.mkdtempSync(path.join(os.tmpdir(), "sc-multi-repo-"));
+  t.after(() => fs.rmSync(multiRoot, { recursive: true, force: true, maxRetries: 4 }));
+  for (const name of ["svc-a", "svc-b"]) {
+    const sub = path.join(multiRoot, name);
+    fs.mkdirSync(sub, { recursive: true });
+    execFileSync("git", ["init", "-q", "-b", "main"], { cwd: sub });
+    execFileSync("git", ["config", "user.email", ["test", "example.invalid"].join("@")], { cwd: sub });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: sub });
+    fs.writeFileSync(path.join(sub, "README.md"), "# " + name + "\n");
+    execFileSync("git", ["add", "."], { cwd: sub });
+    execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: sub });
+  }
+  const multiAligned = resolveMultiRepoDecision(multiRoot, { group: "standard-sync-pre", isolation: "branch" });
+  assert.equal(multiAligned.multiRepo, true);
+  assert.equal(multiAligned.repos.length, 2);
+  assert.equal(multiAligned.repos[0].action, "checkout_branch");
+  assert.equal(multiAligned.repos[0].branch, "feat/standard-sync-pre");
+  assert.equal(multiAligned.repos[1].action, "checkout_branch");
+  assert.equal(multiAligned.repos[1].branch, "feat/standard-sync-pre");
 });

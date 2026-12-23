@@ -16,11 +16,21 @@ import { taskSignals } from 'craft-common-base/trace';
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "node:sqlite";
+
+let cachedSqliteDb: typeof DatabaseSync | undefined;
+function getSqliteDatabaseSync(): typeof DatabaseSync {
+  if (!cachedSqliteDb) {
+    const req = createRequire(import.meta.url);
+    cachedSqliteDb = (req("node:sqlite") as { DatabaseSync: typeof DatabaseSync }).DatabaseSync;
+  }
+  return cachedSqliteDb;
+}
 import { portableRule, portableSource, recordProof, reopenProof, reviewRule } from './portable-experience.ts';
-import { projectIdentity } from 'craft-common-base';
+import { projectIdentity } from '../../craft-common/craft-common-base/dist/identity.js';
 import { Bm25Index } from "craft-common-base/bm25";
 import { loadCraftConfig } from "craft-common-base/craft-config";
 import { formatPipeLine } from "craft-common-base/compact-output";
@@ -3435,7 +3445,8 @@ export class CraftContextStore {
     for (const dbFile of dbCandidates) {
       let db: DatabaseSync | null = null;
       try {
-        db = new DatabaseSync(boundedSource(dbFile), { readOnly: true });
+        const SqliteDb = getSqliteDatabaseSync();
+        db = new SqliteDb(boundedSource(dbFile), { readOnly: true });
         const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'records'").all();
         if (tables.length === 0) continue;
         const cols = (db.prepare("PRAGMA table_info(records)").all() as Array<{ name: string }>).map((c) => c.name);
