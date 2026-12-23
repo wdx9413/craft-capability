@@ -9,7 +9,7 @@
  * Never touches pipes, redirects, subshells, extra chained commands, or write commands.
  */
 import { EXTENDED_RULES, Sanitizer } from '../craft-datasec/rules.ts';
-import { resolveActiveRules } from '../craft-datasec/cli.ts';
+import { resolveActiveRules } from '../craft-datasec/custom-rules.ts';
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";

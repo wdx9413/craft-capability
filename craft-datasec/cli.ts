@@ -7,14 +7,14 @@
  *   node bin/hook.mjs codex <PreToolUse|PostToolUse|UserPromptSubmit|SessionEnd>
  *   node bin/hook.mjs antigravity <PreToolUse|PreInvocation|PostToolUse|Stop>
  */
-import { lstatSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import { homedir } from "node:os";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { recordTrace, taskHash } from 'craft-common-base/trace';
 import { handleHook, MODES, type Event, type HookInput, type Host, type Mode } from './hook.ts';
-import { Sanitizer, TOKEN_PREFIX, enabledBuiltinRules, enabledRuleNames, type Json, type Rule } from './rules.ts';
-import { loadCustomDatasecRules, readPauseState, setPauseState } from "./custom-rules.ts";
+import { Sanitizer, TOKEN_PREFIX, enabledRuleNames, type Json, type Rule } from './rules.ts';
+import { readPauseState, resolveActiveRules, setPauseState } from "./custom-rules.ts";
 import { inspectStructured, protectCommand } from './command-output.ts';
 import { inspectAttachment } from './ocr.ts';
 import { localText } from './local-check.ts';
@@ -152,14 +152,7 @@ function handleAntigravityEvent(
   }
 }
 
-export function resolveActiveRules(repoRoot: string | undefined, env: NodeJS.ProcessEnv = process.env): readonly Rule[] {
-  const requested = [env.CRAFT_DATASEC_RULES, env.CRAFT_DATASEC_PROFILE === 'strict' ? 'identity,bank' : ''].filter(Boolean);
-  const disabled = new Set(env.CRAFT_DATASEC_DISABLED_RULES?.split(',').map(s => s.trim()));
-  const base = enabledBuiltinRules(requested.join(',') || undefined, env.CRAFT_DATASEC_PROFILE === 'strict')
-    .map(rule => (disabled.has(rule.name) ? { ...rule, enabled: false } : rule));
-  const custom = loadCustomDatasecRules(repoRoot);
-  return custom.length > 0 ? [...base, ...custom] : base;
-}
+export { resolveActiveRules };
 
 const inspectors = ['--ocr', '--ocr-zh', '--pdf', '--embedded', '--frame', '--subtitles', '--archive'];
 
@@ -370,7 +363,11 @@ function readStdinBounded(deadlineMs = 2_000): Promise<string | null> {
   });
 }
 
-const invokedDirectly = Boolean(process.argv[1]) && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
+const DATASEC_CLI_BASENAMES = new Set(["hook.mjs", "cli.ts", "cli.js", "cli.mjs"]);
+const invokedDirectly = Boolean(process.argv[1])
+  && existsSync(process.argv[1])
+  && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
+  && DATASEC_CLI_BASENAMES.has(basename(process.argv[1]));
 if (invokedDirectly) {
   const configured = Number(process.env.CRAFT_DATASEC_STDIN_DEADLINE_MS);
   const deadline = Number.isFinite(configured) && configured >= 0 && configured <= 10_000 ? configured : 2_000;

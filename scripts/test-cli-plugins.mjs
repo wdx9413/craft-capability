@@ -126,11 +126,49 @@ test("shipped Super Code hook generates a usable handoff outside the source tree
   const slimDir = path.join(plugins, "craft-slim");
   assert.ok(fs.existsSync(path.join(slimDir, "bin/craft-slim.mjs")));
   assert.ok(fs.existsSync(path.join(slimDir, "bin/craft-slim-hook.mjs")));
-  const slimHookOut = execFileSync(process.execPath, [path.join(slimDir, "bin/craft-slim-hook.mjs"), "--host", "antigravity"], {
+  // Verify bundled craft-slim-hook.mjs does not inline craft-datasec CLI entry or node:sqlite
+  const slimHookSource = fs.readFileSync(path.join(slimDir, "bin/craft-slim-hook.mjs"), "utf8");
+  assert.doesNotMatch(slimHookSource, /craft-datasec: expected/);
+  assert.doesNotMatch(slimHookSource, /node:sqlite/);
+  // Static guard: no built plugin bundle may contain an unguarded extra invokedDirectly entry
+  for (const pluginName of fs.readdirSync(plugins)) {
+    const binDir = path.join(plugins, pluginName, "bin");
+    if (!fs.existsSync(binDir)) continue;
+    for (const file of fs.readdirSync(binDir)) {
+      if (!file.endsWith(".mjs")) continue;
+      const lines = fs.readFileSync(path.join(binDir, file), "utf8").split("\n");
+      const guardLines = [];
+      for (let i = 0; i < lines.length; i += 1) {
+        if (/\binvokedDirectly\d*\s*=/.test(lines[i])) guardLines.push(lines.slice(i, i + 5).join(" "));
+      }
+      if (guardLines.length > 1) {
+        for (const guard of guardLines.slice(0, -1)) {
+          assert.match(guard, /basename\(/, `unguarded extra invokedDirectly in ${pluginName}/bin/${file}: ${guard}`);
+        }
+      }
+    }
+  }
+  // Use realpath so process.argv[1] matches import.meta.url just like real user installs (macOS /var -> /private/var)
+  const realSlimHook = fs.realpathSync(path.join(slimDir, "bin/craft-slim-hook.mjs"));
+  const slimHookAg = spawnSync(process.execPath, [realSlimHook, "--host", "antigravity"], {
     cwd: root, input: JSON.stringify({ toolCall: { args: { CommandLine: "git diff HEAD" } } }), encoding: "utf8",
   });
-  assert.equal(JSON.parse(slimHookOut).decision, undefined);
-  assert.match(JSON.parse(slimHookOut).overwrite.CommandLine, /craft-slim\.mjs" --hint diff -- git diff HEAD/);
+  assert.equal(slimHookAg.status, 0, `antigravity slim-hook failed: ${slimHookAg.stderr}`);
+  assert.equal(slimHookAg.stderr, "");
+  assert.equal(JSON.parse(slimHookAg.stdout).decision, undefined);
+  assert.match(JSON.parse(slimHookAg.stdout).overwrite.CommandLine, /craft-slim\.mjs" --hint diff -- git diff HEAD/);
+  const slimHookCodex = spawnSync(process.execPath, [realSlimHook], {
+    cwd: root, input: JSON.stringify({ tool_name: "exec_command", tool_input: { cmd: "git status --short --branch" } }), encoding: "utf8",
+  });
+  assert.equal(slimHookCodex.status, 0, `codex slim-hook failed: ${slimHookCodex.stderr}`);
+  assert.equal(slimHookCodex.stderr, "");
+  assert.match(JSON.parse(slimHookCodex.stdout).hookSpecificOutput.updatedInput.cmd, /craft-slim\.mjs" --hint status -- git status --short --branch/);
+  const slimHookClaude = spawnSync(process.execPath, [realSlimHook], {
+    cwd: root, input: JSON.stringify({ tool_name: "Bash", tool_input: { command: "git status" } }), encoding: "utf8",
+  });
+  assert.equal(slimHookClaude.status, 0, `claude slim-hook failed: ${slimHookClaude.stderr}`);
+  assert.equal(slimHookClaude.stderr, "");
+  assert.match(JSON.parse(slimHookClaude.stdout).hookSpecificOutput.updatedInput.command, /craft-slim\.mjs" --hint status -- git status/);
   const agHooks = JSON.parse(fs.readFileSync(path.join(dir, "hooks.json"), "utf8"));
   assert.ok(Array.isArray(agHooks["craft-super-code-bash-guard"]?.SessionStart));
   assert.ok(Array.isArray(agHooks["craft-super-code-bash-guard"]?.PreInvocation));

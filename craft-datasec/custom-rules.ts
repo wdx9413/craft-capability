@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { Rule } from "./rules.ts";
+import { enabledBuiltinRules, type Rule } from "./rules.ts";
 
 const RULE_NAME_RE = /^[a-z][a-z0-9_]{0,31}$/u;
 const DEFAULT_PAUSE_TTL_MS = 30 * 60 * 1000;
@@ -73,6 +73,15 @@ export function loadCustomDatasecRules(repoRoot: string | undefined): Rule[] {
     }
   }
   return rules;
+}
+
+export function resolveActiveRules(repoRoot: string | undefined, env: NodeJS.ProcessEnv = process.env): readonly Rule[] {
+  const requested = [env.CRAFT_DATASEC_RULES, env.CRAFT_DATASEC_PROFILE === "strict" ? "identity,bank" : ""].filter(Boolean);
+  const disabled = new Set(env.CRAFT_DATASEC_DISABLED_RULES?.split(",").map(s => s.trim()));
+  const base = enabledBuiltinRules(requested.join(",") || undefined, env.CRAFT_DATASEC_PROFILE === "strict")
+    .map(rule => (disabled.has(rule.name) ? { ...rule, enabled: false } : rule));
+  const custom = loadCustomDatasecRules(repoRoot);
+  return custom.length > 0 ? [...base, ...custom] : base;
 }
 
 export interface PauseState {
