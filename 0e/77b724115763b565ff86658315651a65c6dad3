@@ -1,0 +1,51 @@
+scripts/test-cli-plugins.mjs
+  s_d9ab4bba615a87::t_cfa16922b4949d 172-185
+craft-context/hook.ts
+  s_d9ab4bba615a87::t_9ba381757094d3 182
+craft-super-code/hooks/session-start.mjs
+  s_d9ab4bba615a87::t_4c66712eb00027 41-57,88-94,118,176
+craft-context/cli.ts
+  s_d9ab4bba615a87::t_3dfd6a261240f4 678
+scripts/build-cli-plugins.mjs
+  s_d9ab4bba615a87::t_be611f35ecfcd0 237-238,530-635,657-659
+craft-super-code/plugin-skills/craft-super-code/SKILL.md
+  s_d9ab4bba615a87::t_d1bcbcb211e2dd 10
+craft-super-code/scripts/lib/git-topology.mjs
+  s_d9ab4bba615a87::t_8aab078255d55c 451-510,630-642,649,656-696
+package.json
+  s_d9ab4bba615a87::t_1dd6aee29a8bb6 3
+craft-super-code/hooks/write-guard.mjs
+  s_d9ab4bba615a87::t_49288f4bcaee08 264
+craft-context/context-cli-store.ts
+  s_d9ab4bba615a87::t_2871b0df97b47a 19,22-31,33,3448-3449
+craft-super-code/hooks/context-monitor.mjs
+  s_d9ab4bba615a87::t_44d6808b8ed327 163
+craft-super-code/scripts/classify.mjs
+  s_d9ab4bba615a87::t_817476478a9f77 786
+craft-super-code/scripts/lib/project-policy.mjs
+  s_d9ab4bba615a87::t_84411baf4b4dc9 17,57-63,65
+craft-super-code/scripts/init-policy.mjs
+  s_d9ab4bba615a87::t_8cf1ba59524da5 130
+craft-super-code/scripts/craft-worktree.mjs
+  s_d9ab4bba615a87::t_d87fcdde120d16 24,38,69,138-147
+scripts/test-capability-hardening.mjs
+  s_d9ab4bba615a87::t_1a198cafa7fb7d 426-446
+craft-datasec/vault.ts
+  s_d9ab4bba615a87::t_843a8479766a97 3,5,8-16,212-213,250-251
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "0e77b724115763b565ff86658315651a65c6dad3",
+  "prompts": {},
+  "sessions": {
+    "s_d9ab4bba615a87": {
+      "agent_id": {
+        "tool": "antigravity",
+        "id": "31800e7f-1011-48a0-a335-7d707da610bf",
+        "model": "gemini-4-neon-high"
+      },
+      "human_author": "weidongxuan <weidongxuan@didiglobal.com>"
+    }
+  }
+}
