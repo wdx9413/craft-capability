@@ -336,15 +336,17 @@ export function listActiveWorktrees(repoRoot, options = {}) {
     return { isGitRepo: false, config, currentBranch: null, worktrees: [] };
   }
 
-  const curRes = runGit(absRoot, ["rev-parse", "--abbrev-ref", "HEAD"]);
-  const currentBranch = curRes.ok && curRes.stdout !== "HEAD" ? curRes.stdout : null;
-  const mergedSet = getMergedBranches(absRoot, config.mainBranch);
+  const blocks = wtRes.stdout.split(/\0\0+/u).filter((b) => b.trim());
+  const summaryOnly = options.summaryOnly === true;
+  const needSecondaryGit = !summaryOnly || blocks.length > 1;
+  const curRes = needSecondaryGit ? runGit(absRoot, ["rev-parse", "--abbrev-ref", "HEAD"]) : { ok: false, stdout: "" };
+  let currentBranch = curRes.ok && curRes.stdout !== "HEAD" ? curRes.stdout : null;
+  const mergedSet = needSecondaryGit ? getMergedBranches(absRoot, config.mainBranch) : new Set();
   const meta = Object.assign(Object.create(null),readWorktreeMetadata(absRoot));
   for (const task of registry(absRoot)) if (!task.archivedAt) meta[task.branch]=task;
 
   const absRootReal = fs.existsSync(absRoot) ? fs.realpathSync(absRoot) : absRoot;
 
-  const blocks = wtRes.stdout.split(/\0\0+/u).filter((b) => b.trim());
   const worktrees = [];
   for (const block of blocks) {
     let wtPath = "";
@@ -361,19 +363,23 @@ export function listActiveWorktrees(repoRoot, options = {}) {
     }
     if (!wtPath || bare) continue;
     const wtReal = fs.existsSync(wtPath) ? fs.realpathSync(wtPath) : wtPath;
+    if (currentBranch === null && wtReal === absRootReal && branch) currentBranch = branch;
     const isMainWorktree = block === blocks[0];
     const isMainBranch = branch === config.mainBranch;
     const isEnvBranch = !isMainBranch && protectedBranch(config, branch);
     const isCscBranch = Boolean(branch && CSC_BRANCH_RE.test(branch));
 
-    const stRes = fs.existsSync(wtPath) ? runGit(wtPath, ["status", "--porcelain"]) : { ok: false, stdout: "" };
-    const dirtyCount = stRes.ok && stRes.stdout
+    const inspectWt = !(summaryOnly && isMainWorktree);
+    const metaEntry = branch ? meta[branch] : undefined;
+    const mergedToMain = Boolean(branch && !isMainBranch && !isEnvBranch && mergedSet.has(branch));
+    const stRes = inspectWt && fs.existsSync(wtPath) ? runGit(wtPath, ["status", "--porcelain"]) : { ok: fs.existsSync(wtPath), stdout: "" };
+    const dirtyCount = inspectWt && stRes.ok && stRes.stdout
       ? stRes.stdout.split(/\r?\n/u).filter((l) => l.trim()).length
       : 0;
-    const logRes = fs.existsSync(wtPath) ? runGit(wtPath, ["log", "-1", "--format=%s"]) : { ok: false, stdout: "" };
+    const needLog = inspectWt && (!summaryOnly || (!mergedToMain && !metaEntry?.topic));
+    const logRes = needLog && fs.existsSync(wtPath) ? runGit(wtPath, ["log", "-1", "--format=%s"]) : { ok: false, stdout: "" };
     const lastSubject = logRes.ok ? logRes.stdout : "";
 
-    const mergedToMain = Boolean(branch && !isMainBranch && !isEnvBranch && mergedSet.has(branch));
     // Never mark envBranches (test/pre) or mainBranch or dirty worktrees as cleanup-eligible.
     const cleanupEligible = Boolean(
       branch
@@ -383,7 +389,6 @@ export function listActiveWorktrees(repoRoot, options = {}) {
       && mergedToMain
       && dirtyCount === 0,
     );
-    const metaEntry = branch ? meta[branch] : undefined;
 
     worktrees.push({
       path: wtPath,
@@ -517,6 +522,35 @@ export function resolveBranchDecision(repoRoot, options = {}) {
     }
   }
 
+  // Prevent fragmenting one problem group across multiple worktrees/branches:
+  // when already on main and unmerged active dev worktree(s) exist, prefer reusing
+  // unless caller explicitly asks for a new branch via --new (forceNew: true).
+  if (!options.forceNew) {
+    const activeDev = worktrees.filter(
+      (wt) => !wt.isMainWorktree && wt.branch && !wt.isMainBranch && !wt.isEnvBranch && (!wt.mergedToMain || wt.dirtyCount > 0),
+    );
+    if (activeDev.length === 1) {
+      const sole = activeDev[0];
+      return {
+        action: "reuse_existing_worktree",
+        branch: sole.branch,
+        worktreePath: sole.path,
+        reuseReason: "sole_active_worktree",
+        workflow,
+        config,
+        reason: `当前仓库已有 1 个活跃未合并开发 worktree（${sole.branch} @ ${sole.path}），默认复用同一分支避免同一问题组碎片化；如确需独立新分支请传 --new`,
+      };
+    }
+    if (activeDev.length > 1) {
+      return {
+        action: "choose",
+        candidates: activeDev.map((w) => w.branch),
+        worktrees: activeDev.map((w) => ({ branch: w.branch, path: w.path, topic: w.topic })),
+        reason: "存在多个活跃未合并开发 worktree，请指定 --branch 复用同一问题组分支，或显式传 --new 创建独立新分支",
+      };
+    }
+  }
+
   const now = new Date();
   const date = [now.getFullYear(), now.getMonth() + 1, now.getDate()]
     .map(value => String(value).padStart(2, '0')).join('');
@@ -632,7 +666,7 @@ export function cleanupMergedWorktree(repoRoot, targetBranch, options = {}) {
 
 /** Compact 1-3 line summary for `session-start.mjs` so fresh sessions recognize active worktrees. */
 export function summarizeActiveWorktrees(repoRoot, options = {}) {
-  const state = listActiveWorktrees(repoRoot, options);
+  const state = listActiveWorktrees(repoRoot, { ...options, summaryOnly: true });
   if (!state.isGitRepo) return "";
   const lines = [];
   const history = taskList(repoRoot,state.worktrees);

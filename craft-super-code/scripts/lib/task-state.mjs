@@ -31,6 +31,47 @@ const COVERAGE_TOOLING_FILES = [
   "build.gradle.kts",
 ];
 
+const TEST_FILE_RE = /(?:^|\/)(?:tests?|__tests__|spec|specs)\/|(?:^|\/)test-[^/]+$|\.(?:test|spec)\.[^.]+$|_test\.go$|Test\.java$/iu;
+const HIGH_RISK_PATH_RE = /(?:^|\/)(?:auth|security|crypto|secret|token|permission|rbac|acl|payment|billing|sql|ddl|migration|migrations|schema|hook|hooks|guard|policy|prisma|dbproxy)[^/]*|(?:^|\/).*\.sql$/iu;
+
+function countChangedLines(root, fp) {
+  let args;
+  if (fp.scope === "staged") {
+    args = ["diff", "--cached", "--numstat", fp.baseSha || "HEAD"];
+  } else if (fp.scope === "commit") {
+    args = ["diff", "--numstat", fp.baseSha || "HEAD~1", fp.targetRef || "HEAD"];
+  } else {
+    args = ["diff", "--numstat", "HEAD"];
+  }
+  const res = spawnSync("git", args, { cwd: root, encoding: "utf8", timeout: 3_000, windowsHide: true });
+  if (res.error || res.status !== 0) return Number.POSITIVE_INFINITY;
+  let total = 0;
+  const seen = new Set();
+  for (const line of String(res.stdout || "").split(/\r?\n/u)) {
+    if (!line.trim()) continue;
+    const parts = line.split("\t");
+    if (parts.length < 3) continue;
+    const add = Number(parts[0]);
+    const del = Number(parts[1]);
+    if (Number.isFinite(add)) total += add;
+    if (Number.isFinite(del)) total += del;
+    seen.add(parts.slice(2).join("\t"));
+  }
+  for (const rel of fp.files || []) {
+    if (seen.has(rel)) continue;
+    try {
+      const full = path.join(root, rel);
+      const stat = fs.lstatSync(full, { throwIfNoEntry: false });
+      if (stat && stat.isFile() && stat.size <= 512 * 1024) {
+        total += fs.readFileSync(full, "utf8").split(/\r?\n/u).length;
+      }
+    } catch {
+      return Number.POSITIVE_INFINITY;
+    }
+  }
+  return total;
+}
+
 function readJsonSafe(filePath) {
   if (!fs.existsSync(filePath)) return null;
   try {
@@ -558,27 +599,56 @@ export function evaluateDeliveryEvidence(root, options = {}) {
     }
   }
 
-  // 3) Review evaluation
-  const autoReviewMode = String(options.autoReviewMode ?? env.SC_AUTO_REVIEW ?? "auto").trim().toLowerCase();
+  // 3) Review evaluation (risk & size smart gating by default; override via policy.review or SC_AUTO_REVIEW=always|smart|off)
+  let policyReview = { mode: "smart", maxSmallFiles: 2, maxSmallLines: 80 };
+  try {
+    policyReview = projectPolicy(resolvedRoot, {}, task?.configuration, true).review ?? policyReview;
+  } catch {
+    // keep safe defaults if policy is malformed
+  }
+  const rawReviewMode = String(options.autoReviewMode ?? env.SC_AUTO_REVIEW ?? policyReview.mode ?? "smart").trim().toLowerCase();
+  const autoReviewMode = rawReviewMode === "auto" ? "smart" : rawReviewMode;
   let review;
-  if (!hasChanges) {
+  if (autoReviewMode === "off") {
+    review = { status: "not_applicable", reason: "review_disabled", receipt: reviewRec };
+  } else if (!hasChanges) {
     review = { status: "not_applicable", reason: "no_changes", receipt: reviewRec };
   } else if (fp.status !== "unknown" && fileClasses.isPureDocs && autoReviewMode !== "always") {
     review = { status: "not_applicable", reason: "pure_docs", receipt: reviewRec };
   } else if (fp.status === "unknown") {
     review = { status: "unverified", reason: "target_unknown", reasons: fp.unknownReasons, receipt: reviewRec };
-  } else if (!reviewRec) {
-    review = { status: "unverified", reason: "missing_review", receipt: null };
   } else {
-    const fresh = checkReceiptFreshness(reviewRec, { fp, currentBranch, taskId });
-    if (!fresh.fresh || reviewRec.status === "unverified") {
-      review = { status: "unverified", reason: fresh.reasons[0] || "stale_diff_hash", reasons: fresh.reasons, receipt: reviewRec };
-    } else if (reviewRec.verdict === "FINDINGS" || reviewRec.status === "fail") {
-      review = { status: "fail", reason: "review_findings", verdict: reviewRec.verdict || "FINDINGS", receipt: reviewRec };
-    } else if (reviewRec.verdict !== "LGTM") {
-      review = { status: "unverified", reason: "review_not_lgtm", verdict: reviewRec.verdict || "UNKNOWN", receipt: reviewRec };
+    const nonDocFiles = fileClasses.files.filter((f) => !fileClasses.docFiles.includes(f));
+    const isPureTests = nonDocFiles.length > 0 && nonDocFiles.every((f) => TEST_FILE_RE.test(f));
+    const hasHighRiskPath = nonDocFiles.some((f) => HIGH_RISK_PATH_RE.test(f))
+      || task?.publicApiChange === true
+      || task?.stateOrConcurrency === true;
+    const isSmartExempt = autoReviewMode === "smart" && !task?.strictLifecycle && (
+      isPureTests
+      || (!hasHighRiskPath
+        && nonDocFiles.length <= policyReview.maxSmallFiles
+        && countChangedLines(resolvedRoot, fp) <= policyReview.maxSmallLines)
+    );
+    if (isSmartExempt) {
+      const fresh = reviewRec ? checkReceiptFreshness(reviewRec, { fp, currentBranch, taskId }) : null;
+      if (fresh?.fresh && (reviewRec.verdict === "FINDINGS" || reviewRec.status === "fail")) {
+        review = { status: "fail", reason: "review_findings", verdict: reviewRec.verdict || "FINDINGS", receipt: reviewRec };
+      } else {
+        review = { status: "not_applicable", reason: isPureTests ? "pure_tests" : "low_risk_small_diff", receipt: reviewRec };
+      }
+    } else if (!reviewRec) {
+      review = { status: "unverified", reason: "missing_review", receipt: null };
     } else {
-      review = { status: "pass", reason: "ok", verdict: "LGTM", diffHash: fresh.recordedHash, receipt: reviewRec };
+      const fresh = checkReceiptFreshness(reviewRec, { fp, currentBranch, taskId });
+      if (!fresh.fresh || reviewRec.status === "unverified") {
+        review = { status: "unverified", reason: fresh.reasons[0] || "stale_diff_hash", reasons: fresh.reasons, receipt: reviewRec };
+      } else if (reviewRec.verdict === "FINDINGS" || reviewRec.status === "fail") {
+        review = { status: "fail", reason: "review_findings", verdict: reviewRec.verdict || "FINDINGS", receipt: reviewRec };
+      } else if (reviewRec.verdict !== "LGTM") {
+        review = { status: "unverified", reason: "review_not_lgtm", verdict: reviewRec.verdict || "UNKNOWN", receipt: reviewRec };
+      } else {
+        review = { status: "pass", reason: "ok", verdict: "LGTM", diffHash: fresh.recordedHash, receipt: reviewRec };
+      }
     }
   }
 

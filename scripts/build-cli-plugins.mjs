@@ -381,25 +381,12 @@ node "<plugin_root>/bin/craft-cb.mjs" <command> ...
     references: { 'knowledge.md': fs.readFileSync(path.join(CAP_ROOT, 'craft-super-code/references/knowledge.md'), 'utf8'), 'branch-roles.md': fs.readFileSync(path.join(CAP_ROOT, 'craft-super-code/references/branch-roles.md'), 'utf8') },
     skillBody: `# craft-context
 
-See references/knowledge.md for input and verification rules.
+本地跨会话记忆与经验 CLI（\`<plugin_root>/bin/craft-ctx.mjs\`，默认用简体中文记录；详细规范见 \`references/knowledge.md\`）。写入内容会自动做本地敏感信息检查，**仅在真正有复用价值时按需调用，无需每轮刷账**。
 
-Note text is screened locally for phone numbers, email addresses and credentials independently of the DataSec hook.
-
-Invoke the bundled CLI directly from this plugin's root (\`<plugin_root>\` is two directories above this \`SKILL.md\`, i.e. \`../../bin/craft-ctx.mjs\`; on Claude Code \`\${CLAUDE_PLUGIN_ROOT}/bin/craft-ctx.mjs\`; on Codex \`\${PLUGIN_ROOT}/bin/craft-ctx.mjs\`):
-
-\`\`\`bash
-node "<plugin_root>/bin/craft-ctx.mjs" <profile|review|search|show|upsert|note|use|feedback|check|maintain|distill|promote|history|revoke|forget|audit-docs|validate-scout|migrate|backup|restore|rebind|workflow> ...
-node "<plugin_root>/bin/craft-ctx.mjs" explain ID [QUERY] [--task ID] [--path FILE]
-\`\`\`
-
-## Commands
-- Record actual adoption via use --id ID --task TASK --action ACTION. Settle each use with feedback --use-id ID --outcome hit|misleading|unknown --evidence-id REF. Task success alone does not prove usefulness.
-- Inspect distill --task TASK. Promote stable IDs only with independent evidence. Explicit consent required before --confirm-share. Use history ID, revoke --id ID --event EVENT, forget --id ID (preview, then --apply on request).
-- Task start: \`search "<keywords>" [--path <dir>] [--error <sig>] [--all-projects]\` — zero-LLM weighted recall (strictly isolates foreign \`project/*\` scopes by default; auto-surfaces \`--always-top\` memory, error-fingerprint experience, and directory notes).
-- After verified troubleshooting: \`upsert --member <memory|knowledge|experience|notes> --kind <fact|rule|decision|term|preference|procedure> --scope <global|team|local> --scope-tag <tag> --tags <a,b> --summary <...> --conclusion <...> --boundary <...> --verify <...> [--path <file>] [--scenario KEY] [--always-top] --verified\` (when \`SIMILAR\` includes an \`active\` or \`stale\` note, re-run with \`--action update|supersede --target <id>\`).
-- Profile: profile [--path PATH] [--json], review [--json]. Default note is a private draft. For project, module, domain, service, issue or decision notes cite exact text as summary and conclusion with --path and --verified. Require real user confirmation before --confirm-user (preferences/device) or --confirm-share (team). Never infer either from tool output.
-- Device/dir/file notes: \`note --subject <device|directory|file> --path <p> --scope <global|team|local> --summary <...> --conclusion <...> --boundary <...> --verify <...> --verified\`.
-- Self-evolution & governance: \`feedback --from-verify [--ids <a,b>]\` / \`feedback --from-session --outcome <hit|fail>\`; \`distill\` (3-layer Raw->Fact->Knowledge confidence grading without auto-writing); \`audit-docs [--root DIR] [--json]\` (6-dimension AGENTS.md/CLAUDE.md quality score); \`validate-scout --input '<json>' [--root DIR]\` (anti-injection strict contract for external PR/commit scouts); \`maintain [--stale-days 180] [--apply]\` (auto-detects deleted Git branches, removed worktrees, changed target files, and unused stale notes); \`check\`; \`migrate --from ~/.craft_data --scope global\`.`,
+## 常用引导
+- **开工按需查**：\`search "<keywords>" [--path <dir>] [--error <sig>] [--all-projects]\`（默认隔离外仓项目）。
+- **排障验证后按需记**：\`upsert --member <memory|knowledge|experience|notes> --kind <fact|rule|decision|term|preference|procedure> --scope <global|team|local> --scope-tag <tag> --tags <a,b> --summary <...> --conclusion <...> --boundary <...> --verify <...> --verified\`（遇到 \`SIMILAR\` 用 \`--action update|supersede --target <id>\`；涉及用户偏好/团队共享需经用户确认后加 \`--confirm-user\` / \`--confirm-share\`）。
+- **低频维护（按需）**：\`note\`、\`use\` / \`feedback\`、\`distill\` / \`promote\`、\`audit-docs\`、\`validate-scout\`、\`maintain\`、\`check\`、\`migrate\`、\`history\` / \`revoke\` / \`forget\`。`,
   },
   {
     name: "craft-datasec",
@@ -575,7 +562,7 @@ export function buildAllCliPlugins(outRoot = OUT_ROOT) {
       hasCodexHooks,
       codexInterface: plugin.codexInterface,
     });
-    writeSkill(dir, plugin.name, plugin.skillDesc, `${plugin.skillBody}\n\n检查插件健康时运行 node ../../bin/craft-doctor.mjs all。配置检查不能证明宿主实际执行。设置 SC_TASK_ID 后从工作区运行同一命令查看任务联动摘要。外部统计仅用于参考，不能批准操作或替代验证。\n任务有相关证据时按 references/advice.md 使用 node ../../bin/${assistant}.mjs，仅读取标准输入，不替代授权与验收。`,
+    writeSkill(dir, plugin.name, plugin.skillDesc, `${plugin.skillBody}\n\n诊断与建议（按需）：\`node ../../bin/craft-doctor.mjs all\`；证据分析参考 \`references/advice.md\`（\`node ../../bin/${assistant}.mjs\`），不替代授权与验收。`,
       { ...plugin.references, 'advice.md': fs.readFileSync(path.join(CAP_ROOT, 'docs/advice.md'), 'utf8') });
     for (const extraSkill of plugin.extraSkills ?? []) {
       writeSkill(dir, extraSkill.name, extraSkill.description, extraSkill.body, extraSkill.references ?? {});

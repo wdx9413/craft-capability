@@ -124,7 +124,7 @@ for (const mode of ['manual', 'auto']) {
   test(mode + ' acceptance waits for product evidence after verified code', (t) => {
     const { root, cli, verify, review, row, observation } = fixture(t);
     function gate(...args) {
-      const result = spawnSync(process.execPath, [path.join(import.meta.dirname, 'classify.mjs'), '--root', root, '--json', '--mode', mode, '--task-id', 'task', '--acceptance', 'switch', '--files', 'app.mjs,test-app.mjs', '--gate', ...args], { cwd: root, encoding: 'utf8' });
+      const result = spawnSync(process.execPath, [path.join(import.meta.dirname, 'classify.mjs'), '--root', root, '--json', '--mode', mode, '--task-id', 'task', '--acceptance', 'switch', '--files', 'app.mjs,test-app.mjs', '--gate', ...args], { cwd: root, env: { ...process.env, SC_AUTO_REVIEW: 'always' }, encoding: 'utf8' });
       return JSON.parse(result.stdout);
     }
     assert.equal(gate('plan').action, 'WAIT_PLAN');
@@ -791,6 +791,8 @@ test('measure binds a closed request bill to a complete transcript and rejects c
 
 test('advance selects one action, checks mapped tests and never grants final approval', (t) => {
   const { root, plan, cli, row, observation, review, write } = fixture(t);
+  fs.mkdirSync(path.join(root, '.super-code'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.super-code/policy.json'), JSON.stringify({ review: { mode: 'always' } }), 'utf8');
   const next = (binding, code = 0) => cli('advance', null, 'dev', code,
     binding === undefined ? [] : ['--run-mapped', binding]);
   const evidence = (kind, receipt) => recordTaskEvidence(root, kind, {

@@ -310,13 +310,14 @@ test('stop-gate allows high context and enforces loop/quality, loop tick, verify
     // Second consecutive hit exceeds cap=1 -> allows stop (with auto-review disabled to isolate coverage cap)
     assert.deepEqual(decideStopGate({ hookEventName: "Stop", terminationReason: "NO_TOOL_CALL", cwd: root }, { host: "antigravity", env: { SC_MAX_REWORK_ROUNDS: "1", SC_AUTO_REVIEW: "off" } }), {});
 
-    // Coverage pass -> auto incremental review gate checks review-last.json & diffHash
+    // Coverage pass -> smart review allows small low-risk diff by default, while SC_AUTO_REVIEW=always enforces review-last.json & diffHash
     fs.writeFileSync(path.join(tmpDir, "coverage-last.json"), JSON.stringify({ ok: true, lines: { total: 2, covered: 2 }, branches: { total: 0, covered: 0 }, diffHash: computeWorkspaceDiffFingerprint(root) }), "utf8");
-    const noRev = decideStopGate({ hookEventName: "Stop", terminationReason: "NO_TOOL_CALL", cwd: root }, { host: "antigravity" });
+    assert.deepEqual(decideStopGate({ hookEventName: "Stop", terminationReason: "NO_TOOL_CALL", cwd: root }, { host: "antigravity" }), {});
+    const noRev = decideStopGate({ hookEventName: "Stop", terminationReason: "NO_TOOL_CALL", cwd: root }, { host: "antigravity", env: { SC_AUTO_REVIEW: "always" } });
     assert.equal(noRev.decision, "continue");
     assert.match(noRev.reason, /尚未对当前增量改动执行子代理 Code Review/);
 
-    // FINDINGS blocks
+    // FINDINGS blocks (even under smart mode!)
     const fp = computeWorkspaceDiffFingerprint(root);
     assert.ok(fp);
     fs.writeFileSync(path.join(tmpDir, "review-last.json"), JSON.stringify({ verdict: "FINDINGS", diffHash: fp }), "utf8");
@@ -324,20 +325,20 @@ test('stop-gate allows high context and enforces loop/quality, loop tick, verify
     assert.equal(findRev.decision, "continue");
     assert.match(findRev.reason, /FINDINGS/);
 
-    // Stale diffHash blocks (capped cleanly when max=1)
+    // Stale diffHash blocks under always mode (capped cleanly when max=1)
     fs.writeFileSync(path.join(tmpDir, "review-last.json"), JSON.stringify({ verdict: "LGTM", diffHash: "stale-hash" }), "utf8");
-    const staleRev = decideStopGate({ hookEventName: "Stop", terminationReason: "NO_TOOL_CALL", cwd: root }, { host: "antigravity", env: { SC_MAX_REWORK_ROUNDS: "5" } });
+    const staleRev = decideStopGate({ hookEventName: "Stop", terminationReason: "NO_TOOL_CALL", cwd: root }, { host: "antigravity", env: { SC_MAX_REWORK_ROUNDS: "5", SC_AUTO_REVIEW: "always" } });
     assert.equal(staleRev.decision, "continue");
     assert.match(staleRev.reason, /新改动/);
     // Cap reached on review rework -> allows stop
-    assert.deepEqual(decideStopGate({ hookEventName: "Stop", terminationReason: "NO_TOOL_CALL", cwd: root }, { host: "antigravity", env: { SC_MAX_REWORK_ROUNDS: "1" } }), {});
+    assert.deepEqual(decideStopGate({ hookEventName: "Stop", terminationReason: "NO_TOOL_CALL", cwd: root }, { host: "antigravity", env: { SC_MAX_REWORK_ROUNDS: "1", SC_AUTO_REVIEW: "always" } }), {});
 
     // SC_AUTO_REVIEW=off bypasses review gate
     assert.deepEqual(decideStopGate({ hookEventName: "Stop", terminationReason: "NO_TOOL_CALL", cwd: root }, { host: "antigravity", env: { SC_AUTO_REVIEW: "off" } }), {});
 
     for (const mode of ['manual', 'auto']) {
       fs.writeFileSync(path.join(tmpDir, 'task-gate.json'), JSON.stringify({ gate: 'plan', approved: true, mode }));
-      assert.equal(decideStopGate({ hookEventName: 'Stop', terminationReason: 'NO_TOOL_CALL', cwd: root }, { host: 'antigravity', env: { SC_MAX_REWORK_ROUNDS: '12' } }).decision, 'continue');
+      assert.equal(decideStopGate({ hookEventName: 'Stop', terminationReason: 'NO_TOOL_CALL', cwd: root }, { host: 'antigravity', env: { SC_MAX_REWORK_ROUNDS: '12', SC_AUTO_REVIEW: 'always' } }).decision, 'continue');
     }
     fs.writeFileSync(path.join(tmpDir, 'task-gate.json'), JSON.stringify({ gate: 'plan', approved: true, mode: 'manual' }), 'utf8');
     // Matching LGTM review receipt -> clean allow!

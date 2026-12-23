@@ -34,7 +34,7 @@ const USAGE = [
   "  recover --task ID [--snapshot HASH] [--apply --path NEW_DIR]",
   "  status   [--root DIR] [--json]",
   "  topology [--root DIR] [--json]",
-  "  resolve  [--root DIR] [--type feature|bugfix|hotfix|refactor|docs] [--topic TEXT] [--branch NAME] [--json]",
+  "  resolve  [--root DIR] [--type feature|bugfix|hotfix|refactor|docs] [--topic TEXT] [--branch NAME] [--new] [--json]",
   "  register --branch NAME [--path DIR] --topic TEXT [--type TYPE] [--root DIR] [--json]",
   "  cleanup  [--branch NAME] [--apply] [--force] [--root DIR] [--json]",
   "  overlays [--stage all|plan|implement|verify|review] [--files a,b] [--root DIR] [--json]",
@@ -81,6 +81,7 @@ function run(argv) {
     else if (arg === "--files") files = String(argv[++i] || "").split(",").map((s) => s.trim()).filter(Boolean);
     else if (arg === "--apply") apply = true;
     else if (arg === "--force") force = true;
+    else if (arg === "--new") opts.forceNew = true;
     else if (arg === "--json") json = true;
     else return { exitCode: 2, output: `craft-worktree: unknown option ${arg}` };
   }

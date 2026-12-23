@@ -1602,35 +1602,6 @@ export class CraftContextStore {
       };
     }
 
-    const bodyById = new Map<string, string>();
-    const primaryBm25 = new Bm25Index();
-    const synonymBm25 = new Bm25Index();
-    const entrySynGroups = new Map<string, string[]>();
-
-    for (const entry of entries) {
-      const body = this.readBody(entry);
-      bodyById.set(entry.id, body);
-      const rawDoc = `${entry.scopeTag} ${entry.tags.join(" ")} ${entry.summary} ${entry.member} ${entry.concept} ${entry.scenarioKey ?? ""} ${entry.targetPath ?? ""} ${body}`;
-      primaryBm25.add(entry.id, expandPrimaryText(rawDoc));
-      if (synonymsEnabled) {
-        const groups = detectSynonymGroups(rawDoc);
-        entrySynGroups.set(entry.id, groups);
-        if (groups.length > 0) {
-          synonymBm25.add(entry.id, groups.map((g) => `syngrp_${g}`).join(" "));
-        }
-      }
-    }
-
-    const effectiveQuery = query.trim() || (options.errorKey ?? "").trim();
-    const primaryMap = effectiveQuery
-      ? new Map(primaryBm25.score(expandPrimaryText(effectiveQuery)).map((h) => [h.id, h.score]))
-      : new Map<string, number>();
-
-    const querySynGroups = synonymsEnabled && effectiveQuery ? detectSynonymGroups(effectiveQuery) : [];
-    const synonymMap = synonymsEnabled && querySynGroups.length > 0 && synonymBm25.size > 0
-      ? new Map(synonymBm25.score(querySynGroups.map((g) => `syngrp_${g}`).join(" ")).map((h) => [h.id, h.score]))
-      : new Map<string, number>();
-
     const queryLower = query.toLowerCase();
     const querySymbols = extractQuerySymbols(query);
     const errorKeyLower = (options.errorKey ?? "").trim().toLowerCase();
@@ -1645,12 +1616,111 @@ export class CraftContextStore {
         workflowStates.set(event.entryId + '@' + event.revision, event.workflowState === 'enabled');
       }
     }
-    const scored: ContextSearchResult[] = [];
+
+    // Filter visibility & foreign project scope BEFORE reading any markdown bodies from disk.
+    const scopeInfoById = new Map<string, ReturnType<CraftContextStore['projectScope']>>();
+    const eligible: ContextIndexEntry[] = [];
     for (const entry of entries) {
       const preference = visibility.get(entry.id + '@' + entry.revision);
       if (preference === 'archive' || (preference === 'hide' && !options.previewOnly)) continue;
-      const {scopeExact,isForeignProjectScope,boundLocal} = this.projectScope(entry,activeScopeTags);
-      if (isForeignProjectScope && !boundLocal && options.allProjects !== true) continue;
+      const scopeInfo = this.projectScope(entry, activeScopeTags);
+      if (scopeInfo.isForeignProjectScope && !scopeInfo.boundLocal && options.allProjects !== true) continue;
+      scopeInfoById.set(entry.id, scopeInfo);
+      eligible.push(entry);
+    }
+    if (eligible.length === 0) {
+      return {
+        items: [],
+        globalAccessible,
+        synonymsEnabled,
+        note: globalAccessible ? null : "global ~/.craft-context unavailable in sandbox; searched repo context only",
+      };
+    }
+
+    const effectiveQuery = query.trim() || (options.errorKey ?? "").trim();
+    const querySynGroups = synonymsEnabled && effectiveQuery ? detectSynonymGroups(effectiveQuery) : [];
+
+    // Two-stage retrieval: when there are many eligible notes, score lightweight index.yaml
+    // metadata in memory first and only read markdown bodies for Top candidates (plus alwaysTop/path/tag hits).
+    let bodyCandidates = eligible;
+    if (eligible.length > 24 && !errorKeyLower) {
+      const metaPrimary = new Bm25Index();
+      const metaSyn = new Bm25Index();
+      for (const entry of eligible) {
+        const metaDoc = `${entry.scopeTag} ${entry.tags.join(" ")} ${entry.summary} ${entry.member} ${entry.concept} ${entry.scenarioKey ?? ""} ${entry.targetPath ?? ""}`;
+        metaPrimary.add(entry.id, expandPrimaryText(metaDoc));
+        if (synonymsEnabled && querySynGroups.length > 0) {
+          const groups = detectSynonymGroups(metaDoc);
+          if (groups.length > 0) metaSyn.add(entry.id, groups.map((g) => `syngrp_${g}`).join(" "));
+        }
+      }
+      const metaPrimaryScores = effectiveQuery
+        ? new Map(metaPrimary.score(expandPrimaryText(effectiveQuery)).map((h) => [h.id, h.score]))
+        : new Map<string, number>();
+      const metaSynScores = synonymsEnabled && querySynGroups.length > 0 && metaSyn.size > 0
+        ? new Map(metaSyn.score(querySynGroups.map((g) => `syngrp_${g}`).join(" ")).map((h) => [h.id, h.score]))
+        : new Map<string, number>();
+
+      const mustKeep = new Set<string>();
+      const rankedMeta: Array<{ entry: ContextIndexEntry; preScore: number }> = [];
+      for (const entry of eligible) {
+        const metaLower = `${entry.scenarioKey ?? ""} ${entry.tags.join(" ")} ${entry.summary} ${entry.targetPath ?? ""}`.toLowerCase();
+        const isPinned = visibility.get(entry.id + '@' + entry.revision) === 'pin';
+        const isAlwaysTop = entry.alwaysTop === true && entry.member === "memory";
+        const isSpecificPath = entry.member === "notes" && entry.targetPath && entry.targetPath !== "."
+          && Boolean(currentPathNorm && (currentPathNorm === entry.targetPath || currentPathNorm.startsWith(`${entry.targetPath.replace(/\/+$/u, "")}/`)));
+        const isScenario = entry.member === "experience" && entry.scenarioKey && queryLower.includes(entry.scenarioKey.toLowerCase());
+        const hasTagHit = entry.tags.some((t) => queryLower.includes(t.toLowerCase()));
+        const hasSymHit = querySymbols.some((sym) => metaLower.includes(sym));
+        const pScore = metaPrimaryScores.get(entry.id) ?? 0;
+        const sScore = metaSynScores.get(entry.id) ?? 0;
+        if (isPinned || isAlwaysTop || isSpecificPath || isScenario) mustKeep.add(entry.id);
+        const preScore = (isPinned ? 50 : 0) + (isAlwaysTop ? 20 : 0) + (isSpecificPath ? 15 : 0)
+          + (isScenario ? 12 : 0) + (hasSymHit ? 8 : 0) + (hasTagHit ? 5 : 0) + pScore * 3 + sScore * 1.2;
+        if (preScore > 0 || !query.trim()) rankedMeta.push({ entry, preScore });
+      }
+      rankedMeta.sort((a, b) => b.preScore - a.preScore || a.entry.id.localeCompare(b.entry.id));
+      const picked = new Map<string, ContextIndexEntry>();
+      for (const entry of eligible) {
+        if (mustKeep.has(entry.id)) picked.set(entry.id, entry);
+      }
+      for (const { entry } of rankedMeta) {
+        if (picked.size >= 24) break;
+        picked.set(entry.id, entry);
+      }
+      bodyCandidates = [...picked.values()];
+    }
+
+    const bodyById = new Map<string, string>();
+    const primaryBm25 = new Bm25Index();
+    const synonymBm25 = new Bm25Index();
+    const entrySynGroups = new Map<string, string[]>();
+
+    for (const entry of bodyCandidates) {
+      const body = this.readBody(entry);
+      bodyById.set(entry.id, body);
+      const rawDoc = `${entry.scopeTag} ${entry.tags.join(" ")} ${entry.summary} ${entry.member} ${entry.concept} ${entry.scenarioKey ?? ""} ${entry.targetPath ?? ""} ${body}`;
+      primaryBm25.add(entry.id, expandPrimaryText(rawDoc));
+      if (synonymsEnabled) {
+        const groups = detectSynonymGroups(rawDoc);
+        entrySynGroups.set(entry.id, groups);
+        if (groups.length > 0) {
+          synonymBm25.add(entry.id, groups.map((g) => `syngrp_${g}`).join(" "));
+        }
+      }
+    }
+
+    const primaryMap = effectiveQuery
+      ? new Map(primaryBm25.score(expandPrimaryText(effectiveQuery)).map((h) => [h.id, h.score]))
+      : new Map<string, number>();
+
+    const synonymMap = synonymsEnabled && querySynGroups.length > 0 && synonymBm25.size > 0
+      ? new Map(synonymBm25.score(querySynGroups.map((g) => `syngrp_${g}`).join(" ")).map((h) => [h.id, h.score]))
+      : new Map<string, number>();
+
+    const scored: ContextSearchResult[] = [];
+    for (const entry of bodyCandidates) {
+      const { scopeExact, isForeignProjectScope } = scopeInfoById.get(entry.id)!;
 
       const body = bodyById.get(entry.id) ?? entry.summary;
       const searchableLower = `${entry.scenarioKey ?? ""} ${entry.tags.join(" ")} ${entry.summary} ${entry.targetPath ?? ""} ${body}`.toLowerCase();

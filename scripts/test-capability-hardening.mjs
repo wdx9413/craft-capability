@@ -7,7 +7,8 @@ import test from "node:test";
 import { decideWriteGuard } from "../craft-super-code/hooks/write-guard.mjs";
 import { decideStopGate } from "../craft-super-code/hooks/stop-gate.mjs";
 import { startTask, checkOwner } from "../craft-super-code/scripts/lib/continuity.mjs";
-import { writeTaskState, recordTaskEvidence } from "../craft-super-code/scripts/lib/task-state.mjs";
+import { writeTaskState, recordTaskEvidence, evaluateDeliveryEvidence } from "../craft-super-code/scripts/lib/task-state.mjs";
+import { resolveBranchDecision } from "../craft-super-code/scripts/lib/git-topology.mjs";
 import { decideSlimHook, analyzeSlimCommand } from "../craft-slim/hook.mjs";
 import { runDataSecCli } from "../craft-datasec/cli.ts";
 import { TokenVault } from "../craft-datasec/vault.ts";
@@ -19,8 +20,21 @@ import { runCraftCbAsync } from "../craft-codebase/cli.ts";
 import { LazyLspBroker } from "../craft-codebase/lsp-broker.ts";
 import { CraftContextStore } from "../craft-context/context-cli-store.ts";
 
+const CAP_ROOT = path.resolve(import.meta.dirname, "..");
 const CLASSIFY_BIN = path.resolve(import.meta.dirname, "../craft-super-code/scripts/classify.mjs");
 const BASH_GUARD_BIN = path.resolve(import.meta.dirname, "../craft-super-code/hooks/bash-guard.mjs");
+
+function initGitRepo(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "sc-v041-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  execFileSync("git", ["init", "-q", "-b", "main"], { cwd: root });
+  execFileSync("git", ["config", "user.email", ["test", "example.invalid"].join("@")], { cwd: root });
+  execFileSync("git", ["config", "user.name", "Test"], { cwd: root });
+  fs.writeFileSync(path.join(root, "README.md"), "# demo\n");
+  execFileSync("git", ["add", "."], { cwd: root });
+  execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: root });
+  return root;
+}
 
 test("default auto plan allows direct editing without 15-stage write-guard lock while --strict-lifecycle enforces it", (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "sc-auto-free-"));
@@ -114,7 +128,7 @@ test("write-guard slices multi-file apply_patch per file and stop-gate never inv
 
 test("continuity lock recovers from stale dead-PID writer.lock without permanent deadlock", (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "sc-lock-"));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 4 }));
   execFileSync("git", ["init", "-q", "-b", "main"], { cwd: root });
   execFileSync("git", ["config", "user.email", ["test", "example.invalid"].join("@")], { cwd: root });
   execFileSync("git", ["config", "user.name", "Test"], { cwd: root });
@@ -336,4 +350,77 @@ test("craft-context search suppresses unrelated repo-scope noise on mismatched q
   assert.equal(unrelated.items.length, 0);
   const related = store.search("订单表分片规则", { currentPath: root, recordRecall: false });
   assert.equal(related.items.length, 1);
+});
+
+test("smart review skips low-risk small diffs & pure tests while blocking large or high-risk diffs, and docs default to zh-CN with override", (t) => {
+  const root = initGitRepo(t);
+  // 1) Default docs.language is zh-CN and policy supports review config
+  fs.mkdirSync(path.join(root, ".super-code"), { recursive: true });
+  const initZh = spawnSync(process.execPath, [path.join(CAP_ROOT, "craft-super-code/scripts/init-docs.mjs"), "--root", root], { encoding: "utf8" });
+  assert.equal(initZh.status, 0, initZh.stderr);
+  assert.match(fs.readFileSync(path.join(root, "CONTEXT.md"), "utf8"), /# 术语表/);
+
+  // Override via .super-code/policy.json docs.language = "en"
+  fs.writeFileSync(path.join(root, ".super-code/policy.json"), JSON.stringify({
+    version: 1,
+    docs: { language: "en" },
+    review: { mode: "smart", maxSmallFiles: 2, maxSmallLines: 80 },
+  }), "utf8");
+  const initEn = spawnSync(process.execPath, [path.join(CAP_ROOT, "craft-super-code/scripts/init-docs.mjs"), "--root", root, "--force"], { encoding: "utf8" });
+  assert.equal(initEn.status, 0, initEn.stderr);
+  assert.match(fs.readFileSync(path.join(root, "CONTEXT.md"), "utf8"), /# Glossary/);
+
+  // 2) Small low-risk diff -> smart review marks review not_applicable (low_risk_small_diff)
+  const smallRepo = initGitRepo(t);
+  fs.writeFileSync(path.join(smallRepo, "src.ts"), "export const x = 1;\n");
+  const smallEv = evaluateDeliveryEvidence(smallRepo, { env: {} });
+  assert.equal(smallEv.checks.review.status, "not_applicable");
+  assert.equal(smallEv.checks.review.reason, "low_risk_small_diff");
+
+  // 3) Pure test edit -> smart review marks review not_applicable (pure_tests)
+  const testOnlyRepo = initGitRepo(t);
+  fs.writeFileSync(path.join(testOnlyRepo, "foo.test.ts"), Array.from({ length: 120 }, (_, i) => `const t${i} = ${i};`).join("\n"));
+  const testOnlyEv = evaluateDeliveryEvidence(testOnlyRepo, { env: {} });
+  assert.equal(testOnlyEv.checks.review.status, "not_applicable");
+  assert.equal(testOnlyEv.checks.review.reason, "pure_tests");
+
+  // 4) High-risk path (auth / sql) -> smart review still requires independent review
+  const riskRepo = initGitRepo(t);
+  fs.mkdirSync(path.join(riskRepo, "src/auth"), { recursive: true });
+  fs.writeFileSync(path.join(riskRepo, "src/auth/login.ts"), "export const ok = true;\n");
+  const riskEv = evaluateDeliveryEvidence(riskRepo, { env: {} });
+  assert.equal(riskEv.checks.review.status, "unverified");
+  assert.equal(riskEv.checks.review.reason, "missing_review");
+
+  // 5) Large diff (>2 files) -> smart review requires independent review
+  const bigRepo = initGitRepo(t);
+  fs.writeFileSync(path.join(bigRepo, "a.ts"), "export const a = 1;\n");
+  fs.writeFileSync(path.join(bigRepo, "b.ts"), "export const b = 2;\n");
+  fs.writeFileSync(path.join(bigRepo, "c.ts"), "export const c = 3;\n");
+  const bigEv = evaluateDeliveryEvidence(bigRepo, { env: {} });
+  assert.equal(bigEv.checks.review.status, "unverified");
+  assert.equal(bigEv.checks.review.reason, "missing_review");
+
+  // 6) Problem-group worktree reuse: sole active unmerged worktree is reused by default; --new (forceNew) creates a new branch
+  const wtBase = fs.mkdtempSync(path.join(os.tmpdir(), "sc-wt-reuse-"));
+  t.after(() => fs.rmSync(wtBase, { recursive: true, force: true, maxRetries: 4 }));
+  const wtRepo = path.join(wtBase, "repo");
+  fs.mkdirSync(wtRepo, { recursive: true });
+  execFileSync("git", ["init", "-q", "-b", "main"], { cwd: wtRepo });
+  execFileSync("git", ["config", "user.email", ["test", "example.invalid"].join("@")], { cwd: wtRepo });
+  execFileSync("git", ["config", "user.name", "Test"], { cwd: wtRepo });
+  fs.writeFileSync(path.join(wtRepo, "README.md"), "# demo\n");
+  execFileSync("git", ["add", "."], { cwd: wtRepo });
+  execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: wtRepo });
+  const wt1 = path.join(wtBase, "wt-1");
+  execFileSync("git", ["worktree", "add", "-q", "-b", "feat/csc-20261223-group-a", wt1, "main"], { cwd: wtRepo });
+  fs.writeFileSync(path.join(wt1, "a.ts"), "export const a = 1;\n");
+  execFileSync("git", ["add", "."], { cwd: wt1 });
+  execFileSync("git", ["commit", "-q", "-m", "feat: step 1"], { cwd: wt1 });
+  const reused = resolveBranchDecision(wtRepo, { demandType: "bugfix", topic: "完全不同措辞的同组子问题" });
+  assert.equal(reused.action, "reuse_existing_worktree");
+  assert.equal(reused.branch, "feat/csc-20261223-group-a");
+  assert.equal(reused.reuseReason, "sole_active_worktree");
+  const explicitNew = resolveBranchDecision(wtRepo, { demandType: "bugfix", topic: "全新独立需求", forceNew: true });
+  assert.equal(explicitNew.action, "create_worktree");
 });

@@ -126,7 +126,9 @@ function buildPolicy(detected) {
     version: 1,
     stack: stackOf(detected),
     coverage: { lineThreshold: 100, branchThreshold: 100 },
+    review: { mode: 'smart', maxSmallFiles: 2, maxSmallLines: 80 },
     docs: {
+      language: 'zh-CN',
       glossary: 'CONTEXT.md',
       contextMap: 'CONTEXT-MAP.md',
       adr: 'docs/adr',

@@ -30,6 +30,7 @@ Usage:
 
 Options:
   --root DIR   Project root (default: current working directory)
+  --lang LANG  Document language (default: policy.docs.language / SC_DOCS_LANGUAGE / zh-CN)
   --dry-run    Print what would be created; write nothing
   --force      Overwrite existing CONTEXT.md / CONSTRAINTS.md / docs/README.md
   --json       Machine-readable output
@@ -46,13 +47,17 @@ Exit codes: 0 created or dry-run, 1 refused, 2 usage/IO error.`;
 }
 
 function parseArgs(argv) {
-  const args = { root: process.cwd(), dryRun: false, force: false, json: false, help: false };
+  const args = { root: process.cwd(), lang: null, dryRun: false, force: false, json: false, help: false };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     switch (arg) {
       case '--root':
         args.root = argv[++i];
         if (!args.root) throw new UsageError('--root requires a value');
+        break;
+      case '--lang':
+        args.lang = argv[++i];
+        if (!args.lang) throw new UsageError('--lang requires a value');
         break;
       case '--dry-run':
         args.dryRun = true;
@@ -85,10 +90,12 @@ function readPolicy(root) {
   }
 }
 
-function resolvePaths(root) {
+function resolvePaths(root, cliLang = null) {
   const policy = readPolicy(root);
   const docs = policy && policy.docs ? policy.docs : {};
+  const language = String(cliLang || process.env.SC_DOCS_LANGUAGE || docs.language || 'zh-CN').trim() || 'zh-CN';
   return {
+    language,
     glossary: docs.glossary || 'CONTEXT.md',
     domain: docs.domain || 'docs/domain',
     data: docs.data || 'docs/data',
@@ -99,7 +106,27 @@ function resolvePaths(root) {
   };
 }
 
-function contextTemplate() {
+function isEnglish(language) {
+  return /^en(?:$|[-_])/iu.test(String(language || ''));
+}
+
+function contextTemplate(language = 'zh-CN') {
+  if (isEnglish(language)) {
+    return [
+      '# Glossary',
+      '',
+      'Status: current',
+      'Last verified: ' + new Date().toISOString().slice(0, 10),
+      'Owner: @unassigned',
+      '',
+      '> One term per section. Keep domain meaning only; omit implementation details. State "not X" when ambiguous.',
+      '> Replace Owner with a real owner and update Last verified once filled.',
+      '',
+      '## <Term>',
+      '<One-sentence definition.>',
+      '',
+    ].join('\n');
+  }
   return [
     '# 术语表',
     '',
@@ -116,7 +143,36 @@ function contextTemplate() {
   ].join('\n');
 }
 
-function constraintsTemplate() {
+function constraintsTemplate(language = 'zh-CN') {
+  if (isEnglish(language)) {
+    return [
+      '# Constraints',
+      '',
+      'Status: current',
+      'Last verified: ' + new Date().toISOString().slice(0, 10),
+      'Owner: @unassigned',
+      '',
+      '## Floor (always enforced, no config required)',
+      '- No new `@ts-ignore` / `eslint-disable` / `# noqa`',
+      '- No unimplemented stubs (`throw new Error("Not implemented")`, empty `catch`)',
+      '- Do not delete or skip tests without stating why in the commit message',
+      '- Never commit secrets',
+      '- Never weaken this file to make a change pass',
+      '',
+      '## Measured Checks',
+      '| Dimension | Rule | Command | When |',
+      '| --- | --- | --- | --- |',
+      '| Types | Zero type errors | <!-- TODO --> | On edit |',
+      '| Lint | Zero errors | <!-- TODO --> | On edit |',
+      '| Coverage | Incremental line & branch thresholds | <!-- TODO --> | Before delivery, CI |',
+      '| Docs | Derived docs match schema | `node <plugin>/scripts/generate-docs.mjs --root . --check` | Before delivery, CI |',
+      '',
+      '## Exceptions',
+      '| ID | Rule | Path | Reason | Owner | Expires |',
+      '| --- | --- | --- | --- | --- | --- |',
+      '',
+    ].join('\n');
+  }
   return [
     '# 约束',
     '',
@@ -151,6 +207,31 @@ function constraintsTemplate() {
 }
 
 function docsIndexTemplate(paths) {
+  if (isEnglish(paths.language)) {
+    return [
+      '# Documentation Index',
+      '',
+      'Store **durable assets** here. Ephemeral task working docs belong in `.tmp/craft/<effort>/`.',
+      '',
+      '| Directory | Contents | Maintainer |',
+      '| --- | --- | --- |',
+      `| \`${paths.domain}/\` | Aggregates, domain events, state machines | Drafted with model, confirmed by owner |`,
+      `| \`${paths.data}/\` | Logical ER, generated physical ERD, data dictionary, migration plans | Model + \`generate-docs\` |`,
+      `| \`${paths.architecture}/\` | C4 context/container, context map | Architecture owner |`,
+      `| \`${paths.adr}/\` | Architecture Decision Records (append-only) | Decision owner |`,
+      `| \`${paths.runbooks}/\` | Rollout, rollback, incident playbooks | Service owner |`,
+      '',
+      '## Entry Files',
+      '',
+      `- \`${paths.glossary}\` — Glossary`,
+      '- `CONSTRAINTS.md` — Floor constraints & checks',
+      '',
+      '## Generated Artifacts',
+      '',
+      '- `physical-er.md` and the generated section of `data-dictionary.md` are produced by `scripts/generate-docs.mjs`; **do not hand-edit**.',
+      '',
+    ].join('\n');
+  }
   return [
     '# 文档索引',
     '',
@@ -200,11 +281,11 @@ function main() {
     process.exit(2);
   }
 
-  const paths = resolvePaths(root);
+  const paths = resolvePaths(root, options.lang);
   const directories = [paths.domain, paths.data, paths.architecture, paths.adr, paths.runbooks];
   const files = [
-    { path: paths.glossary, content: contextTemplate() },
-    { path: 'CONSTRAINTS.md', content: constraintsTemplate() },
+    { path: paths.glossary, content: contextTemplate(paths.language) },
+    { path: 'CONSTRAINTS.md', content: constraintsTemplate(paths.language) },
     { path: paths.docsIndex, content: docsIndexTemplate(paths) },
   ];
 

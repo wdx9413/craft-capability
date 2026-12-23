@@ -31,10 +31,13 @@ export function handleContextMonitor(input, options = {}) {
   const post = ['PostToolUse', 'PostToolUseFailure'].includes(input.hook_event_name);
   if (!post && !compact && !preview && !submit && !options.stop) return {};
   try {
+    const event = post ? toolEvent(input) : '';
     const dir = rolloverDir(env);
     const file = path.join(dir, digest(session) + '.json');
-    const counts = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : { compact: 0, turns: 0 };
-    const event = post ? toolEvent(input) : '';
+    const fileExists = fs.existsSync(file);
+    // Ultra-fast exit for normal passing PostToolUse events with no pending rollover notice.
+    if (post && !event && !fileExists) return {};
+    const counts = fileExists ? JSON.parse(fs.readFileSync(file, 'utf8')) : { compact: 0, turns: 0 };
     if (post && !counts.pending && !event) return {};
     const root = path.resolve(options.root || input.cwd || input.workspacePaths?.[0] || process.cwd());
     const state = options.state || readTaskState(root, { taskId: env.SC_TASK_ID });

@@ -15,7 +15,7 @@
  */
 
 import { productStatus } from '../scripts/lib/delivery.mjs';
-import { updateBrief } from '../scripts/lib/task-brief.mjs';
+import { briefFile, updateBrief } from '../scripts/lib/task-brief.mjs';
 import { collectSnapshot } from '../scripts/handoff.mjs';
 import { hookTask, ownerFor } from '../scripts/lib/continuity.mjs';
 import fs from "node:fs";
@@ -41,19 +41,29 @@ export function decideStopGate(input, options = {}) {
   const started = performance.now();
   const root = path.resolve(input?.cwd || options.root || (Array.isArray(input?.workspacePaths) ? input.workspacePaths[0] : "") || process.cwd());
   const host = isAntigravity ? "antigravity" : options.host;
-  let managed;
-  if (input?.cwd || input?.workspacePaths?.length || options.root) {
-    try { managed = hookTask(root, input, 'stop', env); } catch (error) { process.stderr.write('[craft] checkpoint failed: ' + error.message + '\n'); }
-  }
   const maxRework = Math.max(1, Number(env.SC_MAX_REWORK_ROUNDS || DEFAULT_MAX_REWORK_ROUNDS));
 
   const state = readTaskState(root, { taskId: env.SC_TASK_ID, nowMs });
   const identity = { taskId: state.taskId };
   const session = ownerFor(input, env);
+  const hasLoopFile = fs.existsSync(path.join(root, ".super-code", "loop", "state.json"));
+  const hasVerifyFile = fs.existsSync(path.join(root, ".craft", "tmp", "verify-last.json"));
+  const hasBreakerFile = fs.existsSync(path.join(root, ".craft", "tmp", "circuit-breaker.json"));
+  const hasExistingBrief = Boolean(session && env.SC_CONTINUITY !== 'off' && fs.existsSync(briefFile(root, state, session, env)));
+  const activeWorkflow = Boolean(state.exists || env.SC_TASK_ID || hasLoopFile || hasVerifyFile || hasBreakerFile || hasExistingBrief);
+
+  const snapshot = (input?.cwd || input?.workspacePaths?.length || options.root) ? collectSnapshot(root) : null;
+  const hasDirty = Boolean(snapshot && snapshot.uncommitted !== '(clean)' && snapshot.uncommitted !== 'unavailable');
+  const shouldTrack = activeWorkflow || hasDirty;
+
+  let managed;
+  if (shouldTrack && (input?.cwd || input?.workspacePaths?.length || options.root)) {
+    try { managed = hookTask(root, input, 'stop', env); } catch (error) { process.stderr.write('[craft] checkpoint failed: ' + error.message + '\n'); }
+  }
   let signal;
-  if (session && !input.agent_id && env.SC_CONTINUITY !== 'off') {
+  if (shouldTrack && session && !input.agent_id && env.SC_CONTINUITY !== 'off') {
     try {
-      const brief = updateBrief({ root, session, state, env, managed, snapshot: collectSnapshot(root), save: true });
+      const brief = updateBrief({ root, session, state, env, managed, snapshot: snapshot || collectSnapshot(root), save: true });
       if (brief.rollback) signal = '改动大幅减少，请核对回滚范围';
       if (brief.repeated) signal = '相同错误已连续出现，请更换排查方向';
     } catch (error) {
@@ -87,18 +97,22 @@ export function decideStopGate(input, options = {}) {
         missing_review: "尚未对当前增量改动执行子代理 Code Review",
         review_findings: "FINDINGS", stale_diff_hash: "有新改动，需重新验证",
       };
-      const commandForIssue = (name) => {
-        if (name === "verify") return "craft-verify.mjs";
-        if (name === "coverage") return "craft-coverage.mjs";
-        if (name === "review") return "craft-review.mjs";
-        if (name === "scope" || name === "acceptance" || name === "requirements_source") return "craft-classify.mjs";
-        return "craft-delivery.mjs";
+      const autoFixAction = (name, reasonKey) => {
+        if (name === "verify") return "无需询问用户，请立即修复报错（如有）并运行 craft-verify.mjs --anti-gaming 验证";
+        if (name === "coverage") return "无需询问用户，请补充未覆盖行/分支单测、重跑测试并运行 craft-coverage.mjs 校验";
+        if (name === "review") {
+          return reasonKey === "review_findings"
+            ? "无需询问用户，请先修复高优 FINDINGS、重跑验证并刷新评审回执"
+            : "无需询问用户，请启动 1 次独立只读子代理（craft-code-review）审查增量 diff 并用 craft-review.mjs 记录回执";
+        }
+        if (name === "scope" || name === "acceptance" || name === "requirements_source") return "请运行 craft-classify.mjs 对齐范围或验收项";
+        return "请运行 craft-delivery.mjs 推进当前交付阶段";
       };
       const reason = reasons[issue.reason] || issue.reason;
       recordTrace({ plugin: "craft-super-code", cmd: "stop-gate", host, outcome: "denied",
         durationMs: performance.now() - started, repoRoot: root, metrics: { reason: issue.reason } }, { env });
       const suggestion = signal ? ` ${signal}。可先准备交接，保留未通过的检查。` : '';
-      return block(`Super Code: ${reason}。请重新运行 ${commandForIssue(issue.name)}。${suggestion}`);
+      return block(`Super Code [AUTO-FIX]: ${reason}。${autoFixAction(issue.name, issue.reason)}。${suggestion}`);
     }
     // A clean diff can still be waiting for manual acceptance.
     const pending = report.deliveryStatus === 'passed' && (state.task?.mode === 'manual' ||

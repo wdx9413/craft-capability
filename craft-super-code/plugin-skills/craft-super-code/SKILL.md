@@ -1,41 +1,24 @@
 # craft-super-code
 
-AI-native local workflow: **default `auto` mode** (explicit `manual` gates on request), pre-plan `craft-clarify`, risk-based checks, security/DDL write guards, dehydrated verify, diff coverage, and isolated review.
+轻量研发引导：默认 `auto`（**自动完成**，按需 `--mode manual` **手动确认**），按风险与时机使用工具，避免把耗时动作强加给简单任务。
 
-## Single Golden Path
-向用户展示**需求说明、技术方案、实施计划和验收结果**。两种模式（**自动完成 `auto`（默认）** / **手动确认 `manual`**）共用同一套证据与质量标准：
+## 原则与时机引导
+向用户清晰交代**需求说明、技术方案、实施计划和验收结果**（**所有文档、方案、ADR、交接记录默认使用简体中文 `zh-CN`**，可在 `.super-code/policy.json` 的 `docs.language` 或环境变量 `SC_DOCS_LANGUAGE` 覆写）：
 
-1. **Pre-Plan Clarify (`craft-clarify`, see `references/clarify.md`)**:
-   - Inspect `craft-classify.mjs --json` read-only, scoped rules, docs, code/contracts, Context, and Codebase impact first.
-   - **Clear**: continue without interrupting the user; carry verified facts and assumptions into plan and `requirements`.
-   - **Ambiguous** (vague goal/acceptance, counterexample divergence, term conflict, or hard-to-reverse trade-off): pause in BOTH `auto` and `manual` modes and ask all independent design-frontier questions in one round with recommended answers.
-2. **Isolate & Plan Gate**:
-   - Before edits, run `craft-worktree.mjs resolve --type <feature|bugfix|hotfix|docs> --topic "<task>"` (honor a user-specified branch, reuse an active Git worktree, or create `feat/csc-<YYYYMMDD>-<topic>` / `fix/csc-...`; see `references/branch-roles.md`).
-   - Run `craft-classify.mjs --gate plan --json --files ... --acceptance ...` (default to auto; pass `--mode manual` for human plan/acceptance gates; pass `--strict-lifecycle` only for mandatory 15-stage pre-edit locks; thresholds default 100 each).
-   - `manual` `WAIT_PLAN`: present a concise decision-only plan and wait for approval before `--approve-plan`. `auto` `IMPLEMENT`: execute within scope, stopping on ambiguity, missing authorization, or user pause.
-3. **Implement, Verify & Cover**:
-   - Follow `references/standards.md` (TDD, redlines, SQLi/DDL hard auto-fix via `write-guard`).
-   - Run `craft-verify.mjs --anti-gaming` (3-strike circuit breaker) and `craft-coverage.mjs --coverage <file> --base HEAD --include-untracked`.
-   - For multi-outcome delivery, use `craft-delivery.mjs drive` (`auto`) / `run` (`manual`), plus `map` / `stage` / `status` (`references/lifecycle.md`).
-4. **Independent Review, QA & Acceptance**:
-   - Run isolated read-only `craft-code-review` on the incremental diff until `LGTM`; collect independent `craft-product-qa` for behavior changes and run `docs-drift`.
-   - Run `craft-classify.mjs --gate acceptance --json` with the same task ID, files, acceptance items, `--verify-exit`, and `--review-verdict` (`WAIT_ACCEPTANCE` / `READY`; `stop-gate` guards unverified/unreviewed edits).
-5. **Git Delivery & Continuity**:
-   - Stage only approved task files, never force-push, and **ask the user before pushing to remote** target branches.
-   - Refresh progress via `craft-handoff.mjs brief`; use `craft-rollover` for rollover offers, `准备交接`, and `换个会话继续`. Close self-evolution via `craft-ctx feedback --from-verify`.
+1. **按任务体量选路径（不要一刀切）**：
+   - **轻改动 / 排查 / 文档 / 单测 / 低风险小修（≤2 文件且 ≤80 行、不涉及安全/SQL/DDL/核心契约）**：直接阅读修改并跑定向测试即可，不必走 `worktree` / `classify` / `coverage` / 独立子代理 Review。
+   - **常规与复杂改动**：先按需用 `craft-clarify` 自查歧义——清晰则直接推进，存在关键分歧时在 `auto`/`manual` 下均停下来一次性问清；涉及多文件或隔离开发时再用 `craft-worktree.mjs resolve`（遵守 user-specified branch，复用活跃 Git worktree，或新建 `feat/csc-...` / `fix/csc-...`）。
+2. **把耗时动作留到合适时机**：
+   - 开发中间阶段专注实现与快速定向验证；**待改动基本定型、准备交付前**再集中跑 `craft-verify.mjs --anti-gaming` 与增量覆盖率。
+   - 独立子代理 `craft-code-review` 默认按风险/规模智能触发（`review.mode=smart`：纯文档/纯测试/低风险小改默认自审放行，大改动或高风险路径在交付前审 **1 次**即可；可在 `.super-code/policy.json` 的 `review` 或 `SC_AUTO_REVIEW=always|smart|off` 调整）。
+   - 需显式门禁时使用 `craft-classify.mjs`（default to auto，可 `--mode manual` 触发 `WAIT_PLAN` / `WAIT_ACCEPTANCE`），多结果编排按需用 `craft-delivery.mjs`（`references/lifecycle.md`）。
+3. **安全底线与交付**：
+   - 安全/DDL 红线由 `write-guard` / `bash-guard` 兜底；精确暂存任务文件、禁止强推，合入或推送远端前 **ask the user before pushing to remote**。
 
-## CLIs (`<plugin_root>/bin/`) & Companions
-```bash
-node "<plugin_root>/bin/craft-classify.mjs" [--mode auto|manual] --gate plan|acceptance --json --files a.ts --acceptance "item"
-node "<plugin_root>/bin/craft-worktree.mjs" <resolve|topology|recent|start|resume|checkpoint|cleanup|overlays> [--root .] [--json]
-node "<plugin_root>/bin/craft-delivery.mjs" <drive|run|advance|stage|map|qa|status|session> --task-id ID --json
-node "<plugin_root>/bin/craft-verify.mjs" [--anti-gaming] [--coverage cov.lcov --include-untracked]
-node "<plugin_root>/bin/craft-coverage.mjs" --coverage coverage.lcov --base HEAD --include-untracked
-node "<plugin_root>/bin/craft-review.mjs" --json --req "<3-5 lines>" [--files a.ts]
-node "<plugin_root>/bin/craft-security.mjs" <scan-changes|scan-codebase|verify-finding> [--root .] [--json]
-node "<plugin_root>/bin/craft-ddl-check.mjs" [--root .] [--files a.sql] [--json]
-node "<plugin_root>/bin/craft-handoff.mjs" <brief|rollover|generate|validate|resume|clear> --root .
-```
-- Companion skills: `craft-clarify`, `craft-code-review`, `craft-security`, `craft-product-qa`, `craft-rollover`.
-- References: `clarify.md`, `standards.md`, `checks.md`, `lifecycle.md`, `cli-tools.md`, `branch-roles.md`, `ecosystem-routing.md`.
-- **Codex**: run `/hooks` once after installing or updating plugins to approve hook hashes.
+## 按需工具目录（`<plugin_root>/bin/`）
+- `craft-classify.mjs` / `craft-worktree.mjs` / `craft-delivery.mjs` — 计划与验收门禁、分支隔离、多阶段推进
+- `craft-verify.mjs` / `craft-coverage.mjs` — 脱水测试与增量行/分支覆盖率
+- `craft-review.mjs` / `craft-security.mjs` / `craft-ddl-check.mjs` — 独立审查回执、安全扫描、DDL 校验
+- `craft-handoff.mjs` / `craft-loop.mjs` / `init-policy.mjs` / `init-docs.mjs` — 交接续接、有界循环、策略与中文文档初始化
+- 配套技能：`craft-clarify`、`craft-code-review`、`craft-security`、`craft-product-qa`、`craft-rollover`；详单按需读 `references/`（`clarify.md`、`standards.md`、`checks.md`、`lifecycle.md`、`branch-roles.md`）。
+- **Codex**：首次安装或升级插件后执行一次 `/hooks` 确认钩子。

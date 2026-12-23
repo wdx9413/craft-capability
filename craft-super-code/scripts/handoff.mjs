@@ -172,10 +172,38 @@ function gitValue(root, args) {
 
 /** 自动采集工作区上下文快照；每个来源失败都写 unavailable，绝不编造。 */
 export function collectSnapshot(root) {
-  const branch = gitValue(root, ["rev-parse", "--abbrev-ref", "HEAD"]) || "unavailable";
-  const head = gitValue(root, ["rev-parse", "HEAD"]) || "unavailable";
-  const status = gitValue(root, ["status", "--porcelain"]);
-  const uncommitted = status === null ? "unavailable" : status === "" ? "(clean)" : status;
+  let branch = "unavailable";
+  let head = "unavailable";
+  let uncommitted = "unavailable";
+  // Single git call via porcelain v2 returns branch, HEAD OID, and dirty entries in 1 subprocess instead of 3.
+  const v2 = gitValue(root, ["status", "--porcelain=v2", "--branch"]);
+  if (v2 !== null) {
+    const dirtyLines = [];
+    for (const line of v2.split(/\r?\n/u)) {
+      if (!line) continue;
+      if (line.startsWith("# branch.oid ")) {
+        const oid = line.slice("# branch.oid ".length).trim();
+        head = oid === "(initial)" ? "unavailable" : oid;
+      } else if (line.startsWith("# branch.head ")) {
+        const b = line.slice("# branch.head ".length).trim();
+        branch = b === "(detached)" ? "HEAD" : b;
+      } else if (line.startsWith("# ")) {
+        continue;
+      } else if (line.startsWith("? ")) {
+        dirtyLines.push(`?? ${line.slice(2)}`);
+      } else if (line.startsWith("1 ") || line.startsWith("2 ")) {
+        const parts = line.split(" ");
+        const xy = (parts[1] || "??").replace(/\./gu, " ");
+        const filePath = line.startsWith("2 ") ? parts.slice(9).join(" ").split("\t")[0] : parts.slice(8).join(" ");
+        dirtyLines.push(`${xy} ${filePath}`);
+      } else if (line.startsWith("u ")) {
+        const parts = line.split(" ");
+        const xy = parts[1] || "UU";
+        dirtyLines.push(`${xy} ${parts.slice(10).join(" ")}`);
+      }
+    }
+    uncommitted = dirtyLines.length === 0 ? "(clean)" : dirtyLines.join("\n");
+  }
 
   const loopState = readJsonFile(path.join(root, ".super-code", "loop", "state.json"));
   const loop = loopState

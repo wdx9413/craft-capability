@@ -131,7 +131,13 @@ test("real plan acceptance preserves authorization and refuses stale evidence",t
   assert.equal(cli('classify', accept, 1).blockingReason, 'missing_coverage');
   const diffHash = computeTargetFingerprint(cwd).digest;
   recordTaskEvidence(cwd, 'coverage', { ok: true, diffHash, lines: { total: 1, covered: 1 }, branches: { total: 0, covered: 0 } }, { taskId: 'receipt' });
-  assert.equal(cli('classify', accept, 1).blockingReason, 'missing_review');
+  assert.equal(cli('classify', accept, 1).blockingReason, 'missing_acceptance_items');
+  // Strict mode enforces missing_review even on 1-line diff
+  const strictRes = spawnSync(process.execPath, [path.join(import.meta.dirname, 'classify.mjs'), '--root', cwd, '--json', ...accept], {
+    cwd, env: { ...process.env, SC_AUTO_REVIEW: 'always' }, encoding: 'utf8',
+  });
+  assert.equal(strictRes.status, 1);
+  assert.equal(JSON.parse(strictRes.stdout).blockingReason, 'missing_review');
   cli('craft-review', ['--record-verdict', 'LGTM', '--model', 'subagent']);
   assert.equal(cli('classify', accept, 1).blockingReason, 'missing_acceptance_items');
   assert.equal(cli('classify', ['--gate', 'acceptance', '--verify-exit', '3', ...args], 1).action, 'STOP_BREAKER');

@@ -14,7 +14,7 @@ export function projectPolicy(root, options = {}, previous, probe = false) {
   }
   const digest = createHash('sha256').update(raw).digest('hex');
   const thresholds = {}, sources = {}, overrides = {};
-  for (const section of [policy, policy.coverage, policy.docs, policy.ci?.coverage]) {
+  for (const section of [policy, policy.coverage, policy.docs, policy.review, policy.ci?.coverage]) {
     if (section !== undefined && (!section || typeof section !== 'object' || Array.isArray(section)))
       throw Error('Invalid project policy');
   }
@@ -38,6 +38,22 @@ export function projectPolicy(root, options = {}, previous, probe = false) {
     if (typeof dir !== 'string' || !dir.trim() || path.isAbsolute(dir) || dir.split(/[\\/]/).includes('..'))
       throw Error('Expected repository-relative docs paths');
   }
+  const rawLang = options.docsLanguage ?? process.env.SC_DOCS_LANGUAGE ?? policy.docs?.language ?? 'zh-CN';
+  if (typeof rawLang !== 'string' || !rawLang.trim()) throw Error('Invalid docs.language');
+  const docsLanguage = rawLang.trim();
+
+  const rawReviewMode = String(policy.review?.mode ?? 'smart').trim().toLowerCase();
+  if (!['smart', 'auto', 'always', 'off'].includes(rawReviewMode)) throw Error('Invalid review.mode');
+  const maxSmallFiles = policy.review?.maxSmallFiles ?? 2;
+  const maxSmallLines = policy.review?.maxSmallLines ?? 80;
+  if (!Number.isInteger(maxSmallFiles) || maxSmallFiles < 0) throw Error('Invalid review.maxSmallFiles');
+  if (!Number.isInteger(maxSmallLines) || maxSmallLines < 0) throw Error('Invalid review.maxSmallLines');
+  const review = {
+    mode: rawReviewMode === 'auto' ? 'smart' : rawReviewMode,
+    maxSmallFiles,
+    maxSmallLines,
+  };
+
   const authoritative = Object.keys(docs).filter(key => Object.hasOwn(policy.docs ?? {},key));
-  return {thresholds, sources, overrides, docs, authoritative, digest, invalid, scope: 'repository-diff'};
+  return {thresholds, sources, overrides, docs, docsLanguage, review, authoritative, digest, invalid, scope: 'repository-diff'};
 }
