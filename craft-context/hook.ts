@@ -11,6 +11,7 @@ import { existsSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from "node:url";
 import { recordTrace } from "craft-common-base/trace";
 import { CraftContextStore, formatSearchResults, type ContextSearchResult } from "./context-cli-store.ts";
+import { maybeThrottledHostSync, searchHostKnowledge } from "./host-memory-sync.ts";
 
 export const MAX_INJECT_CHARS = 1_200;
 
@@ -46,6 +47,20 @@ function captureForRecall(store: CraftContextStore, taskId?: string) {
   }
 }
 
+function appendHostRecall(baseText: string, prompt: string, cwd: string, currentHost: string, budget: number): string {
+  const remaining = budget - baseText.length - (baseText ? 1 : 0);
+  if (remaining < 120) return baseText;
+  try {
+    const hits = searchHostKnowledge(prompt, { cwd, currentHost, limit: 2 });
+    if (hits.length === 0) return baseText;
+    const lines = hits.map((h) => `[${h.sourceHost}/${h.scope}] ${h.title}: ${h.body.replace(/\s+/gu, " ").slice(0, 220)}`);
+    const extra = lines.join("\n").slice(0, remaining);
+    return baseText ? `${baseText}\n${extra}` : extra;
+  } catch {
+    return baseText;
+  }
+}
+
 export function handleContextHookPayload(
   payload: Record<string, unknown>,
   globalDir?: string,
@@ -54,6 +69,10 @@ export function handleContextHookPayload(
 ): Record<string, unknown> {
   // Antigravity native PreInvocation hook (camelCase protojson; only fire on invocationNum === 0).
   const isAntigravity = hostHint === "antigravity" || payload.hookEventName === "PreInvocation";
+  if (payload.hook_event_name === "SessionStart" || payload.hookEventName === "SessionStart") {
+    try { maybeThrottledHostSync(); } catch { /* fail open */ }
+    return {};
+  }
   if (isAntigravity) {
     if (payload.hookEventName !== undefined && payload.hookEventName !== "PreInvocation") return {};
     if (typeof payload.invocationNum === "number" && payload.invocationNum !== 0) return {};
@@ -71,7 +90,8 @@ export function handleContextHookPayload(
     const res = store.search(prompt, { currentPath: cwd, limit: 3, recordRecall: false, reconciled: true, taskId });
     const fullText = res.items.length > 0 ? formatSearchResults(res) : "";
     const sessionId = String(payload.session_id ?? payload.conversationId ?? '');
-    const { text, advised, displayed } = fitRecall(store, res, sessionId, maxInjectChars, [payload.nativeMemory, payload.projectRules], taskId);
+    const { text: baseText, advised, displayed } = fitRecall(store, res, sessionId, maxInjectChars, [payload.nativeMemory, payload.projectRules], taskId);
+    const text = appendHostRecall(baseText, prompt, cwd, "antigravity", maxInjectChars);
     if (displayed.length > 0) {
       store.recordDisplayEvent({
         query: prompt,
@@ -125,7 +145,9 @@ export function handleContextHookPayload(
   const res = store.search(prompt, { currentPath: cwd, limit: 3, recordRecall: false, reconciled: true, taskId });
   const fullText = res.items.length > 0 ? formatSearchResults(res) : "";
   const sessionId = String(payload.session_id ?? payload.conversationId ?? '');
-  const { text, advised, displayed } = fitRecall(store, res, sessionId, maxInjectChars, [payload.nativeMemory, payload.projectRules], taskId);
+  const { text: baseText, advised, displayed } = fitRecall(store, res, sessionId, maxInjectChars, [payload.nativeMemory, payload.projectRules], taskId);
+  const currentHost = hostHint === "codex" || hostHint === "claude" ? hostHint : (process.env.CODEX_THREAD_ID ? "codex" : "claude");
+  const text = appendHostRecall(baseText, prompt, cwd, currentHost, maxInjectChars);
   if (displayed.length > 0) {
     store.recordDisplayEvent({
       query: prompt,
@@ -167,7 +189,8 @@ async function main(): Promise<void> {
     process.stdout.write("{}\n");
     return;
   }
-  const hostHint = process.argv[2] === "antigravity" ? "antigravity" : undefined;
+  const argHost = process.argv[2];
+  const hostHint = argHost === "antigravity" || argHost === "codex" || argHost === "claude" ? argHost : undefined;
   let raw = "";
   for await (const chunk of process.stdin) raw += chunk;
   try {

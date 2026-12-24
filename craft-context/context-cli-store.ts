@@ -31,6 +31,7 @@ function getSqliteDatabaseSync(): typeof DatabaseSync {
 }
 import { portableRule, portableSource, recordProof, reopenProof, reviewRule } from './portable-experience.ts';
 import { projectIdentity } from '../../craft-common/craft-common-base/dist/identity.js';
+import { resolveCraftDataRoot, resolveProjectAnchor } from '../shared/project-anchor.mjs';
 import { Bm25Index } from "craft-common-base/bm25";
 import { loadCraftConfig } from "craft-common-base/craft-config";
 import { formatPipeLine } from "craft-common-base/compact-output";
@@ -820,7 +821,12 @@ export class CraftContextStore {
     if (identity.gitCommonDir) this.sharedTasks = path.join(identity.gitCommonDir,"craft","worktrees.json");
     this.defaultRepoScope = identity.defaultRepoScope;
     const cfg = loadCraftConfig(this.repoRoot).context;
-    const rawGlobal = options.globalDir ?? process.env.CRAFT_CTX_GLOBAL_DIR ?? cfg.globalDir ?? path.join(os.homedir(), ".craft-context");
+    const unifiedGlobal = path.join(resolveCraftDataRoot(), "global");
+    const legacyGlobal = path.join(os.homedir(), ".craft-context");
+    const defaultGlobal = process.env.CRAFT_DATA_DIR || fs.existsSync(path.join(unifiedGlobal, "index.yaml")) || !fs.existsSync(path.join(legacyGlobal, "index.yaml"))
+      ? unifiedGlobal
+      : legacyGlobal;
+    const rawGlobal = options.globalDir ?? process.env.CRAFT_CTX_GLOBAL_DIR ?? cfg.globalDir ?? defaultGlobal;
     this.globalDir = path.resolve(rawGlobal.startsWith("~/") ? path.join(os.homedir(), rawGlobal.slice(2)) : rawGlobal);
     if (!identity.gitCommonDir && (process.env.CRAFT_CTX_PROJECT_BINDING || fs.existsSync(path.join(this.repoRoot, '.git')))) {
       throw new Error('Cannot verify Git project identity');
@@ -831,7 +837,7 @@ export class CraftContextStore {
       if (!gitVerified) throw new Error('Cannot verify Git project identity');
       this.repositoryId = repositoryId;
       this.worktreeId = worktreeId;
-      const privateHome = options.globalDir ?? process.env.CRAFT_CTX_GLOBAL_DIR ?? path.join(os.homedir(), '.craft-context');
+      const privateHome = options.globalDir ?? process.env.CRAFT_CTX_GLOBAL_DIR ?? defaultGlobal;
       const privateRoot = path.resolve(privateHome.startsWith('~/') ? path.join(os.homedir(), privateHome.slice(2)) : privateHome);
       this.projectDir = path.join(privateRoot, 'projects', projectId);
       for (const dir of [privateRoot, path.dirname(this.projectDir), this.projectDir]) {
@@ -943,7 +949,7 @@ export class CraftContextStore {
   withWriter<T>(work: () => T): T {
     const locks: string[] = [];
     try {
-      for (const dir of new Set([path.join(this.repoRoot, '.craft', 'tmp'), ...(this.projectDir ? [path.dirname(path.dirname(this.projectDir))] : []), this.globalDir])) {
+      for (const dir of new Set([this.runtimeTmpDir(), ...(this.projectDir ? [path.dirname(path.dirname(this.projectDir))] : []), this.globalDir])) {
         if (dir === this.globalDir && !this.projectDir && !fs.existsSync(dir)) continue;
         fs.mkdirSync(dir, { recursive:true, mode:0o700 });
         const lock = path.join(dir, ".context-writer.lock");
@@ -962,22 +968,28 @@ export class CraftContextStore {
     }
   }
 
+  private runtimeTmpDir(): string {
+    const anchor = resolveProjectAnchor(this.repoRoot);
+    if (anchor.kind !== "ephemeral" || process.env.CRAFT_DATA_DIR) return anchor.worktreeTmpDir;
+    return path.join(this.repoRoot, ".craft", "tmp");
+  }
+
   private eventsPath(): string {
-    return path.join(this.repoRoot, ".craft", "tmp", "context-events.jsonl");
+    return path.join(this.runtimeTmpDir(), "context-events.jsonl");
   }
 
   private sessionReceiptPath(taskId?: string): string {
     if (taskId) {
       if (!/^[\w-][\w.-]*$/u.test(taskId)) throw new Error("Invalid task id");
-      const dir = path.join(this.repoRoot, ".craft", "tmp", "tasks", taskId);
+      const dir = path.join(this.runtimeTmpDir(), "tasks", taskId);
       if (fs.lstatSync(dir, {throwIfNoEntry:false})?.isSymbolicLink()) throw new Error("Task symlink rejected");
       return path.join(dir, "ctx-session.json");
     }
-    return path.join(this.repoRoot, ".craft", "tmp", "ctx-session.json");
+    return path.join(this.runtimeTmpDir(), "ctx-session.json");
   }
 
   private distillStatePath(): string {
-    return path.join(this.repoRoot, ".craft", "tmp", "ctx-distill-state.json");
+    return path.join(this.runtimeTmpDir(), "ctx-distill-state.json");
   }
 
   private tombstonesPath(tier: ContextScopeTier): string {
@@ -2549,9 +2561,11 @@ export class CraftContextStore {
     return { ok, skipped: skippedAll, results, message: results.map((r) => r.message).join("\n") };
   }
 
-  /** Remove consumed recovery drafts from `.craft/tmp/ctx-drafts.jsonl` once captured into a verified note. */
+  /** Remove consumed recovery drafts from `ctx-drafts.jsonl` once captured into a verified note. */
   private consumeMatchingDrafts(entry: ContextIndexEntry, body: string): number {
-    const draftsPath = path.join(this.repoRoot, ".craft", "tmp", "ctx-drafts.jsonl");
+    const primary = path.join(this.runtimeTmpDir(), "ctx-drafts.jsonl");
+    const legacy = path.join(this.repoRoot, ".craft", "tmp", "ctx-drafts.jsonl");
+    const draftsPath = fs.existsSync(primary) ? primary : legacy;
     if (!fs.existsSync(draftsPath)) return 0;
     const rawLines = fs.readFileSync(draftsPath, "utf8").split(/\r?\n/u).filter((l) => l.trim());
     if (rawLines.length === 0) return 0;
@@ -2607,7 +2621,11 @@ export class CraftContextStore {
     onlyIds?: readonly string[],
     options: { taskId?: string } = {},
   ): SessionFeedbackResult {
-    const tmp = path.join(this.repoRoot, ".craft", "tmp");
+    const primaryTmp = this.runtimeTmpDir();
+    const legacyTmp = path.join(this.repoRoot, ".craft", "tmp");
+    const tmp = fs.existsSync(path.join(primaryTmp, "verify-last.json")) || !fs.existsSync(path.join(legacyTmp, "verify-last.json"))
+      ? primaryTmp
+      : legacyTmp;
     const taskFile = options.taskId && /^[\w-][\w.-]*$/u.test(options.taskId)
       ? path.join(tmp, "tasks", options.taskId, "verify-last.json") : undefined;
     const verifyPath = taskFile && fs.existsSync(taskFile) ? taskFile : path.join(tmp, "verify-last.json");
@@ -3345,7 +3363,7 @@ export class CraftContextStore {
     }
 
     // Scrub affected IDs from local session receipt cache
-    const taskDir = path.join(this.repoRoot, ".craft", "tmp", "tasks");
+    const taskDir = path.join(this.runtimeTmpDir(), "tasks");
     const taskReceipts = fs.existsSync(taskDir) ? fs.readdirSync(taskDir, {withFileTypes:true})
       .filter(d=>d.isDirectory() && /^[\w-][\w.-]*$/u.test(d.name)).map(d=>this.sessionReceiptPath(d.name)) : [];
     for (const receiptPath of [this.sessionReceiptPath(), ...taskReceipts]) {
@@ -3543,7 +3561,9 @@ export class CraftContextStore {
 
   /** Read pending troubleshooting experience drafts captured by `craft-verify` after FAIL -> PASS recovery. */
   readPendingDrafts(): ContextDraftRecord[] {
-    const draftsPath = path.join(this.repoRoot, ".craft", "tmp", "ctx-drafts.jsonl");
+    const primary = path.join(this.runtimeTmpDir(), "ctx-drafts.jsonl");
+    const legacy = path.join(this.repoRoot, ".craft", "tmp", "ctx-drafts.jsonl");
+    const draftsPath = fs.existsSync(primary) ? primary : legacy;
     if (!fs.existsSync(draftsPath)) return [];
     const drafts: ContextDraftRecord[] = [];
     for (const line of fs.readFileSync(draftsPath, "utf8").split(/\r?\n/u)) {
@@ -3810,7 +3830,7 @@ export class CraftContextStore {
 
   capturePending(taskId?: string) {
     if (process.env.CRAFT_CTX_AUTO_LEARN === 'off') return 'disabled';
-    const dir = path.join(this.repoRoot, '.craft', 'tmp');
+    const dir = this.runtimeTmpDir();
     const target = path.dirname(this.sessionReceiptPath(taskId));
     const inputs = [...(this.sharedTasks ? [this.sharedTasks] : []), path.join(target, 'diagnose-ledger.json'),
       path.join(dir, 'ctx-drafts.jsonl'), path.join(dir, 'ctx-corrections.jsonl'),
@@ -4044,9 +4064,11 @@ export class CraftContextStore {
       }
     }
 
-    // 3. Confirmed root causes from `.craft/tmp/diagnose-ledger.json`
+    // 3. Confirmed root causes from `diagnose-ledger.json`
     if (selectedTask && !/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/u.test(selectedTask)) throw new Error("Invalid task");
-    const ledgerPath = path.join(this.repoRoot, ".craft", "tmp", ...(selectedTask ? ["tasks", selectedTask] : []), "diagnose-ledger.json");
+    const primaryLedger = path.join(this.runtimeTmpDir(), ...(selectedTask ? ["tasks", selectedTask] : []), "diagnose-ledger.json");
+    const legacyLedger = path.join(this.repoRoot, ".craft", "tmp", ...(selectedTask ? ["tasks", selectedTask] : []), "diagnose-ledger.json");
+    const ledgerPath = fs.existsSync(primaryLedger) ? primaryLedger : legacyLedger;
     if (fs.existsSync(ledgerPath)) {
       try {
         const parsed = JSON.parse(fs.readFileSync(ledgerPath, "utf8")) as unknown;
@@ -4104,8 +4126,10 @@ export class CraftContextStore {
       }
     }
 
-    // 4. Explicit user-correction drafts from `.craft/tmp/ctx-corrections.jsonl`
-    const correctionsPath = path.join(this.repoRoot, ".craft", "tmp", "ctx-corrections.jsonl");
+    // 4. Explicit user-correction drafts from `ctx-corrections.jsonl`
+    const primaryCorr = path.join(this.runtimeTmpDir(), "ctx-corrections.jsonl");
+    const legacyCorr = path.join(this.repoRoot, ".craft", "tmp", "ctx-corrections.jsonl");
+    const correctionsPath = fs.existsSync(primaryCorr) ? primaryCorr : legacyCorr;
     if (fs.existsSync(correctionsPath)) {
       for (const line of fs.readFileSync(correctionsPath, "utf8").split(/\r?\n/u)) {
         const trimmed = line.trim();

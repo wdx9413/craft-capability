@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { classifyChangedFiles, computeTargetFingerprint } from "./diff-fingerprint.mjs";
+import { findRuntimeFile, resolveRuntimeTmpDir } from "./runtime-paths.mjs";
 
 // Compare counts before rounding for display. Divide last so 161/250 meets 64.4%.
 export function meetsThreshold(covered, total, threshold) {
@@ -118,10 +119,11 @@ export function getHeadSha(root) {
 }
 
 export function getTaskDir(root, taskId) {
-  let cursor = root;
-  for (const part of [".craft","tmp","tasks",sanitizeTaskId(taskId)]) {
-    cursor = path.join(cursor,part);
-    if (fs.lstatSync(cursor,{throwIfNoEntry:false})?.isSymbolicLink()) throw new Error("Unsafe task directory");
+  const base = resolveRuntimeTmpDir(root);
+  let cursor = base;
+  for (const part of ["tasks", sanitizeTaskId(taskId)]) {
+    cursor = path.join(cursor, part);
+    if (fs.lstatSync(cursor, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("Unsafe task directory");
   }
   return cursor;
 }
@@ -206,24 +208,26 @@ export function readTaskState(root, options = {}) {
   const nowMs = options.nowMs ?? Date.now();
   const ttlMs = options.ttlMs ?? TASK_TTL_MS;
   const currentBranch = options.currentBranch !== undefined ? options.currentBranch : getCurrentBranch(resolvedRoot);
-  const tmpDir = path.join(resolvedRoot, ".craft", "tmp");
+  const tmpDir = resolveRuntimeTmpDir(resolvedRoot);
 
   let task = null;
   let source = "none";
   let taskId = options.taskId ? sanitizeTaskId(options.taskId) : null;
 
   if (taskId) {
-    task = readJsonSafe(path.join(getTaskDir(resolvedRoot, taskId), "state.json"));
+    task = readJsonSafe(path.join(getTaskDir(resolvedRoot, taskId), "state.json"))
+      || readJsonSafe(path.join(resolvedRoot, ".craft", "tmp", "tasks", taskId, "state.json"));
     if (task) source = "task";
   } else {
-    const active = readJsonSafe(path.join(tmpDir, "active-task.json"));
+    const active = readJsonSafe(findRuntimeFile(resolvedRoot, "active-task.json"));
     if (active && typeof active.taskId === "string" && active.taskId.trim()) {
       taskId = sanitizeTaskId(active.taskId);
-      task = readJsonSafe(path.join(getTaskDir(resolvedRoot, taskId), "state.json"));
+      task = readJsonSafe(path.join(getTaskDir(resolvedRoot, taskId), "state.json"))
+        || readJsonSafe(path.join(resolvedRoot, ".craft", "tmp", "tasks", taskId, "state.json"));
       if (task) source = "task";
     }
     if (!task) {
-      const legacy = readJsonSafe(path.join(tmpDir, "task-gate.json"));
+      const legacy = readJsonSafe(findRuntimeFile(resolvedRoot, "task-gate.json"));
       if (legacy) {
         task = legacy;
         source = "legacy";
@@ -274,7 +278,7 @@ export function writeTaskState(root, input, options = {}) {
   const branch = input.branch !== undefined ? input.branch : getCurrentBranch(resolvedRoot);
   const currentHead = input.baseSha !== undefined ? input.baseSha : getHeadSha(resolvedRoot);
 
-  const tmpDir = path.join(resolvedRoot, ".craft", "tmp");
+  const tmpDir = resolveRuntimeTmpDir(resolvedRoot);
   const existingActive = !input.taskId ? readTaskState(resolvedRoot, { currentBranch: branch }) : null;
   let taskId;
   if (input.taskId) {
@@ -385,11 +389,11 @@ export function updateDeliveryStatus(root, deliveryStatus, options = {}) {
   if (!stateInfo.exists) return null;
   const nowIso = options.nowIso || new Date().toISOString();
   const nextTask = { ...stateInfo.task, deliveryStatus, updatedAt: nowIso };
-  const tmpDir = path.join(resolvedRoot, ".craft", "tmp");
+  const tmpDir = resolveRuntimeTmpDir(resolvedRoot);
   if (stateInfo.source === "task" && stateInfo.taskId) {
     writeJsonAtomic(path.join(getTaskDir(resolvedRoot, stateInfo.taskId), "state.json"), nextTask);
   }
-  const legacyPath = path.join(tmpDir, "task-gate.json");
+  const legacyPath = findRuntimeFile(resolvedRoot, "task-gate.json");
   const legacy = readJsonSafe(legacyPath);
   if (legacy && (!stateInfo.taskId || !legacy.taskId || legacy.taskId === stateInfo.taskId)) {
     writeJsonAtomic(legacyPath, { ...legacy, deliveryStatus, updatedAt: nowIso });
@@ -399,7 +403,7 @@ export function updateDeliveryStatus(root, deliveryStatus, options = {}) {
 
 export function recordTaskEvidence(root, kind, receipt, options = {}) {
   const resolvedRoot = path.resolve(root);
-  const tmpDir = path.join(resolvedRoot, ".craft", "tmp");
+  const tmpDir = resolveRuntimeTmpDir(resolvedRoot);
   const activeState = readTaskState(resolvedRoot, { taskId: options.taskId });
   const taskId = options.taskId ? sanitizeTaskId(options.taskId) : activeState.taskId;
   const branch = receipt.branch !== undefined ? receipt.branch : getCurrentBranch(resolvedRoot);
@@ -438,7 +442,7 @@ export function readTaskEvidence(root, kind, options = {}) {
     const task = readJsonSafe(path.join(getTaskDir(resolvedRoot, taskId), "state.json"));
     return task?.planHash === perTask.planHash && task?.planVersion === perTask.planVersion && perTask.taskId === taskId ? perTask : null;
   }
-  const legacy = readJsonSafe(path.join(resolvedRoot, ".craft", "tmp", `${kind}-last.json`));
+  const legacy = readJsonSafe(findRuntimeFile(resolvedRoot, `${kind}-last.json`));
   if (!legacy) return null;
 
   return legacy;
@@ -449,7 +453,7 @@ export function bumpTaskReworkCounter(root, key, maxRounds, options = {}) {
   const taskId = options.taskId ? sanitizeTaskId(options.taskId) : null;
   const counterPath = taskId
     ? path.join(getTaskDir(resolvedRoot, taskId), "stop-rework.json")
-    : path.join(resolvedRoot, ".craft", "tmp", "stop-rework.json");
+    : path.join(resolveRuntimeTmpDir(resolvedRoot), "stop-rework.json");
   const prev = readJsonSafe(counterPath);
   const count = prev && prev.key === key ? prev.count + 1 : 1;
   writeJsonAtomic(counterPath, { key, count, taskId, at: new Date().toISOString() });
@@ -459,7 +463,7 @@ export function bumpTaskReworkCounter(root, key, maxRounds, options = {}) {
 export function clearTaskReworkCounter(root, options = {}) {
   const resolvedRoot = path.resolve(root);
   const taskId = options.taskId ? sanitizeTaskId(options.taskId) : null;
-  const paths = [path.join(resolvedRoot, ".craft", "tmp", "stop-rework.json")];
+  const paths = [path.join(resolveRuntimeTmpDir(resolvedRoot), "stop-rework.json"), path.join(resolvedRoot, ".craft", "tmp", "stop-rework.json")];
   if (taskId) paths.push(path.join(getTaskDir(resolvedRoot, taskId), "stop-rework.json"));
   for (const p of paths) {
     if (fs.existsSync(p)) fs.rmSync(p, { force: true });

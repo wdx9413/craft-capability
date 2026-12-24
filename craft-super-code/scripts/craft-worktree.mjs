@@ -35,7 +35,7 @@ const USAGE = [
   "  recover --task ID [--snapshot HASH] [--apply --path NEW_DIR]",
   "  status   [--root DIR] [--json]",
   "  topology [--root DIR] [--json]",
-  "  resolve  [--root DIR] [--type feature|bugfix|hotfix|refactor|docs] [--topic TEXT] [--branch NAME] [--group NAME] [--isolation auto|branch|worktree] [--new] [--json]",
+  "  resolve  [--root DIR] [--type feature|bugfix|hotfix|refactor|docs] [--topic TEXT] [--branch NAME] [--group NAME] [--repos a,b] [--isolation auto|branch|worktree] [--new] [--apply] [--json]",
   "  register --branch NAME [--path DIR] --topic TEXT [--type TYPE] [--root DIR] [--json]",
   "  cleanup  [--branch NAME] [--apply] [--force] [--root DIR] [--json]",
   "  overlays [--stage all|plan|implement|verify|review] [--files a,b] [--root DIR] [--json]",
@@ -60,6 +60,7 @@ function run(argv) {
   let wtPath = "";
   let stage = "all";
   let files = [];
+  let repos = [];
   let apply = false;
   let force = false;
   let json = false;
@@ -80,6 +81,7 @@ function run(argv) {
     else if (arg === "--path") wtPath = argv[++i] || "";
     else if (arg === "--stage") stage = argv[++i] || "all";
     else if (arg === "--files") files = String(argv[++i] || "").split(",").map((s) => s.trim()).filter(Boolean);
+    else if (arg === "--repos") repos = String(argv[++i] || "").split(",").map((s) => s.trim()).filter(Boolean);
     else if (arg === "--apply") apply = true;
     else if (arg === "--force") force = true;
     else if (arg === "--new") opts.forceNew = true;
@@ -91,7 +93,7 @@ function run(argv) {
   if (opts.dry && !["cleanup","recover"].includes(cmd)) throw Error("Unsupported --dry-run");
   if (opts.days && !/^[1-9]\d{0,3}$/u.test(opts.days)) throw Error("Invalid days");
   root=path.resolve(root);
-  Object.assign(opts,{branch,topic,path:wtPath,worktreePath:wtPath,apply,demandType});
+  Object.assign(opts,{branch,topic,path:wtPath,worktreePath:wtPath,apply,demandType,repos});
   if (["list","history","doctor","recent","checkpoint","resume","release","claim","recover","archive"].includes(cmd)) {
     return result(taskCommand(root,cmd,opts,listActiveWorktrees(root)));
   }
@@ -137,19 +139,23 @@ function run(argv) {
   if (cmd === "resolve") {
     const resolved = resolveMultiRepoDecision(root, opts);
     if (resolved.multiRepo) {
+      const fmtWarn = (w) => w?.length ? ` | WARN_DIVERGE=[${w.map((x) => `${x.branch}:+${x.ahead}/-${x.behind}`).join(",")}]` : "";
       return {
         exitCode: 0,
         output: json
           ? JSON.stringify(resolved, null, 2)
-          : resolved.repos.map((r) => `DECISION | ${r.name} | ${r.action} | branch=${r.branch} | path=${r.worktreePath} | ${r.reason}`).join("\n"),
+          : resolved.repos.map((r) => `DECISION | ${r.name} | ${r.action}${r.applied ? "(applied)" : ""} | branch=${r.branch} | path=${r.worktreePath} | ${r.reason}${fmtWarn(r.divergenceWarnings)}`).join("\n"),
       };
     }
     const decision = resolved.decision;
+    const warnText = decision.divergenceWarnings?.length
+      ? ` | WARN_DIVERGE=[${decision.divergenceWarnings.map((x) => `${x.branch}:+${x.ahead}/-${x.behind}`).join(",")}]`
+      : "";
     return {
       exitCode: 0,
       output: json
         ? JSON.stringify(decision, null, 2)
-        : `DECISION | ${decision.action} | branch=${decision.branch} | path=${decision.worktreePath} | ${decision.reason}`,
+        : `DECISION | ${decision.action}${decision.applied ? "(applied)" : ""} | branch=${decision.branch} | path=${decision.worktreePath} | ${decision.reason}${warnText}`,
     };
   }
 

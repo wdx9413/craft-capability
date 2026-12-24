@@ -18,6 +18,7 @@ import {
   parseLcov,
   runCoverageGate,
 } from "./craft-coverage.mjs";
+import { resolveRuntimeTmpDir } from "./lib/runtime-paths.mjs";
 import { decideWriteGuard, processRawWriteGuard, runWriteGuardCli } from "../hooks/write-guard.mjs";
 import { decideStopGate, processRawStopGate, runStopGateCli } from '../hooks/stop-gate.mjs';
 import { handleContextMonitor, processRawContextMonitor, runContextMonitorCli } from "../hooks/context-monitor.mjs";
@@ -117,7 +118,7 @@ test("craft-coverage evaluates changed lines AND branches across LCOV, Cobertura
     fs.writeFileSync(lcovFile, "SF:a.js\nDA:1,1\nBRDA:1,0,0,1\nend_of_record\nSF:new.js\nDA:1,1\nend_of_record\n", "utf8");
     const passRes = runCoverageGate({ coverage: lcovFile, root, base: "HEAD", diff: null, includeUntracked: true, lineThreshold: 100, branchThreshold: 100 });
     assert.equal(passRes.exitCode, 0);
-    assert.equal(JSON.parse(fs.readFileSync(path.join(root, ".craft", "tmp", "coverage-last.json"), "utf8")).ok, true);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(resolveRuntimeTmpDir(root), "coverage-last.json"), "utf8")).ok, true);
 
     // Cobertura & JaCoCo via runCoverageGate + --diff
     const diffFile = path.join(root, "d.patch");
@@ -430,7 +431,7 @@ test('craft-handoff rollover generates handoff and only explicitly spawns same-w
     const first = await prepare();
     assert.equal(first.targetHost, 'antigravity');
     assert.notEqual(first.handoffPath, (await prepare()).handoffPath);
-    assert.ok(fs.existsSync(path.join(root, first.handoffPath)));
+    assert.ok(fs.existsSync(path.resolve(root, first.handoffPath)));
     assert.equal(fs.existsSync(path.join(root, '.super-code', 'handoff-index.json')), false);
     assert.equal(calls, 0);
     // Antigravity CreateConversation success
@@ -528,7 +529,7 @@ test('craft-handoff rollover generates handoff and only explicitly spawns same-w
 
     // CLI main dispatch (help, passthrough, unknown, rollover text/json/created)
     assert.equal(await handoffCliMain([]), 0);
-    assert.equal(await handoffCliMain(['validate', '--root', root, '--input', path.join(root, first.handoffPath)]), 0);
+    assert.equal(await handoffCliMain(['validate', '--root', root, '--input', path.resolve(root, first.handoffPath)]), 0);
     assert.equal(await handoffCliMain(['rollover', '--root', root, '--data', JSON.stringify({ generated_at: 'invalid' })]), 2);
     assert.equal(await handoffCliMain(["unknown"]), 2);
     assert.equal(await handoffCliMain(['rollover', '--root', root, '--data', '{']), 2);
@@ -634,7 +635,7 @@ test('a selected handoff takes precedence over a workspace index', async t => {
   const prepared = await runRollover({ root, host: 'claude' }, { env: {} });
   process.env.SC_HANDOFF_FILE = prepared.handoffPath;
   assert.ok(buildRecoverySummary(root).includes(prepared.handoffPath));
-  fs.unlinkSync(path.join(root, prepared.handoffPath));
+  fs.unlinkSync(path.resolve(root, prepared.handoffPath));
   assert.ok(!buildRecoverySummary(root).includes(prepared.handoffPath));
   process.env.SC_HANDOFF_FILE = '../invalid';
   assert.ok(!buildRecoverySummary(root).includes('../invalid'));

@@ -38,6 +38,11 @@ import { runCoverageGate } from "./craft-coverage.mjs";
 import { computeTargetFingerprint } from "./lib/diff-fingerprint.mjs";
 import { sanitizeTaskId, getTaskDir, readTaskState, recordTaskEvidence, updateDeliveryStatus } from "./lib/task-state.mjs";
 import { scanChanges as scanSecurityChanges } from "./craft-security.mjs";
+import { projectPolicy } from "./lib/project-policy.mjs";
+import { refineCommandsIncrementally, scanDiffSimplicity } from "./lib/incremental-verify.mjs";
+import { detectMavenRetryAction, prepareVerifyEnv } from "./lib/env-learner.mjs";
+import { findRuntimeFile, resolveRuntimeTmpDir } from "./lib/runtime-paths.mjs";
+import { readEnvProfile, resetEnvProfile, writeEnvProfile } from "../../shared/project-anchor.mjs";
 
 export function parseVerifyArgs(argv) {
   const args = {
@@ -54,6 +59,10 @@ export function parseVerifyArgs(argv) {
     coverage: null,
     includeUntracked: false,
     checkAllScripts: false,
+    full: false,
+    incremental: false,
+    showEnv: false,
+    resetEnv: false,
     probe: false,
     reset: false,
     json: false,
@@ -77,6 +86,10 @@ export function parseVerifyArgs(argv) {
     else if (arg === "--coverage") args.coverage = argv[++i];
     else if (arg === "--include-untracked") args.includeUntracked = true;
     else if (arg === "--check-all-scripts") args.checkAllScripts = true;
+    else if (arg === "--full") args.full = true;
+    else if (arg === "--incremental") args.incremental = true;
+    else if (arg === "--show-env") args.showEnv = true;
+    else if (arg === "--reset-env") args.resetEnv = true;
     else if (arg === "--probe") args.probe = true;
     else if (arg === "--reset-breaker") args.reset = true;
     else if (arg === "--json") args.json = true;
@@ -157,17 +170,19 @@ export function probeProjectProfile(repoRoot) {
     commands,
     notes,
   };
-  const dir = path.join(repoRoot, ".craft");
+  const dir = resolveRuntimeTmpDir(repoRoot);
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, "profile.json"), `${JSON.stringify(profile, null, 2)}\n`, "utf8");
   return profile;
 }
 
 function readCachedProfileCommands(repoRoot, mode) {
-  const file = path.join(repoRoot, ".craft", "profile.json");
-  if (!fs.existsSync(file)) return [];
+  const file = findRuntimeFile(repoRoot, "profile.json");
+  const legacyFile = path.join(repoRoot, ".craft", "profile.json");
+  const chosen = fs.existsSync(file) ? file : legacyFile;
+  if (!fs.existsSync(chosen)) return [];
   try {
-    const profile = JSON.parse(fs.readFileSync(file, "utf8"));
+    const profile = JSON.parse(fs.readFileSync(chosen, "utf8"));
     const cmds = profile?.commands || {};
     if (mode === "all") return [cmds.lint, cmds.typecheck, cmds.build, cmds.test].filter(Boolean);
     return typeof cmds[mode] === "string" && cmds[mode] ? [cmds[mode]] : [];
@@ -230,11 +245,11 @@ export function resolveVerifyCommands(repoRoot, mode, explicitCmd, craftConfig, 
   }
 }
 
-function defaultExec(command, cwd, timeoutMs, coverage = process.env.NODE_V8_COVERAGE) {
+function defaultExec(command, cwd, timeoutMs, coverage = process.env.NODE_V8_COVERAGE, extraEnv = null) {
   const started = Date.now();
   const res = spawnSync(command, {
     shell: true,
-    env: { ...process.env, NODE_TEST_CONTEXT: undefined, NODE_V8_COVERAGE: coverage },
+    env: { ...process.env, ...(extraEnv || {}), NODE_TEST_CONTEXT: undefined, NODE_V8_COVERAGE: coverage },
     cwd,
     timeout: timeoutMs,
     encoding: "utf8",
@@ -269,7 +284,9 @@ export function summarizePassCount(rawOutput, commandCount) {
 
 /** Read unconsumed `craft-ctx` recall receipt so `craft-verify` can surface feedback hints. */
 export function readActiveContextSession(repoRoot, taskId) {
-  const receiptPath = path.join(taskId ? getTaskDir(repoRoot, taskId) : path.join(repoRoot, ".craft", "tmp"), "ctx-session.json");
+  const receiptPath = taskId
+    ? path.join(getTaskDir(repoRoot, taskId), "ctx-session.json")
+    : findRuntimeFile(repoRoot, "ctx-session.json");
   if (!fs.existsSync(receiptPath)) return [];
   try {
     const data = JSON.parse(fs.readFileSync(receiptPath, "utf8"));
@@ -304,7 +321,7 @@ function buildEvidenceMeta(beforeFp, afterFp, status) {
 }
 
 function appendRecoveryDraft(repoRoot, failureEntry, commands, nowIso, taskId) {
-  const tmpDir = path.join(repoRoot, ".craft", "tmp");
+  const tmpDir = resolveRuntimeTmpDir(repoRoot);
   fs.mkdirSync(tmpDir, { recursive: true });
   const draftsPath = path.join(tmpDir, "ctx-drafts.jsonl");
   const clean = new Sanitizer(EXTENDED_RULES, () => '[REDACTED]');
@@ -380,6 +397,15 @@ export function runVerify(options, deps = {}) {
     };
   }
 
+  if (options.resetEnv) {
+    const { anchor } = resetEnvProfile(repoRoot);
+    return { exitCode: 0, ok: true, breakerOpen: false, anchor, text: `ENV_RESET | ${anchor.slug} (${anchor.envFile})` };
+  }
+  if (options.showEnv) {
+    const { anchor, env } = readEnvProfile(repoRoot);
+    return { exitCode: 0, ok: true, breakerOpen: false, anchor, env, text: env ? `ENV | ${anchor.slug} | ${JSON.stringify(env)}` : `ENV | ${anchor.slug} | (empty)` };
+  }
+
   if (options.probe) {
     const profile = probeProjectProfile(repoRoot);
     const cmdList = Object.entries(profile.commands).map(([k, v]) => `${k}=${v}`).join(", ") || "(none)";
@@ -387,8 +413,8 @@ export function runVerify(options, deps = {}) {
     return { exitCode: 0, ok: true, breakerOpen: false, profile, text: `PROBED | stacks=${profile.stacks.join(",") || "unknown"} | ${cmdList}${noteText}` };
   }
 
-  const commands = resolveVerifyCommands(repoRoot, options.mode, options.command, craftConfig, options.checkAllScripts === true);
-  if (commands.length === 0) {
+  const rawCommands = resolveVerifyCommands(repoRoot, options.mode, options.command, craftConfig, options.checkAllScripts === true);
+  if (rawCommands.length === 0) {
     return {
       exitCode: 2,
       ok: false,
@@ -396,6 +422,23 @@ export function runVerify(options, deps = {}) {
       text: "craft-verify: no verification command configured (.craft/config.yaml) or detected",
     };
   }
+  let policyVerify = { scope: "incremental", mavenDisableJacocoCheck: true };
+  try {
+    policyVerify = projectPolicy(repoRoot, {}, undefined, true).verify || policyVerify;
+  } catch { /* fall back to default incremental policy */ }
+  const incrementalPlan = refineCommandsIncrementally(repoRoot, rawCommands, {
+    explicitCmd: Boolean(options.command),
+    full: options.full === true,
+    verifyScope: options.incremental === true ? "incremental" : policyVerify.scope,
+    mavenDisableJacocoCheck: policyVerify.mavenDisableJacocoCheck,
+    mode: options.mode,
+    baseRef,
+    changedFiles: deps.changedFiles,
+  });
+  const envPrep = prepareVerifyEnv(repoRoot, incrementalPlan.commands, { resolveJavaHome: deps.resolveJavaHome });
+  const commands = envPrep.commands;
+  const extraEnv = envPrep.extraEnv;
+  const envNotes = [...envPrep.envNotes];
 
   const timeoutMs = Number.isSafeInteger(options.timeoutMs) && options.timeoutMs > 0
     ? options.timeoutMs
@@ -412,14 +455,35 @@ export function runVerify(options, deps = {}) {
   const testCommands = [];
   const assertionEvidence = [];
   const nodeExecution = [];
-  for (const cmd of commands) {
-    const res = runAntiGaming && /^node --test /u.test(cmd)
-      ? collectAssertions(cmd, repoRoot, (directory) => execFn(cmd, repoRoot, timeoutMs, directory))
-      : execFn(cmd, repoRoot, timeoutMs);
+  for (let idx = 0; idx < commands.length; idx += 1) {
+    let cmd = commands[idx];
+    let res = runAntiGaming && /^node --test /u.test(cmd)
+      ? collectAssertions(cmd, repoRoot, (directory) => execFn(cmd, repoRoot, timeoutMs, directory, extraEnv))
+      : execFn(cmd, repoRoot, timeoutMs, process.env.NODE_V8_COVERAGE, extraEnv);
+    let raw = [res.stdout, res.stderr, res.error].filter(Boolean).join("\n");
+    if (res.exitCode !== 0) {
+      const retry = detectMavenRetryAction(cmd, raw, repoRoot, {
+        resolveJavaHome: deps.resolveJavaHome,
+        currentJavaHome: extraEnv.JAVA_HOME,
+        homeDir: deps.homeDir,
+      });
+      if (retry) {
+        const retryEnv = { ...extraEnv, ...retry.extraEnv };
+        const retryRes = execFn(retry.command, repoRoot, timeoutMs, process.env.NODE_V8_COVERAGE, retryEnv);
+        totalDurationMs += res.durationMs;
+        if (retryRes.exitCode === 0) {
+          cmd = retry.command;
+          commands[idx] = cmd;
+          res = retryRes;
+          raw = [res.stdout, res.stderr, res.error].filter(Boolean).join("\n");
+          writeEnvProfile(repoRoot, retry.patch);
+          envNotes.push(`env_learned(${retry.kind})`);
+        }
+      }
+    }
     if (res.assertionEvidence) assertionEvidence.push(res.assertionEvidence);
     totalDurationMs += res.durationMs;
     deps.beforePersist?.();
-    const raw = [res.stdout, res.stderr, res.error].filter(Boolean).join("\n");
     // Only link explicit test files from successful runner invocations reporting actual passes.
     if (res.exitCode === 0 && res.assertionsRun !== false && !/(?:\b[1-9]\d* (?:skipped|deselected|todo|pending|xfailed)\b|(?:ℹ|#) (?:skipped|todo|cancelled) [1-9]\d*\b|#\s*(?:skip|todo)\b(?!\s+0\b)|--- SKIP:|\[no tests to run\])/imu.test(raw) &&
         /^(?:node --test |(?:python3? -m )?pytest |go test |(?:npx )?(?:vitest|jest) )/u.test(cmd) &&
@@ -472,7 +536,9 @@ export function runVerify(options, deps = {}) {
           ctx_session_active: activeCtxIds.length > 0,
         },
       });
-      if (breaker.strikes === 2 && !breaker.tripped) bodyLines.push('Repeated failure. Change the approach or collect new evidence before retrying.');
+      if (breaker.strikes === 2 && !breaker.tripped) {
+        bodyLines.push("STRIKE 2 (Attack the Premise): 同类错误已连续失败 2 次。第 3 次尝试前先用 1 句话写出并反驳你的隐含前提，核对真实输入/状态证据后再改。");
+      }
       if (breaker.tripped) {
         bodyLines.push("", formatBreakerDiagnosis(breaker, strikeLimit));
         return { exitCode: 3, ok: false, breakerOpen: true, text: bodyLines.join("\n"), signature: dehydrated.signature, fullLog: saved.relativePath, state: breaker, ctxSessionIds: activeCtxIds };
@@ -637,7 +703,14 @@ export function runVerify(options, deps = {}) {
   }, taskId);
   const summary = summarizePassCount(combinedRaw, commands.length);
   const passBase = formatVerifyPass(summary, totalDurationMs);
-  const passParts = [passBase];
+  const passParts = [passBase, ...incrementalPlan.notes, ...envNotes];
+  const simplicityFindings = deps.simplicityScan
+    ? deps.simplicityScan(repoRoot, baseRef)
+    : scanDiffSimplicity(repoRoot, baseRef);
+  if (simplicityFindings.length > 0) {
+    const items = simplicityFindings.slice(0, 3).map((f) => `${f.file}:${f.line} ${f.kind}${f.detail ? `(${f.detail})` : ""}`).join(", ");
+    passParts.push(`simplicity_hint: ${items}`);
+  }
   for (const proof of assertionEvidence) {
     if (proof.reason !== 'verified') passParts.push(`断言证据未通过 (${proof.reason})`);
   }
@@ -677,7 +750,7 @@ export function main(argv = process.argv.slice(2)) {
     return 2;
   }
   if (options.help) {
-    process.stdout.write("Usage: craft-verify [--root DIR] [--mode all|build|lint|typecheck|test] [--cmd CMD] [--max-lines N] [--anti-gaming|--no-anti-gaming] [--reset-breaker] [--json]\n");
+    process.stdout.write("Usage: craft-verify [--root DIR] [--mode all|build|lint|typecheck|test] [--cmd CMD] [--full|--incremental] [--show-env|--reset-env] [--max-lines N] [--anti-gaming|--no-anti-gaming] [--reset-breaker] [--json]\n");
     return 0;
   }
   const result = runVerify(options);

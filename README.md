@@ -1,23 +1,19 @@
-# Craft Capability 0.40.0
+# Craft Capability
 
-[Super Code 交付流程](craft-super-code/references/lifecycle.md)按需求场景安排交付项，核对实现、测试、增量覆盖率和独立验收。可绑定原始需求清单。受保护 CI 可进一步核验修复前后的断言与评审、验收签名。
-
-Super Code 支持带交接的「换个会话继续」。默认压缩三次后提醒，保留原工作区，新会话核验成功才移交受管租约。原生选项和自动打开取决于宿主支持。
-
-面向 Claude Code、Codex 和 Antigravity 的六个独立 CLI 插件。宿主通过命令和 Hook 按需调用。无需后台 MCP 服务。
+面向 Claude Code、Codex 和 Antigravity 的六个独立 CLI 插件，按需通过命令和 Hook 调用，无需后台 MCP 服务。核心领域词汇见 [GLOSSARY.md](GLOSSARY.md)，架构决策见 [docs/adr/](docs/adr/)，统一存储与跨端记忆规格见 [docs/storage-and-memory-spec.md](docs/storage-and-memory-spec.md)。
 
 [六个插件的定位与能力边界](docs/capability-boundaries.md)说明各插件负责的事实和决策。目标系统的运行观测（Runtime）归入 Super Code，供诊断、验证和交付共用，设计上不依赖特定企业平台或 Skill。
 
 | 插件 | 入口 | 用途 |
 | --- | --- | --- |
-| craft-context | craft-ctx | 记忆、笔记、经验和知识的检索、采用、验证、晋升和撤销 |
-| craft-super-code | craft-classify、craft-verify、craft-coverage、craft-review、craft-delivery | 分级、授权、验证、评审、独立验收和交接，含 craft-git、craft-contract、craft-diagnose |
-| craft-codebase | craft-cb | 语义位置、依赖、变更影响与测试定位 |
-| craft-slim | craft-slim | 对受支持的命令输出分级压缩，保留错误和退出状态 |
+| craft-context | craft-ctx | 跨端记忆总线（`Knowledge` 热知识、`SessionArchive` 冷档案、`EnvProfile` 本机环境）与 `sync-hosts` / `env` |
+| craft-super-code | craft-classify、craft-verify、craft-coverage、craft-review、craft-worktree、craft-handoff | 默认增量验证、本机环境自学习、多模块覆盖率合并、一步工作树、安全/DDL 门禁与反过度设计澄清 |
+| craft-codebase | craft-cb | 符号级切片、依赖、调用影响面与热点扫描（索引隔离于 `~/.craft_data/`） |
+| craft-slim | craft-slim | 命令输出脱水压缩，保留关键错误与退出码（原文缓存隔离于 `~/.craft_data/`） |
 | craft-usage | craft-usage | 三端 Token、费用估算、Trace 和会话审计 |
-| craft-datasec | hook | 默认仅检查手机号和邮箱，附件和扩展规则按需开启 |
+| craft-datasec | hook | 默认仅自动脱敏手机号与邮箱（不阻塞），支持自定义规则与 TTL 暂停 |
 
-Context 统一调用四个内部包的相关能力。memory、knowledge、experience 和 notes 保留内部领域实现，对外由 [Context](craft-context/README.md) 提供统一入口。
+所有插件遵循**零污染工作树原则**：自动产物全部收口于 `~/.craft_data/{global,projects/<name>-<8位hash>,runtime}`，不在代码仓库或 worktree 内自动建 `.craft/` 或 `.tmp/craft/`。`craft-memory`、`craft-knowledge`、`craft-experience` 与 `craft-notes` 保留为 `craft` 内核 npm 依赖，面向三端宿主统一由 [Context](craft-context/README.md) 提供入口。
 只需选择是否让助手自动完成。无需指定检查等级。
 
 | 模式 | 如何使用 | 执行方式 |
@@ -40,11 +36,11 @@ Context 统一调用四个内部包的相关能力。memory、knowledge、experi
 Node.js ≥23，pnpm 版本见 package.json。使用已配置的 craft-common 包，先构建内部依赖和 DataSec，再执行以下命令。
 
 ```sh
-pnpm typecheck
+pnpm run typecheck:local
 pnpm test:slim
 pnpm build:plugins
 pnpm test:plugins
-node --test craft-context/tests/*.test.ts craft-codebase/tests/*.test.ts craft-usage/tests/*.test.ts craft-datasec/tests/*.test.ts craft-super-code/scripts/test-*.mjs
+node --test scripts/test-v043-architecture.mjs craft-context/tests/*.test.ts craft-codebase/tests/*.test.ts craft-usage/tests/*.test.ts craft-datasec/tests/*.test.ts craft-super-code/scripts/test-*.mjs
 ```
 
 六包由 scripts/build-cli-plugins.mjs 写入 dist/plugins。市场仓库负责同步、校验、打包与发布。构建和同步本身不会安装到宿主或推送远端。

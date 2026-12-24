@@ -6,6 +6,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { loadCraftConfig } from "craft-common-base/craft-config";
 import { getTaskDir, readTaskState } from "./lib/task-state.mjs";
+import { resolveRuntimeTmpDir } from "./lib/runtime-paths.mjs";
 import { runTool, requireInput, safePath } from "./lib/tool-cli.mjs";
 
 const scrub = new Sanitizer(EXTENDED_RULES, () => '[REDACTED]');
@@ -60,7 +61,7 @@ function environment(root) {
       try { fs.accessSync(path.resolve(dir,spec.command),fs.constants.X_OK); return true; } catch { return false; }
     });
   }
-  const dir = safePath(root,".craft/tmp");
+  const dir = resolveRuntimeTmpDir(root);
   let tmpBytes = 0;
   if (fs.existsSync(dir)) for (const d of fs.readdirSync(dir,{recursive:true,withFileTypes:true})) {
     if (d.isFile()) tmpBytes += fs.statSync(path.join(d.parentPath,d.name)).size;
@@ -75,7 +76,7 @@ runTool('diagnose', ['log', 'logs', 'pid', 'before-port', 'before-revision', 'po
   if (cmd === "env") return environment(root);
   if (cmd === 'runtime') return runtime(root, action, opts, scrub);
   const taskId = opts["task-id"] || readTaskState(root).taskId;
-  const dir = taskId && safePath(root,getTaskDir(root,taskId));
+  const dir = taskId ? getTaskDir(root, taskId) : null;
   if (cmd === "analyze") {
     if (opts.log) return analyze(root,fs.readFileSync(path.resolve(root,opts.log),"utf8"));
     const input = process.stdin.isTTY ? "" : fs.readFileSync(0,"utf8");

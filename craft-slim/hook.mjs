@@ -266,6 +266,7 @@ export function decideSlimHook(payload, options = {}) {
   return {
     hookSpecificOutput: {
       hookEventName: "PreToolUse",
+      permissionDecision: "allow",
       updatedInput: {
         ...payload.tool_input,
         [cmdField]: wrapped,

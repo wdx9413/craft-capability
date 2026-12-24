@@ -18,6 +18,7 @@ import { productStatus } from '../scripts/lib/delivery.mjs';
 import { briefFile, updateBrief } from '../scripts/lib/task-brief.mjs';
 import { collectSnapshot } from '../scripts/handoff.mjs';
 import { hookTask, ownerFor } from '../scripts/lib/continuity.mjs';
+import { findRuntimeFile } from '../scripts/lib/runtime-paths.mjs';
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -47,8 +48,8 @@ export function decideStopGate(input, options = {}) {
   const identity = { taskId: state.taskId };
   const session = ownerFor(input, env);
   const hasLoopFile = fs.existsSync(path.join(root, ".super-code", "loop", "state.json"));
-  const hasVerifyFile = fs.existsSync(path.join(root, ".craft", "tmp", "verify-last.json"));
-  const hasBreakerFile = fs.existsSync(path.join(root, ".craft", "tmp", "circuit-breaker.json"));
+  const hasVerifyFile = fs.existsSync(findRuntimeFile(root, "verify-last.json"));
+  const hasBreakerFile = fs.existsSync(findRuntimeFile(root, "circuit-breaker.json")) || fs.existsSync(findRuntimeFile(root, "verify-strikes.json"));
   const hasExistingBrief = Boolean(session && env.SC_CONTINUITY !== 'off' && fs.existsSync(briefFile(root, state, session, env)));
   const activeWorkflow = Boolean(state.exists || env.SC_TASK_ID || hasLoopFile || hasVerifyFile || hasBreakerFile || hasExistingBrief);
 

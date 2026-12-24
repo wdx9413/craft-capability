@@ -20,7 +20,6 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadCraftConfig } from "craft-common-base/craft-config";
 import { recordTrace } from "craft-common-base/trace";
-import { LocalJsonSettingsSource } from "craft-common-settings/settings-source";
 import { Sanitizer, EXTENDED_RULES } from '@craft/capability-datasec/rules';
 import { productStatus } from './lib/delivery.mjs';
 import { computeTargetFingerprint } from "./lib/diff-fingerprint.mjs";
@@ -270,7 +269,10 @@ export function resolveReviewModel(repoRoot, requestedModel, env = process.env) 
   }
 
   const file = path.join(env.HOME || homedir(), ".craft_data", "settings.json");
-  const settings = new LocalJsonSettingsSource(file).loadSync();
+  let settings = {};
+  if (fs.existsSync(file)) {
+    try { settings = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/u, "")); } catch { settings = {}; }
+  }
   const list = Array.isArray(settings?.models) ? settings.models : [];
   // Never redirect a named review to another provider or infer a remote URL.
   if (!model && list.length !== 1) return null;

@@ -8,6 +8,7 @@ import { handleContextMonitor } from '../hooks/context-monitor.mjs';
 import { decideStopGate } from '../hooks/stop-gate.mjs';
 import { runRollover } from './craft-handoff.mjs';
 import { validateContent } from './handoff.mjs';
+import { resolveRuntimeTmpDir } from './lib/runtime-paths.mjs';
 
 function fixture(t) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'task-brief-'));
@@ -27,7 +28,7 @@ test('task boundaries recommend a blank session without copying new instructions
   assert.match(prompt('换个需求，处理账单').systemMessage, /空白会话/);
   assert.equal(decideStopGate(input, { env }).continue, true);
   const result = await runRollover({ root }, { env });
-  const brief = fs.readFileSync(path.join(root, result.handoffPath), 'utf8');
+  const brief = fs.readFileSync(path.resolve(root, result.handoffPath), 'utf8');
   assert.equal(brief.match(/^## /gm).length, 4);
   assert.match(brief, /修复工单查询/);
   assert.match(brief, /禁止改接口签名/);
@@ -74,12 +75,16 @@ test('repeated diagnostics and rollbacks offer continuation without bypassing ve
   assert.match(after.content, /生产只读/);
   assert.match(after.content, /恢复测试/);
   assert.ok(!validBrief('## 目标与进度\n- 无'));
-  const other = updateBrief({ ...opts, session: 'other', data: { done: ['https://example.invalid/hidden'] } });
-  assert.doesNotMatch(other.content, /不能改签名|hidden/);
+  const fakeSecret = 'sk-' + 'secretvalue1234567890abcdef';
+  const other = updateBrief({ ...opts, session: 'other', data: { done: [`fixed token_utils.py with https://example.invalid/doc and ${fakeSecret}`] } });
+  assert.doesNotMatch(other.content, /不能改签名|secretvalue1234567890abcdef/);
+  assert.match(other.content, /token_utils\.py/);
+  assert.match(other.content, /https:\/\/example\.invalid\/doc/);
   const signature = { hash: 'same', file: 'a', errorType: 'test', headline: 'test' };
   recordBreakerFailure(root, signature);
   recordBreakerFailure(root, signature);
-  const receipt = path.join(root, '.craft/tmp/verify-last.json');
+  const receipt = path.join(resolveRuntimeTmpDir(root), 'verify-last.json');
+  fs.mkdirSync(path.dirname(receipt), { recursive: true });
   fs.writeFileSync(receipt, JSON.stringify({ ok: false, signature, exitCode: 3 }));
   assert.match(decideStopGate(input, { env, host: 'codex' }).systemMessage, /连续出现/);
   assert.match(updateBrief(opts).content, /复现失败/);

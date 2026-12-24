@@ -1,6 +1,6 @@
-# Craft Slim CLI 0.31.0
+# Craft Slim CLI
 
-craft-slim -- COMMAND 压缩差异和长日志，优先展示严重错误并保留退出码。敏感数据请使用 --no-save。原文保留在 .craft/tmp/slim，默认最多 50 份且不超过 7 天。设置 CRAFT_SLIM=off 关闭 Hook 改写。
+`craft-slim -- COMMAND` 压缩差异和长日志，优先展示严重错误并保留退出码。敏感数据请使用 `--no-save`。原文缓存统一隔离保存在 `~/.craft_data/projects/<slug>/worktrees/<wtHash>/tmp/slim`（非项目目录落 `~/.craft_data/runtime/ephemeral/<hash>/tmp/slim`），**不在代码仓库或 worktree 中创建 `.craft/`**，默认最多保留 50 份且不超过 7 天。设置 `CRAFT_SLIM=off` 关闭 Hook 改写。
 
 ## 任务内差异
 

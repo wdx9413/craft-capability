@@ -73,8 +73,8 @@ export function inspectStages(root, dir, task, fp, receipts, product) {
   const plan = lifecyclePlan(task.checks, task.scopeFiles);
   const high = plan.some((r) => r.stage === 'audit');
   const file = path.join(dir, 'stages.json');
-  const saved = read(root, file);
-  const correction = read(root, path.join(dir, 'correction.json'));
+  const saved = read(dir, file);
+  const correction = read(dir, path.join(dir, 'correction.json'));
   const reasons = [...new Set([...task.retrospective ?? [],
     ...correction.plan === task.planHash ? ['correction'] : [],
     ...receipts.verify?.recoveredFromFailure ? ['recovery'] : []])];

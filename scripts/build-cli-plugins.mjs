@@ -182,24 +182,16 @@ const PLUGINS = [
     skillDesc: "Symbol-level outline, definition, annotation-aware slicing, bounded call impact, and git hotspot shallow-module scan via craft-cb. Use whenever inspecting local symbols, callers/impact, large files, or architecture refactoring hotspots; use rg/git for literals and dknow for remote cross-repo graphs.",
     skillBody: `# craft-codebase
 
-Invoke the bundled CLI directly from this plugin's root (\`<plugin_root>\` is two directories above this \`SKILL.md\`, i.e. \`../../bin/craft-cb.mjs\`; on Claude Code \`\${CLAUDE_PLUGIN_ROOT}/bin/craft-cb.mjs\`; on Codex \`\${PLUGIN_ROOT}/bin/craft-cb.mjs\`):
+Invoke the bundled CLI from \`<plugin_root>/bin/craft-cb.mjs\` (\`\${CLAUDE_PLUGIN_ROOT}\` on Claude Code, \`\${PLUGIN_ROOT}\` on Codex):
 
-\`\`\`bash
-node "<plugin_root>/bin/craft-cb.mjs" <command> ...
-\`\`\`
-
-## Tool Division
-- Local literals, error strings, configs, Git history: use native \`rg\` / \`git\`.
-- Local symbol definitions, interface implementations, call impact, large-file slices, architecture hotspots: use \`craft-cb.mjs\`.
-- Remote cross-repo callers, resource dependencies (DB/MQ/Apollo), or Repo Wiki: route to \`dknow\`.
-
-## Commands (Pipe-Delimited Output)
-- deps <file> shows imports and reverse edges. diff-impact [--base REF] [--staged] reports symbols, calls and tests. Single-shot --lsp closes after each query.
-- \`outline <file>\` — class/method signatures & line ranges (no bodies).
-- \`symbol <name> [scope]\` — locate symbol declarations.
-- \`read <file:start-end>\` — read slice with contiguous Javadoc/JSDoc & annotations (\`@Transactional\`, \`@Async\`).
-- \`impact <symbol> [--lsp]\` — direct callers & related tests (capped at 15–20 with directory summary; >5 callers triggers caller regression checks; optional \`--lsp\` uses lazy LSP with \`[syntactic]\` fallback).
-- \`hotspots [--root DIR] [--max N] [--json]\` — scan recent git churn + symbol density to highlight shallow-module deepening candidates alongside \`GLOSSARY.md\` / \`docs/adr/\`.`,
+- **Division**: literals/configs/history → \`rg\`/\`git\`; local symbols/callers/slices → \`craft-cb.mjs\`; cross-repo/Wiki → \`dknow\`.
+- **5 Daily Commands**:
+  - \`outline <file>\` — signatures & line ranges (no bodies).
+  - \`symbol <name> [scope]\` — locate declarations.
+  - \`read <file:start-end>\` — slice with Javadoc/JSDoc & annotations.
+  - \`impact <symbol> [--lsp]\` — bounded direct callers & tests (lazy single-shot LSP fallback).
+  - \`diff-impact [--base REF] [--staged]\` — changed symbols, callers, and affected tests.
+- **On-demand**: \`deps <file>\` (imports/reverse edges), \`hotspots [--root DIR] [--max N] [--json]\` (git churn + shallow-module scan).`,
   },
   {
     name: "craft-super-code",
@@ -362,16 +354,21 @@ node "<plugin_root>/bin/craft-cb.mjs" <command> ...
     ],
     claudeHooks: {
       hooks: {
-        UserPromptSubmit: [{ hooks: [{ type: "command", command: "node \"${CLAUDE_PLUGIN_ROOT}/bin/craft-ctx-hook.mjs\"", timeout: 5 }] }],
+        SessionStart: [{ hooks: [{ type: "command", command: "node \"${CLAUDE_PLUGIN_ROOT}/bin/craft-ctx-hook.mjs\" claude", timeout: 5 }] }],
+        UserPromptSubmit: [{ hooks: [{ type: "command", command: "node \"${CLAUDE_PLUGIN_ROOT}/bin/craft-ctx-hook.mjs\" claude", timeout: 5 }] }],
       },
     },
     codexHooks: {
       hooks: {
-        UserPromptSubmit: [{ hooks: [{ type: "command", command: "node \"${PLUGIN_ROOT}/bin/craft-ctx-hook.mjs\"", timeout: 5 }] }],
+        SessionStart: [{ hooks: [{ type: "command", command: "node \"${PLUGIN_ROOT}/bin/craft-ctx-hook.mjs\" codex", timeout: 5 }] }],
+        UserPromptSubmit: [{ hooks: [{ type: "command", command: "node \"${PLUGIN_ROOT}/bin/craft-ctx-hook.mjs\" codex", timeout: 5 }] }],
       },
     },
     antigravityHooks: {
       "craft-context-recall": {
+        SessionStart: [
+          { type: "command", command: "node ./bin/craft-ctx-hook.mjs antigravity", timeout: 5 },
+        ],
         PreInvocation: [
           { type: "command", command: "node ./bin/craft-ctx-hook.mjs antigravity", timeout: 5 },
         ],
@@ -381,12 +378,14 @@ node "<plugin_root>/bin/craft-cb.mjs" <command> ...
     references: { 'knowledge.md': fs.readFileSync(path.join(CAP_ROOT, 'craft-super-code/references/knowledge.md'), 'utf8'), 'branch-roles.md': fs.readFileSync(path.join(CAP_ROOT, 'craft-super-code/references/branch-roles.md'), 'utf8') },
     skillBody: `# craft-context
 
-本地跨会话记忆与经验 CLI（\`<plugin_root>/bin/craft-ctx.mjs\`，默认用简体中文记录；详细规范见 \`references/knowledge.md\`）。写入内容会自动做本地敏感信息检查，**仅在真正有复用价值时按需调用，无需每轮刷账**。
+跨端统一记忆总线与本机环境 CLI（\`craft-ctx\` 或 \`<plugin_root>/bin/craft-ctx.mjs\`，资产收口于 \`~/.craft_data/\`，默认简体中文）。
 
-## 常用引导
-- **开工按需查**：\`search "<keywords>" [--path <dir>] [--error <sig>] [--all-projects]\`（默认隔离外仓项目）。
-- **排障验证后按需记**：\`upsert --member <memory|knowledge|experience|notes> --kind <fact|rule|decision|term|preference|procedure> --scope <global|team|local> --scope-tag <tag> --tags <a,b> --summary <...> --conclusion <...> --boundary <...> --verify <...> --verified\`（遇到 \`SIMILAR\` 用 \`--action update|supersede --target <id>\`；涉及用户偏好/团队共享需经用户确认后加 \`--confirm-user\` / \`--confirm-share\`）。
-- **低频维护（按需）**：\`note\`、\`use\` / \`feedback\`、\`distill\` / \`promote\`、\`audit-docs\`、\`validate-scout\`、\`maintain\`、\`check\`、\`migrate\`、\`history\` / \`revoke\` / \`forget\`。`,
+## 核心用法（热知识 / 冷档案 / 本机环境）
+- **查热知识**：\`search "<keywords>" [--path <dir>] [--error <sig>]\`（单仓自动穿透父工作区与 \`global\`，同源宿主自动去重）。
+- **查历史冷档案**：\`search "<keywords>" --history\`（按需检索同步自 Codex 的历史任务摘要）。
+- **同步三端记忆**：\`sync-hosts [--from codex,claude] [--dry-run]\`（只读脱敏纳入 Codex & Claude 记忆）。
+- **看/重置本机环境**：\`env [--show|--reset]\`（管理 \`~/.craft_data/projects/<slug>/env.json\` 中的 JDK/Maven 参数）。
+- **排障后按需记录**：\`upsert\` / \`note\`（仅记录有复用价值的结论与反例）；维护用 \`audit-docs\` / \`maintain\` / \`migrate\`。`,
   },
   {
     name: "craft-datasec",

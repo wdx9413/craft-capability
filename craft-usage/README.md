@@ -1,4 +1,4 @@
-# Craft Usage CLI 0.31.0
+# Craft Usage CLI
 
 summary 按宿主和模型汇总。trace --plugin craft-slim 计算含页脚的净节省，字符换算仅为估计。audit --latest [--host codex|claude|antigravity|all] [--root DIR] 根据会话头尾的事件时间选择文件，没有时间时回退到修改时间。
 

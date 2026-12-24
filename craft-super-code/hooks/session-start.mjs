@@ -12,6 +12,7 @@
 import { sessionWorkspace } from '../scripts/lib/rollover.mjs';
 import { briefFile } from '../scripts/lib/task-brief.mjs';
 import { hookTask, ownerFor } from '../scripts/lib/continuity.mjs';
+import { findRuntimeFile } from "../scripts/lib/runtime-paths.mjs";
 import { readTaskState, getHeadSha } from "../scripts/lib/task-state.mjs";
 import fs from "node:fs";
 import path from "node:path";
@@ -64,8 +65,10 @@ export function buildRecoverySummary(root, nowMs = Date.now()) {
   }
 
   const selected = process.env.SC_HANDOFF_FILE;
-  if (selected && /^\.tmp\/craft\/super-code-handoff\/[a-f0-9]{24}\/[a-f0-9-]{36}\.md$/u.test(selected)
-      && fs.existsSync(path.join(root, selected))) {
+  const validRelHandoff = selected && /^\.tmp\/craft\/super-code-handoff\/[a-f0-9]{24}\/[a-f0-9-]{36}\.md$/u.test(selected);
+  const validDataHandoff = selected && /[/\\]handoff[/\\][a-f0-9]{24}[/\\][a-f0-9-]{36}\.md$/u.test(selected);
+  const selectedFile = validRelHandoff ? path.join(root, selected) : (validDataHandoff ? selected : null);
+  if (selectedFile && fs.existsSync(selectedFile)) {
     lines.push(`Handoff active: read ${selected} before restarting work.`);
   }
   const loopState = readJsonSafe(path.join(root, ".super-code", "loop", "state.json"));
@@ -77,7 +80,7 @@ export function buildRecoverySummary(root, nowMs = Date.now()) {
     lines.push(`Loop running: iter=${loopState.iteration}/${loopState.maxIterations}${pendingInfo} (run craft-loop status).`);
   }
 
-  const draftsPath = path.join(root, ".craft", "tmp", "ctx-drafts.jsonl");
+  const draftsPath = findRuntimeFile(root, "ctx-drafts.jsonl");
   if (fs.existsSync(draftsPath)) {
     const count = fs.readFileSync(draftsPath, "utf8").split(/\r?\n/u).filter((l) => l.trim()).length;
     if (count > 0) {

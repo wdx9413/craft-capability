@@ -26,7 +26,7 @@ const BASH_GUARD_BIN = path.resolve(import.meta.dirname, "../craft-super-code/ho
 
 function initGitRepo(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "sc-v041-"));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   execFileSync("git", ["init", "-q", "-b", "main"], { cwd: root });
   execFileSync("git", ["config", "user.email", ["test", "example.invalid"].join("@")], { cwd: root });
   execFileSync("git", ["config", "user.name", "Test"], { cwd: root });
@@ -38,7 +38,7 @@ function initGitRepo(t) {
 
 test("default auto plan allows direct editing without 15-stage write-guard lock while --strict-lifecycle enforces it", (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "sc-auto-free-"));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   execFileSync("git", ["init", "-q", "-b", "main"], { cwd: root });
   execFileSync("git", ["config", "user.email", ["test", "example.invalid"].join("@")], { cwd: root });
   execFileSync("git", ["config", "user.name", "Test"], { cwd: root });
@@ -76,7 +76,7 @@ test("default auto plan allows direct editing without 15-stage write-guard lock 
 
 test("write-guard slices multi-file apply_patch per file and stop-gate never invents fake command names", (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "sc-patch-slice-"));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   const goodPatch = [
     "*** Begin Patch",
     "*** Add File: src/app.ts",
@@ -148,7 +148,7 @@ test("continuity lock recovers from stale dead-PID writer.lock without permanent
 
 test("bash-guard unwraps craft-slim wrappers and craft-slim defers to custom datasec rules & blocks destructive find", (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "sc-slim-sec-"));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   for (const dangerous of [
     'node "/opt/craft-slim.mjs" --hint list -- rm -rf /',
     '/usr/local/bin/node /opt/craft-slim.mjs --hint list -- rm -rf /',
@@ -296,7 +296,7 @@ test("craft-codebase parses multiline signatures, Java package/interface methods
   assert.ok(goParsed.symbols.some((s) => s.qualifiedName === "User.Save"));
 
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "sc-cb-multi-"));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   fs.mkdirSync(path.join(root, ".craft"), { recursive: true });
   fs.writeFileSync(path.join(root, ".craft", "config.yaml"), "codebase:\n  lsp:\n    typescript:\n      command: mock-ts\n");
   fs.writeFileSync(path.join(root, "a.ts"), "export class A {\n  run() { return 1; }\n}\n");

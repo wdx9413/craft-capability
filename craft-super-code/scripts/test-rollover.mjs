@@ -36,7 +36,7 @@ test('workspace survives cross-repo rollover, stale and duplicate transfers fail
   assert.equal(p.repositories.length,2);
   assert.ok(p.command.startsWith("cd '"+workspace+"'"));
   assert.doesNotMatch(p.command,/ release /);
-  assert.ok(fs.existsSync(path.join(workspace,p.handoffPath)));
+  assert.ok(fs.existsSync(path.resolve(workspace, p.handoffPath)));
   assert.ok(p.prompt.includes(p.ticket) && Buffer.byteLength(p.prompt)<=1000);
   await assert.rejects(claim(p,'old'),/session/);
   await assert.rejects(claim(p,'new',repos[0]),/workspace/);
@@ -87,7 +87,7 @@ test('first session directory persists, simple tasks need no worktrees', async t
 test('refuse edited or expired snapshots and restore both leases on commit failure', async t=>{
   const {workspace,repos,env,run,prepare,claim} = setup(t);
   const p = await prepare();
-  const file = path.join(workspace,p.handoffPath);
+  const file = path.resolve(workspace, p.handoffPath);
   const saved = fs.readFileSync(file);
   fs.appendFileSync(file,'edit');
   await assert.rejects(claim(p),/Handoff changed/);
@@ -191,7 +191,7 @@ test('reject saved rollover tickets pointing at retired locations', async (t) =>
   const p = await prepare();
   const file = path.join(env.XDG_STATE_HOME, 'craft', 'rollover', 'tickets', p.ticket + '.json');
   const data = JSON.parse(fs.readFileSync(file, 'utf8'));
-  data.handoffPath = data.handoffPath.replace('.tmp/craft/', '.scratch/');
+  data.handoffPath = data.handoffPath.replace(/[/\\]handoff[/\\]/, '/.scratch/');
   fs.writeFileSync(file, JSON.stringify(data));
   await assert.rejects(claim(p), /Unknown handoff location/);
 });

@@ -11,6 +11,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { loadCraftConfig } from "craft-common-base/craft-config";
+import { resolveProjectAnchor } from "../shared/project-anchor.mjs";
 import { capOutputLines, DEFAULT_MAX_IMPACT_ITEMS, formatBoundedList, formatPipeLine, type BoundedListItem } from "craft-common-base/compact-output";
 import {
   defaultStructuralBackend,
@@ -332,7 +333,7 @@ export class StructuralCodebaseIndex {
     this.#backend = options.backend ?? defaultStructuralBackend;
     const cfg = loadCraftConfig(this.repoRoot);
     this.#excludes = new Set([...DEFAULT_EXCLUDES, ...(cfg.codebase.exclude ?? [])]);
-    this.dbPath = options.dbPath ?? path.join(this.repoRoot, ".craft", "cache", "codebase.sqlite");
+    this.dbPath = options.dbPath ?? resolveProjectAnchor(this.repoRoot).codeIndexDb;
     fs.mkdirSync(path.dirname(this.dbPath), { recursive: true });
     this.#db = new DatabaseSync(this.dbPath);
     this.#db.exec(`

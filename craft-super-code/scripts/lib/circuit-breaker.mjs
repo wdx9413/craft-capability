@@ -9,11 +9,16 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import { resolveRuntimeTmpDir } from "./runtime-paths.mjs";
 
 export const DEFAULT_STRIKE_LIMIT = 3;
 
 export function breakerStatePath(repoRoot) {
-  return path.join(repoRoot, ".craft", "tmp", "verify-strikes.json");
+  const base = path.resolve(repoRoot);
+  if (path.basename(path.dirname(base)) === "tasks") {
+    return path.join(base, "verify-strikes.json");
+  }
+  return path.join(resolveRuntimeTmpDir(base), "verify-strikes.json");
 }
 
 export function readBreakerState(repoRoot) {

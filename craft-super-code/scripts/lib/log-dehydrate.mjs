@@ -9,6 +9,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { resolveRuntimeTmpDir } from "./runtime-paths.mjs";
 
 const ANSI_RE = /\u001b\[[0-9;]*[A-Za-z]|\r/gu;
 
@@ -136,9 +137,9 @@ export function dehydrateFailureLog(rawLog, options = {}) {
   };
 }
 
-/** Persist full raw log under `.craft/tmp/verify-<ts>.log` and retain the 5 most recent logs. */
+/** Persist full raw log under `~/.craft_data/.../tmp/verify-<ts>.log` and retain the 5 most recent logs. */
 export function persistRawVerifyLog(repoRoot, rawLog, now = new Date(), taskId) {
-  const tmpDir = path.join(repoRoot, ".craft", "tmp", ...(taskId ? ["tasks", taskId] : []));
+  const tmpDir = path.join(resolveRuntimeTmpDir(repoRoot), ...(taskId ? ["tasks", taskId] : []));
   fs.mkdirSync(tmpDir, { recursive: true });
   const stamp = now.toISOString().replace(/[:.]/gu, "-");
   const fileName = `verify-${stamp}.log`;
@@ -152,5 +153,5 @@ export function persistRawVerifyLog(repoRoot, rawLog, now = new Date(), taskId) 
     const oldest = existing.shift();
     fs.rmSync(path.join(tmpDir, oldest), { force: true });
   }
-  return { fullPath, relativePath: path.relative(repoRoot,fullPath).split(path.sep).join("/") };
+  return { fullPath, relativePath: fullPath };
 }

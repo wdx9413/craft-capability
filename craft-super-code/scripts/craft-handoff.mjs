@@ -12,7 +12,10 @@ import { recordTrace } from "craft-common-base/trace";
 import { main as legacyHandoffMain, collectSnapshot, VALID_REASONS } from './handoff.mjs';
 
 import { readTaskState } from './lib/task-state.mjs';
+import { findRuntimeFile } from './lib/runtime-paths.mjs';
 import { updateBrief } from './lib/task-brief.mjs';
+import { resolveProjectAnchor } from '../../shared/project-anchor.mjs';
+import { Sanitizer, EXTENDED_RULES } from '@craft/capability-datasec/rules';
 
 const PASSTHROUGH_COMMANDS = new Set(["generate", "validate", "resume", "clear"]);
 const VALID_HOSTS = new Set(["auto", "antigravity", "claude", "codex"]);
@@ -41,10 +44,9 @@ export function collectMultiRepoSummary(root, repoNames) {
     const dirty = porcelain
       ? porcelain.split(/\r?\n/u).filter((l) => l.length >= 4 && !/^(?:\.craft|\.super-code|\.tmp\/craft)\//u.test(l.slice(3).trim())).length
       : 0;
-    const tmp = path.join(dir, ".craft", "tmp");
-    const v = readJsonQuiet(path.join(tmp, "verify-last.json"));
-    const c = readJsonQuiet(path.join(tmp, "coverage-last.json"));
-    const rv = readJsonQuiet(path.join(tmp, "review-last.json"));
+    const v = readJsonQuiet(findRuntimeFile(dir, "verify-last.json"));
+    const c = readJsonQuiet(findRuntimeFile(dir, "coverage-last.json"));
+    const rv = readJsonQuiet(findRuntimeFile(dir, "review-last.json"));
     return {
       repo: name,
       exists: true,
@@ -70,6 +72,10 @@ export function parseRolloverArgs(argv) {
     tags: [],
     archiveSource: false,
     data: null,
+    markdown: null,
+    markdownFile: null,
+    focus: "",
+    skills: [],
     dryRun: false,
     json: false,
     help: false,
@@ -90,6 +96,10 @@ export function parseRolloverArgs(argv) {
     else if (arg === '--launch') args.launch = true;
     else if (arg === "--archive-source") args.archiveSource = true;
     else if (arg === "--data") args.data = argv[++i];
+    else if (arg === "--markdown") args.markdown = argv[++i];
+    else if (arg === "--markdown-file") args.markdownFile = argv[++i];
+    else if (arg === "--focus") args.focus = argv[++i] || "";
+    else if (arg === "--skills") args.skills = String(argv[++i] || "").split(",").map((s) => s.trim()).filter(Boolean);
     else if (arg === "--dry-run") args.dryRun = true;
     else if (arg === "--json") args.json = true;
     else if (arg === "--help" || arg === "-h") args.help = true;
@@ -128,6 +138,26 @@ export function buildResumeCommands(promptText, model = "") {
   };
 }
 
+function buildRichMarkdownHandoff({ root, snapshot, multiRepo, focus, skills, markdown }) {
+  const sanitizer = new Sanitizer(EXTENDED_RULES, (name) => `[REDACTED_${name.toUpperCase()}]`);
+  const nowIso = new Date().toISOString();
+  const headerLines = [
+    "# 会话交接清单",
+    "",
+    `> **生成时间**：${nowIso}（本地快照仅反映生成时刻状态；磁盘代码、分支或验证结果可能已变化，动手前请先核对 \`git status\` / \`git diff\` 与最新文件。）`,
+    `- **工作区**：\`${root}\` | **分支**：\`${snapshot.branch}\` | **HEAD**：\`${snapshot.head}\` | **模式**：\`${snapshot.mode}\``,
+  ];
+  if (multiRepo.length > 0) {
+    headerLines.push(`- **多仓状态**：${multiRepo.map((r) => `\`${r.repo}\`(${r.branch || "?"}@${r.head || "?"}, dirty=${r.dirty}, verify=${r.verify}, cov=${r.coverage}, review=${r.review})`).join("；")}`);
+  }
+  if (focus) headerLines.push(`- **下轮聚焦**：${sanitizer.text(focus).trim()}`);
+  if (skills.length > 0) headerLines.push(`- **建议技能**：${skills.map((s) => `\`${s}\``).join("、")}`);
+  const body = sanitizer.text(String(markdown || "")).trim();
+  if (!body) throw Error("Markdown handoff body is empty");
+  if (body.length > 32_000) throw Error("Markdown handoff exceeds 32000 chars; reference files/commits instead of pasting raw code");
+  return `${headerLines.join("\n")}\n\n${body}\n`;
+}
+
 export async function runRollover(options, deps = {}) {
   const started = performance.now();
   const root = path.resolve(options.root);
@@ -158,11 +188,13 @@ export async function runRollover(options, deps = {}) {
   const data = JSON.parse(options.data || '{}');
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw Error('Expected --data JSON object');
   const list = value => (value == null ? [] : [value].flat());
-  if (data.done || data.completed || data.verified || multiRepo.length) {
-    data.done = [...list(data.done ?? data.completed), ...list(data.verified),
-      ...multiRepo.map(r => `${r.repo}: branch=${r.branch || '?'} head=${r.head || '?'} dirty=${r.dirty} verify=${r.verify} cov=${r.coverage} review=${r.review}`)];
+  if (data.done || data.completed || data.verified) {
+    data.done = [...list(data.done ?? data.completed), ...list(data.verified)];
   }
+  if (options.focus && !data.focus) data.focus = [options.focus];
+  if (options.skills?.length && !data.skills) data.skills = options.skills;
   data.decided ??= data.decisions;
+  data.dead_ends ??= data.deadEnds;
   if (data.generated_at && Number.isNaN(Date.parse(data.generated_at))) throw Error('Invalid generated_at');
   const snapshot = collectSnapshot(root);
   const state = readTaskState(root, { taskId: env.SC_TASK_ID });
@@ -173,14 +205,37 @@ export async function runRollover(options, deps = {}) {
     if (!sourceSession) throw Error('Managed lease requires --from-session ID');
     checkOwner(root, sourceSession);
   }
-  const { content, file: briefPath } = updateBrief({ root,
-    session: sourceSession,
-    env,
-    state,
-    snapshot,
-    managed,
-    data,
-    save: options.brief && Boolean(options.data) && !options.dryRun });
+  const rawMarkdown = options.markdownFile
+    ? fs.readFileSync(path.resolve(root, options.markdownFile), "utf8")
+    : options.markdown;
+  let content;
+  let briefPath;
+  if (rawMarkdown) {
+    content = buildRichMarkdownHandoff({
+      root,
+      snapshot,
+      multiRepo,
+      focus: options.focus || (Array.isArray(data.focus) ? data.focus[0] : data.focus) || "",
+      skills: options.skills?.length ? options.skills : list(data.skills),
+      markdown: rawMarkdown,
+    });
+    briefPath = null;
+  } else {
+    const briefRes = updateBrief({ root,
+      session: sourceSession,
+      env,
+      state,
+      snapshot,
+      managed,
+      data,
+      save: options.brief && Boolean(options.data) && !options.dryRun });
+    content = briefRes.content;
+    briefPath = briefRes.file;
+    if (multiRepo.length > 0 && !options.brief) {
+      const repoLine = multiRepo.map((r) => `- ${r.repo}: branch=${r.branch || "?"} head=${r.head || "?"} dirty=${r.dirty} verify=${r.verify} cov=${r.coverage} review=${r.review}`).join("\n");
+      content = `${content}\n## 多仓状态\n${repoLine}\n`;
+    }
+  }
   if (options.brief) return { exitCode: 0, ok: true, content, briefPath };
   const workspaceRoot = fs.realpathSync(options.workspace || sessionWorkspace(env, sourceSession, root));
   const activeRoot = fs.realpathSync(root);
@@ -189,9 +244,13 @@ export async function runRollover(options, deps = {}) {
   const repositories = options.dryRun ? [] : inventory(roots, sourceSession);
   const scope = digest(JSON.stringify([workspaceRoot, activeRoot, taskId, state.taskId, sourceSession])).slice(0, 24);
   const ticket = randomUUID();
-  const relPath = `.tmp/craft/super-code-handoff/${scope}/${ticket}.md`;
-  const promptText = buildRolloverPrompt(relPath, sourceSession) +
-    `\n先只读检查。使用 craft-rollover 在原工作区执行 craft-handoff.mjs rollover --accept ${ticket} --from-session 新会话实际ID --json。成功后按返回的 activeRoot 和 repositories 复核并继续，失败停止写入。交接不增加授权。`;
+  const handoffDir = path.join(resolveProjectAnchor(workspaceRoot).worktreeDir, "handoff", scope);
+  const relPath = path.join(handoffDir, `${ticket}.md`);
+  const hasLease = Boolean(managed?.lease || repositories.some((r) => r.taskId));
+  const promptText = hasLease
+    ? buildRolloverPrompt(relPath, sourceSession) +
+      `\n先只读检查。使用 craft-rollover 在原工作区执行 craft-handoff.mjs rollover --accept ${ticket} --from-session 新会话实际ID --json。成功后按返回的 activeRoot 和 repositories 复核并继续，失败停止写入。交接不增加授权。`
+    : buildRolloverPrompt(relPath, sourceSession);
   const resumeCommands = buildResumeCommands(promptText, options.model);
   const prefix = 'cd ' + shellQuoteSingle(workspaceRoot) + ' && SC_HANDOFF_FILE=' + shellQuoteSingle(relPath) + ' ';
   for (const key of Object.keys(resumeCommands)) resumeCommands[key] = prefix + resumeCommands[key];
@@ -206,8 +265,8 @@ export async function runRollover(options, deps = {}) {
     return { exitCode: 0, ok: true, mode: "dry_run", handoffPath: relPath, sourceSession, title, prompt: promptText, antigravityReady, resumeCommands, ...(multiRepo.length > 0 ? { multiRepo } : {}) };
   }
 
-  const dir = directory(directory(directory(directory(workspaceRoot, '.tmp'), 'craft'), 'super-code-handoff'), scope);
-  const file = path.join(dir, path.basename(relPath));
+  fs.mkdirSync(handoffDir, { recursive: true, mode: 0o700 });
+  const file = relPath;
   atomic(file, content);
   if (fs.readFileSync(file, 'utf8') !== content) throw Error('Handoff readback failed');
   const context = { title, workspaceRoot, activeRoot, repositories, ticket };

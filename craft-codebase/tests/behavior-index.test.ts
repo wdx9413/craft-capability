@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { runCraftCb } from '../cli.ts';
+import { resolveProjectAnchor } from '../../shared/project-anchor.mjs';
 
 test('behavior index follows named parameter edges, routes, implementations, clones and history', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'behavior-index-'));
@@ -39,7 +40,7 @@ test('behavior index follows named parameter edges, routes, implementations, clo
   assert.ok(query('flow', 'handle').behavior.graph.symbols[0].name === 'handle');
   assert.ok(query('flow', 'Payment').behavior.graph.links.some((r: any) => r.kind === 'implements'));
   assert.ok(query('flow', 'Payment').behavior.graph.links.some((r: any) => r.kind === 'injection'));
-  const cache = new DatabaseSync(join(root, '.craft/cache/codebase.sqlite'));
+  const cache = new DatabaseSync(resolveProjectAnchor(root).codeIndexDb);
   try {
     assert.doesNotMatch(JSON.stringify(cache.prepare('SELECT body FROM behavior_units').all()), /private-route/);
   } finally { cache.close(); }
@@ -87,7 +88,7 @@ test('budget, corrupt records, transactional failure and snapshot deletion are e
   rmSync(join(root, 'bulk.ts'));
   writeFileSync(join(root, 'source.ts'), `accept(x)\nfunction accept(y) {\n${'  db.save(y)\n'.repeat(12)}}`);
   assert.equal(graph().hops[0].sinks.length, 10);
-  const db = new DatabaseSync(join(root, '.craft/cache/codebase.sqlite'));
+  const db = new DatabaseSync(resolveProjectAnchor(root).codeIndexDb);
   try {
     assert.equal(db.prepare('SELECT count(*) AS n FROM behavior_units').get()?.n, 1);
     db.exec("UPDATE behavior_units SET checksum='broken'");

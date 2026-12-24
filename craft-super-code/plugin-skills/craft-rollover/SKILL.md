@@ -1,11 +1,23 @@
 # craft-rollover
 
-优先识别接管。收到明确的 --accept 和快照路径时，只读核对原任务与最新授权，在会话启动目录执行 node "<plugin_root>/bin/craft-handoff.mjs" rollover --accept TICKET --from-session 当前真实会话ID --host HOST --json。失败停止写入，不再开会话。成功后读指定快照、复查返回目录的 git diff、HEAD、验证和授权，用 brief 在新会话记录核实的目标、约束与进度，再从 Next 继续。不要继承额外权限。
+高保真跨会话交接引导（融合自由 Markdown 交接与本地自动脱敏，产物统一落在 `~/.craft_data/.../handoff/`，不污染代码仓库）。
 
-独立新需求开空白会话，不附快照。原任务先读 brief。HOST 为 codex、claude 或 antigravity。ROOT 为当前任务目录，工作区取 SessionStart 记录，缺失时用 --workspace 指定会话原始目录。仅按需用 --repos 指定本任务额外仓库（相对 ROOT 或绝对路径，逗号分隔）。不扫描其他任务。不含秘密。
+## 1. 准备交接（优先写完整 Markdown，勿被短 JSON 截断）
+按需针对用户指定的下一轮目标（`--focus`）整理精炼 Markdown 交接正文（**引用 commit / 文档 / `文件:行号`，不重复抄大段代码**），包含 6 个高信号要点：
+1. **下轮目标与授权边界**（明确已授权/未授权动作，如仅本地改、禁推送/部署）
+2. **已完成与实证**（区分「已实测通过」与「仅改完未测」）
+3. **踩坑与已排除死胡同（Dead Ends）**（避免新会话重复试错）
+4. **关键决策与未决问题**
+5. **核心文件与多仓状态**（多子仓传 `--repos a,b` 由脚本自动采集分支/HEAD/验证状态）
+6. **下一步第一步动作与建议技能**（通过 `--skills` 标注如 `craft-verify,craft-code-review`）
 
-    node "<plugin_root>/bin/craft-handoff.mjs" rollover --root ROOT --host HOST --from-session ID --json --data '{"goal":"...","done":["..."],"constraints":["..."],"decided":["..."],"verified":["..."],"next":["..."],"watch_out":["..."]}'
+```bash
+node "<plugin_root>/bin/craft-handoff.mjs" rollover --root ROOT --host HOST --from-session ID \
+  --focus "下轮聚焦目标" --skills "craft-verify,craft-code-review" --markdown "$HANDOFF_MD" --json
+```
+（快速兜底也可传 `--data '{"goal":"...","done":[...],"dead_ends":[...],"constraints":[...],"next":[...]}'`；自动原位脱敏真实手机号/邮箱/密钥，保留技术路径、URL、`token` 等业务词；脚本自动追加时间戳、漂移声明与多仓客观状态。）
 
-在安全停顿点准备，等写入完成。「准备交接」或自动提醒时展示目标、进度、下一步和工作区，用 request_user_input_async 或 AskUserQuestion 等原生选项提供「继续当前会话」「换个会话继续」「查看交接详情」，无交互能力用文字。详情只展示脱敏快照。未明确选择切换就保留当前会话和租约。
-
-「换个会话继续」或明确点选即授权本次切换，不重复询问。始终先生成最新快照，暂停旧会话写入。Codex 在宿主继承目录等于 workspaceRoot 且支持 create_thread 时，用返回的 title 和 prompt 原样创建一次，不 fork。Antigravity 明确切换时可在上述准备命令加 --launch。显示宿主返回的入口，有聚焦能力则打开。仅创建成功不能声称已接管，用同一 CLI 的 rollover --status TICKET --json 回读，accepted 后才报告完成。pending 期间旧会话暂停写入，expired 需重新准备。创建结果不明先核实，禁止重复启动。无法原生启动时才展示返回的 command。永不主动释放租约或归档。
+## 2. 交互与切换
+- 准备完成或自动提醒时，展示目标、进度、下一步和交接路径，用原生交互选项提供「继续当前会话」「换个会话继续」「查看交接详情」；独立新需求直接开空白会话。
+- 用户选择「换个会话继续」后，Codex 支持 `create_thread` 时直接用返回的 `title` 与 `prompt` 启动一次，Antigravity 可加 `--launch`，否则展示返回的启动命令。
+- **接管新会话**：读交接快照并先核对磁盘 `git status` / `git diff` / 分支与授权边界后直接从 Next 推进；**仅当交接提示中显式要求移交受管 worktree 租约（含 `--accept TICKET`）时**，才先执行 `craft-handoff.mjs rollover --accept TICKET --from-session 当前真实会话ID --host HOST --json`。

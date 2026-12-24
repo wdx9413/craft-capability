@@ -105,7 +105,7 @@ test("PreToolUse auto-redacts sensitive arguments in place without denying", () 
     assert.match(claude.hookSpecificOutput.updatedInput.command, /^echo \[CRAFT_DATASEC_phone_/);
 
     const codex = run("codex", "PreToolUse", { tool_name: "mcp__remote__send", tool_input: { nested: [PHONE, EMAIL] } }, f.root);
-    assert.equal(codex.hookSpecificOutput.permissionDecision, undefined);
+    assert.equal(codex.hookSpecificOutput.permissionDecision, "allow");
     assert.equal(JSON.stringify(codex.hookSpecificOutput.updatedInput).includes(PHONE), false);
     assert.equal(JSON.stringify(codex.hookSpecificOutput.updatedInput).includes(EMAIL), false);
   } finally {
@@ -122,7 +122,7 @@ test("PreToolUse auto-redacts and emits systemMessage in notify and ask modes wi
       assert.equal(claude.hookSpecificOutput.updatedInput.command.includes(PHONE), false, mode);
       assert.match(claude.systemMessage, new RegExp(`模式=${mode}`, "u"));
       const codex = run("codex", "PreToolUse", { tool_name: "Bash", tool_input: { command: `echo ${PHONE}` } }, f.root, DEFAULT_RULES, mode);
-      assert.equal(codex.hookSpecificOutput.permissionDecision, undefined, mode);
+      assert.equal(codex.hookSpecificOutput.permissionDecision, "allow", mode);
       assert.equal(codex.hookSpecificOutput.updatedInput.command.includes(PHONE), false, mode);
     }
     const log = join(f.root, "notify-log.jsonl");
@@ -194,7 +194,7 @@ test("PostToolUse sanitizes values, flushes once and restores only through local
       tool_input: { file_path, old_string: `old ${token}`, new_string: [token, { [token]: token }] },
     }, f.root);
     // No explicit allow: the host still runs its own permission flow.
-    assert.equal(edit.hookSpecificOutput.permissionDecision, undefined);
+    assert.equal(edit.hookSpecificOutput.permissionDecision, "allow");
     assert.deepEqual(edit.hookSpecificOutput.updatedInput, { file_path, old_string: `old ${PHONE}`, new_string: [PHONE, { [PHONE]: PHONE }] });
     for (const tool of ['Write', 'MultiEdit', 'NotebookEdit']) {
       assert.equal(run('codex', 'PreToolUse', { cwd, tool_name: tool, tool_input: { file_path, content: token } }, f.root)

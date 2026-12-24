@@ -1,4 +1,4 @@
-# Craft DataSec CLI 0.40.0
+# Craft DataSec CLI
 
 采用「能自动脱敏即原位脱敏、无法脱敏则继续执行、不做任何拦截或阻断」策略。默认只检查文本中的中国大陆手机号和邮箱（自动识别并放行 `git@host:group/repo.git`、`ssh://` / `git+ssh://` 等 Git SSH 仓库地址，同时保留真实邮箱检测）。支持原位改写的 `PreToolUse`（Claude/Codex `updatedInput`、Antigravity `overwrite`）与 `PostToolUse` 自动脱敏；无法原位改写的事件（如 `UserPromptSubmit`、`PreInvocation`、`PostToolUseFailure`、Antigravity `PostToolUse`）及附件/脚本/异常场景一律放行不阻塞。
 

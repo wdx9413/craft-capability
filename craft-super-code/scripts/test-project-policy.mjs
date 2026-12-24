@@ -32,6 +32,9 @@ test('resolve independent thresholds, validate project paths and preserve task i
   assert.equal(result.docs.adr,'decisions');
   fs.mkdirSync(path.join(root,'docs/adr'),{recursive:true});
   assert.equal(read({}).docs.adr,'docs/adr');
+  assert.deepEqual(read({}).verify,{scope:'incremental',mavenDisableJacocoCheck:true});
+  assert.deepEqual(read({verify:{scope:'full',mavenDisableJacocoCheck:false}}).verify,{scope:'full',mavenDisableJacocoCheck:false});
+  assert.throws(()=>read({verify:{scope:'bogus'}}));
 });
 
 test('document impact distinguishes schema, generated APIs, small edits and unrelated updates',()=>{

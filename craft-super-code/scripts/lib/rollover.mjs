@@ -5,6 +5,7 @@ import { atomic, digest, directory } from './worktree-snapshot.mjs';
 import { computeTargetFingerprint } from './diff-fingerprint.mjs';
 import { checkOwner, currentTaskId, transferLeases } from './continuity.mjs';
 import { readTaskState } from './task-state.mjs';
+import { resolveProjectAnchor } from '../../../shared/project-anchor.mjs';
 
 export function rolloverDir(env) {
   return path.join(env.XDG_STATE_HOME || path.join(os.homedir(), '.local/state'), 'craft', 'rollover');
@@ -58,10 +59,14 @@ export function accept(env, ticket, cwd, owner, host) {
     if (data.consumed || data.expires <= Date.now()) throw Error('Ticket consumed or expired');
     if (!owner || owner === data.sourceSession) throw Error('Requires a new session');
     if (fs.realpathSync(cwd) !== data.workspaceRoot) throw Error('Wrong workspace');
-    if (!/^\.tmp\/craft\/super-code-handoff\/[a-f0-9]{24}\/[a-f0-9-]{36}\.md$/u.test(data.handoffPath)) {
+    const isLegacyRel = /^\.tmp\/craft\/super-code-handoff\/[a-f0-9]{24}\/[a-f0-9-]{36}\.md$/u.test(data.handoffPath);
+    const expectedBase = path.join(resolveProjectAnchor(data.workspaceRoot).worktreeDir, 'handoff') + path.sep;
+    const isDataHandoff = /[/\\]handoff[/\\][a-f0-9]{24}[/\\][a-f0-9-]{36}\.md$/u.test(data.handoffPath)
+      && path.resolve(data.handoffPath).startsWith(expectedBase);
+    if (!isLegacyRel && !isDataHandoff) {
       throw Error('Unknown handoff location');
     }
-    const snapshot = path.join(data.workspaceRoot, data.handoffPath);
+    const snapshot = isLegacyRel ? path.join(data.workspaceRoot, data.handoffPath) : path.resolve(data.handoffPath);
     if (fs.realpathSync(snapshot) !== snapshot || digest(fs.readFileSync(snapshot)) !== data.hash)
       throw Error('Handoff changed');
     const validate = () => {

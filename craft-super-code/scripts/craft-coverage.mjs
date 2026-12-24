@@ -126,6 +126,55 @@ export function parseCoveragePyJson(text) {
   return map;
 }
 
+export function mergeCoverageMaps(target, source) {
+  for (const [file, rec] of source) {
+    const dst = getOrCreateFileCov(target, file);
+    for (const [ln, hits] of rec.lines) dst.lines.set(ln, (dst.lines.get(ln) || 0) + hits);
+    const brIndex = new Map(dst.branches.map((b, i) => [`${b.line}:${b.id}`, i]));
+    for (const br of rec.branches) {
+      const key = `${br.line}:${br.id}`;
+      const idx = brIndex.get(key);
+      if (idx === undefined) {
+        brIndex.set(key, dst.branches.length);
+        dst.branches.push({ ...br });
+      } else if (br.hits > dst.branches[idx].hits) {
+        dst.branches[idx].hits = br.hits;
+      }
+    }
+  }
+  return target;
+}
+
+const COV_SKIP_DIRS = new Set([".git", "node_modules", ".worktrees", ".scratch", ".craft", ".super-code", "dist", "build"]);
+
+/** Discover multi-module JaCoCo / LCOV / Cobertura / coverage.py reports inside `root`. */
+export function discoverCoverageReports(root, limit = 60) {
+  const found = [];
+  const walk = (dir) => {
+    if (found.length >= limit) return;
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      if (found.length >= limit) return;
+      if (COV_SKIP_DIRS.has(e.name)) continue;
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) {
+        walk(full);
+      } else {
+        const rel = normalizePath(path.relative(root, full));
+        if (/(?:^|\/)target\/site\/jacoco\/jacoco\.xml$/u.test(rel)
+            || /(?:^|\/)coverage\/lcov\.info$/u.test(rel)
+            || /(?:^|\/)lcov\.info$/u.test(rel)
+            || /(?:^|\/)coverage\.xml$/u.test(rel)) {
+          found.push(full);
+        }
+      }
+    }
+  };
+  walk(root);
+  return found.sort();
+}
+
 export function detectCoverageFormat(text) {
   const head = String(text).trimStart().slice(0, 200);
   if (head.startsWith("TN:") || /^SF:/mu.test(text)) return "lcov";
@@ -241,7 +290,10 @@ export function parseCoverageArgs(argv) {
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
-    if (arg === "--coverage") args.coverage = argv[++i];
+    if (arg === "--coverage") {
+      const next = argv[++i];
+      args.coverage = args.coverage ? `${args.coverage},${next}` : next;
+    }
     else if (arg === '--marketplace-build') {
       const sha = argv[++i];
       if (args.marketplaceBuild || !/^[a-f0-9]{64}$/u.test(sha)) throw new UsageError('Expected one independent build digest');
@@ -281,18 +333,35 @@ export function runCoverageGate(options) {
   const taskId = options.taskId || process.env.SC_TASK_ID || readTaskState(root).taskId || null;
   const beforeFp = computeTargetFingerprint(root, { scope, baseRef });
 
-  const coveragePath = path.resolve(root, options.coverage);
-  if (!fs.existsSync(coveragePath)) {
-    return { exitCode: 2, text: `craft-coverage: coverage file not found: ${coveragePath}` };
+  const rawSpecs = Array.isArray(options.coverage)
+    ? options.coverage
+    : String(options.coverage || "").split(",").map((s) => s.trim()).filter(Boolean);
+  const coveragePaths = rawSpecs.length === 1 && rawSpecs[0].toLowerCase() === "auto"
+    ? discoverCoverageReports(root)
+    : rawSpecs.map((spec) => path.resolve(root, spec));
+  if (coveragePaths.length === 0) {
+    return { exitCode: 2, text: `craft-coverage: no coverage reports discovered under ${root}` };
   }
-  const rawCov = fs.readFileSync(coveragePath, "utf8");
-  const format = detectCoverageFormat(rawCov);
-  let covMap;
-  if (format === "lcov") covMap = parseLcov(rawCov);
-  else if (format === "cobertura") covMap = parseCobertura(rawCov);
-  else if (format === "jacoco") covMap = parseJacoco(rawCov);
-  else if (format === "coveragepy-json") covMap = parseCoveragePyJson(rawCov);
-  else return { exitCode: 2, text: "craft-coverage: unsupported coverage format (expected lcov, Cobertura XML, JaCoCo XML, or coverage.py JSON)" };
+  const missingReport = coveragePaths.find((p) => !fs.existsSync(p));
+  if (missingReport) {
+    return { exitCode: 2, text: `craft-coverage: coverage file not found: ${missingReport}` };
+  }
+
+  const covMap = new Map();
+  const formats = new Set();
+  for (const cp of coveragePaths) {
+    const rawCov = fs.readFileSync(cp, "utf8");
+    const fmt = detectCoverageFormat(rawCov);
+    let part;
+    if (fmt === "lcov") part = parseLcov(rawCov);
+    else if (fmt === "cobertura") part = parseCobertura(rawCov);
+    else if (fmt === "jacoco") part = parseJacoco(rawCov);
+    else if (fmt === "coveragepy-json") part = parseCoveragePyJson(rawCov);
+    else return { exitCode: 2, text: `craft-coverage: unsupported coverage format in ${cp} (expected lcov, Cobertura XML, JaCoCo XML, or coverage.py JSON)` };
+    formats.add(fmt);
+    mergeCoverageMaps(covMap, part);
+  }
+  const format = [...formats].join("+");
 
   const diffArgs = scope === "staged"
     ? ["-C", root, "diff", "--cached", "--unified=0", "--no-color", baseRef]
@@ -302,6 +371,28 @@ export function runCoverageGate(options) {
     : execFileSync("git", diffArgs, { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
   const changed = parseChangedLines(diffText);
   if (!options.diff && (options.includeUntracked || taskId) && scope === "workspace") addUntrackedFiles(root, changed);
+
+  // Stale coverage detection: warn if any merged report is older than the latest modified source file.
+  let latestSourceMtime = 0;
+  for (const relFile of changed.keys()) {
+    const absFile = path.join(root, relFile);
+    if (fs.existsSync(absFile)) {
+      try {
+        const m = fs.statSync(absFile).mtimeMs;
+        if (m > latestSourceMtime) latestSourceMtime = m;
+      } catch { /* ignore */ }
+    }
+  }
+  const staleReports = [];
+  if (latestSourceMtime > 0 && (rawSpecs[0]?.toLowerCase() === "auto" || coveragePaths.length > 1)) {
+    for (const cp of coveragePaths) {
+      try {
+        if (fs.statSync(cp).mtimeMs + 2000 < latestSourceMtime) {
+          staleReports.push(normalizePath(path.relative(root, cp)));
+        }
+      } catch { /* ignore */ }
+    }
+  }
 
   let generated;
   if (options.marketplaceBuild) {
@@ -345,6 +436,8 @@ export function runCoverageGate(options) {
     at: new Date().toISOString(),
     root,
     missingFiles,
+    mergedFiles: coveragePaths.map((cp) => normalizePath(path.relative(root, cp))),
+    ...(staleReports.length > 0 ? { staleReports } : {}),
     generated,
     format,
     base: options.diff ? null : baseRef,
@@ -379,9 +472,11 @@ export function runCoverageGate(options) {
     },
   });
 
+  const mergedTag = coveragePaths.length > 1 ? ` [${coveragePaths.length} files merged]` : "";
   const lines = [
-    `${report.ok ? "PASS" : "FAIL"} | diff-coverage (${format}) lines=${report.lines.covered}/${report.lines.total} (${report.lines.rate}%) branches=${report.branches.covered}/${report.branches.total} (${report.branches.rate}%)`,
+    `${report.ok ? "PASS" : "FAIL"} | diff-coverage (${format}${mergedTag}) lines=${report.lines.covered}/${report.lines.total} (${report.lines.rate}%) branches=${report.branches.covered}/${report.branches.total} (${report.branches.rate}%)`,
   ];
+  for (const stale of staleReports) lines.push(`  STALE_COVERAGE | ${stale} is older than modified source file(s)`);
   for (const item of report.lines.uncovered.slice(0, 20)) lines.push(`  UNCOVERED_LINE | ${item.file}:${item.line}`);
   for (const item of report.branches.uncovered.slice(0, 20)) lines.push(`  UNCOVERED_BRANCH | ${item.file}:${item.line} [${item.branch}]`);
   return { exitCode: report.ok ? 0 : 1, report, text: lines.join("\n") };
@@ -396,7 +491,7 @@ export function main(argv = process.argv.slice(2)) {
     return 2;
   }
   if (options.help) {
-    process.stdout.write('Usage: craft-coverage --coverage FILE [--root DIR] [--base HEAD] [--diff FILE] [--include-untracked] [--marketplace-build DIGEST] [--line-threshold 100] [--branch-threshold 100] [--json]\n');
+    process.stdout.write('Usage: craft-coverage --coverage FILE|a,b|auto [--root DIR] [--base HEAD] [--diff FILE] [--include-untracked] [--marketplace-build DIGEST] [--line-threshold 100] [--branch-threshold 100] [--json]\n');
     return 0;
   }
   const result = runCoverageGate(options);

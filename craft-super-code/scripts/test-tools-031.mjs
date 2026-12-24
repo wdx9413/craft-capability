@@ -10,7 +10,14 @@ import { writeTaskState, recordTaskEvidence, evaluateDeliveryEvidence } from "./
 
 function fixture(t) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(),"craft031-"));
-  t.after(()=>fs.rmSync(tmp,{recursive:true,force:true,maxRetries:5}));
+  const dataDir = path.join(tmp, ".craft_data");
+  const prevData = process.env.CRAFT_DATA_DIR;
+  process.env.CRAFT_DATA_DIR = dataDir;
+  t.after(()=>{
+    if (prevData === undefined) delete process.env.CRAFT_DATA_DIR;
+    else process.env.CRAFT_DATA_DIR = prevData;
+    fs.rmSync(tmp,{recursive:true,force:true,maxRetries:5});
+  });
   const cwd = path.join(tmp,"repo");
   fs.mkdirSync(cwd);
   const write = (file,body)=>fs.writeFileSync(path.join(cwd,file),body);
@@ -23,7 +30,7 @@ function fixture(t) {
   git("commit","-qm","base");
   const cli = (tool,args,code=0,input="")=>{
     const r = spawnSync(process.execPath,[path.join(import.meta.dirname,tool+".mjs"),...args,"--json"],{
-      cwd,encoding:"utf8",input,env:{PATH:process.env.PATH,HOME:tmp,CRAFT_TRACE_DIR:path.join(tmp,"trace")}});
+      cwd,encoding:"utf8",input,env:{PATH:process.env.PATH,HOME:tmp,CRAFT_DATA_DIR:dataDir,CRAFT_TRACE_DIR:path.join(tmp,"trace")}});
     assert.equal(r.status,code,r.stderr+r.stdout);
     return r.stdout ? JSON.parse(r.stdout) : r.stderr;
   };

@@ -44,9 +44,10 @@ test("shipped Super Code hook generates a usable handoff outside the source tree
   assert.equal(preCompactJson.systemMessage, undefined);
   assert.equal(fs.existsSync(path.join(root, '.super-code/handoff-index.json')), false);
   const prepared = JSON.parse(execFileSync(process.execPath, [path.join(dir, 'bin/craft-handoff.mjs'), 'rollover', '--workspace', root, '--host', 'codex', '--json', '--data', JSON.stringify({ goal: 'demo', verified: ['build passed'] })], { cwd: root, env: fixtureEnv, encoding: 'utf8' }));
-  assert.ok(prepared.handoffPath.startsWith('.tmp/craft/super-code-handoff/'));
+  assert.match(prepared.handoffPath, /[/\\]handoff[/\\][a-f0-9]{24}[/\\][a-f0-9-]{36}\.md$/);
+  assert.equal(fs.existsSync(path.join(root, '.tmp')), false);
   assert.ok(fs.existsSync(path.join(dir, 'skills/craft-super-code/references/lifecycle.md')));
-  assert.match(fs.readFileSync(path.join(root, prepared.handoffPath), 'utf8'), /build passed/);
+  assert.match(fs.readFileSync(path.resolve(root, prepared.handoffPath), 'utf8'), /build passed/);
   for (const manifest of ['hooks/hooks.json', 'hooks/codex-hooks.json']) {
     const hooks = JSON.parse(fs.readFileSync(path.join(dir, manifest), 'utf8')).hooks;
     assert.ok(hooks.UserPromptSubmit);
@@ -221,11 +222,11 @@ test("shipped Super Code hook generates a usable handoff outside the source tree
     assert.equal(fs.statSync(saved.briefPath).mode & 0o777, 0o600);
     const manual = hook('craft-handoff', {}, ['rollover', '--host', host, '--from-session', id, '--json']);
     assert.equal(manual.mode, 'manual_resume');
-    assert.ok(manual.prompt.includes('--accept ' + manual.ticket));
+    assert.ok(manual.prompt.includes(manual.handoffPath));
     const take = hook('craft-handoff', {}, ['rollover','--host',host,'--accept',manual.ticket,'--from-session',id+'-new','--json']);
     assert.equal(take.mode,'accepted');
     assert.equal(hook('craft-handoff', {}, ['rollover','--status',manual.ticket,'--json']).mode,'accepted');
-    assert.equal(fs.readFileSync(path.join(root, manual.handoffPath), 'utf8'), saved.content);
+    assert.equal(fs.readFileSync(path.resolve(root, manual.handoffPath), 'utf8'), saved.content);
   }
   const cmOut = execFileSync(process.execPath, [path.join(dir, "bin/context-monitor.mjs")], {
     cwd: root, input: JSON.stringify({ cwd: root, conversationId: "pkg-1", context_usage_pct: 50 }), encoding: "utf8",
@@ -256,4 +257,8 @@ test("shipped Super Code hook generates a usable handoff outside the source tree
   const approvedAuto = manualPlan('--mode', 'auto', '--approve-plan');
   assert.equal(approvedAuto.status, 0);
   assert.equal(JSON.parse(approvedAuto.stdout).action, "IMPLEMENT");
+
+  // Bundled craft-review.mjs must not statically import node:sqlite (zero ExperimentalWarning noise)
+  const reviewBundle = fs.readFileSync(path.join(dir, "bin/craft-review.mjs"), "utf8");
+  assert.equal(/from\s+["']node:sqlite["']/u.test(reviewBundle), false, "craft-review.mjs must not statically import node:sqlite");
 });

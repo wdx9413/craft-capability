@@ -6,6 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { buildReviewPacket, chunkDiffByFiles, commandExists, extractSignaturesFromDiff, filterDiffFiles, main as reviewMain, parseReviewArgs, resolveHostCliBackend, resolveReviewModel, runHostCliTransport, runReview, splitDiffByFile } from "./craft-review.mjs";
 import { collectSignals } from "./classify.mjs";
+import { resolveRuntimeTmpDir } from "./lib/runtime-paths.mjs";
 
 test("craft-review builds redacted bounded packet and enforces LGTM / findings verdicts", async () => {
   const providerKey = 'sk-' + 'x'.repeat(25);
@@ -247,7 +248,7 @@ test("craft-review falls back to isolated host CLI (codex/claude) with heterogen
   const recOk = await runReview({ root, recordVerdict: "LGTM", summary: "Spec+Standards OK" }, { diff });
   assert.equal(recOk.exitCode, 0);
   assert.equal(recOk.model, "subagent");
-  const saved = JSON.parse(fs.readFileSync(path.join(root, ".craft", "tmp", "review-last.json"), "utf8"));
+  const saved = JSON.parse(fs.readFileSync(path.join(resolveRuntimeTmpDir(root), "review-last.json"), "utf8"));
   assert.equal(saved.verdict, "LGTM");
   assert.equal(saved.diffHash, recOk.diffHash);
 

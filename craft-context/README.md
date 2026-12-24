@@ -1,6 +1,12 @@
 # Craft Context
 
-Memory 记录明确的持久偏好，Note 组织对象档案与普通笔记，Experience 记录有验证依据的操作和反例，Knowledge 记录有来源的事实与决定。用户指令及实际权限始终优先。Git 项目默认在 `~/.craft-context/projects/<项目标识>` 保存私有数据，同仓工作树共享。个人全局目录为 `~/.craft-context`，团队目录为仓内 `.craft/context/team`。不要提交 .craft/tmp。显式设置 `CRAFT_CTX_PROJECT_BINDING` 为相同的非空标识可将多个仓库绑定到同一私有目录。绑定不会合并原有索引。非 Git 目录沿用仓内存储。
+跨端统一记忆总线（`craft-ctx`），围绕 **热知识（`Knowledge`）**、**冷档案（`SessionArchive`）** 与 **本机环境画像（`EnvProfile`）** 管理个人跨会话资产，统一收口于 `~/.craft_data/{global,projects/<name>-<8位hash>,runtime}`，**不在代码仓库或 worktree 内自动建 `.craft/`**（详见 [GLOSSARY.md](../GLOSSARY.md) 与 [storage-and-memory-spec.md](../docs/storage-and-memory-spec.md)）。
+
+常用命令：
+- `craft-ctx search "<query>" [--history] [--host codex|claude|antigravity]`：查热知识（单仓自动穿透合法父工作区与 `global`，同源宿主自动去重）；加 `--history` 检索 Codex 冷层历史摘要。
+- `craft-ctx sync-hosts [--from codex,claude] [--dry-run]`：只读增量采集 Codex（`~/.codex/memories_v2/`）与 Claude（`~/.claude/projects/*/memory/`），全程自动脱敏。
+- `craft-ctx env [--show|--reset]`：查看或重置当前仓库的 `env.json`（本机 JDK/Maven 参数）。
+- 若本机存在旧版 `~/.craft-context/`，仍保持只读兼容，可用 `craft-ctx migrate --from ~/.craft-context` 迁入统一目录。
 
 ## 档案与复核
 

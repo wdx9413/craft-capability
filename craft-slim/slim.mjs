@@ -13,6 +13,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveProjectAnchor } from "../shared/project-anchor.mjs";
 import { recordTrace, taskSignals } from 'craft-common-base/trace';
 
 const DEFAULT_MAX_LINES = 80;
@@ -441,8 +442,12 @@ export function pruneSlimLogs(dir, options = {}) {
   return removed;
 }
 
+function slimStorageDir(root) {
+  return path.join(resolveProjectAnchor(root).worktreeTmpDir, "slim");
+}
+
 function persistRawLog(root, fileName, clean, options = {}) {
-  const dir = path.join(root, ".craft", "tmp", "slim");
+  const dir = slimStorageDir(root);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   if (process.platform !== "win32") {
     try { fs.chmodSync(dir, 0o700); } catch { /* ignore */ }
@@ -463,7 +468,7 @@ function persistRawLog(root, fileName, clean, options = {}) {
   }
   pruneSlimLogs(dir, options);
   return {
-    rawPath: path.relative(root, file).split(path.sep).join("/"),
+    rawPath: file,
     rawTruncated,
   };
 }
@@ -511,10 +516,13 @@ function safeRecords(input, scan) {
 
 function readSlimLog(root, ref) {
   const name = path.basename(ref);
-  const dir = path.join(root, '.craft/tmp/slim');
-  if (!SLIM_LOG_FILE_RE.test(name) || ref !== '.craft/tmp/slim/' + name
-      || fs.realpathSync(dir) !== path.join(fs.realpathSync(root), '.craft/tmp/slim')) throw new Error('Invalid log path');
-  const file = path.join(dir, name);
+  const dir = slimStorageDir(root);
+  const expectedFile = path.join(dir, name);
+  const validRef = ref === expectedFile || ref === `.craft/tmp/slim/${name}`;
+  if (!SLIM_LOG_FILE_RE.test(name) || !validRef
+      || !fs.existsSync(dir) || fs.lstatSync(dir).isSymbolicLink()
+      || fs.realpathSync(dir) !== path.join(fs.realpathSync(path.dirname(dir)), path.basename(dir))) throw new Error('Invalid log path');
+  const file = expectedFile;
   const stat = fs.lstatSync(file);
   if (!stat.isFile() || stat.nlink !== 1 || stat.size > DEFAULT_MAX_RAW_BYTES ||
       Date.now() - stat.mtimeMs > DEFAULT_MAX_RAW_AGE_MS) throw new Error('Unavailable log');
@@ -612,15 +620,15 @@ export function compressOutput(rawText, options = {}) {
   const taskMetric = taskId ? {
     task_hash: localTaskHash(root, taskId),
   } : {};
-  const cacheParents = ['.craft', '.craft/tmp', '.craft/tmp/slim'];
+  const dir = slimStorageDir(root);
   const saveRaw = options.saveRaw !== false && inspected === input && scan.count === 0 && !clean.includes('[CRAFT_')
-    && cacheParents.every(parent => !fs.lstatSync(path.join(root, parent), { throwIfNoEntry: false })?.isSymbolicLink());
+    && !fs.lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink();
   const lines = clean.split(/\r?\n/u);
   const intent = (options.env ?? process.env).CRAFT_SLIM_INTENT;
   const hint = new Map([['review', 'diff'], ['diagnose', 'log'], ['search', 'grep']]).get(intent);
   const kind = detectKind(options.hint && options.hint !== 'auto' ? options.hint : hint, clean);
   const tool = options.command?.[0];
-  const breaker = saveRaw && tool && path.join(root, '.craft/tmp/slim',
+  const breaker = saveRaw && tool && path.join(dir,
     'disabled-' + createHash('sha256').update(JSON.stringify([tool, kind])).digest('hex').slice(0, 24));
   const marker = breaker && fs.lstatSync(breaker, { throwIfNoEntry: false });
   if (marker && Date.now() - marker.mtimeMs < 86400000) {
@@ -676,9 +684,8 @@ export function compressOutput(rawText, options = {}) {
   const scope = taskId ? taskMetric.task_hash.slice(0, 12) + createHash('sha256').update(JSON.stringify([kind, options.command])).digest('hex').slice(0, 12) + '-' : '';
   const hash = scope + createHash('sha256').update(taskId ? taskId + '\0' + clean : clean).digest('hex').slice(0, 8);
   let stamp = nowMs;
-  while (saveRaw && fs.lstatSync(path.join(root, '.craft/tmp/slim', `${stamp}-${hash}.log`), { throwIfNoEntry: false })) stamp++;
+  while (saveRaw && fs.lstatSync(path.join(dir, `${stamp}-${hash}.log`), { throwIfNoEntry: false })) stamp++;
   if (saveRaw && taskId) {
-    const dir = path.join(root, '.craft', 'tmp', 'slim');
 
     if (fs.existsSync(dir) && fs.lstatSync(dir).isDirectory()) {
       const files = fs.readdirSync(dir).filter((f) => SLIM_LOG_FILE_RE.test(f));
@@ -698,7 +705,7 @@ export function compressOutput(rawText, options = {}) {
         const stat = fs.lstatSync(file);
         if (stat.isFile() && stat.nlink === 1 && nowMs - stat.mtimeMs <= DEFAULT_MAX_RAW_AGE_MS &&
             stat.size === Buffer.byteLength(clean) && fs.readFileSync(file, 'utf8') === clean) {
-          const rawPath = '.craft/tmp/slim/' + previous;
+          const rawPath = path.join(dir, previous);
           const notice = '[craft-slim] identical ' + lines.length + ' lines | raw: ' + rawPath;
           // Only a verified repeat warrants additional sampling of an oversized log.
           if (extraLines && kind === 'log') body = compressLog(lines, maxLines + extraLines, extraLines).slice(0, expandedChars);
@@ -760,8 +767,8 @@ export function compressOutput(rawText, options = {}) {
       reason: 'missing-critical-evidence' };
   }
   const fileName = `${stamp}-${hash}.log`;
-  const candidateRawPath = saveRaw ? `.craft/tmp/slim/${fileName}` : null;
-  const gitignoreHint = saveRaw ? checkSlimGitIgnore(root, options.gitCheckFn) : null;
+  const candidateRawPath = saveRaw ? path.join(dir, fileName) : null;
+  const gitignoreHint = saveRaw && dir.startsWith(root + path.sep) ? checkSlimGitIgnore(root, options.gitCheckFn) : null;
 
   const slimLines = body.split(/\r?\n/u).length;
   const buildFooter = (pct) => {

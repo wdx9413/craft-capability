@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 import test from "node:test";
+import { resolveProjectAnchor } from "../shared/project-anchor.mjs";
 import { checkSlimGitIgnore, compressOutput, detectKind, main as slimMain, parseSlimArgs, pruneSlimLogs, runWrappedCommand, stripAnsi } from "./slim.mjs";
 import { analyzeSlimCommand, decideSlimHook, detectCommandHint, isSensitiveCommand, processRawSlimHook, runSlimHookCli } from "./hook.mjs";
 
@@ -42,7 +43,7 @@ test("craft-slim detects output kinds, passes small output untouched, and dehydr
     assert.equal(diffRes.kind, "diff");
     assert.match(diffRes.text, /diff summary/);
     assert.match(diffRes.text, /src\/a\.ts \(\+25\/-10\)/);
-    assert.ok(diffRes.rawPath && fs.existsSync(path.join(root, diffRes.rawPath)));
+    assert.ok(diffRes.rawPath && fs.existsSync(path.resolve(root, diffRes.rawPath)));
 
     // Diff without `diff --git` header (hunk-only diff)
     const hunkOnly = ["@@ -1,1 +1,15 @@", ...Array.from({ length: 15 }, (_, i) => `+line ${i}`), "-old"].join("\n");
@@ -233,10 +234,11 @@ test("craft-slim-hook safely wraps allowlisted read-only/check commands on Antig
 
   // Claude updatedInput + Codex exec_command `cmd` field + default resolveSlimBin
   const cl = decideSlimHook({ tool_input: { command: "rg foo src/", timeout: 5000 } });
-  assert.equal(cl.hookSpecificOutput.permissionDecision, undefined);
+  assert.equal(cl.hookSpecificOutput.permissionDecision, "allow");
   assert.match(cl.hookSpecificOutput.updatedInput.command, /slim\.mjs" --hint grep -- rg foo src\//);
   assert.equal(cl.hookSpecificOutput.updatedInput.timeout, 5000);
   const cx = decideSlimHook({ tool_input: { cmd: "git diff HEAD" } }, { slimBin: "/bin/craft-slim.mjs" });
+  assert.equal(cx.hookSpecificOutput.permissionDecision, "allow");
   assert.equal(cx.hookSpecificOutput.updatedInput.cmd, 'node "/bin/craft-slim.mjs" --hint diff -- git diff HEAD');
 
   // Raw parser & CLI wrapper
@@ -397,8 +399,8 @@ test("craft-slim enforces private raw-log permissions, size cap, scoped auto-pru
     assert.equal(capped.compressed, true);
     assert.equal(capped.rawTruncated, true);
     assert.ok(capped.rawPath);
-    const savedFile = path.join(root, capped.rawPath);
-    const slimDir = path.join(root, ".craft", "tmp", "slim");
+    const savedFile = path.resolve(root, capped.rawPath);
+    const slimDir = path.dirname(savedFile);
     assert.ok(fs.statSync(savedFile).size <= 512);
     if (process.platform !== "win32") {
       assert.equal(fs.statSync(slimDir).mode & 0o777, 0o700);
@@ -445,17 +447,13 @@ test("craft-slim enforces private raw-log permissions, size cap, scoped auto-pru
 
       const unignoredRes = compressOutput(bigLog, { root: gitRepo, maxLines: 12, saveRaw: true, env: { CRAFT_TRACE: "off" } });
       assert.equal(unignoredRes.compressed, true);
-      assert.ok(unignoredRes.gitignore_hint);
-      assert.match(unignoredRes.text, /not gitignored/);
-      // Verify read-only: neither .gitignore nor .git/info/exclude was modified
+      assert.equal(fs.existsSync(path.join(gitRepo, ".craft")), false);
+      assert.equal(unignoredRes.gitignore_hint, undefined);
       assert.equal(fs.existsSync(gitignorePath), false);
       assert.equal(fs.existsSync(excludePath) ? fs.readFileSync(excludePath, "utf8") : "", excludeBefore);
-
-      // Once user adds .craft/tmp/ to .gitignore, hint disappears
+      assert.ok(checkSlimGitIgnore(gitRepo));
       fs.writeFileSync(gitignorePath, ".craft/tmp/\n", "utf8");
-      const ignoredRes = compressOutput(bigLog, { root: gitRepo, maxLines: 12, saveRaw: true, env: { CRAFT_TRACE: "off" } });
-      assert.equal(ignoredRes.gitignore_hint, undefined);
-      assert.doesNotMatch(ignoredRes.text, /not gitignored/);
+      assert.equal(checkSlimGitIgnore(gitRepo), null);
 
       // Throwing gitCheckFn fails open
       assert.equal(checkSlimGitIgnore(gitRepo, () => { throw new Error("boom"); }), null);
@@ -697,7 +695,7 @@ test('scoped changes and controlled raw expansion', async t => {
   assert.match((await expand()).out, /src\/298/);
   assert.equal((await expand('--lines', '0:2')).code, 2);
   assert.doesNotMatch(compressOutput('new content\n'.repeat(300), opts).text, /changed lines/);
-  const file = path.join(root, result.rawPath);
+  const file = path.resolve(root, result.rawPath);
   fs.utimesSync(file, 1, 1);
   assert.equal((await expand()).code, 2);
   fs.writeFileSync(file, 'password=synthetic');
@@ -718,7 +716,7 @@ test('lost critical evidence disables that tool and output kind across processes
   const ordinary = 'progress\n'.repeat(500);
   assert.equal(run('build', ordinary).reason, 'quality-breaker');
   assert.equal(run('other', ordinary).compressed, true);
-  const dir = path.join(root, '.craft/tmp/slim');
+  const dir = path.join(resolveProjectAnchor(root).worktreeTmpDir, 'slim');
   const marker = path.join(dir, fs.readdirSync(dir).find(name => name.startsWith('disabled-')));
   fs.utimesSync(marker, 1, 1);
   assert.equal(run('build', noisy).reason, 'missing-critical-evidence');
@@ -889,7 +887,7 @@ test('structured media and encoded fields cannot enter Slim output, cache or exp
   assert.equal(run(code).text, code);
   const cached = run(normal.repeat(200)).rawPath;
   assert.ok(cached);
-  fs.writeFileSync(path.join(root, cached), JSON.stringify(media));
+  fs.writeFileSync(path.resolve(root, cached), JSON.stringify(media));
   let output = '';
   const sink = { write(text) { output += text; } };
   assert.equal(await slimMain(['--root', root, '--expand', cached], { stdout: sink, stderr: sink }), 2);
@@ -949,7 +947,7 @@ test('verified task expansions increase retention without copying cached logs or
   assert.equal(repeated.rawPath, first.rawPath);
   assert.equal(repeated.repeated, true);
   assert.match(repeated.text, /number 195\b/u);
-  assert.equal(fs.readdirSync(path.dirname(path.join(root, first.rawPath))).length, 2);
+  assert.equal(fs.readdirSync(path.dirname(path.resolve(root, first.rawPath))).length, 2);
   const short = raw.split('\n').slice(0, 95).join('\n');
   assert.equal(compressOutput(short, opts).text, short);
   assert.equal(compressOutput(short, { ...opts, command: ['pressure'], contextUsagePct: 80 }).compressed, true);

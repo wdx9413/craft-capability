@@ -15,6 +15,7 @@
  * metadata to assist cross-session recognition.
  */
 import {archiveBeforeRemoval, register, registry, taskList} from "./continuity.mjs";
+import { cleanupWorktreeSlot } from "../../../shared/project-anchor.mjs";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -653,6 +654,61 @@ export function resolveBranchDecision(repoRoot, options = {}) {
   };
 }
 
+function branchTopicSuffix(branch) {
+  return String(branch || "").replace(/^(?:origin\/)?(?:feat|fix|hotfix|refactor|docs)\/(?:csc-)?(?:\d{8}-)?/iu, "");
+}
+
+/** Detect near-name sibling branches (e.g. `feat/foo` vs `feat/csc-foo`) with divergence. */
+export function detectNearBranchDivergence(repoRoot, targetBranch) {
+  if (!targetBranch) return [];
+  const suffix = branchTopicSuffix(targetBranch);
+  if (!suffix || suffix.length < 4) return [];
+  const res = runGit(repoRoot, ["for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes/origin"]);
+  if (!res.ok || !res.stdout) return [];
+  const warnings = [];
+  const baseRef = runGit(repoRoot, ["rev-parse", "--verify", targetBranch]).ok ? targetBranch : "HEAD";
+  for (const cand of res.stdout.split(/\r?\n/u).map((s) => s.trim()).filter(Boolean)) {
+    if (cand === targetBranch || cand === `origin/${targetBranch}` || cand.endsWith("/HEAD")) continue;
+    if (branchTopicSuffix(cand) !== suffix) continue;
+    const cnt = runGit(repoRoot, ["rev-list", "--left-right", "--count", `${baseRef}...${cand}`]);
+    if (!cnt.ok) continue;
+    const [ahead, behind] = cnt.stdout.split(/\s+/u).map(Number);
+    if ((ahead || 0) > 0 || (behind || 0) > 0) {
+      warnings.push({ branch: cand, ahead: ahead || 0, behind: behind || 0 });
+    }
+  }
+  return warnings.slice(0, 3);
+}
+
+/** Execute a resolved branch/worktree decision in one step (`--apply`). */
+export function applyBranchDecision(repoRoot, decision, options = {}) {
+  const absRoot = path.resolve(repoRoot);
+  if (!decision || !["create_worktree", "checkout_branch", "create_branch"].includes(decision.action)) {
+    return { ...decision, applied: false, reused: true };
+  }
+  const branch = decision.branch;
+  const baseBranch = decision.baseBranch || "HEAD";
+  const branchExists = runGit(absRoot, ["show-ref", "--verify", `refs/heads/${branch}`]).ok;
+
+  if (decision.action === "create_worktree") {
+    const wtPath = decision.worktreePath;
+    fs.mkdirSync(path.dirname(wtPath), { recursive: true });
+    const args = branchExists
+      ? ["worktree", "add", wtPath, branch]
+      : ["worktree", "add", "-b", branch, wtPath, baseBranch];
+    const addRes = runGit(absRoot, args);
+    if (!addRes.ok) throw new Error(`git worktree add failed: ${addRes.stderr}`);
+    register(absRoot, { branch, worktreePath: wtPath, topic: options.topic || options.group || branch, demandType: options.demandType || "feature" });
+    return { ...decision, applied: true, reused: false };
+  }
+
+  const coArgs = branchExists ? ["checkout", branch] : ["checkout", "-b", branch, baseBranch];
+  const coRes = runGit(absRoot, coArgs);
+  if (!coRes.ok) throw new Error(`git checkout failed: ${coRes.stderr}`);
+  register(absRoot, { branch, worktreePath: absRoot, topic: options.topic || options.group || branch, demandType: options.demandType || "feature" });
+  return { ...decision, applied: true, reused: false };
+}
+
 /**
  * Resolve branch/worktree alignment across a multi-repo parent workspace (e.g. `eval-all/`
  * containing independent child Git repos) when the parent itself is not a Git repository.
@@ -660,29 +716,52 @@ export function resolveBranchDecision(repoRoot, options = {}) {
 export function resolveMultiRepoDecision(workspaceRoot, options = {}) {
   const absRoot = path.resolve(workspaceRoot);
   if (fs.existsSync(path.join(absRoot, ".git"))) {
-    return { multiRepo: false, decision: resolveBranchDecision(absRoot, options) };
+    const decision = resolveBranchDecision(absRoot, options);
+    const divergenceWarnings = detectNearBranchDivergence(absRoot, decision.branch);
+    const finalDecision = options.apply === true ? applyBranchDecision(absRoot, decision, options) : decision;
+    return { multiRepo: false, decision: { ...finalDecision, ...(divergenceWarnings.length ? { divergenceWarnings } : {}) } };
   }
+  const requestedRepos = Array.isArray(options.repos) && options.repos.length > 0
+    ? new Set(options.repos.map((r) => String(r).trim()).filter(Boolean))
+    : null;
   const childRepos = [];
+  const skippedRepos = [];
   try {
     for (const entry of fs.readdirSync(absRoot, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
       if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
       const childPath = path.join(absRoot, entry.name);
-      if (fs.existsSync(path.join(childPath, ".git"))) {
-        const decision = resolveBranchDecision(childPath, options);
-        childRepos.push({
-          name: entry.name,
-          path: childPath,
-          action: decision.action,
-          branch: decision.branch ?? null,
-          worktreePath: decision.worktreePath ?? childPath,
-          reason: decision.reason,
-        });
+      if (!fs.existsSync(path.join(childPath, ".git"))) continue;
+      if (requestedRepos && !requestedRepos.has(entry.name)) {
+        skippedRepos.push(entry.name);
+        continue;
       }
+      const decision = resolveBranchDecision(childPath, options);
+      if (options.apply === true && !requestedRepos) {
+        const st = runGit(childPath, ["status", "--porcelain"]);
+        const isDirty = Boolean(st.ok && st.stdout.trim());
+        const isExisting = !["create_worktree", "checkout_branch", "create_branch"].includes(decision.action);
+        if (!isDirty && !isExisting) {
+          skippedRepos.push(entry.name);
+          continue;
+        }
+      }
+      const divergenceWarnings = detectNearBranchDivergence(childPath, decision.branch);
+      const applied = options.apply === true ? applyBranchDecision(childPath, decision, options) : decision;
+      childRepos.push({
+        name: entry.name,
+        path: childPath,
+        action: applied.action,
+        branch: applied.branch ?? null,
+        worktreePath: applied.worktreePath ?? childPath,
+        applied: Boolean(applied.applied),
+        reason: applied.reason,
+        ...(divergenceWarnings.length ? { divergenceWarnings } : {}),
+      });
     }
   } catch {
     // fall through
   }
-  if (childRepos.length === 0) {
+  if (childRepos.length === 0 && skippedRepos.length === 0) {
     return { multiRepo: false, decision: resolveBranchDecision(absRoot, options) };
   }
   return {
@@ -691,6 +770,7 @@ export function resolveMultiRepoDecision(workspaceRoot, options = {}) {
     group: options.group || null,
     branch: options.branch || null,
     repos: childRepos,
+    ...(skippedRepos.length ? { skippedRepos } : {}),
   };
 }
 
@@ -761,6 +841,7 @@ export function cleanupMergedWorktree(repoRoot, targetBranch, options = {}) {
     if (!rmWt.ok) {
       return { ok: false, action: "failed", message: `CLEANUP_FAILED | git worktree remove: ${rmWt.stderr}` };
     }
+    try { cleanupWorktreeSlot(absRoot, wt.path); } catch { /* best-effort */ }
   }
   const rmBr = runGit(absRoot, ["branch", "-d", "--", targetBranch]);
   if (!rmBr.ok) {

@@ -5,13 +5,20 @@ import os from 'node:os';
 import { atomic, digest, sensitive } from './worktree-snapshot.mjs';
 import { getTaskDir, readTaskEvidence } from './task-state.mjs';
 import { readBreakerState } from './circuit-breaker.mjs';
+import { Sanitizer, EXTENDED_RULES } from '@craft/capability-datasec/rules';
 
 const headings = ['目标与进度', '核心文件', '硬约束与踩坑', '下一步'];
-const fields = ['goal', 'done', 'files', 'constraints', 'decided', 'watch_out', 'open', 'next'];
+const fields = ['goal', 'done', 'files', 'constraints', 'decided', 'watch_out', 'dead_ends', 'open', 'next', 'skills', 'focus'];
+const scrubBriefText = (raw) => {
+  const clean = new Sanitizer(EXTENDED_RULES, (name) => `[REDACTED_${name.toUpperCase()}]`).text(String(raw || ''));
+  return clean.replace(/\r?\n+/gu, ' ').trim();
+};
 const lines = value => [value].flat().filter(item => typeof item === 'string' && item.trim())
-  .map(item => (item.length > 180 || sensitive(item.normalize('NFKC')) ||
-    /密码|密钥|口令|验证码|身份证|银行卡|手机号码?|家庭住址|访问令牌|私钥|\d{10,}|\b(?:password|passwd|authorization|secret|api[_-]?key|token)\b|\x60{3}|[\r\n]|https?:\/\/|\b(?:cookie|credential|sessionid)\b/iu.test(item)
-    ? '已省略敏感、过长或多行内容，继续前核对原始要求' : item.trim()));
+  .map(item => {
+    const scrubbed = scrubBriefText(item);
+    if (sensitive(scrubbed.normalize('NFKC'))) return '已省略敏感内容，继续前核对原始要求';
+    return scrubbed.length > 400 ? `${scrubbed.slice(0, 397)}...` : scrubbed;
+  });
 const unique = items => [...new Set(items)];
 
 export function briefFile(root, state, session, env) {
@@ -34,9 +41,10 @@ export function parseRequest(text) {
     return { fresh: true };
   }
   const signal = /(?:刚回滚|已经回滚|全部撤销|回滚了|走了弯路|忘了.{0,12}(?:约束|限制)|还是旧代码|原地打转|切到前端|切到后端|转去排查构建)/u.test(prompt);
+  const safeAutoClause = (s) => s.length <= 180 && !/密码|密钥|口令|验证码|身份证|银行卡|私钥/u.test(s);
   const parts = prompt.split(/[。；\n]/u).map(s => s.trim());
-  const goal = parts.find(s => /^(?:目标|任务)[：:]/u.test(s));
-  const constraints = parts.filter(s => /^(?:禁止|不能|不得|不要|别动|必须|仅允许|只允许|硬约束[：:]|生产只读|不允许)/u.test(s));
+  const goal = parts.find(s => /^(?:目标|任务)[：:]/u.test(s) && safeAutoClause(s));
+  const constraints = parts.filter(s => /^(?:禁止|不能|不得|不要|别动|必须|仅允许|只允许|硬约束[：:]|生产只读|不允许)/u.test(s) && safeAutoClause(s));
   return { goal, constraints, signal };
 }
 
@@ -89,20 +97,24 @@ export function updateBrief({ root, session, env, state, snapshot, managed, data
     progress.unshift('最近验证' + status + '，需核对当前差异');
   }
   const risks = unique(lines([...(notes.constraints || []), ...(notes.decided || []),
-    ...lines(managed?.decisions), ...(notes.watch_out || []), ...(notes.open || [])]));
+    ...lines(managed?.decisions), ...(notes.dead_ends || []).map((d) => `已排除: ${d}`), ...(notes.watch_out || []), ...(notes.open || [])]));
   if (state.stale || state.planChanged) risks.unshift('任务计划或分支已变，重新核对范围和授权');
   if (repeated) risks.unshift('验证连续重复同一错误，先复现并更换排查方向');
   if (notes.rollback === snapshot.head) risks.unshift('同一提交下改动文件大幅减少，先核对是否回滚');
   if (task) progress.push(state.effectiveApproved ? '已记录计划，验收和发布需单独核实' : '待核对计划审批');
   if (task?.mode === 'manual' && task.approved) risks.push('验证通过后仍需人工验收');
-  const next = lines(notes.next || managed?.next || task?.acceptanceItems);
+  const next = unique(lines([
+    ...(notes.focus || []).map((f) => `下轮聚焦: ${f}`),
+    ...(notes.next || managed?.next || task?.acceptanceItems || []),
+    ...(notes.skills?.length ? [`建议技能: ${notes.skills.join(', ')}`] : []),
+  ]));
   if (state.stale || state.planChanged) next.unshift('重新确认目标、约束与授权后再继续');
   if (repeated) next.unshift('复现失败并验证新的根因假设，避免重复修改');
   const sections = [
-    [...goal.slice(0, 1), ...progress.slice(0, 5), ...lines([`分支 ${snapshot.branch}，HEAD ${snapshot.head}`])],
-    files.length ? files.slice(0, 12) : ['未记录文件，先看 git status 和 git diff'],
+    [...goal.slice(0, 2), ...progress.slice(0, 12), ...lines([`分支 ${snapshot.branch}，HEAD ${snapshot.head}`])],
+    files.length ? files.slice(0, 16) : ['未记录文件，先看 git status 和 git diff'],
     risks.length ? risks : ['无额外记录，核对项目规则和本次授权'],
-    next.length ? next.slice(0, 5) : ['从磁盘核对任务范围与最新差异，再确认剩余验收项'],
+    next.length ? next.slice(0, 12) : ['从磁盘核对任务范围与最新差异，再确认剩余验收项'],
   ];
   if (!goal.length) sections[0].unshift('目标未记录，继续前核对用户要求');
   const content = sections.map((items, i) => '## ' + headings[i] + '\n- ' + items.join('\n- ')).join('\n\n') + '\n';

@@ -44,6 +44,8 @@ import {
   type NoteSubjectType,
 } from "./context-cli-store.ts";
 import { auditRepoInstructions, formatDocsAuditReport, validateScoutPayload } from "./context-governance.ts";
+import { searchHostKnowledge, searchSessionArchives, syncHostMemories, type HostSource } from "./host-memory-sync.ts";
+import { readEnvProfile, resetEnvProfile } from "../shared/project-anchor.mjs";
 import type { ConceptKind } from "craft-common-ontology";
 
 const VALID_OUTCOMES = new Set<ContextFeedbackOutcome>(["hit", "fail", "misleading", "unknown"]);
@@ -113,6 +115,9 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
   let narrowBoundary: string | undefined;
   let confirmedByUser = false;
   let confirmShare = false;
+  let includeHistory = false;
+  let hostFilter = "";
+  let resetFlag = false;
   const relations: ContextRelation[] = [];
   let inputJson = "";
   const positional: string[] = [];
@@ -127,6 +132,10 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
     else if (arg === "--worktree") worktreePath = argv[++i] ?? "";
     else if (arg === "--subject") subjectType = (argv[++i] ?? "directory") as NoteSubjectType;
     else if (arg === "--scenario") scenarioKey = argv[++i] ?? "";
+    else if (arg === "--history") includeHistory = true;
+    else if (arg === "--host") hostFilter = argv[++i] ?? "";
+    else if (arg === "--reset") resetFlag = true;
+    else if (arg === "--show") { /* default show mode for env */ }
     else if (arg === "--json") json = true;
     else if (arg === "--limit") limit = Number(argv[++i]);
     else if (arg === "--scope-tag") { scopeTag = argv[++i] ?? ""; scopeTags.push(scopeTag); }
@@ -226,6 +235,31 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
         (e.blockedBy ? ' · 待复核 ' + e.blockedBy : ''))
     ].join('\n')};
   }
+  if (cmd === "env") {
+    if (resetFlag) {
+      const res = resetEnvProfile(root);
+      return { exitCode: 0, output: json ? JSON.stringify(res, null, 2) : `ENV_RESET | ${res.anchor.slug} (${res.anchor.envFile})` };
+    }
+    const res = readEnvProfile(root);
+    return {
+      exitCode: 0,
+      output: json
+        ? JSON.stringify(res, null, 2)
+        : (res.env ? `ENV | ${res.anchor.slug} | ${JSON.stringify(res.env)}` : `ENV | ${res.anchor.slug} | (empty)`),
+    };
+  }
+  if (cmd === "sync-hosts") {
+    const parsedSources = fromDir
+      ? fromDir.split(",").map((s) => s.trim().toLowerCase()).filter((s): s is HostSource => s === "codex" || s === "claude")
+      : undefined;
+    const res = syncHostMemories({ sources: parsedSources, dryRun });
+    return {
+      exitCode: 0,
+      output: json
+        ? JSON.stringify(res, null, 2)
+        : `SYNCED | hot_updated=${res.updatedHot} cold_updated=${res.updatedCold} skipped=${res.skipped} total_hot=${res.totalHot} total_cold=${res.totalCold}${res.dryRun ? " (dry-run)" : ""}`,
+    };
+  }
   if (cmd === "search") {
     const query = positional.join(" ");
     const res = store.search(query, {
@@ -239,7 +273,15 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
       errorKey,
       taskId,
     });
-    const output = json ? JSON.stringify(res, null, 2) : formatSearchResults(res);
+    const hostHits = searchHostKnowledge(query, { cwd: root, currentHost: hostFilter || undefined, limit: limit ?? 3 });
+    const historyHits = includeHistory ? searchSessionArchives(query, { cwd: root, limit: limit ?? 5 }) : [];
+    const output = json
+      ? JSON.stringify({ ...res, ...(hostHits.length ? { hostKnowledge: hostHits } : {}), ...(includeHistory ? { sessionArchives: historyHits } : {}) }, null, 2)
+      : [
+          formatSearchResults(res),
+          ...hostHits.map((h) => `HOST[${h.sourceHost}/${h.scope}] ${h.title} (${h.score}): ${h.body.replace(/\s+/gu, " ").slice(0, 180)}`),
+          ...historyHits.map((a) => `ARCHIVE[${a.sourceHost}] ${a.title} (${a.updatedAt.slice(0, 10)}): ${a.excerpt.replace(/\s+/gu, " ").slice(0, 180)}`),
+        ].filter(Boolean).join("\n");
     recordTrace({
       plugin: "craft-context",
       cmd: "search",
@@ -670,7 +712,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
 
   return { exitCode: 2, output: `craft-ctx: unsupported command ${cmd}` };
   };
-  if (['profile', 'review', 'audit-docs', 'show', 'history', 'check', 'search', 'resolve-use'].includes(cmd)) return execute();
+  if (['profile', 'review', 'audit-docs', 'show', 'history', 'check', 'search', 'resolve-use', 'env', 'sync-hosts'].includes(cmd)) return execute();
   try { return dryRun ? execute() : store.withWriter(execute); }
   catch (err) { return {exitCode:1,output:"craft-ctx: " + (err as Error).message}; }
 }

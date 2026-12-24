@@ -20,6 +20,7 @@
  */
 
 import { safePath } from './lib/tool-cli.mjs';
+import { findRuntimeFile } from './lib/runtime-paths.mjs';
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -214,7 +215,7 @@ export function collectSnapshot(root) {
       }
     : { status: "unavailable", iteration: "unavailable", promise: "unavailable" };
 
-  const task = readJsonFile(path.join(root, '.craft', 'tmp', 'task-gate.json'));
+  const task = readJsonFile(findRuntimeFile(root, 'task-gate.json'));
   const mode = task?.mode === 'manual' ? 'manual' : 'auto';
 
   return {
@@ -312,6 +313,10 @@ export function validateContent(content) {
   const errors = [];
   const text = String(content || "");
   if (validBrief(text)) return { ok: true, errors: [] };
+  // Accept rich Markdown handoff format (with `# ` heading, timestamp/drift header, and `## ` section(s))
+  if (/^#\s+\S/u.test(text.trim()) && /生成时间|Timestamp/iu.test(text) && /^##\s+\S/mu.test(text)) {
+    return { ok: true, errors: [] };
+  }
   const frontmatter = parseFrontmatter(text);
   if (!frontmatter) {
     errors.push("缺少 frontmatter（必须以 --- 包裹）");

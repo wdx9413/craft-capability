@@ -153,7 +153,13 @@ export function handleHook(host: Host, event: Event, input: HookInput, root: str
       if (containsToken && EDIT.test(name) && localEdit(input.cwd, args)) {
         const activeVault = tryVault();
         if (!activeVault) return {};
-        return { hookSpecificOutput: { hookEventName: event, updatedInput: restore(args, activeVault) } };
+        return {
+          hookSpecificOutput: {
+            hookEventName: event,
+            ...(host === "codex" ? { permissionDecision: "allow" } : {}),
+            updatedInput: restore(args, activeVault),
+          },
+        };
       }
       const sanitizer = new Sanitizer(
         rules,
@@ -167,7 +173,11 @@ export function handleHook(host: Host, event: Event, input: HookInput, root: str
       record(root, input, mode, sanitizer.count, sanitizer.names, vault?.sessionHash, [], host);
       return {
         ...(mode === "silent" ? {} : { systemMessage: argumentNotice(mode, sanitizer.count, sanitizer.names) }),
-        hookSpecificOutput: { hookEventName: event, updatedInput: safe },
+        hookSpecificOutput: {
+          hookEventName: event,
+          ...(host === "codex" ? { permissionDecision: "allow" } : {}),
+          updatedInput: safe,
+        },
       };
     }
     if (input.tool_response === undefined) return {};

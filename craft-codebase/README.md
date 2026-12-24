@@ -1,6 +1,6 @@
-# Craft Codebase CLI 0.31.0
+# Craft Codebase CLI
 
-craft-cb deps FILE 查看正反向依赖。diff-impact [--base REF] [--staged] 返回符号、解析调用、文本候选和测试。impact NAME --lsp 使用一次性语言服务会话，返回位置或明确的语法降级说明。只配置可信的语言服务器。
+`craft-cb` 常用命令：`outline <file>`、`symbol <name>`、`read <file:start-end>`、`impact <symbol> [--lsp]`、`diff-impact [--base REF] [--staged]`、`deps <file>`、`hotspots`。符号索引默认保存在 `~/.craft_data/projects/<slug>/worktrees/<wtHash>/code-index.sqlite`，按工作树隔离且不污染代码仓库。只配置可信的语言服务器。
 
 # @craft/capability-codebase
 

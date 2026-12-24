@@ -6,6 +6,8 @@ import test from "node:test";
 import { dehydrateFailureLog, extractErrorSignature, persistRawVerifyLog, stripAnsi } from "./lib/log-dehydrate.mjs";
 import { formatBreakerDiagnosis, readBreakerState, recordBreakerFailure, resetBreaker } from "./lib/circuit-breaker.mjs";
 import { detectDefaultCommands, main as verifyMain, parseVerifyArgs, resolveVerifyCommands, runVerify, summarizePassCount } from "./craft-verify.mjs";
+import { refineCommandsIncrementally, scanDiffSimplicity } from "./lib/incremental-verify.mjs";
+import { resolveRuntimeTmpDir } from "./lib/runtime-paths.mjs";
 
 test("log dehydrator strips ANSI, progress bars, and Java/TS/Python/Go framework frames", () => {
   assert.equal(stripAnsi("\u001b[31mERROR\u001b[0m\r\n"), "ERROR\n");
@@ -50,7 +52,7 @@ test("persistRawVerifyLog keeps at most 5 recent logs", () => {
     for (let i = 0; i < 7; i += 1) {
       persistRawVerifyLog(root, `log ${i}`, new Date(Date.UTC(2026, 0, 1, 0, 0, i)));
     }
-    const files = fs.readdirSync(path.join(root, ".craft", "tmp")).filter((f) => f.endsWith(".log"));
+    const files = fs.readdirSync(resolveRuntimeTmpDir(root)).filter((f) => f.endsWith(".log"));
     assert.equal(files.length, 5);
   } finally {
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
@@ -121,7 +123,7 @@ test("craft-verify wraps config, auto-detect, single-line PASS, dehydrated FAIL,
     const failExec = () => ({ exitCode: 1, stdout: "FAIL src/x.ts:10 AssertionError expected 1 got 2", stderr: "", durationMs: 100, error: null });
     const f1 = runVerify({ root, mode: "test", command: null, timeoutMs: null, maxLogLines: null, antiGaming: false, reset: false }, { exec: failExec });
     assert.equal(f1.exitCode, 1);
-    assert.match(f1.text, /full_log: \.craft\/tmp\/verify-/);
+    assert.match(f1.text, /full_log: .*verify-/);
     const f2 = runVerify({ root, mode: "test", command: null, timeoutMs: null, maxLogLines: null, antiGaming: false, reset: false }, { exec: failExec });
     assert.equal(f2.exitCode, 1);
     const f3 = runVerify({ root, mode: "test", command: null, timeoutMs: null, maxLogLines: null, antiGaming: false, reset: false }, { exec: failExec });
@@ -138,10 +140,10 @@ test("craft-verify wraps config, auto-detect, single-line PASS, dehydrated FAIL,
     assert.equal(unlocked.exitCode, 0);
     assert.match(unlocked.text, /draft_captured: src\/x\.ts\/FAIL src\/x\.ts:10/);
     assert.equal(unlocked.text.includes("\n"), false);
-    const verifyLast = JSON.parse(fs.readFileSync(path.join(root, ".craft", "tmp", "verify-last.json"), "utf8"));
+    const verifyLast = JSON.parse(fs.readFileSync(path.join(resolveRuntimeTmpDir(root), "verify-last.json"), "utf8"));
     assert.equal(verifyLast.ok, true);
     assert.equal(verifyLast.recoveredFromFailure, true);
-    const draftsRaw = fs.readFileSync(path.join(root, ".craft", "tmp", "ctx-drafts.jsonl"), "utf8").trim().split("\n");
+    const draftsRaw = fs.readFileSync(path.join(resolveRuntimeTmpDir(root), "ctx-drafts.jsonl"), "utf8").trim().split("\n");
     assert.equal(draftsRaw.length, 1);
     assert.equal(JSON.parse(draftsRaw[0]).errorType, "FAIL src/x.ts:10");
 
@@ -260,9 +262,9 @@ test("explicit check modes never report success from a different check", async t
     assert.ok(resolveVerifyCommands(mavenRoot, "all", null, {}).includes("npm run lint"));
 
     // Corrupt & empty profile.json fall back cleanly; pom without skipTests returns plain mvn test
-    fs.writeFileSync(path.join(mavenRoot, ".craft", "profile.json"), "{}", "utf8");
+    fs.writeFileSync(path.join(resolveRuntimeTmpDir(mavenRoot), "profile.json"), "{}", "utf8");
     assert.deepEqual(resolveVerifyCommands(mavenRoot, "test", null, {}), ["mvn test -DskipTests=false"]);
-    fs.writeFileSync(path.join(mavenRoot, ".craft", "profile.json"), "{bad", "utf8");
+    fs.writeFileSync(path.join(resolveRuntimeTmpDir(mavenRoot), "profile.json"), "{bad", "utf8");
     assert.deepEqual(resolveVerifyCommands(mavenRoot, "test", null, {}), ["mvn test -DskipTests=false"]);
     fs.writeFileSync(path.join(mavenRoot, "pom.xml"), "<project></project>", "utf8");
     assert.equal(runVerify({ root: mavenRoot, mode: "all", probe: true }).profile.commands.test, "npm test");
@@ -313,4 +315,77 @@ test("anti-gaming requires a readable Git diff and includes staged changes", asy
   fs.writeFileSync(path.join(root, "unit.test.ts"), "test.skip('missing', () => {});\n");
   git("add", "unit.test.ts");
   assert.equal(check().exitCode, 1);
+});
+
+test("incremental verify narrows Maven/Node/Go/Python tests, handles strike-2 premise attack, and emits simplicity hints", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "craft-inc-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  // Maven: maps changed class -> -Dtest=... -Djacoco.haltOnFailure=false; no mapped tests -> mvn test-compile; pom.xml -> full
+  fs.writeFileSync(path.join(root, "pom.xml"), "<project/>", "utf8");
+  fs.mkdirSync(path.join(root, "src/main/java/demo"), { recursive: true });
+  fs.mkdirSync(path.join(root, "src/test/java/demo"), { recursive: true });
+  fs.writeFileSync(path.join(root, "src/main/java/demo/OrderService.java"), "class OrderService {}", "utf8");
+  fs.writeFileSync(path.join(root, "src/test/java/demo/OrderServiceTest.java"), "class OrderServiceTest {}", "utf8");
+  fs.writeFileSync(path.join(root, "src/main/java/demo/OrphanUtil.java"), "class OrphanUtil {}", "utf8");
+
+  const mvnMapped = refineCommandsIncrementally(root, ["mvn test -DskipTests=false"], { changedFiles: ["src/main/java/demo/OrderService.java"] });
+  assert.equal(mvnMapped.incremental, true);
+  assert.deepEqual(mvnMapped.commands, ["mvn test -DskipTests=false -Dtest=OrderServiceTest -DfailIfNoTests=false -Djacoco.haltOnFailure=false"]);
+
+  const mvnUnmapped = refineCommandsIncrementally(root, ["mvn test"], { changedFiles: ["src/main/java/demo/OrphanUtil.java"] });
+  assert.equal(mvnUnmapped.incremental, true);
+  assert.deepEqual(mvnUnmapped.commands, ["mvn test-compile"]);
+  assert.match(mvnUnmapped.notes[0], /no mapped tests/);
+
+  const mvnGlobal = refineCommandsIncrementally(root, ["mvn test"], { changedFiles: ["pom.xml", "src/main/java/demo/OrderService.java"] });
+  assert.equal(mvnGlobal.incremental, false);
+  assert.equal(mvnGlobal.reason, "global_config_changed");
+  assert.deepEqual(mvnGlobal.commands, ["mvn test"]);
+
+  const mvnFull = refineCommandsIncrementally(root, ["mvn test"], { full: true, changedFiles: ["src/main/java/demo/OrderService.java"] });
+  assert.equal(mvnFull.incremental, false);
+  assert.deepEqual(mvnFull.commands, ["mvn test"]);
+
+  // Node: maps changed source file -> node --test <matched>
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ scripts: { test: "node --test" } }), "utf8");
+  fs.mkdirSync(path.join(root, "lib"), { recursive: true });
+  fs.writeFileSync(path.join(root, "lib/calc.mjs"), "export const add = (a, b) => a + b;\n", "utf8");
+  fs.writeFileSync(path.join(root, "lib/test-calc.mjs"), "import { add } from './calc.mjs';\n", "utf8");
+  const nodeMapped = refineCommandsIncrementally(root, ["npm test"], { changedFiles: ["lib/calc.mjs"] });
+  assert.equal(nodeMapped.incremental, true);
+  assert.deepEqual(nodeMapped.commands, ["node --test lib/test-calc.mjs"]);
+
+  // Simplicity diff scan flags empty catch & lint suppression on added prod lines only
+  const sampleDiff = [
+    "diff --git a/src/a.ts b/src/a.ts",
+    "@@ -1,0 +10,3 @@",
+    "+// @ts-ignore",
+    "+try { run(); } catch (e) {}",
+    "diff --git a/src/a.test.ts b/src/a.test.ts",
+    "@@ -1,0 +1,1 @@",
+    "+// @ts-ignore",
+  ].join("\n");
+  const hints = scanDiffSimplicity(root, "HEAD", sampleDiff);
+  assert.equal(hints.length, 2);
+  assert.deepEqual(hints.map((h) => h.kind), ["lint_suppress", "empty_catch"]);
+
+  // runVerify: strike 2 surfaces Attack the Premise; PASS appends simplicity_hint single-line
+  assert.equal(parseVerifyArgs(["--full"]).full, true);
+  assert.equal(parseVerifyArgs(["--incremental"]).incremental, true);
+  const failOnce = () => ({ exitCode: 1, stdout: "FAIL src/a.ts:5 Error boom", stderr: "", durationMs: 10, error: null });
+  runVerify({ root, mode: "test", command: "echo fail", antiGaming: false, reset: true }, { exec: failOnce });
+  const strike2 = runVerify({ root, mode: "test", command: "echo fail", antiGaming: false, reset: false }, { exec: failOnce });
+  assert.match(strike2.text, /STRIKE 2 \(Attack the Premise\)/);
+
+  const passWithHint = runVerify(
+    { root, mode: "test", command: "echo ok", antiGaming: false, reset: true },
+    {
+      exec: () => ({ exitCode: 0, stdout: "1 passed", stderr: "", durationMs: 10, error: null }),
+      simplicityScan: () => [{ file: "src/a.ts", line: 10, kind: "empty_catch" }],
+    },
+  );
+  assert.equal(passWithHint.exitCode, 0);
+  assert.equal(passWithHint.text.includes("\n"), false);
+  assert.match(passWithHint.text, /simplicity_hint: src\/a\.ts:10 empty_catch/);
 });
