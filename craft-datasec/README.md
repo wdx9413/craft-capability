@@ -73,3 +73,7 @@ node bin/hook.mjs flow attachment --archive sample.zip
 - 用 --pdf FILE 检查扫描件。仅在上述固定程序目录中已有 pdftoppm 时，才用标准输入、输出渲染首页，最长边 1600 像素，输出限 4 MiB，限时 5 秒。随后检查 PNG 并执行英文 OCR。未检查其他页、完整文本层及嵌入附件。
 - 用 --embedded FILE 在 ZIP 或 Office Open XML 中按本地记录顺序抽查首张 PNG 或 JPEG。使用相同解压限制，不按条目名称在磁盘创建文件，仅对一张图片做英文 OCR。文本需单独用 --archive 抽查。
 - 上述抽查仍返回 decision=block 和 enforced=false。压缩包、PDF 或媒体解析需要可信且已更新的本机解码器，超时与输出限制不能替代进程隔离。
+
+### Git 仓库模板
+
+SCP 形式的 Git 地址允许在仓库名处使用简单变量，例如 `git@host:team/{repo}.git`。也支持同类的美元符号花括号和带引号的变量拼接。仅当用户名为 git、命名空间明确并以 .git 结束时，才使用这条例外。单独邮箱、缺少仓库名的前缀和任意表达式仍按原规则检查。
