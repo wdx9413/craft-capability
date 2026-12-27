@@ -68,9 +68,14 @@ test("circuit breaker trips on 3rd identical failure, resets on different error 
   try {
     assert.equal(readBreakerState(root).strikes, 0);
     // Corrupt file recovers gracefully
-    fs.mkdirSync(path.join(root, ".craft", "tmp"), { recursive: true });
-    fs.writeFileSync(path.join(root, ".craft", "tmp", "verify-strikes.json"), "{bad", "utf8");
+    const tmp = resolveRuntimeTmpDir(root);
+    fs.mkdirSync(tmp, { recursive: true });
+    const file = path.join(tmp, 'verify-strikes.json');
+    fs.writeFileSync(file, "{bad", "utf8");
     assert.equal(readBreakerState(root).strikes, 0);
+    fs.writeFileSync(file, JSON.stringify({ strikes: 1, history: [{ hash: 'legacy' }] }));
+    assert.equal(readBreakerState(root).strikes, 1);
+    assert.deepEqual(readBreakerState(root).pending, []);
 
     const sigA = { hash: "aaaa", file: "a.ts", errorType: "TypeError", headline: "boom" };
     const sigB = { hash: "bbbb", file: "b.ts", errorType: "AssertionError", headline: "diff" };
@@ -130,7 +135,7 @@ test("craft-verify wraps config, auto-detect, single-line PASS, dehydrated FAIL,
 
     // Config resolution
     fs.mkdirSync(path.join(root, ".craft"), { recursive: true });
-    fs.writeFileSync(path.join(root, ".craft", "config.yaml"), "verify:\n  test: echo ok\n", "utf8");
+    fs.writeFileSync(path.join(root, ".craft", "config.yaml"), "verify:\n  test: pytest -q\n", "utf8");
     const plan = resolveVerifyPlan(root, "test");
     const denied = runVerify({ root, mode: "test" }, { exec: () => assert.fail("untrusted command ran") });
     assert.equal(denied.exitCode, 2);
@@ -252,6 +257,65 @@ test("craft-verify wraps config, auto-detect, single-line PASS, dehydrated FAIL,
   } finally {
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   }
+});
+
+test('unrelated checks, package script changes and resets leave the original failures pending', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'craft-pending-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  const taskId = 'pending';
+  const script = test => fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ scripts: { test } }));
+  const check = (command, fail, reset = false) => runVerify({ root, taskId, mode: 'test', command, reset }, {
+    exec: () => fail ? { exitCode: 1, durationMs: 1, stdout: 'not ok 1 - first\nAssertionError example.js:4' }
+      : { exitCode: 0, durationMs: 1, stdout: 'ok 1 - first\n# pass 1' },
+  });
+  script('node --test a.test.js');
+  assert.equal(check('npm test', true).exitCode, 1);
+  assert.equal(check('node --test b.test.js', true).state.strikes, 1);
+  script('node --test b.test.js');
+  assert.equal(check('npm test', false, true).capturedDraft, undefined);
+  assert.equal(check('node --version', false).capturedDraft, undefined);
+  assert.equal(check('node --test b.test.js', false).capturedDraft.command, 'node --test b.test.js');
+  script('node --test a.test.js');
+  assert.equal(check('npm test', false).capturedDraft.command, 'npm test');
+  assert.equal(check('npm test', false).capturedDraft, undefined);
+  assert.equal(check('node --version', true).exitCode, 1);
+  assert.equal(check('node --version', false).capturedDraft, undefined);
+  const legacy = { hash: 'old', file: 'old.js', errorType: 'TypeError', headline: 'legacy failure' };
+  recordBreakerFailure({ root, taskId }, legacy);
+  assert.equal(check('npm test', false).capturedDraft, undefined);
+});
+
+test('a recovery must pass all cases from consecutive failures of one command', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'craft-cases-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  const command = 'node --test calc.test.mjs';
+  fs.writeFileSync(path.join(root, 'calc.test.mjs'), 'import "node:test";');
+  const check = (exitCode, stdout) => runVerify({ root, taskId: 'cases', mode: 'test', command }, {
+    exec: () => ({ exitCode, stdout, durationMs: 1 }),
+  });
+  assert.equal(check(1, 'not ok 1 - price\nAssertionError calc.js:2').exitCode, 1);
+  assert.equal(check(1, 'not ok 2 - count\nAssertionError calc.js:3').exitCode, 1);
+  assert.equal(check(0, 'ok 1 - count\n# pass 1').capturedDraft, undefined);
+  assert.equal(check(0, 'ok 1 - price\nok 2 - count\n# pass 2').capturedDraft.command, command);
+});
+
+test('a multi-command plan captures the actual failed test rather than its successful neighbors', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'craft-plan-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const config = path.join(root, '.craft/config.json');
+  fs.mkdirSync(path.dirname(config));
+  const test = 'node --test a.test.js';
+  const other = 'node --test b.test.js';
+  const plan = (commands, failed) => {
+    fs.writeFileSync(config, JSON.stringify({ verify: { all: commands } }));
+    return runVerify({ root, mode: 'all', taskId: 'plan', trustCommands: true, securityScan: false, full: true }, {
+      exec: command => command === failed ? { exitCode: 1, durationMs: 1, stdout: 'AssertionError src/a.js:4' }
+        : { exitCode: 0, durationMs: 1, stdout: '# pass 1' },
+    });
+  };
+  assert.equal(plan(['node --check a.js', test, other], test).exitCode, 1);
+  assert.equal(plan(['node --check a.js', other]).capturedDraft, undefined);
+  assert.equal(plan(['node --check a.js', test]).capturedDraft.command, test);
 });
 
 test("all repository command sources require the digest emitted by the trust CLI", (t) => {

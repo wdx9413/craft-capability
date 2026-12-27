@@ -173,6 +173,9 @@ test("shipped Super Code hook generates a usable handoff outside the source tree
   assert.match(skill, /Git worktree/);
   assert.match(skill, /feat\/csc-/);
   assert.match(skill, /ask the user before pushing to remote/);
+  assert.match(skill, /已明确授权的具体动作不重复询问/u);
+  const autopilot = fs.readFileSync(path.join(dir, 'commands/sc-autopilot.md'), 'utf8');
+  assert.match(autopilot, /只在用户明确要求时.*不同计划使用独立的 --workspace/u);
   assert.match(skill, /default to auto/);
   assert.match(skill, /craft-clarify/);
   assert.match(skill, /WAIT_ACCEPTANCE/);

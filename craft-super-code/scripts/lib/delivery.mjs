@@ -3,6 +3,7 @@ export { testPath } from './evidence-integrity.mjs';
 // Product evidence is local to a task, approved plan and exact workspace diff.
 // Session labels are audit records, not authentication or release permission.
 import { assertionOffsets } from './assertion-evidence.mjs';
+import { scanRepoAntiGaming } from '../gate-edit-check.mjs';
 import { invalidateAcceptance, recordAcceptance } from './outcomes.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -40,6 +41,7 @@ function load(root, taskId, fp) {
   const data = existing.binding === binding ? existing : { binding };
   const read = kind => {
     const receipt = readTaskEvidence(root, kind, state);
+    if (kind === 'verify' && fp.scope === 'commit' && receipt?.cleanHead !== fp.headSha) return null;
     return receipt?.diffHash === fp.digest && !receipt.mutatedDuringRun ? receipt : null;
   };
   const verify = read('verify');
@@ -105,10 +107,15 @@ function checkMap(root, fp, rows) {
   return rows.map(({ item, files, tests, entry, expected }) => ({ item, files, tests, entry, expected }));
 }
 
-export function recordDelivery(root, taskId, action, actor, rows, findings = []) {
-  const fp = action === 'observe'
+export function recordDelivery(root, taskId, action, actor, rows, findings = [], commit) {
+  const fp = action === 'observe' || commit !== undefined
     ? evaluateDeliveryEvidence(root, { taskId }).fingerprint
     : computeTargetFingerprint(root);
+  if (commit !== undefined) {
+    requireInput(['map', 'qa'].includes(action) && fp.ok && fp.scope === 'commit' && fp.headSha === commit,
+      'Expected clean worktree at the requested HEAD with an approved baseline');
+    requireInput(scanRepoAntiGaming(root, fp.baseSha).ok, 'Review changes to committed tests before acceptance');
+  }
   const { file, data, items, verify, review, evidence, managed } = load(root, taskId, fp);
   const who = concise(actor).toLowerCase();
   requireInput(/^[\w.-]+$/u.test(who), 'Expected a session label');

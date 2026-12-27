@@ -91,7 +91,8 @@ test('repeated diagnostics and rollbacks offer continuation without bypassing ve
   assert.match(decideStopGate(input, { env, host: 'codex' }).systemMessage, /连续出现/);
   assert.match(updateBrief(opts).content, /复现失败/);
   fs.writeFileSync(receipt, JSON.stringify({ ok: true }));
-  assert.match(updateBrief(opts).content, /最近验证通过/);
+  assert.match(updateBrief(opts).content, /验证证据待复验/);
+  assert.doesNotMatch(updateBrief(opts).content, /最近验证通过/);
   const state = writeTaskState(root, { taskId: 'one', mode: 'manual', approved: true, approvePlan: true });
   assert.throws(() => updateBrief({ ...opts,
     state: { ...opts.state, taskId: 'one' },

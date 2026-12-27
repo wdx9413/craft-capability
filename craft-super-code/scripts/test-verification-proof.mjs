@@ -29,6 +29,39 @@ function fixture(t) {
   return { root, write, cli, git };
 }
 
+test('only the failed command and case can settle a pending test failure', t => {
+  const { root, write, cli } = fixture(t);
+  const taskId = 'retest';
+  const verify = (cmd, ...flags) => {
+    const result = cli('craft-verify', '--task-id', taskId, '--mode', 'test', '--anti-gaming', '--cmd', cmd, ...flags);
+    const receipt = readTaskEvidence(root, 'verify', { taskId });
+    assert.equal(result.status, receipt.exitCode, result.stderr + result.stdout);
+    return receipt;
+  };
+  const check = (file, name, input) => write(file, `const test = require('node:test');
+    const assert = require('node:assert/strict'); const twice = require('./twice.js');
+    test('${name}', () => { assert.equal(twice(${input}), ${input * 2}); });`);
+  const a = 'node --test a.test.js';
+  const b = 'node --test b.test.js';
+  write('twice.js', 'module.exports = x => x + 1;');
+  check('a.test.js', 'two', 2);
+  check('b.test.js', 'one', 1);
+  assert.equal(verify(a).checks.tests, 'fail');
+  const unrelated = verify(b);
+  assert.equal(unrelated.checks.behavior, 'pass');
+  assert.equal(unrelated.recoveredFromFailure, false);
+  check('a.test.js', 'one', 1);
+  assert.equal(verify(a).recoveredFromFailure, false);
+  check('a.test.js', 'two', 1); // Same label, different assertion and input.
+  assert.equal(verify(a).recoveredFromFailure, false);
+  check('a.test.js', 'two', 2);
+  write('twice.js', 'module.exports = x => x * 2;');
+  const repaired = verify(a);
+  assert.equal(repaired.checks.behavior, 'pass');
+  assert.equal(repaired.recoveredFromFailure, true);
+  assert.equal(verify(a).recoveredFromFailure, false);
+});
+
 test('the second syntax error fails; clean fallback cannot prove tests or delivery', t => {
   const { root, write, cli } = fixture(t);
   write('a.js', 'const ok = true;');
@@ -95,6 +128,36 @@ test('opt-in plan binds path tiers and CI floors; a critical miss cannot be dilu
   assert.equal(miss.lines.total, 11);
   assert.equal(gate(1).ok, true);
   assert.equal(evaluateDeliveryEvidence(root).checks.coverage.status, 'pass');
+});
+
+test('unittest requires a positive completed run without skips and never claims behavior evidence', t => {
+  const { root, write } = fixture(t);
+  const command = `${process.platform === 'win32' ? 'python' : 'python3'} -X utf8 -m unittest`;
+  const verify = () => runVerify({ root, command, mode: 'test', ctxUseId: 'adoption' });
+  write('.gitignore', '__pycache__/\n');
+  const suite = 'import unittest\nclass Arithmetic(unittest.TestCase):\n    def test_double(self):\n        self.assertEqual(2 * 2, 4)\n';
+  write('test_double.py', suite);
+  const success = verify();
+  assert.equal(success.exitCode, 0, success.text);
+  assert.equal(success.executed[0].kind, 'tests');
+  assert.equal(success.checks.tests, 'pass');
+  assert.match(success.text, /1 passed/);
+  assert.equal(success.checks.behavior, 'unverified');
+  assert.equal(readTaskEvidence(root, 'verify').ctxUseId, undefined);
+  for (const contents of ['', suite + '    @unittest.skip("pending")\n    def test_more(self): pass\n']) {
+    write('test_double.py', contents);
+    const incomplete = verify();
+    assert.equal(incomplete.exitCode, 2, incomplete.text);
+    assert.equal(incomplete.checks.tests, 'unverified');
+    assert.equal(incomplete.reason, 'missing_test_results');
+  }
+  const run = (command, stderr) => runVerify({ root, command, mode: 'test' }, {
+    exec: () => ({ exitCode: 0, durationMs: 1, stdout: '42 passed', stderr }),
+  });
+  assert.equal(run('python -X utf8 -m unittest', 'Ran 0 tests in 0.000s\n\nOK').checks.tests, 'unverified');
+  assert.equal(run('python -m unittest discover', 'Ran 2 tests in 0.1s\r\n\r\nOK\r\n').checks.tests, 'pass');
+  assert.equal(run('python3 -m unittest', 'Ran 1 test in 0.1s').checks.tests, 'unverified');
+  assert.equal(run('python -m unittest_mock', 'Ran 1 test in 0.1s\nOK').executed[0].kind, 'command');
 });
 
 test('no empty runner result or sampled compile is mistaken for verified tests', t => {
@@ -309,7 +372,7 @@ test('partial TypeScript coverage must account for every statement after type er
   assert.equal(runCoverageGate({ root, coverage }).report.status, 'pass');
   git('add', 'paint.ts');
   assert.equal(runCoverageGate({ root, coverage, scope: 'staged' }).report.status, 'unverified');
-  git('commit', '-qm', 'typed');
+  git('-c', 'user.name=fixture', '-c', 'user.email=test-local', 'commit', '-qm', 'typed');
   assert.equal(runCoverageGate({ root, coverage, scope: 'commit', base: 'HEAD~1' }).report.status, 'unverified');
 });
 

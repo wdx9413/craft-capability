@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { scanDiffAntiGaming } from './gate-edit-check.mjs';
+import { scanDiffAntiGaming, scanRepoAntiGaming } from './gate-edit-check.mjs';
 import { getTaskDir, writeTaskState, readTaskState, readTaskEvidence, recordTaskEvidence } from './lib/task-state.mjs';
 import { resolveRuntimeTmpDir } from './lib/runtime-paths.mjs';
 import { computeTargetFingerprint } from './lib/diff-fingerprint.mjs';
@@ -631,6 +631,77 @@ test('joint schedules independent work and invalidates dependent checks across f
   plan.repositories[0].needs.pop();
   plan.repositories[1].needs.push(d);
   check(2);
+});
+
+test('mapped verification uses the approved baseline and binds the clean HEAD', t => {
+  const { cli, root, row } = fixture(t);
+  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
+  const base = git('rev-parse', 'HEAD');
+  for (const ref of ['HEAD~1', '--help', base.slice(0, 8)]) {
+    assert.equal(scanRepoAntiGaming(root, ref).error, 'Expected a resolved commit');
+  }
+  git('add', 'app.mjs', 'test-app.mjs');
+  git('-c', 'user.name=test', '-c', 'user.email=test-local', 'commit', '-qm', 'fixture');
+  const head = git('rev-parse', 'HEAD');
+  cli('status', null, 'dev', 2, ['--commit', head]);
+  cli('map', [row], 'dev', 0, ['--commit', head]);
+  const step = cli('advance');
+  assert.equal(step.action, 'verify');
+  assert.equal(cli('advance', null, 'dev', 0, ['--run-mapped', step.binding]).verificationExit, 0);
+  const receipt = readTaskEvidence(root, 'verify', { taskId: 'task' });
+  assert.equal(receipt.scope, 'commit');
+  assert.equal(receipt.baseSha, base);
+  assert.equal(receipt.cleanHead, head);
+  assert.equal(git('status', '--porcelain'), '');
+});
+
+test('joint rechecks a clean commit pair and refuses stale workspace evidence and mixed versions', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'joint-commit-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  const api = fixture(t, root);
+  const ui = fixture(t, root);
+  const names = [api, ui].map(repo => path.basename(repo.root));
+  const plan = { repositories: names.map((name, i) => ({ name, task: 'task', needs: names.slice(0, i) })),
+    contract: { repository: names[1], item: 'switch' } };
+  const check = (code = 3) => {
+    const out = spawnSync(process.execPath, [path.join(import.meta.dirname, 'craft-delivery.mjs'),
+      'joint', '--json', '--root', root, '--data', JSON.stringify(plan)], { encoding: 'utf8' });
+    assert.equal(out.status, code, out.stdout + out.stderr);
+    return JSON.parse(out.stdout);
+  };
+  const pair = [];
+  for (const repo of [api, ui]) {
+    const git = (...args) => execFileSync('git', args, { cwd: repo.root, encoding: 'utf8' }).trim();
+    const base = git('rev-parse', 'HEAD');
+    repo.cli('map', [repo.row]);
+    git('add', 'app.mjs', 'test-app.mjs');
+    git('-c', 'user.name=test', '-c', 'user.email=test-local', 'commit', '-qm', 'fixture');
+    const head = git('rev-parse', 'HEAD');
+    pair.push(head);
+    const commit = ['--commit', head];
+    repo.cli('map', [repo.row], 'dev', 2, ['--commit', base]);
+    repo.cli('qa', [repo.observation], 'qa', 2, commit);
+    repo.cli('map', [repo.row], 'dev', 0, commit);
+    const fp = computeTargetFingerprint(repo.root, { scope: 'commit', baseRef: base });
+    const extra = path.join(repo.root, 'local-setup.mjs');
+    repo.write('local-setup.mjs', 'export const fixture = true;');
+    assert.equal(repo.verify({ scope: 'commit', base }).exitCode, 2);
+    fs.unlinkSync(extra);
+    repo.cli('qa', [repo.observation], 'qa', 2, commit);
+    assert.equal(repo.verify({ scope: 'commit', base }).exitCode, 0);
+    recordTaskEvidence(repo.root, 'review', { diffHash: fp.digest, baseSha: base, scope: 'commit',
+      status: 'pass', verdict: 'LGTM', actor: 'reviewer' });
+    repo.cli('qa', [repo.observation], 'qa', 0, commit);
+  }
+  const before = check();
+  assert.equal(before.execution[0].action, 'joint');
+  ui.cli('qa', [{ ...ui.observation, evidence: `joint-${before.binding} both committed versions` }], 'qa', 0, ['--commit', pair[1]]);
+  const accepted = check(0);
+  assert.deepEqual(accepted.repositories.map(row => row.head), pair);
+  assert.ok(accepted.repositories.every(row => row.stages.commit === 'clean_tree' && row.stages.runtime === 'unknown'));
+  api.write('app.mjs', 'export default false;');
+  api.cli('map', [api.row], 'dev', 2, ['--commit', pair[0]]);
+  assert.notEqual(check().binding, accepted.binding);
 });
 
 test('joint executes only a preflighted mapped wave, stops on failure or drift and resumes', (t) => {

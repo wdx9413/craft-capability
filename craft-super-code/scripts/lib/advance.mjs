@@ -98,6 +98,7 @@ export function advance(root, taskId, expected, ctxUseId, checkPlan) {
   const result = runVerify({
     root,
     taskId,
+    ...(state.fingerprint.scope === 'commit' ? { scope: 'commit', base: state.fingerprint.baseSha } : {}),
     ctxUseId,
     mode: 'test',
     antiGaming: true,

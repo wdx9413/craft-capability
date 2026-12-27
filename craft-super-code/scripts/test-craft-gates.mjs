@@ -23,7 +23,7 @@ import { decideWriteGuard, processRawWriteGuard, runWriteGuardCli } from "../hoo
 import { decideStopGate, processRawStopGate, runStopGateCli } from '../hooks/stop-gate.mjs';
 import { handleContextMonitor, processRawContextMonitor, runContextMonitorCli } from "../hooks/context-monitor.mjs";
 import { buildResumeCommands, buildRolloverPrompt, collectMultiRepoSummary, main as handoffCliMain, parseRolloverArgs, runRollover } from "./craft-handoff.mjs";
-import { computeWorkspaceDiffFingerprint } from "./lib/diff-fingerprint.mjs";
+import { computeTargetFingerprint, computeWorkspaceDiffFingerprint } from "./lib/diff-fingerprint.mjs";
 import { startLoop } from "./craft-loop.mjs";
 
 import './fixtures/isolated-state.mjs';
@@ -514,8 +514,25 @@ test('craft-handoff rollover generates handoff and only explicitly spawns same-w
       fs.mkdirSync(path.join(repoC, ".craft", "tmp"), { recursive: true });
       fs.writeFileSync(path.join(repoC, ".craft", "tmp", "coverage-last.json"), "{bad", "utf8");
       const sum = collectMultiRepoSummary(wsRoot, ["repo-a", repoB, repoC, "missing-repo"]);
-      assert.equal(sum[0].verify, "PASS");
+      assert.equal(sum[0].verify, "unverified");
+      assert.equal(sum[0].coverage, "unverified");
+      assert.equal(sum[0].review, "unverified");
       assert.equal(sum[0].dirty, 1);
+      const fp = computeTargetFingerprint(repoA);
+      assert.ok(fp.ok && fp.digest);
+      const binding = { diffHash: fp.digest, baseSha: fp.baseSha, branch: fp.branch, scope: fp.scope, status: 'pass' };
+      const save = (kind, data) => fs.writeFileSync(path.join(repoA, '.craft', 'tmp', `${kind}-last.json`),
+        JSON.stringify({ ...binding, ...data }));
+      save('verify', { ok: true, exitCode: 0, checks: { tests: 'pass', behavior: 'pass' } });
+      save('review', { verdict: 'LGTM' });
+      const current = () => collectMultiRepoSummary(wsRoot, ['repo-a'])[0];
+      const fresh = current();
+      assert.equal(fresh.verify, 'PASS');
+      assert.equal(fresh.review, 'LGTM');
+      fs.writeFileSync(path.join(repoA, 'x.ts'), '2\n');
+      const changed = current();
+      assert.equal(changed.verify, 'unverified');
+      assert.equal(changed.review, 'unverified');
       assert.equal(sum[1].verify, "FAIL(1)");
       assert.equal(sum[1].coverage, "FAIL");
       assert.equal(sum[2].verify, "none");

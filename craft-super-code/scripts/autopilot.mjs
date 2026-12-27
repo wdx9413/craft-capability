@@ -10,7 +10,7 @@
  * orchestrate.mjs，本脚本只维护轮次、预算、裁决与暂缓等运行元数据，避免
  * 两套状态机语义漂移。
  *
- * 状态文件：<root>/.super-code/autopilot/state.json
+ * 状态文件：工作树运行时目录下的 autopilot/state.json
  * Schema：super-code.autopilot.v1；所有写入走临时文件 + rename，保证原子性。
  *
  * 用法：
@@ -39,10 +39,15 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
+import { digestValue } from "../../shared/trust.mjs";
+import { resolveRuntimeStatePath, findRuntimeStateFile } from './lib/runtime-paths.mjs';
 
 const SCHEMA = "super-code.autopilot.v1";
+const RUN_STATUSES = new Set(["running", "stopped", "done"]);
+const ORCHESTRATION_SCHEMA = 2;
+const TASK_STATUSES = new Set(["pending", "running", "done", "failed"]);
 const DEFAULT_MAX_ROUNDS = 20;
-import { resolveRuntimeStatePath, findRuntimeStateFile } from './lib/runtime-paths.mjs';
 const STATE_REL = ["autopilot", "state.json"];
 const REPORT_REL = ["autopilot", "report.md"];
 const DEFAULT_WORKSPACE_REL = ["orchestration"];
@@ -53,6 +58,11 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 
 class UsageError extends Error {}
 class RefusedError extends Error {}
+class WorkspaceError extends RefusedError {
+  constructor(reason) {
+    super(`${reason}。请核对原计划和工作区；新计划请用 --workspace <新的空目录> 单独启动，--force 不能覆盖已有编排。`);
+  }
+}
 
 function log(message) {
   try {
@@ -81,10 +91,10 @@ function usage() {
   node scripts/autopilot.mjs --help
 
 说明：
-  状态文件：<root>/.super-code/autopilot/state.json（schema ${SCHEMA}）
-  报告文件：工作树运行时目录下的 autopilot/report.md
-  start 的前置硬门依次为：orchestrate validate、
-  未闭环的 rework 状态、以及已有 running 状态（需 --force）。
+  工作树运行时目录下的 autopilot/state.json（schema ${SCHEMA}）保存进度，autopilot/report.md 保存报告。
+  start 会校验计划和重修状态。暂停后用相同计划和工作区继续；新计划请用 --workspace <新的空目录>。
+  --force 只重置本次运行的预算和记录，不能绕过计划、项目根目录和编排状态检查。
+  后续命令沿用启动时的工作区。next 返回 blocked 时先核对计划，不要派发任务。
 
 退出码：0 成功，1 拒绝/前置门失败，2 用法或 IO 错误。`;
 }
@@ -97,7 +107,7 @@ function parseArgs(argv) {
       plan: null,
       workspace: null,
       budgetTokens: null,
-      maxRounds: DEFAULT_MAX_ROUNDS,
+      maxRounds: null,
       force: false,
       task: null,
       result: null,
@@ -121,7 +131,7 @@ function parseArgs(argv) {
     plan: null,
     workspace: null,
     budgetTokens: null,
-    maxRounds: DEFAULT_MAX_ROUNDS,
+    maxRounds: null,
     force: false,
     task: null,
     result: null,
@@ -278,7 +288,7 @@ function pluginScript(pluginRoot, name) {
 
 function resolveFromRoot(root, value) {
   const text = String(value);
-  return path.isAbsolute(text) ? path.normalize(text) : path.resolve(root, text);
+  return path.resolve(root, text);
 }
 
 export function statePath(root) {
@@ -326,11 +336,20 @@ function normalizeState(raw) {
   };
 }
 
-function readState(root) {
-  const filePath = findStatePath(root);
+// Keep the active state path stable for callers, and park paused runs outside the repository.
+function historyPath(root, workspace) {
+  const canonical = fs.existsSync(workspace) ? fs.realpathSync.native(path.resolve(workspace)) : path.resolve(workspace);
+  const key = digestValue(canonical).replace(":", "-");
+  return resolveRuntimeStatePath(root, "autopilot", "history", `${key}.json`);
+}
+
+function readState(root, filePath = findStatePath(root)) {
   if (!fs.existsSync(filePath)) return null;
   const raw = readJsonSafe(filePath);
-  if (!raw || raw.schema !== SCHEMA) return null;
+  if (raw?.schema !== SCHEMA || !RUN_STATUSES.has(raw.status) || typeof raw.plan !== "string" || !path.isAbsolute(raw.plan)
+      || typeof raw.workspace !== "string" || !path.isAbsolute(raw.workspace)) {
+    throw new RefusedError("autopilot 状态不完整，拒绝覆盖；请先核对并恢复原状态");
+  }
   return normalizeState(raw);
 }
 
@@ -338,6 +357,11 @@ function needState(root) {
   const state = readState(root);
   if (!state) throw new RefusedError("没有 autopilot 状态；请先运行 start");
   return state;
+}
+
+function checkedRun(root, args) {
+  const state = needState(root);
+  return { state, ...loadOrchestration(root, state, args) };
 }
 
 function saveState(root, state) {
@@ -409,21 +433,42 @@ function budgetText(state) {
   return `${state.spent_tokens} / ${state.budget_tokens}`;
 }
 
-/** 读取 orchestration 的 plan.json 与 state.json；不存在时返回 null 字段。 */
-function loadOrchestration(state) {
-  const workspace = state.workspace;
-  return {
-    plan: readJsonSafe(path.join(workspace, "plan.json")),
-    orch: readJsonSafe(path.join(workspace, "state.json")),
-  };
+function validTaskState(task) {
+  if (!TASK_STATUSES.has(task?.status)) return false;
+  if (task.status === "running") {
+    const lease = task.lease;
+    return typeof lease?.owner === "string" && Boolean(lease.owner.trim()) && Number.isFinite(Date.parse(lease.expires_at));
+  }
+  if (task.lease != null) return false;
+  if (task.status === "done") return typeof task.handoff === "string" && Boolean(task.handoff.trim());
+  return true;
 }
 
-function taskIds(plan, orch) {
-  if (plan && Array.isArray(plan.tasks)) {
-    return plan.tasks.map((task) => task.id).filter((id) => typeof id === "string");
+// The scheduler normalizes missing tasks to pending. Check the persisted state before asking it to schedule.
+function loadOrchestration(root, state, args) {
+  const { workspace } = state;
+  if (args.workspace && path.relative(workspace, resolveFromRoot(root, args.workspace))) {
+    throw new WorkspaceError("指定的工作区与启动时不符");
   }
-  if (orch && orch.tasks && typeof orch.tasks === "object") return Object.keys(orch.tasks);
-  return [];
+  const plan = readJsonSafe(path.join(workspace, "plan.json"));
+  const orch = readJsonSafe(path.join(workspace, "state.json"));
+  if (!plan || !orch) throw new WorkspaceError("工作区的 plan.json 或 state.json 缺失或不可读");
+  const binding = digestValue({ workspace: fs.realpathSync(workspace), plan });
+  if ((state.plan_binding && state.plan_binding !== binding) || !isDeepStrictEqual(plan, readJsonSafe(state.plan))
+      || (args.plan && args.command !== "start" && !isDeepStrictEqual(plan, readJsonSafe(resolveFromRoot(root, args.plan))))) {
+    throw new WorkspaceError("工作区与启动计划的内容或位置不符");
+  }
+  if (typeof orch.root !== "string" || !path.isAbsolute(orch.root) || path.relative(root, orch.root)) {
+    throw new WorkspaceError("编排状态属于其他项目或缺少项目根目录");
+  }
+  if (orch.schema !== ORCHESTRATION_SCHEMA || !Number.isSafeInteger(orch.version) || orch.version < 1
+      || orch.goal !== plan.goal || !Array.isArray(plan.tasks) || !plan.tasks.length
+      || !orch.tasks || typeof orch.tasks !== "object" || Array.isArray(orch.tasks)
+      || Object.keys(orch.tasks).length !== plan.tasks.length
+      || plan.tasks.some(task => !validTaskState(orch.tasks[task?.id]))) {
+    throw new WorkspaceError("编排状态不完整或与计划任务不符");
+  }
+  return { plan, orch, binding, ids: plan.tasks.map(task => task.id) };
 }
 
 function taskStatus(orch, taskId) {
@@ -436,19 +481,27 @@ function taskHandoff(orch, taskId) {
   return typeof handoff === "string" && handoff ? handoff : null;
 }
 
-function taskCounts(state) {
-  const { plan, orch } = loadOrchestration(state);
-  const ids = taskIds(plan, orch);
+function taskCounts(orch, ids) {
   const counts = { pending: 0, running: 0, done: 0, failed: 0 };
-  for (const id of ids) {
-    const status = taskStatus(orch, id);
-    counts[status] = (counts[status] || 0) + 1;
-  }
-  return { ids, counts };
+  for (const id of ids) counts[orch.tasks[id].status] += 1;
+  return counts;
 }
 
 function singleLine(value) {
   return String(value === null || value === undefined ? "" : value).replace(/\r?\n/g, " ").trim();
+}
+
+// orchestrate init replaces both files. Reserve an empty directory and check it again after taking the lock.
+function initWorkspace(orchestrate, root, planPath, workspace) {
+  fs.mkdirSync(workspace, { recursive: true, mode: 0o700 });
+  const lock = path.join(workspace, ".autopilot-init");
+  if (!fs.mkdirSync(lock, { recursive: true, mode: 0o700 })) throw new WorkspaceError("其他进程正在初始化工作区");
+  try {
+    if (fs.readdirSync(workspace).length !== 1) throw new WorkspaceError("初始化前工作区已被占用");
+    return runNode(orchestrate, ["init", "--plan", planPath, "--root", root, "--workspace", workspace], root);
+  } finally {
+    fs.rmdirSync(lock);
+  }
 }
 
 function cmdStart(args, root) {
@@ -476,37 +529,43 @@ function cmdStart(args, root) {
     }
   }
 
-  const existing = readState(root);
-  if (existing && existing.status === "running" && !args.force) {
-    return refuse(args, "autopilot 已在 running；如确需重启请加 --force");
-  }
-
   const workspace = args.workspace
     ? resolveFromRoot(root, args.workspace)
     : resolveRuntimeStatePath(root, ...DEFAULT_WORKSPACE_REL);
-  if (!fs.existsSync(path.join(workspace, "state.json"))) {
-    const init = runNode(orchestrate, ["init", "--plan", planPath, "--root", root, "--workspace", workspace], root);
+  const existing = readState(root);
+  const switching = existing && path.relative(existing.workspace, workspace) !== "";
+  if (existing?.status === "running" && (!args.force || switching)) {
+    return refuse(args, "autopilot 已在 running；同计划重启请加 --force，换计划请先 stop 并指定 --workspace <新的空目录>");
+  }
+  const previous = switching ? readState(root, historyPath(root, workspace)) : existing;
+  const dir = fs.statSync(workspace, { throwIfNoEntry: false });
+  if (dir && !dir.isDirectory()) throw new WorkspaceError("工作区不是目录");
+  if (!previous && !fs.existsSync(path.join(workspace, "plan.json")) && !fs.existsSync(path.join(workspace, "state.json"))) {
+    const init = initWorkspace(orchestrate, root, planPath, workspace);
     if (init.status !== 0) return gateFailure(args, "init", formatChildFailure(init));
   }
-
+  const { binding } = loadOrchestration(root, { plan: planPath, workspace, plan_binding: previous?.plan_binding }, args);
+  const resume = previous?.status === "stopped" && !args.force ? previous : null;
   const at = new Date().toISOString();
   const state = {
     schema: SCHEMA,
     status: "running",
     phase: "dispatch",
     plan: planPath,
+    plan_binding: binding,
     workspace,
-    budget_tokens: args.budgetTokens,
-    spent_tokens: 0,
-    rounds: 0,
-    max_rounds: args.maxRounds,
-    rulings: [],
-    deferred: [],
-    notes: [],
+    budget_tokens: args.budgetTokens ?? resume?.budget_tokens ?? null,
+    spent_tokens: resume?.spent_tokens ?? 0,
+    rounds: resume?.rounds ?? 0,
+    max_rounds: args.maxRounds ?? resume?.max_rounds ?? DEFAULT_MAX_ROUNDS,
+    rulings: resume?.rulings ?? [],
+    deferred: resume?.deferred ?? [],
+    notes: resume?.notes ?? [],
     final_reviewed: false,
-    started_at: at,
+    started_at: resume?.started_at ?? at,
     updated_at: at,
   };
+  if (switching) writeJsonAtomic(historyPath(root, existing.workspace), existing);
   saveState(root, state);
   emit(args, { ok: true, ...state }, [
     "autopilot: 已启动",
@@ -524,8 +583,8 @@ function cmdStatus(args, root) {
     emit(args, null, "autopilot: 尚无状态");
     return 0;
   }
-  const { ids, counts } = taskCounts(state);
-  const { plan } = loadOrchestration(state);
+  const { plan, orch, ids } = loadOrchestration(root, state, args);
+  const counts = taskCounts(orch, ids);
   const lines = [
     `autopilot: ${state.status}`,
     ...(plan && typeof plan.goal === "string" && plan.goal.trim() ? [`  goal: ${plan.goal}`] : []),
@@ -588,14 +647,7 @@ function cmdNext(args, root) {
     return 0;
   }
 
-  const { plan, orch } = loadOrchestration(state);
-  const ids = taskIds(plan, orch);
-  if (ids.length === 0) {
-    const result = { action: "blocked", reason: "orchestration plan/state 不存在或没有任务" };
-    emit(args, result, nextHuman(result));
-    return 0;
-  }
-
+  const { orch, ids, binding } = loadOrchestration(root, state, args);
   const failed = ids.filter((id) => taskStatus(orch, id) === "failed");
   if (failed.length > 0) {
     const taskId = failed[0];
@@ -628,6 +680,13 @@ function cmdNext(args, root) {
     return 0;
   }
   const runnable = Array.isArray(parsed.runnable) ? parsed.runnable.map((item) => item.id) : [];
+  const current = checkedRun(root, args);
+  if (current.state.status !== "running" || current.binding !== binding
+      || parsed.version !== orch.version || current.orch.version !== orch.version || runnable.some(id => !ids.includes(id))) {
+    const result = { action: "blocked", reason: "调度期间计划或状态已变，请核对后重试" };
+    emit(args, result, nextHuman(result));
+    return 0;
+  }
   if (runnable.length > 0) {
     const result = { action: "dispatch", tasks: runnable };
     emit(args, result, nextHuman(result));
@@ -664,12 +723,13 @@ function cmdNext(args, root) {
 function cmdRecord(args, root) {
   if (!args.task || !String(args.task).trim()) throw new UsageError("record 需要 --task ID");
   if (!["done", "failed"].includes(args.result)) throw new UsageError("--result 必须是 done 或 failed");
-  const state = needState(root);
+  const { state, orch } = checkedRun(root, args);
   if (state.status !== "running") return refuse(args, `autopilot 当前状态为 ${state.status}，不能记录结果`);
 
   const pluginRoot = resolvePluginRoot();
   const orchestrate = pluginScript(pluginRoot, "orchestrate.mjs");
-  const argv = ["record", "--root", root, "--workspace", state.workspace, "--task", args.task, "--status", args.result];
+  const argv = ["record", "--root", root, "--workspace", state.workspace, "--task", args.task,
+    "--status", args.result, "--expected-version", String(orch.version)];
   if (args.owner) argv.push("--owner", args.owner);
   if (args.handoff) {
     // 相对 handoff 先按 root 解析；找不到时再按 orchestration 工作区解析，
@@ -717,7 +777,7 @@ function cmdRecord(args, root) {
 function cmdRuling(args, root) {
   if (!args.text || !String(args.text).trim()) throw new UsageError("ruling 需要 --text");
   if (!args.why || !String(args.why).trim()) throw new UsageError("ruling 需要 --why");
-  const state = needState(root);
+  const { state } = checkedRun(root, args);
   const entry = {
     text: String(args.text),
     why: String(args.why),
@@ -733,7 +793,7 @@ function cmdRuling(args, root) {
 
 function cmdDefer(args, root) {
   if (!args.text || !String(args.text).trim()) throw new UsageError("defer 需要 --text");
-  const state = needState(root);
+  const { state } = checkedRun(root, args);
   const entry = { text: String(args.text), at: new Date().toISOString() };
   state.deferred.push(entry);
   state.updated_at = entry.at;
@@ -744,7 +804,7 @@ function cmdDefer(args, root) {
 
 function cmdBudget(args, root) {
   if (args.spent !== null && args.add !== null) throw new UsageError("--spent 与 --add 只能二选一");
-  const state = needState(root);
+  const { state } = checkedRun(root, args);
   if (args.spent !== null) state.spent_tokens = args.spent;
   else if (args.add !== null) state.spent_tokens += args.add;
   state.updated_at = new Date().toISOString();
@@ -773,7 +833,7 @@ function cmdStop(args, root) {
 }
 
 function cmdFinal(args, root) {
-  const state = needState(root);
+  const { state } = checkedRun(root, args);
   state.final_reviewed = true;
   state.updated_at = new Date().toISOString();
   saveState(root, state);
@@ -782,9 +842,7 @@ function cmdFinal(args, root) {
 }
 
 function cmdReport(args, root) {
-  const state = needState(root);
-  const { plan, orch } = loadOrchestration(state);
-  const ids = taskIds(plan, orch);
+  const { state, plan, orch, ids } = checkedRun(root, args);
   const tasks = ids.map((id) => ({
     id,
     status: taskStatus(orch, id),
@@ -883,10 +941,15 @@ export function main(argv = process.argv.slice(2)) {
       log(usage());
       return 2;
     }
-    if (err instanceof RefusedError) {
-      log(`拒绝：${err.message}`);
-      return 1;
+    if (err instanceof WorkspaceError) {
+      if (args.command === "start") return gateFailure(args, "workspace", err.message);
+      if (args.command === "next") {
+        const result = { action: "blocked", reason: err.message };
+        emit(args, result, nextHuman(result));
+        return 0;
+      }
     }
+    if (err instanceof RefusedError) return refuse(args, err.message);
     if (err instanceof SyntaxError) {
       log(`JSON 解析失败：${err.message}`);
       return 2;

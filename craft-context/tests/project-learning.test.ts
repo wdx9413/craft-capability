@@ -6,6 +6,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { CraftContextStore } from '../context-cli-store.ts';
 import { runCraftCtx } from '../cli.ts';
+import { isolateRecovery, recoveryReceipt } from './recovery-fixture.ts';
 
 test('project storage follows the git common directory and migrates only on apply', (t) => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'learning-'));
@@ -294,30 +295,35 @@ test('a bound recovery becomes trial and an independent adopted verification pro
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'automatic-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
   execFileSync('git', ['init', '-q', root]);
+  isolateRecovery(t, root);
   const globalDir = path.join(root, 'user');
   const store = new CraftContextStore(root, { globalDir });
-  const dir = path.join(root, '.craft', 'tmp');
+  const dir = store.runtimeTmpDir();
   const run = (task: string) => JSON.parse(runCraftCtx(['learn', '--global-dir', globalDir, '--task', task], root).output);
-  const at = new Date().toISOString();
+  const command = 'node --test private.test.mjs';
+  const original = recoveryReceipt('A', command);
+  const { at, recovery } = original;
   const write = (task: string, data: object) => {
     const target = path.join(dir, 'tasks', task);
     fs.mkdirSync(target, { recursive: true });
-    fs.writeFileSync(path.join(target, 'verify-last.json'), JSON.stringify({ at,
-      taskId: task,
-      recoveredFromFailure: true,
-      ok: true,
-      status: 'pass',
-      antiGaming: true,
-      mutatedDuringRun: false,
-      diffHash: 'digest',
-      testCommands: ['node --test'],
-      ...data }));
+    fs.writeFileSync(path.join(target, 'verify-last.json'), JSON.stringify({ ...original, taskId: task, ...data }));
   };
   assert.deepEqual(run('A'), {});
   write('A', {});
   assert.deepEqual(run('A'), {});
   const drafts = path.join(dir, 'ctx-drafts.jsonl');
-  fs.writeFileSync(drafts, JSON.stringify({ taskId: 'A', headline: 'private error message', command: 'node --test', at }));
+  const draft = { taskId: 'A', headline: 'private error message', command, at, evidenceId: recovery.evidenceId };
+  fs.writeFileSync(drafts, JSON.stringify(draft));
+  for (const invalid of [
+    { recovery: undefined }, { checks: undefined }, { baseSha: '' }, { beforeDigest: 'other' }, { afterDigest: 'other' },
+    { implementationDigest: undefined }, { implementationDigest: 'invalid' },
+    { recovery: { ...recovery, commandHash: 'unrelated' } }, { recovery: { ...recovery, evidenceId: 'other' } },
+    { recovery: { ...recovery, caseIds: [] } }, { assertionEvidence: [] }, { assertionEvidence: [{ reason: 'missing_assertions' }] },
+    { executed: [] }, { executed: [{ ...original.executed[0], exitCode: 1 }] }, { executed: null }, { exitCode: 1 },
+  ]) {
+    write('A', invalid);
+    assert.deepEqual(run('A'), {}, JSON.stringify(invalid));
+  }
   write('A', { antiGaming: false });
   assert.deepEqual(run('A'), {});
   write('A', { at: 'bad' });
@@ -333,7 +339,8 @@ test('a bound recovery becomes trial and an independent adopted verification pro
   assert.doesNotMatch(JSON.stringify(trial), /private error/);
   assert.deepEqual(run('A'), {});
   const use = store.use({ id: trial.id, taskId: 'B', actionId: 'replay' });
-  write('B', { at: new Date().toISOString(), diffHash: 'changed', recoveredFromFailure: false, ctxUseId: use.useId });
+  write('B', { at: new Date().toISOString(), diffHash: 'changed', implementationDigest: 'b'.repeat(64),
+    recoveredFromFailure: false, recovery: undefined, ctxUseId: use.useId });
   const verified = path.join(dir, 'tasks', 'B', 'verify-last.json');
   fs.utimesSync(verified, new Date(), new Date(Date.now() + 1000));
   store.capturePending('B');
@@ -341,7 +348,7 @@ test('a bound recovery becomes trial and an independent adopted verification pro
   run('B');
   assert.equal(store.show(trial.id).entry?.hitCount, 1);
   assert.ok(store.forget(trial.id, true).applied);
-  fs.writeFileSync(drafts, JSON.stringify({ taskId: 'A', headline: 'private error message', command: 'node --test', at }));
+  fs.writeFileSync(drafts, JSON.stringify(draft));
   fs.utimesSync(drafts, new Date(), new Date(Date.now() + 1000));
   const distillState = path.join(store.runtimeTmpDir(), 'ctx-distill-state.json');
   if (fs.existsSync(distillState)) fs.unlinkSync(distillState);
@@ -349,6 +356,32 @@ test('a bound recovery becomes trial and an independent adopted verification pro
   store.capturePending();
   store.capturePending('A');
   assert.deepEqual(run('A'), {});
+});
+
+test('earlier drafts for the same failure cannot suppress a later verified recovery', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'repeated-recovery-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  isolateRecovery(t, root);
+  execFileSync('git', ['init', '-q', root]);
+  const store = new CraftContextStore(root);
+  const command = 'node --test retry.test.mjs';
+  const receipt = recoveryReceipt('repair', command);
+  const draft = { taskId: 'repair', at: receipt.at, command, evidenceId: receipt.recovery.evidenceId,
+    headline: 'private repeated error', file: 'retry.mjs', errorType: 'AssertionError' };
+  const dir = store.runtimeTmpDir();
+  const ledger = path.join(dir, 'ctx-drafts.jsonl');
+  fs.mkdirSync(path.join(dir, 'tasks/repair'), { recursive: true });
+  const old = { ...draft, at: '2020-01-01T00:00:00Z', evidenceId: 'past' };
+  fs.writeFileSync(ledger, JSON.stringify({ ...old, taskId: 'other' }) + '\n' + JSON.stringify({ ...old, evidenceId: 'retry' }) + '\n');
+  assert.equal(store.distill().candidates[0].evidenceCount, 2);
+  const file = path.join(dir, 'tasks/repair/verify-last.json');
+  fs.writeFileSync(file, JSON.stringify(receipt));
+  assert.equal(store.learn('repair'), undefined);
+  fs.appendFileSync(ledger, JSON.stringify(draft) + '\n');
+  const trial = store.learn('repair');
+  assert.equal(trial?.trustState, 'trial');
+  assert.deepEqual(trial?.evidenceRefs?.map(ref => ref.taskId), ['repair']);
+  assert.equal(store.learn('repair'), undefined);
 });
 
 test('merging legacy stores rejects conflicts and excludes forgotten entries', (t) => {

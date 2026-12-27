@@ -22,9 +22,13 @@ export function breakerStatePath(scope) {
     : safePath(getTaskDir(scope.root, scope.taskId), 'verify-strikes.json');
 }
 
+function emptyState(pending = []) {
+  return { lastHash: null, strikes: 0, tripped: false, history: [], pending };
+}
+
 export function readBreakerState(repoRoot) {
   const file = breakerStatePath(repoRoot);
-  if (!fs.existsSync(file)) return { lastHash: null, strikes: 0, tripped: false, history: [] };
+  if (!fs.existsSync(file)) return emptyState();
   try {
     const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
     return {
@@ -32,9 +36,10 @@ export function readBreakerState(repoRoot) {
       strikes: Number.isSafeInteger(parsed.strikes) ? parsed.strikes : 0,
       tripped: parsed.tripped === true,
       history: Array.isArray(parsed.history) ? parsed.history : [],
+      pending: Array.isArray(parsed.pending) ? parsed.pending.filter(row => row?.commandHash && Array.isArray(row.caseIds)) : [],
     };
   } catch {
-    return { lastHash: null, strikes: 0, tripped: false, history: [] };
+    return emptyState();
   }
 }
 
@@ -44,16 +49,35 @@ function writeBreakerState(repoRoot, state) {
   atomic(file, `${JSON.stringify(state, null, 2)}\n`);
 }
 
-export function resetBreaker(repoRoot) {
+export function resetBreaker(repoRoot, pending = []) {
+  // Unlocking retries does not prove that a failed test passed.
+  if (pending.length) return writeBreakerState(repoRoot, emptyState(pending));
   const file = breakerStatePath(repoRoot);
   if (fs.existsSync(file)) fs.rmSync(file, { force: true });
+}
+
+export function recordBreakerPass(repoRoot, passed) {
+  const state = readBreakerState(repoRoot);
+  const recovered = [];
+  const pending = state.pending.filter(failure => {
+    const match = passed.find(run => run.commandHash === failure.commandHash &&
+      run.testSource === failure.testSource && failure.caseIds.every(id => run.caseIds?.includes(id)));
+    if (match) recovered.push({ failure, command: match.command });
+    return !match;
+  });
+  const last = state.history.at(-1)?.commandHash;
+  if (!last || (passed.some(run => run.commandHash === last) && !pending.some(row => row.commandHash === last))) {
+    resetBreaker(repoRoot, pending);
+  } else if (recovered.length) writeBreakerState(repoRoot, { ...state, pending });
+  return recovered;
 }
 
 export function recordBreakerFailure(repoRoot, signature, options = {}) {
   const limit = Math.max(1, options.limit ?? DEFAULT_STRIKE_LIMIT);
   const nowIso = options.nowIso ?? new Date().toISOString();
   const prev = readBreakerState(repoRoot);
-  const sameError = prev.lastHash === signature.hash;
+  const { commandHash, caseIds } = options;
+  const sameError = prev.lastHash === signature.hash && prev.history.at(-1)?.commandHash === commandHash;
   const strikes = sameError ? prev.strikes + 1 : 1;
   const tripped = strikes >= limit;
   const entry = {
@@ -62,9 +86,17 @@ export function recordBreakerFailure(repoRoot, signature, options = {}) {
     file: signature.file,
     errorType: signature.errorType,
     headline: signature.headline,
+    commandHash,
   };
-  const history = sameError ? [...prev.history.slice(-(limit - 1)), entry] : [entry];
-  const next = { lastHash: signature.hash, strikes, tripped, history };
+  const history = sameError ? [...prev.history, entry].slice(-limit) : [entry];
+  const pending = prev.pending;
+  if (commandHash && caseIds) {
+    const testSource = options.testSource;
+    const prior = pending.findIndex(row => row.commandHash === commandHash && row.testSource === testSource);
+    const ids = new Set([...(pending[prior]?.caseIds ?? []), ...caseIds]);
+    pending[prior < 0 ? pending.length : prior] = { ...entry, strikes, testSource, caseIds: [...ids] };
+  }
+  const next = { lastHash: signature.hash, strikes, tripped, history, pending };
   writeBreakerState(repoRoot, next);
   return next;
 }

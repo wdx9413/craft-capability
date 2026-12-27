@@ -94,6 +94,8 @@ export interface ContextEvidenceRef {
   readonly evidenceId: string;
   readonly taskId?: string;
   readonly targetDigest?: string;
+  readonly changeDigest?: string;
+  readonly caseIds?: readonly string[];
   readonly kind?: "verify" | "fail_to_pass" | "authoritative" | "user_confirmed" | "use_feedback" | "counter_example" | "legacy";
   readonly summary?: string;
   readonly recordedAt: string;
@@ -294,8 +296,11 @@ interface SearchOptions {
 type RetrievalResult = Awaited<ReturnType<RetrievalPort['search']>>;
 
 const verifiedInternally = Symbol('verified by promotion workflow');
+type RecoveryTarget = { targetDigest: string; changeDigest: string };
+const recoveryProof = Symbol('matched recovery receipt');
 export interface ContextUpsertInput {
   readonly [verifiedInternally]?: true;
+  readonly [recoveryProof]?: RecoveryTarget & { caseIds: string[] };
   readonly confirmedByUser?: boolean;
   readonly confirmShare?: boolean;
   readonly validFrom?: string;
@@ -362,6 +367,7 @@ export interface ContextUseResult {
 const boundVerification = Symbol('bound test receipt');
 export interface ContextFeedbackOptions {
   readonly [boundVerification]?: 'tests' | 'assertions';
+  readonly [recoveryProof]?: RecoveryTarget;
   readonly taskId?: string;
   readonly useId?: string;
   readonly evidenceId?: string;
@@ -586,14 +592,57 @@ function behavioralReceipt(run: { checks?: { behavior?: string; tests?: string }
   return run.checks === undefined || (run.checks?.behavior === 'pass' && run.checks.tests === 'pass');
 }
 
-function verifiedRunId(run: { at?: unknown;
+interface VerifyReceipt {
+  at?: unknown;
+  taskId?: unknown;
+  ctxSessionIds?: unknown;
+  ctxUseId?: string;
   checks?: { behavior?: string; tests?: string };
   ok?: unknown;
   status?: string;
+  exitCode?: number;
   antiGaming?: boolean;
   mutatedDuringRun?: boolean;
   diffHash?: string;
-  testCommands?: string[]; }) {
+  implementationDigest?: string;
+  baseSha?: string;
+  beforeDigest?: string;
+  afterDigest?: string;
+  commands?: unknown;
+  testCommands?: string[];
+  executed?: Array<{ command: string; kind: string; status: string; exitCode: number; caseIds?: string[] }>;
+  assertionEvidence?: Array<{ reason: string; expected: number; missing: number }>;
+  signature?: { file?: string; errorType?: string; headline?: string };
+  evidenceId?: unknown;
+  recoveredFromFailure?: boolean;
+  recovery?: { evidenceId: string; commandHash: string; caseIds: string[] };
+}
+
+function ranRecoveryCases(run: VerifyReceipt, caseIds: readonly string[] | undefined) {
+  const commands = run.ok ? run.testCommands : run.commands;
+  if (!Array.isArray(commands) || !Array.isArray(run.executed) || !Array.isArray(caseIds) || !caseIds.length
+      || !caseIds.every(id => typeof id === 'string' && /^[a-f0-9]{16}$/u.test(id))) return false;
+  const test = run.executed.find(row => row?.kind === 'tests' && row.command === commands[0] && row.status === run.status);
+  if (!Array.isArray(test?.caseIds) || test.exitCode !== run.exitCode || run.checks?.tests !== run.status) return false;
+  const observed = new Set(test.caseIds);
+  return run.ok ? caseIds.every(id => observed.has(id)) : caseIds.some(id => observed.has(id));
+}
+
+// A different task or timestamp cannot make the same baseline and diff independent.
+function recoveryTarget(run: VerifyReceipt, caseIds: readonly string[] | undefined): RecoveryTarget | undefined {
+  if (run.exitCode !== 0 || typeof run.baseSha !== 'string' || !run.baseSha.trim()
+      || (run.beforeDigest !== undefined && run.beforeDigest !== run.diffHash)
+      || (run.afterDigest !== undefined && run.afterDigest !== run.diffHash)
+      || !Array.isArray(run.assertionEvidence) || !run.assertionEvidence.length
+      || !run.assertionEvidence.every(p => p?.reason === 'verified' && p.expected > 0 && p.missing === 0)
+      || !ranRecoveryCases(run, caseIds)) return;
+  // The workspace diff also changes with staging or unrelated files. Count only exercised source changes.
+  if (typeof run.implementationDigest !== 'string' || !/^[\da-f]{64}$/u.test(run.implementationDigest)) return;
+  const changeDigest = createHash('sha256').update(JSON.stringify([run.baseSha, run.diffHash])).digest('hex');
+  return { targetDigest: run.implementationDigest, changeDigest };
+}
+
+function verifiedRunId(run: VerifyReceipt) {
   if (!behavioralReceipt(run) || run.ok !== true || run.status !== 'pass' || run.antiGaming !== true || run.mutatedDuringRun !== false
       || typeof run.at !== 'string' || typeof run.diffHash !== 'string' || !run.diffHash.trim() || !Array.isArray(run.testCommands)
       || !run.testCommands.length || !run.testCommands.every(cmd => typeof cmd === 'string' && cmd.trim())) return;
@@ -843,6 +892,16 @@ function distinctTaskEvidenceCount(refs: readonly ContextEvidenceRef[] | undefin
     keys.add(r.taskId ? `task:${r.taskId}` : `ev:${r.evidenceId}`);
   }
   return keys.size;
+}
+
+function promotionEvidenceCount(entry: ContextIndexEntry, refs = entry.evidenceRefs): number {
+  if (!entry.scenarioKey?.startsWith('recovery:')) return distinctTaskEvidenceCount(refs);
+  const origin = refs?.find(ref => ref.kind === 'fail_to_pass');
+  if (!origin?.targetDigest || !origin.changeDigest || !origin.taskId || !origin.caseIds?.length) return 0;
+  const adopted = refs?.filter(ref => ref.kind === 'use_feedback' && ref.taskId && ref.taskId !== origin.taskId
+    && ref.targetDigest && ref.targetDigest !== origin.targetDigest && ref.changeDigest
+    && ref.changeDigest !== origin.changeDigest && ref.evidenceId !== origin.evidenceId);
+  return 1 + distinctTaskEvidenceCount(adopted);
 }
 
 function parseNoteFrontmatter(raw: string): { meta: Record<string, string>; body: string } {
@@ -2528,7 +2587,8 @@ export class CraftContextStore {
       ? {
         evidenceId: input.evidenceId,
         ...(input.taskId ? { taskId: input.taskId } : {}),
-        kind: input.confirmedByUser && input.evidenceId === "user-confirmation" ? "user_confirmed" : "verify",
+        kind: input[recoveryProof] ? 'fail_to_pass' : input.confirmedByUser && input.evidenceId === "user-confirmation" ? "user_confirmed" : "verify",
+        ...input[recoveryProof],
         summary: sanitizeNoteText(input.sections.verification || "verified"),
         recordedAt: nowIso,
       }
@@ -2907,25 +2967,7 @@ export class CraftContextStore {
     if (!fs.existsSync(verifyPath)) {
       return { ok: true, skipped: true, results: [], message: "FEEDBACK | no verify-last.json outcome found" };
     }
-    let verifyData: {
-      checks?: { behavior?: string; tests?: string };
-      ok?: unknown;
-      at?: unknown;
-      taskId?: unknown;
-      evidenceId?: unknown;
-      ctxSessionIds?: unknown;
-      ctxUseId?: string;
-      assertionEvidence?: Array<{ reason: string; expected: number; missing: number }>;
-      exitCode?: number;
-      signature?: { file?: string; errorType?: string; headline?: string };
-      status?: string;
-      commands?: unknown;
-      antiGaming?: boolean;
-      mutatedDuringRun?: boolean;
-      diffHash?: string;
-      testCommands?: string[];
-      recoveredFromFailure?: boolean;
-    };
+    let verifyData: VerifyReceipt;
     try {
       verifyData = JSON.parse(fs.readFileSync(verifyPath, "utf8")) as typeof verifyData;
     } catch {
@@ -3022,18 +3064,23 @@ export class CraftContextStore {
         || (verifyData.ok && (!behavioralReceipt(verifyData) || (verifyData.exitCode !== undefined && verifyData.exitCode !== 0)))
         || (proofs !== undefined && (!Array.isArray(proofs) || proofs.some(proof => proof?.reason !== 'verified'
           || !(proof.expected > 0) || proof.missing !== 0)))) return skip;
+    let target: RecoveryTarget | undefined;
     if (scenario?.startsWith('recovery:')) {
-      if (bound.scopeTier !== 'local' || bound.repoId !== this.repoId
+      if (bound.scopeTier !== 'local' || bound.repoId !== this.repoId || !verifyPath.startsWith(this.runtimeTmpDir() + path.sep)
           || bound.status !== 'active' || process.env.CRAFT_CTX_AUTO_PROMOTE === 'off') return skip;
       const [, check, failure] = scenario.split(':');
+      const origin = bound.evidenceRefs?.find(ref => ref.kind === 'fail_to_pass');
       if (verifyData.ok) {
         const verified = verifiedRunId(verifyData);
-        if (!verified || checkKey(verifyData.testCommands) !== check) return skip;
+        if (!verified || checkKey(verifyData.testCommands) !== check || !origin?.targetDigest || !origin.changeDigest || !origin.taskId) return skip;
+        const candidate = recoveryTarget(verifyData, origin.caseIds);
+        if (!candidate || bound.evidenceRefs?.some(ref => ref.targetDigest === candidate.targetDigest || ref.changeDigest === candidate.changeDigest)) return skip;
+        target = candidate;
         evidenceId = verified;
       } else {
         const { signature } = verifyData;
         if (verifyData.status !== 'fail' || verifyData.exitCode !== 1 || verifyData.mutatedDuringRun !== false
-            || !verifyData.diffHash || checkKey(verifyData.commands) !== check
+            || !verifyData.diffHash || checkKey(verifyData.commands) !== check || !ranRecoveryCases(verifyData, origin?.caseIds)
             || !signature?.file || !signature.errorType || typeof signature.headline !== 'string'
             || recurrenceKey(signature.file, signature.errorType, signature.headline) !== failure) {
           return skip;
@@ -3061,6 +3108,7 @@ export class CraftContextStore {
         evidenceId,
         revision: revById.get(id),
         source: "verify",
+        [recoveryProof]: target,
         ...(verified && verifyPath.startsWith(this.runtimeTmpDir() + path.sep)
           ? { [boundVerification]: proofs?.length ? 'assertions' : 'tests' } : {}),
       });
@@ -3211,6 +3259,9 @@ export class CraftContextStore {
     const supplemental = !!verification && task.some(e => e.outcome === outcome && !e.verification);
     const skip = { ok: true, skipped: true, entry: current, demoted: false, message: 'FEEDBACK | duplicate or unbound outcome' };
     if (targetRev > currentRev || !Number.isSafeInteger(targetRev) || targetRev < 1) return skip;
+    if (outcome === 'hit' && current.scenarioKey?.startsWith('recovery:') && !options[recoveryProof] && !options.narrowBoundary) {
+      return { ...skip, message: 'FEEDBACK | 恢复经验需用原测试在不同变更上复验，再用 --from-verify 反馈' };
+    }
     if (options.useId && !events.some(e => e.type === 'use' && e.useId === options.useId && e.entryId === id
         && e.taskId === options.taskId && e.revision === targetRev && e.actionId && Date.parse(e.at) <= Date.parse(nowIso))) return skip;
     if (outcome === 'hit' && options.useId && !verification && options.source !== 'verify'
@@ -3253,15 +3304,22 @@ export class CraftContextStore {
       ...(supplemental ? { supplemental } : {}),
     });
 
-    // If feedback targets an older revision than current, record it in ledger without misattributing to the new revision
+    // A late counterexample belongs to the adopted revision. Flag the current
+    // revision for review without attributing the old failure to it.
     if (targetRev !== currentRev) {
+      if (outcome === 'misleading') {
+        entries[index] = { ...current, needsVerification: true };
+        this.writeTierEntries(tier, entries);
+      }
       return {
         ok: true,
         skipped: true,
         eventId,
-        entry: current,
+        entry: entries[index],
         demoted: false,
-        message: `FEEDBACK | recorded for superseded revision r${targetRev} (current is r${currentRev}); current revision unchanged`,
+        message: outcome === 'misleading'
+          ? `FEEDBACK | 已保留 r${targetRev} 的反例，当前修订 r${currentRev} 需复核`
+          : `FEEDBACK | 已记录 r${targetRev} 的反馈，当前修订 r${currentRev} 计数不变`,
       };
     }
 
@@ -3285,6 +3343,7 @@ export class CraftContextStore {
           evidenceId: options.evidenceId,
           ...(options.taskId ? { taskId: options.taskId } : {}),
           kind: options.useId ? "use_feedback" : "verify",
+          ...options[recoveryProof],
           recordedAt: nowIso,
         });
       }
@@ -3345,7 +3404,8 @@ export class CraftContextStore {
       const cleanBoundary = sanitizeNoteText(options.narrowBoundary);
       bodyToWrite = replaceBoundaryLine(this.readBody(current), cleanBoundary);
       nextRevision = currentRev + 1;
-      nextTrust = current.trustState === "trial" ? "trial" : "active";
+      nextTrust = current.trustState === 'trial' || (current.scenarioKey?.startsWith('recovery:') && promotionEvidenceCount(current) < 2)
+        ? 'trial' : 'active';
       nextStatus = "active";
       paused = false;
       this.appendLocalEvent({
@@ -3405,7 +3465,7 @@ export class CraftContextStore {
       if (splitRes.ok) splitEntry = splitRes.entry;
     }
 
-    const promotionEligible = updated.trustState === "trial" && distinctTaskEvidenceCount(updated.evidenceRefs) >= 2;
+    const promotionEligible = updated.trustState === "trial" && promotionEvidenceCount(updated) >= 2;
     if (promotionEligible && process.env.CRAFT_CTX_AUTO_PROMOTE !== 'off' && tier === 'local'
         && current.member === 'experience' && current.status === 'active' && current.verified
         && !nextCounterExamples.length && outcome === 'hit' && options.useId && options.taskId && options.evidenceId?.trim()
@@ -3513,7 +3573,7 @@ export class CraftContextStore {
     });
 
     const current = normalizeEntry(found.entry);
-    const promotion = events.some(e => e.entryId === id && e.action === 'promote' && e.revision === current.revision
+    const promotion = target.outcome === 'hit' && events.some(e => e.entryId === id && e.action === 'promote' && e.revision === current.revision
       && target.revision === e.revision! - 1);
     if (target.supplemental || (target.revision !== current.revision && !promotion)) {
       return { ok: true, entry: current, revokedEventId: target.eventId, message: 'REVOKED | historical feedback' };
@@ -3547,9 +3607,9 @@ export class CraftContextStore {
       nextTrust = "active";
     }
 
-    if (target.outcome === 'hit' && current.member === 'experience' && found.tier === 'local'
-        && target.evidenceId && distinctTaskEvidenceCount(nextEvidenceRefs) < 2) {
-      this.recordPortableExperience(current, true);
+    const withdrawnHit = target.outcome === 'hit' && current.member === 'experience' && found.tier === 'local' && target.evidenceId;
+    if ((withdrawnHit || current.scenarioKey?.startsWith('recovery:')) && promotionEvidenceCount(current, nextEvidenceRefs) < 2) {
+      if (withdrawnHit) this.recordPortableExperience(current, true);
       if (nextTrust === 'active') nextTrust = 'trial';
     }
     const updated = normalizeEntry({
@@ -4212,21 +4272,28 @@ export class CraftContextStore {
     const receipt = this.inputPath('verify-last.json', taskId);
     const stat = fs.lstatSync(receipt, { throwIfNoEntry: false });
     if (!stat?.isFile() || stat.size > 256 * 1024) return;
-    const check = JSON.parse(fs.readFileSync(receipt, 'utf8'));
-    if (check.taskId !== taskId) return;
+    const check: VerifyReceipt = JSON.parse(fs.readFileSync(receipt, 'utf8'));
+    if (check?.taskId !== taskId) return;
     // Feedback carries its own action/scope checks, independent of creating a new trial.
     if (check.ctxUseId) this.feedbackFromVerify(undefined, undefined, { taskId });
     if (process.env.CRAFT_CTX_AUTO_PROMOTE === 'off') return;
     const evidenceId = verifiedRunId(check);
     if (!evidenceId) return;
     const command = checkKey(check.testCommands);
-    if (!command || !check.recoveredFromFailure || !this.projectDir) return;
+    const executedCommand = check.testCommands?.[0];
+    const recovery = check.recovery;
+    if (!command || !executedCommand || check.recoveredFromFailure !== true || !this.projectDir || !recovery?.evidenceId
+        || !receipt.startsWith(this.runtimeTmpDir() + path.sep)
+        || recovery.commandHash !== createHash('sha256').update(executedCommand).digest('hex')) return;
+    const target = recoveryTarget(check, recovery.caseIds);
+    if (!target) return;
     const matches = candidates.filter((c) => c.source === 'verify_draft' && c.trustState === 'trial'
-      && c.conflictIds.length === 0 && c.evidenceRefs.length === 1
-      && c.evidenceRefs[0].taskId === taskId && c.evidenceRefs[0].recordedAt === check.at);
+      && c.conflictIds.length === 0 && c.evidenceRefs.some(ref => ref.kind === 'fail_to_pass'
+        && ref.taskId === taskId && ref.recordedAt === check.at && ref.evidenceId === recovery.evidenceId
+        && ref.summary === executedCommand));
     if (matches.length !== 1) return;
     const [candidate] = matches;
-    if (candidate.verification !== check.testCommands[0]) return;
+    if (candidate.verification !== executedCommand) return;
     const failure = candidate.targetPath && candidate.scenarioKey !== 'unknown_error'
       ? recurrenceKey(candidate.targetPath, candidate.tags[0], candidate.summary) : 'unattributed';
     const guidance = new Map([
@@ -4245,6 +4312,7 @@ export class CraftContextStore {
       verified: true,
       taskId,
       evidenceId,
+      [recoveryProof]: { ...target, caseIds: recovery.caseIds },
       summary,
       tags: ['回归验证'],
       scenarioKey: `recovery:${command}:${failure}`,
@@ -4302,10 +4370,11 @@ export class CraftContextStore {
       const mergedEvidence: ContextEvidenceRef[] = [...(existing?.evidenceRefs ?? [])];
       if (!alreadySeenFp || !existing) {
         for (const ev of cand.evidenceRefs) {
-          const dup = mergedEvidence.some((e) =>
-            (ev.taskId && e.taskId === ev.taskId) || e.evidenceId === ev.evidenceId,
-          );
-          if (!dup) mergedEvidence.push(ev);
+          if (mergedEvidence.some(e => e.evidenceId === ev.evidenceId)) continue;
+          const prior = ev.taskId ? mergedEvidence.findIndex(e => e.taskId === ev.taskId) : -1;
+          if (prior < 0) mergedEvidence.push(ev);
+          // Only the latest recovery can match verify-last.json. A retry still counts as one task.
+          else if (ev.kind === 'fail_to_pass' && ev.recordedAt >= mergedEvidence[prior].recordedAt) mergedEvidence[prior] = ev;
         }
       }
 
@@ -4695,7 +4764,7 @@ export class CraftContextStore {
       };
     }
 
-    const evidenceCount = distinctTaskEvidenceCount(current.evidenceRefs);
+    const evidenceCount = promotionEvidenceCount(current);
     if (current.member === "experience" && current.trustState === "trial" && evidenceCount < 2) {
       return {
         ok: false,
@@ -4826,7 +4895,7 @@ export function storeRecallBlock(item: ContextSearchResult): string {
   const meta = formatPipeLine(
     `${e.id}@r${e.revision ?? 1} [${e.scopeTier}:${e.scopeTag}]`,
     `${e.member}/${e.concept}`,
-    `${e.summary} (score=${item.score}, verified=${e.verified}${stateTag}${reasonTag})`,
+    `${e.summary} (score=${item.score}, verified=${e.verified}${stateTag}${reasonTag}${e.needsVerification ? ', 当前修订需复核' : ''})`,
   );
   return wrapUntrustedBlock(`${e.member}/${e.concept}`, `${meta}\n${item.body}`, {
     id: e.id,
@@ -4853,7 +4922,7 @@ export function formatSearchResults(res: ContextSearchResponse, options: { wrap?
     lines.push(formatPipeLine(
       `${e.id}@r${e.revision ?? 1} [${e.scopeTier}:${e.scopeTag}]`,
       `${e.member}/${e.concept}`,
-      `${e.summary} (score=${item.score}, verified=${e.verified}${stateTag}${reasonTag})`,
+      `${e.summary} (score=${item.score}, verified=${e.verified}${stateTag}${reasonTag}${e.needsVerification ? ', 当前修订需复核' : ''})`,
     ));
     lines.push(sanitizeBodyForContext(item.body));
   }

@@ -672,6 +672,7 @@ function publishedCommand(file, source) {
   if (tool) lines.push(`命令入口：\`node "\${CLAUDE_PLUGIN_ROOT}/bin/${tool}.mjs" --help\`。`);
   if (tool === 'craft-orchestrate') lines.push('按 `skills/craft-super-code/references/orchestration-protocol.md` 核对授权与文件范围后，用 `next --spawn-plan` 获取任务单。');
   if (tool === 'craft-loop') lines.push('只在用户明确要求时开始，完成需提供 --evidence 或 --verify-cmd。');
+  if (tool === 'craft-autopilot') lines.push('只在用户明确要求时按已确认的计划启动。恢复时核对计划、任务和工作区；不同计划使用独立的 --workspace，不要覆盖旧记录。');
   return lines.join('\n') + '\n';
 }
 

@@ -1,12 +1,12 @@
 # craft-super-code
 
-轻量研发引导：默认 `auto`（**自动完成**，按需 `--mode manual` **手动确认**），有规范且简洁写代码，把耗时动作留到合适时机。
+从目标推进到可核验结果。默认 `auto`（**自动完成**），显式 `--mode manual` 为**手动确认**。先核对目标、允许范围、反例和真实入口；能从现场查到的事实自己查，授权内可逆步骤连续做，遇到取舍、缺权限或缺证据才停下。只问问题时只读。
 
 ## 原则与时机引导
 向用户清晰交代**需求说明、技术方案、实施计划和验收结果**（**所有文档、方案、ADR、交接记录默认简体中文 `zh-CN`**，可在 `.super-code/policy.json` 的 `docs.language` 或 `SC_DOCS_LANGUAGE` 覆写）：
 
 1. **按体量选路径，简洁写代码**：
-   - **轻改动 / 排查 / 文档 / 单测 / 低风险小修（≤2 文件且 ≤80 行、无安全/SQL/DDL/核心契约变更）**：直接修改并跑增量测试即可，不必走 `worktree` / `classify` / `coverage` / 独立子代理 Review。
+   - **轻改动 / 文档 / 单测 / 低风险小修（≤2 文件且 ≤80 行、无安全/SQL/DDL/核心契约变更）**：按授权直接实施并验证，按项目、CI 和下方门槛核对豁免；文件少不自动免检。
    - **常规与复杂改动**：先按需用 `craft-clarify` 自查歧义——清晰直接推进，有关键分歧在 `auto`/`manual` 下均一次性问清；多文件或需隔离时用 `craft-worktree.mjs resolve`（遵守 user-specified branch，复用活跃 Git worktree，多子仓可用 `--group <name>`，或配 `git.isolation: "branch"`，否则新建 `feat/csc-...` / `fix/csc-...`）。
    - **简洁编码底线（`references/standards.md`）**：能不写不写、复用/标准库优先、先减后增、数据先于逻辑、只在边界校验、测行为不测实现，按 `先跑通 → 再理顺 → 再守规范` 推进；同错连续失败 2 次先反驳隐含前提再改。
 2. **默认增量验证，按风险智能审查**：
@@ -16,7 +16,9 @@
    - 独立子代理 `craft-code-review` 默认 `review.mode=smart`（纯文档/纯测试/低风险小改免复审，大改动或高风险交付前审 **1 次**；可配 `review` 或 `SC_AUTO_REVIEW=always|smart|off`）。
    - 显式门禁按需用 `craft-classify.mjs`（default to auto，`--mode manual` 触发 `WAIT_PLAN` / `WAIT_ACCEPTANCE`），多阶段编排用 `craft-delivery.mjs`。
 3. **安全底线与交付**：
-   - 安全/DDL 红线由 `write-guard` / `bash-guard` 兜底；精确暂存任务文件、禁止强推，合入或推送远端前 **ask the user before pushing to remote**。
+   - 核实 `write-guard` / `bash-guard` 的实际保护。只暂存获准的任务文件，禁止强推。提交、推送、合入、部署和外发分别核对目标与授权。已明确授权的具体动作不重复询问。
+   - If the push to this repository and branch is not yet authorized, ask the user before pushing to remote.
+   - 在原任务核对验收项、版本、正常入口、实测与缺口。跨项目只交接摘要；`ready` 不能代替部署和生效。先保留回归反例，确有跨任务价值才提炼经验，按 `references/checks.md` 复验。
 
 ## 按需工具目录（`<plugin_root>/bin/`）
 - `craft-classify.mjs` / `craft-worktree.mjs` / `craft-delivery.mjs` — 门禁、分支隔离、多阶段推进

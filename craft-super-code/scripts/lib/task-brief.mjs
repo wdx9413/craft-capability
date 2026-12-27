@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { atomic, digest, sensitive } from './worktree-snapshot.mjs';
-import { readTaskEvidence } from './task-state.mjs';
+import { evaluateDeliveryEvidence, readTaskEvidence } from './task-state.mjs';
 import { readBreakerState } from './circuit-breaker.mjs';
 import { Sanitizer, EXTENDED_RULES } from '@craft/capability-datasec/rules';
 
@@ -55,6 +55,25 @@ export function repeatedFailure(root, state) {
     (verify.breakerTripped || verify.signature?.hash === breaker.lastHash);
 }
 
+// Reuse the delivery gate's current diff, not an earlier successful run on this branch.
+export function handoffChecks(root, taskId) {
+  const { taskState, checks, fingerprint } = evaluateDeliveryEvidence(root, { taskId, autoReviewMode: 'always' });
+  const status = (check, label, failed) => {
+    const row = check.receipt;
+    if (!row) return 'none';
+    if (row.ok === false || row.status === 'fail' || row.verdict === 'FINDINGS') return failed;
+    if (taskState.stale || taskState.planChanged || check.status !== 'pass' || !fingerprint.ok ||
+        row.scope !== fingerprint.scope || row.branch !== fingerprint.branch || row.baseSha !== fingerprint.baseSha ||
+        (row.taskId ?? null) !== taskState.taskId) return 'unverified';
+    return label;
+  };
+  return {
+    verify: status(checks.verify, 'PASS', `FAIL(${checks.verify.receipt?.exitCode ?? '?'})`),
+    coverage: status(checks.coverage, 'PASS', 'FAIL'),
+    review: status(checks.review, 'LGTM', 'FINDINGS'),
+  };
+}
+
 export function validBrief(content) {
   const parts = content.trim().split(/^## /mu);
   return parts.length === 5 && !parts[0] && headings.every((title, index) =>
@@ -93,8 +112,9 @@ export function updateBrief({ root, session, env, state, snapshot, managed, data
   if (rollback) notes.rollback = snapshot.head;
   const verify = readTaskEvidence(root, 'verify', state);
   if (verify && !state.stale) {
-    const status = verify.ok ? '通过' : '未通过';
-    progress.unshift('最近验证' + status + '，需核对当前差异');
+    const passed = verify.ok && handoffChecks(root, state.taskId).verify === 'PASS';
+    progress.unshift(passed ? '当前差异最近验证通过，仍需核对验收项' :
+      verify.ok === false ? '最近验证未通过，先核对失败证据' : '验证证据待复验，不能沿用旧结论');
   }
   const risks = unique(lines([...(notes.constraints || []), ...(notes.decided || []),
     ...lines(managed?.decisions), ...(notes.dead_ends || []).map((d) => `已排除: ${d}`), ...(notes.watch_out || []), ...(notes.open || [])]));

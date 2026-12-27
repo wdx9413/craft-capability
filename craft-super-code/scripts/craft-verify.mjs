@@ -22,12 +22,13 @@ import { loadCraftConfig } from "craft-common-base/craft-config";
 import { formatFullLogPointer, formatVerifyPass } from "craft-common-base/compact-output";
 import { createHash } from "node:crypto";
 import { recordTrace } from "craft-common-base/trace";
-import { dehydrateFailureLog, persistRawVerifyLog } from "./lib/log-dehydrate.mjs";
+import { dehydrateFailureLog, persistRawVerifyLog, stripAnsi } from "./lib/log-dehydrate.mjs";
 import {
   DEFAULT_STRIKE_LIMIT,
   formatBreakerDiagnosis,
   readBreakerState,
   recordBreakerFailure,
+  recordBreakerPass,
   resetBreaker,
 } from "./lib/circuit-breaker.mjs";
 import { digest, git } from './lib/worktree-snapshot.mjs';
@@ -47,6 +48,7 @@ import { findRuntimeFile, resolveRuntimeTmpDir } from "./lib/runtime-paths.mjs";
 import { readEnvProfile, resetEnvProfile, writeEnvProfile } from "../../shared/project-anchor.mjs";
 import { isTrusted } from "../../shared/trust.mjs";
 import { resolveVerifyPlan } from "./lib/verify-plan.mjs";
+import { safePath } from './lib/tool-cli.mjs';
 import { wrapUntrustedBlock, wrapUntrustedDocument } from "../../shared/untrusted.mjs";
 export { detectDefaultCommands, resolveVerifyPlan } from "./lib/verify-plan.mjs";
 
@@ -199,8 +201,17 @@ function defaultExec(command, cwd, timeoutMs, coverage = process.env.NODE_V8_COV
   };
 }
 
+const UNITTEST = /^python3?(?:\s+-X\s*utf8)?\s+-m\s+unittest(?:\s|$)/u;
+// unittest writes a final OK with a parenthesized breakdown for skips and expected failures.
+function unittestCount(raw) {
+  const count = Number(/(?:^|\n)Ran ([1-9]\d*) tests? in \d+(?:\.\d+)?s\n+OK$/u.exec(stripAnsi(raw).trimEnd())?.[1]);
+  return Number.isSafeInteger(count) ? count : 0;
+}
+
 /** Extract concise pass summary (e.g., test count) from raw stdout/stderr. */
 export function summarizePassCount(rawOutput, commandCount) {
+  const tests = unittestCount(rawOutput);
+  if (tests) return `${tests} passed (${commandCount} cmd)`;
   const patterns = [
     /Tests run:\s*(\d+),\s*Failures:\s*0,\s*Errors:\s*0/iu,
     /ℹ\s*pass\s+(\d+)/u,
@@ -254,7 +265,49 @@ function buildEvidenceMeta(beforeFp, afterFp, status) {
   };
 }
 
-function appendRecoveryDraft(repoRoot, failureEntry, commands, nowIso, taskId) {
+// Learning is about the code exercised, not which files happen to be staged.
+function contentIdentity(root, files) {
+  if (!files.length) return undefined;
+  const hash = createHash('sha256');
+  let remaining = 16 * 1024 * 1024;
+  try {
+    for (const name of [...new Set(files)].sort()) {
+      const file = safePath(root, name);
+      const stat = fs.statSync(file);
+      remaining -= stat.size;
+      if (!stat.isFile() || remaining < 0) return undefined;
+      hash.update(JSON.stringify([name, digest(fs.readFileSync(file))]));
+    }
+    return hash.digest('hex');
+  } catch { return undefined; } // Unreadable inputs must never establish a new change.
+}
+
+// A package manager can run a different test script under the same command.
+function commandHash(root, command) {
+  if (/^(?:npm|pnpm|yarn) test\b/u.test(command)) {
+    try {
+      const script = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).scripts?.test;
+      if (typeof script === 'string' && script.trim()) return digest(JSON.stringify([command, script]));
+    } catch { /* Without a readable script there is no stable test identity. */ }
+    return undefined;
+  }
+  return digest(command);
+}
+
+// Bind TAP/spec titles to the executed files. A reused title alone cannot
+// identify an assertion across tasks. Keep only opaque case IDs in receipts.
+function testCaseIds(raw, status, testSource) {
+  const ids = new Set();
+  for (const line of stripAnsi(raw).split('\n')) {
+    const match = /^\s*(ok|not ok) \d+ - (.+)$/u.exec(line) ?? /^\s*([\u2714\u2716]) (.+) \([\d.]+ms\)$/u.exec(line);
+    if (!match) continue;
+    const failed = match[1] === 'not ok' || match[1] === '\u2716';
+    if (failed === (status === 'fail')) ids.add(digest(JSON.stringify([testSource, match[2]])).slice(0, 16));
+  }
+  return [...ids];
+}
+
+function appendRecoveryDraft(repoRoot, failureEntry, command, nowIso, taskId) {
   const tmpDir = resolveRuntimeTmpDir(repoRoot);
   fs.mkdirSync(tmpDir, { recursive: true });
   const draftsPath = path.join(tmpDir, "ctx-drafts.jsonl");
@@ -262,7 +315,8 @@ function appendRecoveryDraft(repoRoot, failureEntry, commands, nowIso, taskId) {
   const draft = {
     at: nowIso,
     taskId,
-    command: clean.text(commands.join(" && ")),
+    evidenceId: digest(JSON.stringify([taskId, failureEntry.at, failureEntry.hash, failureEntry.commandHash, nowIso])),
+    command: clean.text(command),
     file: failureEntry.file,
     errorType: failureEntry.errorType,
     headline: clean.text(failureEntry.headline || "unknown"),
@@ -339,12 +393,7 @@ export function runVerify(options, deps = {}) {
     task_hash: createHash("sha256").update(JSON.stringify([path.resolve(repoRoot), taskId])).digest("hex").slice(0, 24),
   } : {};
   const breakerRoot = taskId ? { root: repoRoot, taskId } : repoRoot;
-  const priorBreaker = readBreakerState(breakerRoot);
-  const priorFailure = priorBreaker.history.length > 0
-    ? { ...priorBreaker.history[priorBreaker.history.length - 1], strikes: priorBreaker.strikes }
-    : null;
-
-  if (options.reset) resetBreaker(breakerRoot);
+  if (options.reset) resetBreaker(breakerRoot, readBreakerState(breakerRoot).pending);
 
   const preState = readBreakerState(breakerRoot);
   if (preState.tripped) {
@@ -459,6 +508,11 @@ export function runVerify(options, deps = {}) {
       ...buildEvidenceMeta(beforeFp, computeTargetFingerprint(repoRoot, { scope, baseRef }), status), ...result }, taskId);
     return { ...result, text: `${status.toUpperCase()} | ${reason}` };
   };
+  const atCleanCommit = () => {
+    const workspace = computeTargetFingerprint(repoRoot);
+    return workspace.ok && workspace.clean && workspace.headSha === beforeFp.headSha;
+  };
+  if (scope === 'commit' && !atCleanCommit()) return stopEvidence('commit_requires_clean_worktree');
   let selection, probe;
   if (isolated || commands.some(cmd => /^node --test /u.test(cmd))) {
     try { selection = behaviorScope(repoRoot, beforeFp, baseRef); }
@@ -478,6 +532,9 @@ export function runVerify(options, deps = {}) {
   }
   for (let idx = 0; idx < commands.length; idx += 1) {
     let cmd = commands[idx];
+    let hash = commandHash(repoRoot, cmd);
+    const testSource = /^node --test /u.test(cmd)
+      ? contentIdentity(repoRoot, cmd.split(/[\s'"]+/u).filter(token => /\.[cm]?[jt]sx?$/u.test(token))) : undefined;
     // The isolated check already ran this exact test in a private copy. Never
     // fall through to executing it again in the user's working directory.
     let res = probe ? { exitCode: 0, durationMs: probe.durationMs, behaviorLinks: probe.assertions, assertionsRun: true }
@@ -497,6 +554,7 @@ export function runVerify(options, deps = {}) {
         totalDurationMs += res.durationMs;
         if (retryRes.exitCode === 0) {
           cmd = retry.command;
+          hash = commandHash(repoRoot, cmd);
           commands[idx] = cmd;
           res = retryRes;
           raw = [res.stdout, res.stderr, res.error].filter(Boolean).join("\n");
@@ -508,14 +566,20 @@ export function runVerify(options, deps = {}) {
     if (res.assertionEvidence) assertionEvidence.push(res.assertionEvidence);
     totalDurationMs += res.durationMs;
     deps.beforePersist?.();
+    const unittest = UNITTEST.test(cmd);
     const kind = /^node --check /u.test(cmd) ? 'syntax'
       : /^(?:mvn test-compile|(?:gradle|\.\/gradlew) testClasses|go vet|python3? -m py_compile|(?:npx )?tsc)\b/u.test(cmd) ? 'compile'
-      : /^(?:node --test|(?:python3? -m )?pytest|go test|(?:npx )?(?:vitest|jest)|(?:npm|pnpm|yarn|mvn|gradle|\.\/gradlew) test)\b/u.test(cmd) ? 'tests' : 'command';
-    const observed = probe?.passed > 0 || /(?:\b[1-9]\d* passed\b|(?:ℹ|#) pass [1-9]\d*\b|^ok\s+\S+\s+[\d.]+s|Tests run: [1-9]\d*, Failures: 0, Errors: 0)/mu.test(raw);
+      : unittest || /^(?:node --test|(?:python3? -m )?pytest|go test|(?:npx )?(?:vitest|jest)|(?:npm|pnpm|yarn|mvn|gradle|\.\/gradlew) test)\b/u.test(cmd) ? 'tests' : 'command';
+    const observed = unittest ? !/[;&|<>\x60$\r\n]/u.test(cmd) && unittestCount(raw) > 0
+      : probe?.passed > 0 || /(?:\b[1-9]\d* passed\b|(?:ℹ|#) pass [1-9]\d*\b|^ok\s+\S+\s+[\d.]+s|Tests run: [1-9]\d*, Failures: 0, Errors: 0)/mu.test(raw);
     const skipped = /(?:\b[1-9]\d* (?:skipped|deselected|todo|pending|xfailed)\b|(?:ℹ|#) (?:skipped|todo|cancelled) [1-9]\d*\b|#\s*(?:skip|todo)\b(?!\s+0\b)|--- SKIP:|\[no tests to run\]|Skipped: [1-9]\d*)/imu.test(raw);
-    const status = res.exitCode !== 0 ? 'fail' : kind === 'tests' && (!observed || skipped) ? 'unverified' : 'pass';
-    proof.executed.push({ command: cmd, kind, status, exitCode: res.exitCode });
+    // Python 3.12+ exits with 5 for an empty suite. Older versions exit with 0.
+    const emptySuite = unittest && res.exitCode === 5 && /\nRan 0 tests in [\d.]+s\n+NO TESTS RAN$/u.test(stripAnsi(raw).trimEnd());
+    const status = res.exitCode !== 0 && !emptySuite ? 'fail' : kind === 'tests' && (!observed || skipped) ? 'unverified' : 'pass';
+    const caseIds = kind === 'tests' ? testCaseIds(raw, status, testSource) : undefined;
+    proof.executed.push({ command: cmd, kind, status, exitCode: res.exitCode, commandHash: hash, caseIds, testSource });
     checks[kind] = status;
+    if (emptySuite) return stopEvidence('missing_test_results');
     // Only link explicit test files from successful runner invocations reporting actual passes.
     if (status === 'pass' && res.assertionsRun !== false && !skipped &&
         /^(?:node --test |(?:python3? -m )?pytest |go test |(?:npx )?(?:vitest|jest) )/u.test(cmd) &&
@@ -528,7 +592,7 @@ export function runVerify(options, deps = {}) {
     if (res.exitCode !== 0) {
       const saved = persistRawVerifyLog(repoRoot, raw, new Date(), taskId);
       const dehydrated = dehydrateFailureLog(raw, { maxLines: maxLogLines });
-      const breaker = recordBreakerFailure(breakerRoot, dehydrated.signature, { limit: strikeLimit });
+      const breaker = recordBreakerFailure(breakerRoot, dehydrated.signature, { limit: strikeLimit, commandHash: hash, caseIds, testSource });
       const header = `FAIL | exit ${res.exitCode}, ${(res.durationMs / 1000).toFixed(2)}s, strike ${breaker.strikes}/${strikeLimit}`;
       const pointer = formatFullLogPointer(saved.relativePath, dehydrated.totalLines);
       const output = wrapUntrustedBlock("verify", [cmd, ...dehydrated.lines].join("\n"), { source: "command-output" });
@@ -583,7 +647,8 @@ export function runVerify(options, deps = {}) {
 
   let retirement;
   if (runAntiGaming) {
-    const anti = deps.antiGamingScan ? deps.antiGamingScan(repoRoot) : scanRepoAntiGaming(repoRoot);
+    const anti = deps.antiGamingScan ? deps.antiGamingScan(repoRoot)
+      : scanRepoAntiGaming(repoRoot, scope === 'commit' ? beforeFp.baseSha : 'HEAD');
     if (anti.error) {
       saveOutcome(repoRoot, {
         at: new Date().toISOString(),
@@ -707,6 +772,10 @@ export function runVerify(options, deps = {}) {
 
   const afterFp = computeTargetFingerprint(repoRoot, { scope, baseRef });
   const evidenceMeta = buildEvidenceMeta(beforeFp, afterFp, "pass");
+  if (scope === 'commit') {
+    if (!atCleanCommit()) return stopEvidence('commit_requires_clean_worktree');
+    evidenceMeta.cleanHead = beforeFp.headSha;
+  }
   const nowIso = new Date().toISOString();
   if (!afterFp.ok || evidenceMeta.mutatedDuringRun || beforeFp.branch !== afterFp.branch || beforeFp.baseSha !== afterFp.baseSha) checks.behavior = 'unverified';
   if (evidenceMeta.mutatedDuringRun) {
@@ -753,14 +822,19 @@ export function runVerify(options, deps = {}) {
       return stopEvidence(proof.quality?.findings[0]?.rule ?? 'missing_behavior_assertions', checks.behavior);
     }
   }
-  resetBreaker(breakerRoot);
-  const capturedDraft = priorFailure ? appendRecoveryDraft(repoRoot, priorFailure, commands, nowIso, taskId) : null;
+  const recovered = isolated ? [] : recordBreakerPass(breakerRoot, proof.executed);
+  const [capturedDraft] = recovered.map(({ failure, command }) => appendRecoveryDraft(repoRoot, failure, command, nowIso, taskId));
+  const recovery = recovered.length === 1 ? { evidenceId: capturedDraft.evidenceId,
+    commandHash: recovered[0].failure.commandHash, caseIds: recovered[0].failure.caseIds } : undefined;
   saveOutcome(repoRoot, {
     at: nowIso,
     ok: true,
     exitCode: 0,
     commands,
     recoveredFromFailure: Boolean(capturedDraft),
+    implementationDigest: checks.behavior === 'pass' && (recovery || options.ctxUseId)
+      ? contentIdentity(repoRoot, proof.behaviorLinks.map(link => link.file)) : undefined,
+    recovery,
     ctxSessionIds: activeCtxIds,
     ...evidenceMeta,
     testCommands,

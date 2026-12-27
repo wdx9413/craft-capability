@@ -423,9 +423,12 @@ export function scanDiffAntiGaming(diffText) {
   return { ok: findings.length === 0, findings };
 }
 
-/** Run anti-gaming scan on staged and unstaged edits via `git diff --unified=0 HEAD` inside `root`. */
-export function scanRepoAntiGaming(root) {
-  const res = spawnSync("git", ["diff", "--unified=0", "HEAD", "--", "."], {
+/** Scan the working tree against HEAD or an already resolved full commit. */
+export function scanRepoAntiGaming(root, base = 'HEAD') {
+  if (base !== 'HEAD' && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(base)) {
+    return { ok: false, findings: [], error: 'Expected a resolved commit' };
+  }
+  const res = spawnSync("git", ["diff", "--no-ext-diff", "--no-textconv", "--unified=0", base, "--", "."], {
     cwd: root,
     encoding: "utf8",
     maxBuffer: 8 * 1024 * 1024,

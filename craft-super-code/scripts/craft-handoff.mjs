@@ -12,22 +12,12 @@ import { recordTrace } from "craft-common-base/trace";
 import { main as legacyHandoffMain, collectSnapshot, VALID_REASONS } from './handoff.mjs';
 
 import { readTaskState } from './lib/task-state.mjs';
-import { findRuntimeFile } from './lib/runtime-paths.mjs';
-import { updateBrief } from './lib/task-brief.mjs';
+import { handoffChecks, updateBrief } from './lib/task-brief.mjs';
 import { resolveProjectAnchor } from '../../shared/project-anchor.mjs';
 import { Sanitizer, EXTENDED_RULES } from '@craft/capability-datasec/rules';
 
 const PASSTHROUGH_COMMANDS = new Set(["generate", "validate", "resume", "clear"]);
 const VALID_HOSTS = new Set(["auto", "antigravity", "claude", "codex"]);
-
-function readJsonQuiet(file) {
-  if (!fs.existsSync(file)) return null;
-  try {
-    return JSON.parse(fs.readFileSync(file, "utf8"));
-  } catch {
-    return null;
-  }
-}
 
 /** Collect branch/HEAD/dirty & latest verify/coverage/review gate verdicts across multiple repos. */
 export function collectMultiRepoSummary(root, repoNames) {
@@ -44,19 +34,7 @@ export function collectMultiRepoSummary(root, repoNames) {
     const dirty = porcelain
       ? porcelain.split(/\r?\n/u).filter((l) => l.length >= 4 && !/^(?:\.craft|\.super-code|\.tmp\/craft)\//u.test(l.slice(3).trim())).length
       : 0;
-    const v = readJsonQuiet(findRuntimeFile(dir, "verify-last.json"));
-    const c = readJsonQuiet(findRuntimeFile(dir, "coverage-last.json"));
-    const rv = readJsonQuiet(findRuntimeFile(dir, "review-last.json"));
-    return {
-      repo: name,
-      exists: true,
-      branch,
-      head,
-      dirty,
-      verify: v ? (v.ok ? "PASS" : `FAIL(${v.exitCode})`) : "none",
-      coverage: c ? (c.ok ? "PASS" : "FAIL") : "none",
-      review: rv?.verdict || "none",
-    };
+    return { repo: name, exists: true, branch, head, dirty, ...handoffChecks(dir) };
   });
 }
 

@@ -7,7 +7,7 @@ import { test, type TestContext } from 'node:test';
 import { CraftContextStore } from '../context-cli-store.ts';
 import { runCraftCtxAsync } from '../cli.ts';
 
-function fixture(t: TestContext) {
+function fixture(t: TestContext, { history = true } = {}) {
   const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ctx-curate-')));
   const project = path.join(base, 'project');
   const brain = path.join(base, 'brain');
@@ -21,8 +21,10 @@ function fixture(t: TestContext) {
   const git = (...args: string[]) => execFileSync('git', ['-C',brain,...args], { encoding: 'utf8' }).trim();
   git('init','-q','-b','notes');
   fs.writeFileSync(path.join(brain, '.gitignore'), 'local/\n');
-  git('add','.gitignore');
-  git('-c','user.name=Fixture','-c','user.email=test-local','-c','commit.gpgSign=false','commit','-qm','base');
+  if (history) {
+    git('add','.gitignore');
+    git('-c','user.name=Fixture','-c','user.email=test-local','-c','commit.gpgSign=false','commit','-qm','base');
+  }
   const config = { id:'brain', provider:'git', root:brain, scope:'global', mode:'curate', format:'personal_brain',
     folder:'local/craft', publicFolder:'notes/craft', directoryTemplate:'{member}/{year}', include:['knowledge','experience','notes','memory'] };
   const set = (patch: object = {}) => fs.writeFileSync(path.join(data,'config/context-sources.json'), JSON.stringify({ sources: [{ ...config, ...patch }] }), { mode:0o600 });
@@ -68,7 +70,7 @@ test('personal rewrites require explicit selection and separate approval for pub
 });
 
 test('a selected verified revision can inform a rewrite, never export its body by default', async t => {
-  const { store, set, draft, curate, call, brain } = fixture(t);
+  const { store, set, draft, curate, call, brain } = fixture(t, { history: false });
   const saved = store.upsert({ member:'experience', concept:'procedure', scopeTier:'global', scopeTag:'personal', verified:true, confirmedByUser:true,
     summary:'private original', tags:['selected'], sections:{ conclusion:'raw original', boundary:'fixture', verification:'test' } }).entry!;
   set({ tags:['selected'] });
@@ -199,12 +201,82 @@ test('Git diff reports only approved mirror files and records confirmed pruning 
 });
 
 test('personal keys remain unique across years even for notes with no due date',async t=>{
-  const { draft,curate }=fixture(t);
+  const { draft,curate }=fixture(t, { history: false });
   draft({due:null});
   const plan=await curate('plan');
   assert.equal((await curate('apply','--plan',plan.planId,'--confirm-personal')).code,0);
   draft({due:null,created:'2027-01-02'});
   assert.equal((await curate('plan')).action,'conflict');
+});
+
+for (const shelf of ['local', 'notes']) {
+  test(`curation checks the ${shelf} root and sibling craft folders on plan and apply`, async t => {
+    const { brain, curate, set } = fixture(t, { history: false });
+    set({ folder: 'local/craft/team', publicFolder: 'notes/craft/team' });
+    const root = path.join(brain, shelf);
+    const publish = shelf === 'notes';
+    if (publish) {
+      const draft = await curate('plan');
+      assert.equal((await curate('apply', '--plan', draft.planId, '--confirm-personal')).status, 'verified');
+    }
+    const plan = () => curate('plan', ...(publish ? ['--public'] : []));
+    const apply = (id: string) => curate('apply', '--plan', id, '--confirm-personal',
+      ...(publish ? ['--public', '--confirm-public'] : []));
+    fs.mkdirSync(path.join(root, 'other'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'other/orchid.md'), 'unmanaged');
+    const clean = await plan();
+    assert.equal(clean.action, 'create', JSON.stringify(clean));
+    const destination = path.join(brain, clean.folder, clean.file);
+    for (const name of ['orchid.md', 'craft/another/year/orchid.md', 'craft/.archive/orchid.md']) {
+      const existing = path.join(root, name);
+      fs.mkdirSync(path.dirname(existing), { recursive: true });
+      fs.writeFileSync(existing, 'unread\0body');
+      const conflict = await plan();
+      assert.equal(conflict.action, 'conflict', name);
+      assert.equal((await apply(clean.planId)).reason, 'review_and_confirmation_required');
+      assert.equal(fs.existsSync(destination), false);
+      assert.equal(fs.readFileSync(existing, 'utf8'), 'unread\0body');
+      fs.unlinkSync(existing);
+      assert.equal((await apply(conflict.planId)).reason, 'review_and_confirmation_required');
+    }
+    assert.equal((await apply(clean.planId)).status, 'verified');
+    assert.equal((await plan()).action, 'unchanged');
+  });
+}
+
+test('checking sibling keys does not consume the transport document quota', async t => {
+  const { brain, curate, set } = fixture(t, { history: false });
+  set({ folder: 'local/craft/team' });
+  const archive = path.join(brain, 'local/craft/archive');
+  fs.mkdirSync(archive, { recursive: true });
+  for (let i = 0; i < 500; i++) fs.writeFileSync(path.join(archive, `old-${i}.md`), '');
+  const plan = await curate('plan');
+  assert.equal(plan.action, 'create');
+  assert.equal((await curate('apply', '--plan', plan.planId, '--confirm-personal')).code, 0);
+  assert.equal((await curate('plan')).action, 'unchanged');
+});
+
+test('curation ignores unrelated links and refuses a linked library path before writing', async t => {
+  const { brain, data, curate } = fixture(t, { history: false });
+  const root = path.join(brain, 'local');
+  fs.mkdirSync(root);
+  fs.writeFileSync(path.join(data, 'orchid.md'), 'private');
+  fs.symlinkSync(data, path.join(root, 'unrelated'), 'junction');
+  const plan = await curate('plan');
+  assert.equal(plan.action, 'create');
+  fs.symlinkSync(data, path.join(root, 'craft'), 'junction');
+  assert.equal((await curate('apply', '--plan', plan.planId, '--confirm-personal')).reason, 'linked_directory');
+  assert.equal(fs.existsSync(path.join(data, plan.file)), false);
+});
+
+test('curation does not cross a private storage boundary when checking sibling folders', async t => {
+  const { brain, curate, set } = fixture(t, { history: false });
+  set({ folder: 'local/craft/team' });
+  const storage = path.join(brain, 'local/craft/private');
+  fs.mkdirSync(storage, { recursive: true });
+  process.env.CRAFT_CTX_GLOBAL_DIR = storage;
+  assert.equal((await curate('plan')).reason, 'overlapping_storage');
+  assert.equal(fs.existsSync(path.join(brain, 'local/craft/team')), false);
 });
 
 test('malformed formats, paths, private data and arbitrary extra fields are rejected', async t => {

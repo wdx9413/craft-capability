@@ -1,21 +1,84 @@
 import { recordTrace } from 'craft-common-base/trace';
 import { handleContextHookPayload } from '../hook.ts';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { runCraftCtx } from '../cli.ts';
 import { CraftContextStore } from '../context-cli-store.ts';
+import { isolateRecovery, recoveryReceipt } from './recovery-fixture.ts';
+
+test('a second task must adopt and verify a different change with the recovered case', t => {
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'recheck-')));
+  const root = path.join(home, 'repo');
+  isolateRecovery(t, home);
+  t.after(() => fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 }));
+  execFileSync('git', ['init', '-q', root]);
+  execFileSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=test@local', 'commit', '--allow-empty', '-qm', 'fixture'], { cwd: root });
+  const store = new CraftContextStore(root, { globalDir: path.join(home, 'local') });
+  const entry = path.resolve(import.meta.dirname, '../../craft-super-code/scripts/craft-verify.mjs');
+  const verify = (taskId: string, expected: number, useId?: string) => {
+    const result = spawnSync(process.execPath, [entry, '--task-id', taskId, '--mode', 'test', '--cmd', 'node --test twice.test.js',
+      '--anti-gaming', '--json', ...(useId ? ['--ctx-use-id', useId] : [])], { cwd: root, encoding: 'utf8' });
+    assert.equal(result.status, expected, result.stderr + result.stdout);
+    if (!expected) assert.equal(JSON.parse(result.stdout).checks.behavior, 'pass');
+  };
+  const source = (expr: string) => fs.writeFileSync(path.join(root, 'twice.js'), `module.exports = x => ${expr};`);
+  const testCase = (name: string, input = 2) => fs.writeFileSync(path.join(root, 'twice.test.js'), `const test = require('node:test');
+    const assert = require('node:assert/strict'); const twice = require('./twice.js');
+    test('${name}', () => { assert.equal(twice(${input}), ${input * 2}); });`);
+  source('x');
+  testCase('private double');
+  verify('repair', 1);
+  source('x * 2');
+  verify('repair', 0);
+  const trial = store.learn('repair')!;
+  assert.equal(trial.trustState, 'trial');
+  assert.equal(store.learn('repair'), undefined);
+  const adopt = (taskId: string) => store.use({ id: trial.id, taskId, actionId: 'retest' }).useId!;
+  const settle = (taskId: string) => store.feedbackFromVerify(undefined, undefined, { taskId });
+  const useId = adopt('other');
+  verify('other', 0, useId);
+  assert.equal(settle('other').skipped, true);
+  assert.equal(store.show(trial.id).entry?.hitCount, 0);
+  assert.equal(store.show(trial.id).entry?.trustState, 'trial');
+  execFileSync('git', ['add', '--', 'twice.js', 'twice.test.js'], { cwd: root });
+  verify('other', 0, useId);
+  assert.equal(settle('other').skipped, true, 'staging the same source is not another repair');
+  fs.writeFileSync(path.join(root, 'README.md'), 'unrelated');
+  verify('other', 0, useId);
+  assert.equal(settle('other').skipped, true, 'unrelated documentation must not count');
+  source('x + x');
+  testCase('replacement');
+  verify('other', 0, useId);
+  assert.equal(settle('other').skipped, true);
+  testCase('private double', 1);
+  verify('other', 0, useId);
+  assert.equal(settle('other').skipped, true, 'a different assertion under the same name is not the original case');
+  assert.equal(store.feedbackFromUse(adopt('claim'), 'hit', undefined, { evidenceId: 'manual' }).skipped, true);
+  assert.equal(store.promote({ entryId: trial.id }).status, 'insufficient_evidence');
+  testCase('private double');
+  source('x + x');
+  verify('other', 0, useId);
+  assert.equal(settle('other').skipped, false);
+  assert.equal(settle('other').skipped, true);
+  const history = store.history(trial.id);
+  assert.equal(history.entry?.trustState, 'active');
+  assert.equal(history.entry?.hitCount, 1);
+  assert.equal(history.feedbacks.length, 1);
+  assert.doesNotMatch(JSON.stringify(history), /private double|twice\.test\.js/);
+});
 
 test('learn scores only adopted matching checks and retires repeated independent recurrences', (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'replay-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   execFileSync('git', ['init', '-q', root]);
   const globalDir = path.join(root, 'home');
+  isolateRecovery(t, root);
   const store = new CraftContextStore(root, { globalDir });
-  const tmp = path.join(root, '.craft', 'tmp');
+  const tmp = store.runtimeTmpDir();
   const command = 'node --test private-test.mjs';
   const signature = { file: 'private-logic.ts', errorType: 'AssertionError', headline: 'private assertion 123' };
   const cli = (...args: string[]) => {
@@ -26,26 +89,15 @@ test('learn scores only adopted matching checks and retires repeated independent
   const write = (task: string, props: object) => {
     const dir = path.join(tmp, 'tasks', task);
     fs.mkdirSync(dir, { recursive: true });
-    const receipt = {
-      taskId: task,
-      at: new Date().toISOString(),
-      ok: true,
-      status: 'pass',
-      antiGaming: true,
-      testCommands: [command],
-      commands: [command],
-      diffHash: `diff-${task}`,
-      mutatedDuringRun: false,
-      ...props,
-    };
+    const receipt = { ...recoveryReceipt(task, command), recoveredFromFailure: false, recovery: undefined, ...props };
     fs.writeFileSync(path.join(dir, 'verify-last.json'), JSON.stringify(receipt));
     return receipt;
   };
   const learn = (task: string) => cli('learn', '--task', task);
-  const original = write('original', { recoveredFromFailure: true });
-  fs.writeFileSync(path.join(tmp, 'ctx-drafts.jsonl'), JSON.stringify({
-    taskId: 'original', at: original.at, command, ...signature,
-  }));
+  const original = recoveryReceipt('original', command);
+  write('original', original);
+  const draft = { taskId: 'original', at: original.at, command, evidenceId: original.recovery.evidenceId, ...signature };
+  fs.writeFileSync(path.join(tmp, 'ctx-drafts.jsonl'), JSON.stringify(draft));
   write('original', { ...original, testCommands: ['unrelated'] });
   assert.deepEqual(learn('original'), {});
   write('original', original);
@@ -62,10 +114,15 @@ test('learn scores only adopted matching checks and retires repeated independent
   write('adopt', { ctxUseId, antiGaming: false });
   store.search('回归', { taskId: 'adopt' });
   assert.equal(current().hitCount, 0);
+  write('adopt', { ctxUseId, diffHash: original.diffHash });
+  learn('adopt');
+  assert.equal(current().hitCount, 0, 'same base and diff are not independent');
   write('adopt', { ctxUseId });
   learn('adopt');
   assert.equal(current().trustState, 'active');
-  const failure = { ok: false, status: 'fail', exitCode: 1, signature };
+  const failedTest = { ...original.executed[0], status: 'fail', exitCode: 1 };
+  const failure = { ok: false, status: 'fail', exitCode: 1, signature, checks: { tests: 'fail', behavior: 'unverified' },
+    executed: [failedTest], testCommands: undefined, antiGaming: undefined };
   const unrelated = store.upsert({
     member: 'experience', confirmedByUser: true,
     concept: 'procedure',
@@ -90,6 +147,8 @@ test('learn scores only adopted matching checks and retires repeated independent
     { ctxUseId }, { taskId: 'another' }, { mutatedDuringRun: true }, { commands: [command, 'other'] },
     { commands: ['other'] }, { diffHash: null }, { signature: { ...signature, file: 'other.ts' } },
     { signature: undefined }, { exitCode: 3 }, { commands: null }, { signature: { ...signature, headline: 'other' } },
+    { executed: [{ ...failedTest, caseIds: ['0000000000000002'] }] }, { executed: [] },
+    { executed: [{ ...failedTest, command: 'node --test other.test.mjs' }] }, { checks: { tests: 'pass' } },
   ]) fail(invalid);
   assert.equal(current().failCount, 0);
   fail({});
@@ -105,36 +164,51 @@ test('learn scores only adopted matching checks and retires repeated independent
   assert.doesNotMatch(JSON.stringify(store.history(trial.id)), /private-test|private-logic|private assertion/u);
 });
 
+test('legacy recovery entries without an original target stay readable and cannot acquire active status', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'legacy-recovery-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  isolateRecovery(t, root);
+  execFileSync('git', ['init', '-q', root]);
+  const store = new CraftContextStore(root);
+  const command = 'node --test legacy.test.mjs';
+  const run = recoveryReceipt('retest', command);
+  const trial = store.upsert({ member: 'experience', concept: 'procedure', trustState: 'trial', verified: true,
+    confirmedByUser: true, scopeTier: 'local', scopeTag: store.defaultRepoScope, tags: ['legacy'],
+    summary: 'legacy recovery', sections: { conclusion: 'retry', boundary: 'local', verification: 'test' },
+    taskId: 'old', evidenceId: 'legacy', scenarioKey: `recovery:check_${run.recovery.commandHash.slice(0, 12)}:unattributed` }).entry!;
+  const ctxUseId = store.use({ id: trial.id, taskId: 'retest', actionId: 'retest' }).useId;
+  assert.ok(ctxUseId);
+  const dir = path.join(store.runtimeTmpDir(), 'tasks/retest');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'verify-last.json'), JSON.stringify({ ...run, at: new Date().toISOString(), ctxUseId }));
+  assert.equal(store.feedbackFromVerify(undefined, undefined, { taskId: 'retest' }).skipped, true);
+  assert.equal(store.promote({ entryId: trial.id }).status, 'insufficient_evidence');
+  const paused = store.feedback(trial.id, 'misleading', undefined, { counterExample: 'unconfirmed case' });
+  assert.equal(paused.entry?.trustState, 'paused');
+  assert.equal(store.revoke(trial.id, paused.eventId).entry?.trustState, 'trial');
+  assert.equal(store.show(trial.id).entry?.hitCount, 0);
+});
+
 test('host reconciles each task independently, skips unchanged inputs and exposes no private bodies', (t) => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'host-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
   execFileSync('git', ['init', '-q', root]);
   const globalDir = path.join(root, 'home');
-  const tmp = path.join(root, '.craft/tmp');
+  isolateRecovery(t, root);
   const store = new CraftContextStore(root, { globalDir });
-  const env = { ...process.env };
-  t.after(() => { process.env = env; });
-  process.env = { ...env, SC_TASK_ID: 'A', CRAFT_TRACE: 'off' };
+  const tmp = store.runtimeTmpDir();
+  process.env.SC_TASK_ID = 'A';
   const run = () => runCraftCtx(['reconcile', '--global-dir', globalDir], root);
   const check = () => JSON.parse(run().output);
   const hook = () => handleContextHookPayload({ cwd: root, prompt: '回归验证' }, globalDir);
   assert.equal(check().capture, 'empty');
-  const at = new Date().toISOString();
-  const command = 'node --test';
+  const command = 'node --test private.test.mjs';
   const file = path.join(tmp, 'tasks/A/verify-last.json');
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  const receipt = { at,
-    taskId: 'A',
-    recoveredFromFailure: true,
-    ok: true,
-    status: 'pass',
-    antiGaming: true,
-    mutatedDuringRun: false,
-    diffHash: 'digest',
-    testCommands: [command] };
-  const write = (data: object) => fs.writeFileSync(file, JSON.stringify(data));
-  write(receipt);
-  fs.writeFileSync(path.join(tmp, 'ctx-drafts.jsonl'), JSON.stringify({ taskId: 'A', at, headline: 'private problem', command }));
+  const receipt = recoveryReceipt('A', command);
+  fs.writeFileSync(file, JSON.stringify(receipt));
+  fs.writeFileSync(path.join(tmp, 'ctx-drafts.jsonl'), JSON.stringify({ taskId: 'A', at: receipt.at,
+    headline: 'private problem', command, evidenceId: receipt.recovery.evidenceId }));
   process.env.SC_TASK_ID = 'B';
   assert.equal(check().capture, 'processed');
   process.env.SC_TASK_ID = 'A';
@@ -154,7 +228,8 @@ test('host reconciles each task independently, skips unchanged inputs and expose
   process.env.SC_TASK_ID = 'B';
   const other = path.join(tmp, 'tasks/B/verify-last.json');
   fs.mkdirSync(path.dirname(other), { recursive: true });
-  fs.writeFileSync(other, JSON.stringify({ ...receipt, at: new Date().toISOString(), taskId: 'B', ctxUseId: useId }));
+  const adoption = { ...recoveryReceipt('B', command), recoveredFromFailure: false, recovery: undefined };
+  fs.writeFileSync(other, JSON.stringify({ ...adoption, ctxUseId: useId }));
   process.env.CRAFT_CTX_AUTO_LEARN = 'off';
   hook();
   assert.equal(store.show(id).entry?.trustState, 'trial');
@@ -179,7 +254,7 @@ test('host reconciles each task independently, skips unchanged inputs and expose
     sections: { conclusion: 'review', boundary: 'local', verification: 'test' } }).entry!;
   const applied = store.use({ id: general.id, taskId: 'B', actionId: 'review' }).useId;
   process.env.CRAFT_CTX_AUTO_PROMOTE = 'off';
-  fs.writeFileSync(other, JSON.stringify({ ...receipt, at: new Date().toISOString(), taskId: 'B', ctxUseId: applied }));
+  fs.writeFileSync(other, JSON.stringify({ ...adoption, at: new Date().toISOString(), ctxUseId: applied }));
   hook();
   assert.equal(store.show(general.id).entry?.hitCount, 1);
   delete process.env.CRAFT_CTX_AUTO_PROMOTE;

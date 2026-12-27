@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import { computeTargetFingerprint } from './diff-fingerprint.mjs';
 import { productStatus } from './delivery.mjs';
 import { requireInput, safePath } from './tool-cli.mjs';
-import { readTaskEvidence, readTaskState } from './task-state.mjs';
+import { evaluateDeliveryEvidence, readTaskEvidence, readTaskState } from './task-state.mjs';
 
 function jointBusiness(pending, scopes) {
   let providers;
@@ -30,12 +30,16 @@ function inspect(root, repo, scopes) {
   if (!fs.existsSync(`${dir}/.git`)) return { state: 'missing' };
   const snapshot = {};
   try {
-    const fp = computeTargetFingerprint(dir);
-    requireInput(fp.ok, 'Unreadable repository');
-    snapshot.head = fp.headSha;
-    snapshot.diff = fp.digest;
-    snapshot.commit = fp.clean ? 'clean_tree' : 'uncommitted';
+    const current = computeTargetFingerprint(dir);
+    requireInput(current.ok, 'Unreadable repository');
+    snapshot.head = current.headSha;
+    snapshot.commit = current.clean ? 'clean_tree' : 'uncommitted';
     const state = readTaskState(dir, { taskId: repo.task });
+    const changedHead = state.task?.baseSha && state.task.baseSha !== current.headSha;
+    requireInput(!changedHead || current.clean, 'Mixed committed and uncommitted changes');
+    const fp = changedHead ? evaluateDeliveryEvidence(dir, { taskId: repo.task }).fingerprint : current;
+    requireInput(fp.ok && fp.headSha === current.headSha && (!changedHead || fp.scope === 'commit'), 'Version drift');
+    snapshot.diff = fp.digest;
     if (state.effectiveApproved && state.task.taskId === repo.task) {
       scopes.set(repo.name, { root: dir, scope: state.task.scopeFiles, changed: fp.files });
     }

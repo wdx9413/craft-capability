@@ -40,8 +40,9 @@ function suggestedTests(root, file) {
   } catch { return { advisory: true, unavailable: true }; }
 }
 
-runTool('delivery', ['run-mapped', 'impact', 'file', 'before', 'item', 'usage', 'links', 'actor', 'data', 'tokens', 'host', 'ctx-use-id'], [], ({ root, git, opts, args: [cmd] }) => {
-  if (opts.help) return { text: 'Usage: craft-delivery session|stage|advance|run|drive|probe-node|certify|replay|requirements|joint|map|qa|retire|observe|status|budget|measure|metrics|checkpoint|export|import [--file PATH] [--impact REPORT] [--run-mapped BINDING] [--actor SESSION --data JSON] [--ctx-use-id ID] [--tokens N | --usage FILE [--links FILE]] [--host HOST] [--root DIR --task-id ID --json]' };
+runTool('delivery', ['run-mapped', 'impact', 'file', 'before', 'item', 'usage', 'links', 'actor', 'data', 'tokens', 'host', 'ctx-use-id', 'commit'], [], ({ root, git, opts, args: [cmd] }) => {
+  requireInput(opts.commit === undefined || ['map', 'qa'].includes(cmd), '--commit is only for map or qa');
+  if (opts.help) return { text: 'Usage: craft-delivery session|stage|advance|run|drive|probe-node|certify|replay|requirements|joint|map|qa|retire|observe|status|budget|measure|metrics|checkpoint|export|import [--file PATH] [--impact REPORT] [--run-mapped BINDING] [--actor SESSION --data JSON] [--commit FULL_HEAD_SHA] [--ctx-use-id ID] [--tokens N | --usage FILE [--links FILE]] [--host HOST] [--root DIR --task-id ID --json]' };
   if (cmd === 'advance' || cmd === 'run' || cmd === 'drive') {
     const selected = opts['task-id'] || process.env.SC_TASK_ID || readTaskState(root).taskId;
     const params = [root, selected, opts['run-mapped'], opts['ctx-use-id']];
@@ -115,5 +116,5 @@ runTool('delivery', ['run-mapped', 'impact', 'file', 'before', 'item', 'usage', 
       code: ready ? 0 : 3 };
   }
   requireInput(['map', 'qa', 'retire', 'observe'].includes(cmd) && opts.data, 'Expected a command and --data JSON');
-  return recordDelivery(root, taskId, cmd, opts.actor || process.env.SC_SESSION_ID, JSON.parse(opts.data), findings);
+  return recordDelivery(root, taskId, cmd, opts.actor || process.env.SC_SESSION_ID, JSON.parse(opts.data), findings, opts.commit);
 });

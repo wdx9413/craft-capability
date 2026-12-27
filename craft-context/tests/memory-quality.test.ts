@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { test, type TestContext } from 'node:test';
-import { CraftContextStore, type ContextUpsertInput } from '../context-cli-store.ts';
+import { CraftContextStore, formatSearchResults, type ContextUpsertInput } from '../context-cli-store.ts';
 import { handleContextHookPayload } from '../hook.ts';
 import { hashTombstoneText } from '../shared-tombstones.ts';
 import { runCraftCtx } from '../cli.ts';
@@ -257,6 +257,29 @@ test('a counterexample overrides a positive use, survives retries and cannot lea
   assert.equal(store.quality(id, 1)?.revoked, 1);
   assert.equal(store.quality(id)?.verifiedPass, 1);
   assert.equal(store.show(id).entry?.hitCount, 1);
+});
+
+test('a late counterexample stays on its original revision and flags the current revision for review', t => {
+  const { store, save } = fixture(t);
+  const { id } = save({ sourceSummary: 'original' }).entry!;
+  const useId = store.use({ id, taskId: 'first', actionId: 'retry' }).useId!;
+  const revised = save({ action: 'update', targetId: id, expectedRevision: 1, summary: 'revised birch' }).entry!;
+  assert.equal(revised.needsVerification, false);
+  const report = () => store.feedbackFromUse(useId, 'misleading', undefined, { counterExample: 'double charge' });
+  const feedback = report();
+  assert.match(feedback.message, /r1.*r2.*复核/u);
+  assert.equal(report().skipped, true);
+  assert.equal(store.history(id).feedbacks.length, 1);
+  assert.equal(store.history(id).feedbacks[0].revision, 1);
+  assert.equal(store.history(id).feedbacks[0].counterExample, 'double charge');
+  assert.equal(store.quality(id, 1)?.counterExamples, 1);
+  assert.equal(store.quality(id, 2)?.counterExamples, 0);
+  const current = store.show(id).entry!;
+  assert.equal(current.failCount, 0);
+  assert.equal(current.trustState, 'active');
+  assert.equal(current.needsVerification, true);
+  const found = store.search('birch', { recordRecall: false });
+  for (const wrap of [true, false]) assert.match(formatSearchResults(found, { wrap }), /需复核/u);
 });
 
 test('experience and derived knowledge respect a half-open applicability window after index recovery', t => {

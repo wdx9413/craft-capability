@@ -59,6 +59,34 @@ function reviewedInput(root: string, file: string | undefined) {
   return row;
 }
 
+/** A Brain key spans one library's top level and its craft tree, not the rest of the library. */
+function duplicateKey(source: Source, file: string, project: string, transport: typeof fetch) {
+  const [library] = source.folder!.split('/');
+  const key = path.posix.basename(file);
+  if (fs.lstatSync(plainPath(path.join(source.root!, library, key)), { throwIfNoEntry: false })) return true;
+
+  const folder = `${library}/craft`;
+  // Recheck protected storage boundaries before widening a configured subfolder.
+  if (source.folder !== folder) openSource({ ...source, folder }, project, transport);
+  const base = path.join(source.root!, folder);
+  if (!fs.lstatSync(base, { throwIfNoEntry: false })) return false;
+  // Brain includes hidden directories. Inspect names only; no bodies or transport list quota.
+  const pending = [base];
+  const destination = path.join(source.root!, source.folder!, file);
+  let visited = 0;
+  while (pending.length) {
+    const dir = plainPath(pending.pop()!);
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      check(++visited <= 4000, 'source_budget_exceeded');
+      check(!entry.isSymbolicLink(), 'linked_directory');
+      const next = path.join(dir, entry.name);
+      if (entry.name === key && next !== destination) return true;
+      if (entry.isDirectory()) pending.push(next);
+    }
+  }
+  return false;
+}
+
 /** A reviewed rewrite is the only input to the personal notebook. No project body is copied. */
 export async function curate(store: CraftContextStore, target: Source, draft: Transport, action: string, args: Selection,
   transport: typeof fetch, admissible: (text: string) => boolean) {
@@ -87,9 +115,9 @@ export async function curate(store: CraftContextStore, target: Source, draft: Tr
   if (isPublic) check(target.publicFolder && (await draft.read(file))?.hash === hash, 'review_current_draft_first');
   const io = isPublic ? openSource(source, store.repoRoot, transport) : draft;
   const previous = await io.read(file);
-  const duplicates = fs.existsSync(path.join(source.root!,source.folder!)) && (await io.list()).some(name => name !== file && path.posix.basename(name) === `${row.key}.md`);
+  const duplicates = duplicateKey(source, file, store.repoRoot, transport);
   const status = duplicates || (previous && previous.hash !== hash) ? 'conflict' : previous ? 'unchanged' : 'create';
-  const planId = digest(JSON.stringify(['curate',planIdentity(target),store.repoId, row, original?.entry.revision, original?.body, file, hash, previous?.hash, isPublic]));
+  const planId = digest(JSON.stringify(['curate',planIdentity(target),store.repoId, row, original?.entry.revision, original?.body, file, hash, previous?.hash, isPublic, status]));
   const plan = { planId, destination:target.id, folder:source.folder, file, public:isPublic, action:status, digest:hash, title:row.title };
   if (action === 'plan') return plan;
   check(args.plan === planId && args['confirm-personal'] && (!isPublic || args['confirm-public']) && status !== 'conflict', 'review_and_confirmation_required');

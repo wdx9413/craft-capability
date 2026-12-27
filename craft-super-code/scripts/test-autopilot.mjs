@@ -14,12 +14,14 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
+import { promisify } from "node:util";
 import fs from "node:fs";
 import { resolveRuntimeStatePath } from "./lib/runtime-paths.mjs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import "./fixtures/isolated-state.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const pluginRoot = path.resolve(here, "..");
@@ -52,12 +54,19 @@ function makeRoot() {
   return fs.mkdtempSync(path.join(os.tmpdir(), "sc-"));
 }
 
+function fixture(t) {
+  const dir = makeRoot();
+  t.after(() => cleanup(dir));
+  return { dir, cli: (...args) => run([...args, "--root", dir, "--json"]) };
+}
+
 function cleanup(dir) {
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
-function run(args) {
+function run(args, plugin = pluginRoot) {
   const result = spawnSync(process.execPath, [script, ...args], {
+    env: { ...process.env, CLAUDE_PLUGIN_ROOT: plugin },
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
     timeout: 60000,
@@ -228,6 +237,183 @@ test("重复 start 拒绝，--force 允许重置", () => {
   } finally {
     cleanup(dir);
   }
+});
+
+test("stop A 后不能用 B 接管旧工作区；换空目录只派发 B", (t) => {
+  const { dir, cli } = fixture(t);
+  const planA = writePlan(dir, { tasks: [{ ...PLAN.tasks[0], id: "taskA" }] });
+  const planB = writePlan(path.join(dir, "b"), { tasks: [{ ...PLAN.tasks[0], id: "taskB" }] });
+  assertSingleLineJson(cli("start", "--plan", planA, "--budget-tokens", "80"));
+  assertSingleLineJson(cli("budget", "--add", "30"));
+  assert.equal(cli("start", "--plan", planB, "--workspace", "separate", "--force").code, 1);
+  assertSingleLineJson(cli("stop", "--reason", "暂停 A"));
+  const stopped = stateOf(dir);
+  const history = () => ["plan.json", "state.json"].map(file => fs.readFileSync(path.join(workspaceOf(dir), file), "utf8"));
+  const original = history();
+  for (const flags of [[], ["--force"]]) {
+    const rejected = cli("start", "--plan", planB, ...flags);
+    const next = cli("next");
+    assert.deepEqual(next.json, { action: "stopped", reason: "暂停 A" });
+    assert.equal(rejected.code, 1);
+    assert.equal(rejected.json.gate, "workspace");
+    assert.match(rejected.json.reason, /--workspace/);
+    assert.deepEqual(stateOf(dir), stopped);
+    assert.deepEqual(history(), original);
+  }
+  fs.mkdirSync(path.join(dir, "separate"));
+  assertSingleLineJson(cli("start", "--plan", planB, "--workspace", "separate"));
+  assert.equal(stateOf(dir).spent_tokens, 0);
+  assert.deepEqual(cli("next").json, { action: "dispatch", tasks: ["taskB"] });
+  assert.deepEqual(history(), original);
+  assertSingleLineJson(cli("stop", "--reason", "暂停 B"));
+  assertSingleLineJson(cli("start", "--plan", planA, "--workspace", workspaceOf(dir) + path.sep));
+  assert.equal(stateOf(dir).spent_tokens, 30);
+  assert.equal(stateOf(dir).budget_tokens, 80);
+  assert.deepEqual(cli("next").json, { action: "dispatch", tasks: ["taskA"] });
+});
+
+test("两个计划同时首次启动时只有一个能占用工作区", async (t) => {
+  const { dir, cli } = fixture(t);
+  const start = async id => {
+    const plan = writePlan(path.join(dir, id), { tasks: [{ ...PLAN.tasks[0], id }] });
+    const result = await promisify(execFile)(process.execPath, [script, "start", "--root", dir, "--plan", plan, "--json"],
+      { env: { ...process.env, CLAUDE_PLUGIN_ROOT: pluginRoot }, timeout: 60_000 }).catch(error => error);
+    return { id, ...JSON.parse(result.stdout) };
+  };
+  const results = await Promise.all([start("A"), start("B")]);
+  assert.equal(results.filter(result => result.ok).length, 1);
+  const winner = results.find(result => result.ok);
+  assert.match(results.find(result => !result.ok).reason, /--workspace/);
+  assert.deepEqual(cli("next").json, { action: "dispatch", tasks: [winner.id] });
+});
+
+test("调度结果返回前任务被领取，不派发过期结果", (t) => {
+  const { dir, cli } = fixture(t);
+  startProject(dir);
+  // Run the real scheduler, then claim its selection before the parent sees the response.
+  const scripts = path.join(dir, "scripts");
+  fs.mkdirSync(scripts);
+  fs.writeFileSync(path.join(scripts, "orchestrate.mjs"), `
+    import { execFileSync } from 'node:child_process';
+    const scheduler = ${JSON.stringify(orchestrate)};
+    execFileSync(process.execPath, [scheduler, ...process.argv.slice(2)], { stdio: 'inherit' });
+    execFileSync(process.execPath, [scheduler, 'claim', '--workspace', ${JSON.stringify(workspaceOf(dir))}, '--task', 'T1', '--owner', 'other']);
+  `);
+  const next = run(["next", "--root", dir, "--json"], dir);
+  assert.equal(next.json.action, "blocked");
+  assert.match(next.json.reason, /状态已变/);
+  assert.deepEqual(cli("next").json, { action: "monitor", tasks: ["T1"] });
+});
+
+test("同一计划改路径或 JSON 键序后可从已完成的任务继续，不清空预算和裁决", (t) => {
+  const { dir, cli } = fixture(t);
+  startProject(dir, ["--budget-tokens", "100", "--max-rounds", "3"]);
+  claim(dir, "T1");
+  assertSingleLineJson(cli("record", "--task", "T1", "--owner", "tester", "--result", "done", "--handoff", writeHandoff(dir, "T1")));
+  assertSingleLineJson(cli("ruling", "--text", "保留旧接口", "--why", "兼容"));
+  assertSingleLineJson(cli("budget", "--add", "40"));
+  assertSingleLineJson(cli("stop", "--reason", "暂停"));
+  const previous = stateOf(dir);
+  const progress = orchStateOf(dir);
+  const copy = path.join(dir, "copy.json");
+  fs.writeFileSync(copy, JSON.stringify({ tasks: PLAN.tasks, ...PLAN }));
+  const resumed = cli("start", "--plan", copy);
+  assertSingleLineJson(resumed);
+  assert.equal(resumed.json.stopped_reason, undefined);
+  for (const key of ["rounds", "max_rounds", "spent_tokens", "budget_tokens", "rulings", "started_at"]) {
+    assert.deepEqual(resumed.json[key], previous[key], key);
+  }
+  assert.deepEqual(orchStateOf(dir), progress);
+  assert.deepEqual(cli("next").json, { action: "dispatch", tasks: ["T2"] });
+});
+
+test("任务 ID 相同也要核对内容；启动后计划漂移不能派发、回写或签署评审", (t) => {
+  const { dir, cli } = fixture(t);
+  const { planPath } = startProject(dir);
+  const original = stateOf(dir);
+  const progress = orchStateOf(dir);
+  const changed = { tasks: [{ ...PLAN.tasks[0], acceptance: ["改为人工验收"] }, PLAN.tasks[1]] };
+  const other = writePlan(path.join(dir, "other"), changed);
+  assert.equal(cli("next", "--plan", other).json.action, "blocked");
+  assert.equal(cli("next", "--workspace", "other").json.action, "blocked");
+  writePlan(dir, changed);
+  assert.equal(cli("next").json.action, "blocked");
+  assert.equal(cli("start", "--plan", planPath, "--force").code, 1);
+  writePlan(workspaceOf(dir), changed);
+  assert.equal(cli("next").json.action, "blocked");
+  assert.equal(cli("record", "--task", "T1", "--result", "failed").code, 1);
+  assert.equal(cli("final").code, 1);
+  assert.equal(cli("report").code, 1);
+  assert.equal(cli("start", "--plan", planPath, "--force").code, 1);
+  assert.deepEqual(stateOf(dir), original);
+  assert.deepEqual(orchStateOf(dir), progress);
+  assertSingleLineJson(cli("stop", "--reason", "计划已变"));
+});
+
+test("初始化锁和未归档的交接文件都不能被新计划覆盖", (t) => {
+  const { dir, cli } = fixture(t);
+  const plan = writePlan(dir);
+  const workspace = workspaceOf(dir);
+  const lock = path.join(workspace, ".autopilot-init");
+  fs.mkdirSync(lock, { recursive: true });
+  const start = () => cli("start", "--plan", plan);
+  assert.match(start().json.reason, /正在初始化/);
+  assert.deepEqual(fs.readdirSync(workspace), [".autopilot-init"]);
+  fs.rmdirSync(lock);
+  const handoff = writeHandoff(dir, "old");
+  assert.match(start().json.reason, /已被占用/);
+  assert.deepEqual(fs.readdirSync(workspace), ["handoffs"]);
+  assert.match(fs.readFileSync(handoff, "utf8"), /old handoff/);
+  assert.equal(stateOf(dir), null);
+});
+
+test("工作区是文件或已有运行记录损坏时，拒绝覆盖", (t) => {
+  const { dir, cli } = fixture(t);
+  const plan = writePlan(dir);
+  assert.equal(cli("start", "--plan", plan, "--workspace", plan).json.gate, "workspace");
+  assertSingleLineJson(cli("start", "--plan", plan));
+  const file = resolveRuntimeStatePath(dir, "autopilot", "state.json");
+  const saved = stateOf(dir);
+  fs.mkdirSync(resolveRuntimeStatePath(dir, "autopilot", "report.md"));
+  assert.equal(cli("report").code, 2, "报告写入失败应返回 IO 错误而非工作区冲突");
+  assert.deepEqual(stateOf(dir), saved);
+  for (const content of ["{", JSON.stringify({ ...saved, workspace: "relative" }), JSON.stringify({ ...saved, status: "unknown" })]) {
+    fs.writeFileSync(file, content);
+    assert.equal(cli("start", "--plan", plan, "--force").code, 1);
+    assert.equal(fs.readFileSync(file, "utf8"), content);
+  }
+});
+
+test("不能复用其他项目或残缺的编排状态，缺失文件不重建", (t) => {
+  const { dir } = fixture(t);
+  const { planPath } = startProject(dir);
+  const workspace = workspaceOf(dir);
+  const stateFile = path.join(workspace, "state.json");
+  const saved = stateOf(dir);
+  const orch = orchStateOf(dir);
+  const start = () => run(["start", "--root", dir, "--plan", planPath, "--force", "--json"]);
+  for (const changes of [
+    { root: path.dirname(dir) }, { schema: 1 }, { version: 0 }, { goal: "其他目标" },
+    { tasks: null }, { tasks: { T1: orch.tasks.T1 } },
+    { tasks: { T1: orch.tasks.T1, other: orch.tasks.T2 } },
+    { tasks: { ...orch.tasks, T1: { status: "unknown" } } },
+    { tasks: { ...orch.tasks, T1: { status: "running" } } },
+    { tasks: { ...orch.tasks, T1: { status: "done" } } },
+    { tasks: { ...orch.tasks, T1: { status: "pending", lease: { owner: "tester" } } } },
+  ]) {
+    const content = JSON.stringify({ ...orch, ...changes });
+    fs.writeFileSync(stateFile, content);
+    assert.equal(start().json.gate, "workspace", JSON.stringify(changes));
+    assert.equal(fs.readFileSync(stateFile, "utf8"), content);
+  }
+  fs.unlinkSync(stateFile);
+  assert.equal(start().json.gate, "workspace");
+  assert.equal(fs.existsSync(stateFile), false);
+  assert.equal(run(["next", "--root", dir, "--json"]).json.action, "blocked");
+  fs.writeFileSync(stateFile, JSON.stringify(orch));
+  fs.unlinkSync(path.join(workspace, "plan.json"));
+  assert.equal(start().json.gate, "workspace");
+  assert.deepEqual(stateOf(dir), saved);
 });
 
 test('拒绝已取消的外部目录参数，不允许绕开实施计划', () => {
