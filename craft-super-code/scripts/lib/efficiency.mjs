@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import path from 'node:path';
 import { incremental } from '../../../craft-slim/incremental.mjs';
 import { effectiveness } from '../../../craft-usage/effectiveness.mjs';
 import { getTaskDir } from './task-state.mjs';
@@ -7,9 +6,9 @@ import { readEvidence } from './report.mjs';
 import { safePath } from './tool-cli.mjs';
 import { atomic, digest } from './worktree-snapshot.mjs';
 
-function load(root, dir, file) {
-  const full = safePath(root, path.join(dir, file));
-  return fs.existsSync(full) ? JSON.parse(readEvidence(root, full, 65536)) : {};
+function load(dir, file) {
+  const full = safePath(dir, file);
+  return fs.existsSync(full) ? JSON.parse(readEvidence(dir, full, 65536)) : {};
 }
 
 export function efficiency(root, task, params, env = process.env) {
@@ -26,14 +25,14 @@ export function efficiency(root, task, params, env = process.env) {
     const dir = getTaskDir(root, task.taskId);
     const plan = digest(JSON.stringify([task.planHash, task.planVersion]));
     if (env.SC_USAGE_ADVICE !== 'off' && local('usage')) {
-      const row = load(root, dir, 'outcomes.json')[plan] ?? {};
+      const row = load(dir, 'outcomes.json')[plan] ?? {};
       output.usage = effectiveness(row, signals, analysis);
     }
     const focus = impact?.business?.focus;
     if (!focus || env.CRAFT_SLIM === 'off' || !local('compression')) return output;
     const scope = digest(JSON.stringify([root, task.taskId, task.branch, plan, task.scopeFiles]));
     const file = 'slim-index.json';
-    const prior = load(root, dir, file);
+    const prior = load(dir, file);
     const index = prior.scope === scope ? prior.index : {};
     let remaining = 2097152;
     const source = (i) => {
@@ -48,7 +47,7 @@ export function efficiency(root, task, params, env = process.env) {
     const next = incremental(focus, source, index, mode, failures > 0, hash);
     const sameRevision = prior.scope === scope && prior.revision === digest(revision);
     output.cache = { ...next.result, sameRevision };
-    pending = { file: safePath(root, path.join(dir, file)),
+    pending = { file: safePath(dir, file),
       data: JSON.stringify({ scope, revision: digest(revision), index: next.index }) };
   } catch {
     return { ...output, incomplete: true };

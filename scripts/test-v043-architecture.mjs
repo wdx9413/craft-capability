@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import '../craft-super-code/scripts/fixtures/isolated-state.mjs';
 import { cleanupWorktreeSlot, pruneExpiredRuntime, readEnvProfile, resolveProjectAnchor, resetEnvProfile, writeEnvProfile } from "../shared/project-anchor.mjs";
 import { detectMavenRetryAction, parsePomJavaVersion, prepareVerifyEnv } from "../craft-super-code/scripts/lib/env-learner.mjs";
 import { runVerify } from "../craft-super-code/scripts/craft-verify.mjs";
@@ -23,6 +24,14 @@ function initGitRepo(dir) {
   execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@local", "-c", "commit.gpgsign=false", "commit", "-qm", "init"], { cwd: dir });
 }
 
+/** Encode a real existing directory the way Claude Code names project folders. */
+function encodeClaudeProjectDir(dir) {
+  const abs = path.resolve(dir);
+  const m = abs.match(/^([A-Za-z]):[\\/](.*)$/u);
+  if (m) return `${m[1]}--${m[2].replace(/[\\/]/gu, "-")}`;
+  return abs.replace(/[\\/]/gu, "-");
+}
+
 test("project-anchor enforces repository/workspace/ephemeral boundaries and zero-litter isolation", (t) => {
   // Use a non-tmp fake root inside user home cache? No, use a temp dir with custom homeDir/dataDir and override check via real repo inside workspace!
   const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "craft-anchor-"));
@@ -32,6 +41,9 @@ test("project-anchor enforces repository/workspace/ephemeral boundaries and zero
   // Temp dirs always classify as ephemeral (never creating project dirs in ~/.craft_data/projects)
   const tmpAnchor = resolveProjectAnchor(sandbox, { dataDir });
   assert.equal(tmpAnchor.kind, "ephemeral");
+  const longPath = resolveProjectAnchor(fs.realpathSync.native(sandbox), { dataDir });
+  assert.equal(longPath.kind, 'ephemeral');
+  assert.equal(longPath.worktreeTmpDir, tmpAnchor.worktreeTmpDir);
   assert.ok(tmpAnchor.projectDir.startsWith(path.join(fs.realpathSync(dataDir), "runtime", "ephemeral")));
 
   // Formal repo (this repo itself!) shares same slug across root and nested subfolder, with zero litter
@@ -168,13 +180,18 @@ test("host-memory-sync separates Codex hot/cold layers, redacts PII, deduplicate
     "thread_id: t-1\nupdated_at: 2026-12-23T10:00:00Z\ncwd: /tmp/demo\nFixed Helix 8747 synthesis timeout.\n",
     "utf8",
   );
-  const claudeMem = path.join(claudeDir, "-Users-nonexistent-demo", "memory");
+  // Only the project identity is read from the formal repository. All memory is synthetic.
+  const claudeProj = path.resolve(import.meta.dirname, '..');
+  const claudeMem = path.join(claudeDir, encodeClaudeProjectDir(claudeProj), "memory");
   fs.mkdirSync(claudeMem, { recursive: true });
   fs.writeFileSync(path.join(claudeMem, "deploy_rule.md"), "Always ask user before pushing to pre branch.\n", "utf8");
 
   const synced = syncHostMemories({ codexDir, claudeProjectsDir: claudeDir, dataDir });
   assert.equal(synced.updatedHot, 3);
   assert.equal(synced.updatedCold, 1);
+  assert.equal(searchHostKnowledge('pre branch', { currentHost: 'codex', dataDir, cwd: claudeProj }).length, 1);
+  assert.deepEqual(searchHostKnowledge('pre branch', { currentHost: 'codex', dataDir, cwd: root }), []);
+  assert.deepEqual(searchHostKnowledge('pre branch', { currentHost: 'codex', dataDir }), []);
   // Second run skips unchanged files
   const second = syncHostMemories({ codexDir, claudeProjectsDir: claudeDir, dataDir });
   assert.equal(second.updatedHot, 0);
@@ -266,7 +283,9 @@ test("tri-host hook contract smoke: Codex/Claude/Antigravity schemas, same-host 
   initGitRepo(repo);
   fs.mkdirSync(path.join(codexDir, "rollout_summaries"), { recursive: true });
   fs.writeFileSync(path.join(codexDir, "memory_summary.md"), "## General Tips\nPrefer incremental maven testing for faster feedback.\n", "utf8");
-  const claudeMemDir = path.join(claudeDir, "-Users-nonexistent-x", "memory");
+  // Only the project identity is read from the formal repository. All memory is synthetic.
+  const claudeProj = path.resolve(import.meta.dirname, '..');
+  const claudeMemDir = path.join(claudeDir, encodeClaudeProjectDir(claudeProj), "memory");
   fs.mkdirSync(claudeMemDir, { recursive: true });
   fs.writeFileSync(path.join(claudeMemDir, "tip.md"), "Always confirm before pushing to shared pre branch.\n", "utf8");
   syncHostMemories({ codexDir, claudeProjectsDir: claudeDir, dataDir });
@@ -276,7 +295,8 @@ test("tri-host hook contract smoke: Codex/Claude/Antigravity schemas, same-host 
   if (!fs.existsSync(path.join(pluginsRoot, "craft-context/bin/craft-ctx-hook.mjs"))) {
     execFileSync(process.execPath, [path.resolve("scripts/build-cli-plugins.mjs")], { encoding: "utf8" });
   }
-  const env = { ...process.env, CRAFT_DATA_DIR: dataDir, CRAFT_TRACE: "off", CODEX_THREAD_ID: "" };
+  const env = { ...process.env, CRAFT_DATA_DIR: dataDir, CRAFT_DATASEC_DIR: path.join(root, 'datasec'),
+    CRAFT_CTX_AUTO_LEARN: 'off', CRAFT_TRACE: 'off', CODEX_THREAD_ID: '' };
   const runHook = (relBin, args, payload) => {
     const r = spawnSync(process.execPath, [path.join(pluginsRoot, relBin), ...args], {
       cwd: repo,
@@ -289,29 +309,33 @@ test("tri-host hook contract smoke: Codex/Claude/Antigravity schemas, same-host 
     return JSON.parse(r.stdout.trim() || "{}");
   };
 
-  // 1. craft-datasec PreToolUse on Codex returns permissionDecision: "allow" alongside updatedInput
+  // 1. craft-datasec PreToolUse on Codex rewrites input in place and NEVER returns permissionDecision (ADR-0005: hosts keep approval)
   const fakePhone = ["139", "0000", "1111"].join("");
   const dsCodex = runHook("craft-datasec/bin/hook.mjs", ["codex", "PreToolUse"], {
     session_id: "s-codex",
     tool_name: "exec_command",
     tool_input: { cmd: `echo ${fakePhone}` },
   });
-  assert.equal(dsCodex.hookSpecificOutput?.permissionDecision, "allow");
+  assert.equal(dsCodex.hookSpecificOutput?.permissionDecision, undefined);
   assert.ok(dsCodex.hookSpecificOutput?.updatedInput);
 
-  // 2. craft-slim PreToolUse on Codex returns permissionDecision: "allow" alongside updatedInput
+  // 2. craft-slim PreToolUse on Codex wraps the command and NEVER returns permissionDecision
   const slimCodex = runHook("craft-slim/bin/craft-slim-hook.mjs", ["--host", "codex"], {
     cwd: repo,
     hook_event_name: "PreToolUse",
     tool_name: "exec_command",
     tool_input: { cmd: "git diff HEAD" },
   });
-  assert.equal(slimCodex.hookSpecificOutput?.permissionDecision, "allow");
+  assert.equal(slimCodex.hookSpecificOutput?.permissionDecision, undefined);
   assert.ok(slimCodex.hookSpecificOutput?.updatedInput);
 
   // 3. craft-context hook respects explicit codex/claude/antigravity hostHint & deduplicates same-host memory
+  const unrelated = runHook('craft-context/bin/craft-ctx-hook.mjs', ['codex'], {
+    cwd: repo, session_id: 'foreign', hook_event_name: 'UserPromptSubmit', prompt: 'shared pre branch',
+  });
+  assert.deepEqual(unrelated, {});
   const ctxCodex = runHook("craft-context/bin/craft-ctx-hook.mjs", ["codex"], {
-    cwd: repo,
+    cwd: claudeProj,
     session_id: "c1",
     hook_event_name: "UserPromptSubmit",
     prompt: "incremental maven testing and shared pre branch",
@@ -320,7 +344,7 @@ test("tri-host hook contract smoke: Codex/Claude/Antigravity schemas, same-host 
   assert.doesNotMatch(ctxCodex.hookSpecificOutput?.additionalContext || "", /incremental maven testing/);
 
   const ctxClaude = runHook("craft-context/bin/craft-ctx-hook.mjs", ["claude"], {
-    cwd: repo,
+    cwd: claudeProj,
     session_id: "c2",
     hook_event_name: "UserPromptSubmit",
     prompt: "incremental maven testing and shared pre branch",
@@ -329,7 +353,7 @@ test("tri-host hook contract smoke: Codex/Claude/Antigravity schemas, same-host 
   assert.doesNotMatch(ctxClaude.hookSpecificOutput?.additionalContext || "", /shared pre branch/);
 
   const ctxAgy = runHook("craft-context/bin/craft-ctx-hook.mjs", ["antigravity"], {
-    cwd: repo,
+    cwd: claudeProj,
     conversationId: "a1",
     hookEventName: "PreInvocation",
     invocationNum: 0,

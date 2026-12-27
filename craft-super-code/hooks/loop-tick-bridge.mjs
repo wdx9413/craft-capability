@@ -1,71 +1,9 @@
 #!/usr/bin/env node
-/**
- * Super Code loop-tick MCP bridge (approach A: stdio MCP bridge).
- *
- * Spawns `craft-mcp` as a stdio JSON-RPC subprocess and exposes a tiny wrapper
- * around `craft_loop_tick`. The Stop hook uses this instead of touching
- * `.super-code/loop/state.json` directly: every loop tick drives the workflow
- * graph inside Craft's governed MCP surface.
- *
- * Usage (as a module):
- *   import { loopTick } from './hooks/loop-tick-bridge.mjs';
- *   const result = await loopTick({ runId, action: 'tick', root });
- *
- * Or standalone:
- *   node hooks/loop-tick-bridge.mjs tick <run_id> [root]
- *   node hooks/loop-tick-bridge.mjs done <run_id> [root]
- *   node hooks/loop-tick-bridge.mjs stop <run_id> [root]
- */
-
-import { spawn } from "node:child_process";
-import { existsSync, readdirSync } from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-
-/**
- * Locate the Craft MCP server that owns `craft_loop_tick`.
- *
- * `CRAFT_MCP_BIN` wins outright. Otherwise resolve from this file's own
- * location, not the caller's cwd: an installed plugin runs with the Host's
- * working directory, where `./craft/dist/bin/craft-mcp.js` does not exist.
- * The candidates cover the marketplace checkout, the per-Host plugin caches
- * (which insert a version directory), and the two dev-checkout layouts.
- */
-function resolveCraftMcp() {
-  if (process.env.CRAFT_MCP_BIN) return process.env.CRAFT_MCP_BIN;
-  const here = path.dirname(fileURLToPath(import.meta.url)); // <plugin>/hooks
-  const pluginRoot = path.resolve(here, "..");
-  const candidates = [
-    // Marketplace checkout / Antigravity: all plugins are direct siblings.
-    path.join(pluginRoot, "..", "craft-context", "dist", "plugin", "craft-mcp.cjs"),
-    // Claude/Codex plugin caches: <root>/<plugin>/<version>/dist/plugin/...
-    ...versionedSiblingCandidates(pluginRoot),
-    // Dev checkout: craft/plugins/craft-super-code -> craft/dist/bin for the
-    // in-repo plugin, or craft-capability/craft-super-code -> ../craft for the
-    // authored pack.
-    path.join(pluginRoot, "..", "..", "dist", "bin", "craft-mcp.js"),
-    path.join(pluginRoot, "..", "..", "craft", "dist", "bin", "craft-mcp.js"),
-    // Last resort: the historical cwd-relative layout.
-    path.join(process.cwd(), "craft", "dist", "bin", "craft-mcp.js"),
-  ];
-  return candidates.find((candidate) => existsSync(candidate)) ?? candidates[0];
-}
-
-function versionedSiblingCandidates(pluginRoot) {
-  // pluginRoot = <marketplace>/<plugin>/<version>; siblings share the version dir's parent.
-  const marketplaceRoot = path.resolve(pluginRoot, "..", "..");
-  const contextRoot = path.join(marketplaceRoot, "craft-context");
-  if (!existsSync(contextRoot)) return [];
-  try {
-    return readdirSync(contextRoot, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory())
-      .map((entry) => path.join(contextRoot, entry.name, "dist", "plugin", "craft-mcp.cjs"));
-  } catch {
-    return [];
-  }
-}
-
-const CRAFT_MCP = path.resolve(resolveCraftMcp());
+// Opt-in stdio bridge. Only a user-specified absolute Node entry is executable.
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const SURFACE = process.env.CRAFT_MCP_SURFACE ?? "full";
 
@@ -80,14 +18,15 @@ class McpSession {
   #ensure() {
     if (this.#started) return this.#started;
     this.#started = (async () => {
-      const proc = spawn(process.execPath, [CRAFT_MCP, "--surface", SURFACE], {
+      const bin = process.env.CRAFT_MCP_BIN;
+      if (!bin || !path.isAbsolute(bin) || !existsSync(bin)) throw Error('Set CRAFT_MCP_BIN to an absolute, installed craft-mcp script');
+      const proc = spawn(process.execPath, [bin, "--surface", SURFACE], {
         stdio: ["pipe", "pipe", "pipe"],
         env: { ...process.env, CRAFT_STORAGE_OWNER: "runtime" },
       });
       this.#proc = proc;
 
-      let stderrBuf = "";
-      proc.stderr?.on("data", (d) => { stderrBuf += d.toString(); });
+      proc.stderr.resume();
       proc.stdout?.on("data", (d) => {
         this.#buffer += d.toString();
         this.#drain();
@@ -97,12 +36,13 @@ class McpSession {
         this.#pending.clear();
       });
       proc.on("exit", (code) => {
-        const msg = `craft-mcp exited with code ${code}${stderrBuf ? ": " + stderrBuf.trim() : ""}`;
+        const msg = `craft-mcp exited with code ${code}`;
         for (const item of this.#pending.values()) item.reject(new Error(msg));
         this.#pending.clear();
       });
 
-      await this.#request("initialize", { protocolVersion: "2025-11-25" });
+      await this.#request('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'craft-loop', version: '1' } });
+      proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
     })();
     return this.#started;
   }
@@ -121,7 +61,7 @@ class McpSession {
       const item = this.#pending.get(msg.id);
       if (!item) continue;
       this.#pending.delete(msg.id);
-      if (msg.error) item.reject(new Error(String(msg.error?.message ?? msg.error)));
+      if (msg.error || msg.result?.isError) item.reject(new Error('MCP request failed'));
       else item.resolve(msg.result);
     }
   }
@@ -198,15 +138,17 @@ export async function closeMcp() {
 
 /** Standalone CLI entry. */
 if (Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const [action, runId, root] = process.argv.slice(2);
-  if (!action || !runId || !["tick", "done", "stop"].includes(action)) {
-    console.error("Usage: node hooks/loop-tick-bridge.mjs <tick|done|stop> <run_id> [root]");
+  const [action, runId, root, max] = process.argv.slice(2);
+  if (!action || !runId || !["start", "tick", "done", "stop"].includes(action)) {
+    console.error("Usage: node hooks/loop-tick-bridge.mjs <start|tick|done|stop> <run_id> [root] [max]");
     process.exitCode = 2;
     process.exit(process.exitCode);
   }
   void (async () => {
     try {
-      const result = await loopTick({ runId, action, root });
+      const result = action === 'start'
+        ? await loopStart({ runId, workflowId: `loop_graph_${runId.slice(7, 19)}`, maxIterations: Number(max), root })
+        : await loopTick({ runId, action, root });
       console.log(JSON.stringify(result));
     } catch (e) {
       console.error(`loop-tick-bridge: ${e instanceof Error ? e.message : String(e)}`);

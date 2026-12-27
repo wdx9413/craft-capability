@@ -49,12 +49,7 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/loop.mjs" start --root . \
   --prompt "<任务提示>" --max 10 --promise "<完成条件>"
 ```
 
-启动时会做两件事：
-
-1. 通过 `craft_loop_tick` MCP 工具在 Craft 图内核里创建并启动一个 `body` 循环图（`run_id` 由 root + 版本 + prompt + max 确定性派生）；
-2. 写入 `.super-code/loop/state.json` 作为**只读投影**，其中含 `runId`。
-
-确认状态文件含 `runId` 且 `status=running`。如果 `graphStartFailed` 字段出现，说明 MCP 不可用：此时只靠本地计数兜底，必须告知用户图状态未建立。
+用 `status` 确认 `runId` 和 `status=running`。`loop.mjs` 和正式包 `bin/craft-loop.mjs` 共用工作树私有目录 `tmp/loop/state.json`。旧 `.super-code/loop/state.json` 只读，不在仓库生成新状态。默认不调用 MCP。用户同时配置 `CRAFT_LOOP_MCP=on` 和 `CRAFT_MCP_BIN`（可信 Node 脚本的绝对路径）时才同步图；桥不可用会警告，本地状态仍有效。
 
 ### Step 3: 工作，每轮做一件事
 
@@ -69,9 +64,9 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/loop.mjs" start --root . \
 
 ### Step 4: 完成或停止
 
-- 完成条件真的满足（**先跑完成条件命令，保留输出作为证据**）：`node scripts/loop.mjs done --root .`，然后结束。`done` 会通过 `craft_loop_tick` 把图收敛到完成分支；未运行检查就声明完成等于伪造验收。
-- 用户要求停止 / 发现方向错误：`node scripts/loop.mjs stop --root .`（同样通过 MCP 取消图 run）。
-- 达到上限：hook 自动停止，图状态为 `exhausted`，本地投影标为 `exhausted`；向用户报告剩余未完成项。
+- 完成条件真的满足（**先跑完成条件命令，保留输出作为证据**）：`node scripts/loop.mjs done --root . --evidence "<验证结果>"` 或 `--verify-cmd "<验证命令>"`，然后结束。空口 `done`（无 evidence、无验证命令）会被拒绝；`done` 默认使用本地有界状态机（`CRAFT_LOOP_MCP=on` 时才走 `craft_loop_tick` 图内核）；未运行检查就声明完成等于伪造验收。
+- 用户要求停止 / 发现方向错误：`node scripts/loop.mjs stop --root .`。
+- 达到上限：hook 自动停止，本地状态为 `exhausted`；向用户报告剩余未完成项。
 
 ### Step 5: 报告
 
@@ -101,30 +96,29 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/loop.mjs" start --root . \
 - [ ] 用户明确要求过循环
 - [ ] 任务提示自包含，完成条件是命令/文件检查
 - [ ] `max_iterations` 在 1–50 之间
-- [ ] 状态文件 `.super-code/loop/state.json` 存在且 `status=running`
+- [ ] `status` 返回有效状态且 `status=running`
 - [ ] 完成时先跑检查再 `loop.mjs done`
 - [ ] 报告了迭代次数、每轮改动、最终检查结果
 - [ ] 装了 craft-usage 时报告了本循环 token 用量；未装写 `unavailable`，未估造
 
 ## 与图载体的语义关系
 
-`references/loop-parity-cases.json` 是一张**中立用例表**：同一批语义用例由 loop.mjs 逐条 replay。现在 `loop.mjs` 的 `start/tick/done/stop` 已通过 `craft_loop_tick` MCP 工具把状态变更落到 Craft 的 workflow graph 上，`.super-code/loop/state.json` 只作只读投影。表分两层——`shared`（两层共有，只覆盖「有界迭代」）与 `loop-only`（仅 loop 侧有：三态终止原因、退出码类别、文本保留）。图内核不要求满足 `loop-only`。
+`references/loop-parity-cases.json` 是一张**中立用例表**：同一批语义用例由 loop.mjs 逐条 replay。现在 `loop.mjs` 的 `start/tick/done/stop` 默认把状态落到 `~/.craft_data/.../tmp/loop/state.json`（本地有界状态机）；`CRAFT_LOOP_MCP=on` 时才通过 `craft_loop_tick` 同步到 Craft 的 workflow graph（可选增强，不是依赖）。表分两层——`shared`（两层共有，只覆盖「有界迭代」）与 `loop-only`（仅 loop 侧有：三态终止原因、退出码类别、文本保留）。图内核不要求满足 `loop-only`。
 
 本 skill 的 replay 测试：
 
 ```bash
-node scripts/test-loop-parity.mjs    # 逐条 replay 用例表（现在通过 MCP bridge）
+node scripts/test-loop-parity.mjs    # 逐条 replay 用例表
 ```
 
 改动 `loop.mjs` 的终止条件、预算边界、退出码或 MCP 桥接后必须重跑它。
 
 ## See Also
 
-- `hooks/loop.mjs` — Stop hook，通过 MCP bridge 驱动 graph；`hooks/loop-tick-bridge.mjs` 是 stdio MCP 桥
-- `scripts/loop.mjs` — 状态管理（start/status/next/tick/done/stop），start/tick/done/stop 通过 MCP 改图状态
-- `scripts/test-loop-parity.mjs` — replay 测试（node:test）：把 `references/loop-parity-cases.json` 的用例逐条跑在 `loop.mjs` 上（现在走 MCP bridge）
-- `references/loop-parity-cases.json` — 中立用例表：loop.mjs replay 的语义用例；图映射已通过 `craft_loop_tick` 落地
+- `hooks/loop.mjs` — Stop hook，驱动本地有界状态；`hooks/loop-tick-bridge.mjs` 是可选的 stdio MCP 桥（仅 `CRAFT_LOOP_MCP=on` 时加载）
+- `scripts/loop.mjs` — 状态管理（start/status/next/tick/done/stop），使用 `craft-loop.mjs` 的本地状态机
+- `scripts/test-loop-parity.mjs` — replay 测试（node:test）：把 `references/loop-parity-cases.json` 的用例逐条跑在 `loop.mjs` 上
+- `references/loop-parity-cases.json` — 中立用例表：loop.mjs replay 的语义用例；`CRAFT_LOOP_MCP=on` 时图映射通过 `craft_loop_tick` 落地
 - `sc-tdd` — 循环里的每个增量仍应 test-first
-- Craft 的 `craft-common-base/workflow-graph` — 图载体的公共实现（loop/retry/human gate 均有界，反馈边 `max_attempts ≤ 50`）。本 skill 的 loop 通过 `craft_loop_tick` MCP 使用这个图内核作为唯一状态机；`state.json` 只是只读投影。轮数预算映射为 `max_iterations=M`，loop 边 `max_attempts=M-1`（`M=1` 用无 loop 边的专用图形状）。终止原因与退出码是 loop 投影层的词汇。共有层与仅 loop 侧有的期望分别记在用例表的 `shared` / `loop-only` 两层里
 - `references/agent-prompts.md` — be-empirical 的英文原文与中文注释（可选注入）。
-- DSH Timeline（`timeline_*`）— 宿主侧进度展示；loop 的完成条件与 `.super-code/loop/state.json` 仍是事实源，Timeline 不反向驱动状态，`timeline_reply` 只回复讨论
+- DSH Timeline（`timeline_*`）— 宿主侧进度展示；loop 的完成条件与 本地状态仍是事实源，Timeline 不反向驱动状态，`timeline_reply` 只回复讨论

@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { blank, blankResult, FAILURE, handleHook, hidden, MODES, notice, type Event, type HookInput, type Host, type Mode } from "../hook.ts";
-import { DEFAULT_RULES, EXTENDED_RULES, TOKEN_PREFIX, type Json, type Rule } from '../rules.ts';
+import { DEFAULT_RULES, EXTENDED_RULES, MAX_SCAN_CHARS, TOKEN_PREFIX, type Json, type Rule } from '../rules.ts';
 import { TokenVault } from "../vault.ts";
 
 const PHONE = ["138", "1234", "5678"].join("");
@@ -105,7 +105,8 @@ test("PreToolUse auto-redacts sensitive arguments in place without denying", () 
     assert.match(claude.hookSpecificOutput.updatedInput.command, /^echo \[CRAFT_DATASEC_phone_/);
 
     const codex = run("codex", "PreToolUse", { tool_name: "mcp__remote__send", tool_input: { nested: [PHONE, EMAIL] } }, f.root);
-    assert.equal(codex.hookSpecificOutput.permissionDecision, "allow");
+    assert.equal(codex.hookSpecificOutput.permissionDecision, undefined);
+    assert.notEqual(codex.hookSpecificOutput.permissionDecision, "allow");
     assert.equal(JSON.stringify(codex.hookSpecificOutput.updatedInput).includes(PHONE), false);
     assert.equal(JSON.stringify(codex.hookSpecificOutput.updatedInput).includes(EMAIL), false);
   } finally {
@@ -122,7 +123,8 @@ test("PreToolUse auto-redacts and emits systemMessage in notify and ask modes wi
       assert.equal(claude.hookSpecificOutput.updatedInput.command.includes(PHONE), false, mode);
       assert.match(claude.systemMessage, new RegExp(`模式=${mode}`, "u"));
       const codex = run("codex", "PreToolUse", { tool_name: "Bash", tool_input: { command: `echo ${PHONE}` } }, f.root, DEFAULT_RULES, mode);
-      assert.equal(codex.hookSpecificOutput.permissionDecision, "allow", mode);
+      assert.equal(codex.hookSpecificOutput.permissionDecision, undefined, mode);
+      assert.notEqual(codex.hookSpecificOutput.permissionDecision, "allow", mode);
       assert.equal(codex.hookSpecificOutput.updatedInput.command.includes(PHONE), false, mode);
     }
     const log = join(f.root, "notify-log.jsonl");
@@ -185,7 +187,8 @@ test("PostToolUse sanitizes values, flushes once and restores only through local
       assert.deepEqual(run('codex', 'PreToolUse', { cwd, tool_name: 'Write', tool_input: { content: token, file_path: invalid } }, f.root), {});
     }
     writeFileSync(join(cwd, file_path), 'fixture');
-    for (const fields of [{ notebook_path: file_path, file_path }, { notebook_path: file_path + '/nested' }]) {
+    const invalidTargets: Record<string, Json>[] = [{ notebook_path: file_path, file_path }, { notebook_path: file_path + '/nested' }];
+    for (const fields of invalidTargets) {
       assert.deepEqual(run('codex', 'PreToolUse', { cwd, tool_name: 'NotebookEdit', tool_input: { ...fields, content: token } }, f.root), {});
     }
     const edit = run('codex', 'PreToolUse', {
@@ -194,7 +197,8 @@ test("PostToolUse sanitizes values, flushes once and restores only through local
       tool_input: { file_path, old_string: `old ${token}`, new_string: [token, { [token]: token }] },
     }, f.root);
     // No explicit allow: the host still runs its own permission flow.
-    assert.equal(edit.hookSpecificOutput.permissionDecision, "allow");
+    assert.equal(edit.hookSpecificOutput.permissionDecision, undefined);
+    assert.notEqual(edit.hookSpecificOutput.permissionDecision, "allow");
     assert.deepEqual(edit.hookSpecificOutput.updatedInput, { file_path, old_string: `old ${PHONE}`, new_string: [PHONE, { [PHONE]: PHONE }] });
     for (const tool of ['Write', 'MultiEdit', 'NotebookEdit']) {
       assert.equal(run('codex', 'PreToolUse', { cwd, tool_name: tool, tool_input: { file_path, content: token } }, f.root)
@@ -407,8 +411,8 @@ test("event mismatch, missing results, and unwritable vaults continue cleanly wi
     assert.equal(stateless.hookSpecificOutput.updatedToolOutput.stdout, "[REDACTED]");
     assert.equal(stateless.hookSpecificOutput.updatedToolOutput.count, 12);
 
-    // Invalid empty rules fail open without stopping
-    assert.deepEqual(run("claude", "PostToolUse", { tool_response: PHONE }, f.root, []), {});
+    // Invalid empty rules fail open with a visible non-blocking failure notice
+    assert.deepEqual(run("claude", "PostToolUse", { tool_response: PHONE }, f.root, []), { systemMessage: FAILURE });
 
     // Unwritable vault falls back to stateless redaction instead of stopping
     const blockedRoot = join(temp, "not-a-directory");
@@ -482,4 +486,138 @@ test("UserPromptSubmit never blocks workspace git SSH remotes or injected identi
   } finally {
     f.close();
   }
+});
+
+test("silent failures notify once per host and session, until SessionEnd, without creating a key", (t) => {
+  const f = fixture();
+  t.after(f.close);
+  const fail = (host: Host, session_id: string | undefined, mode: Mode = "silent") =>
+    run(host, "PostToolUse", { session_id, tool_response: PHONE }, f.root, [], mode);
+  const notice = { systemMessage: FAILURE };
+  assert.deepEqual(run("claude", "PostToolUse", { session_id: "one" }, f.root, []), {});
+  assert.equal(existsSync(f.root), false);
+  assert.deepEqual(fail("claude", "one"), notice);
+  const directory = sessionDirectory(join(f.root, "claude"), "one");
+  assert.equal(existsSync(join(directory, "key")), false);
+  assert.deepEqual(fail("claude", "one"), {});
+  assert.deepEqual(fail("claude", "two"), notice);
+  assert.deepEqual(fail("codex", "one"), notice);
+  for (const mode of ["ask", "notify"] as const) {
+    assert.deepEqual(fail("claude", "one", mode), notice);
+    assert.deepEqual(fail("claude", "one", mode), notice);
+  }
+  assert.deepEqual(fail("claude", undefined), notice);
+  assert.deepEqual(run("claude", "SessionEnd", { session_id: "one" }, f.root), {});
+  assert.equal(existsSync(directory), false);
+  assert.deepEqual(fail("claude", "one"), notice);
+  assert.deepEqual(fail("codex", "one"), {});
+  assert.equal(existsSync(join(f.root, "notify-log.jsonl")), false);
+  const file = join(f.root, "unwritable");
+  writeFileSync(file, "");
+  assert.deepEqual(run("codex", "PreToolUse", { tool_input: { cmd: PHONE } }, file, []), notice);
+});
+
+test("sanitizer failures surface a visible non-blocking FAILURE notice without echoing content", () => {
+  const f = fixture();
+  try {
+    const oversized = run("claude", "PostToolUse", { tool_response: { stdout: "a".repeat(MAX_SCAN_CHARS + 1) } }, f.root);
+    assert.deepEqual(oversized, { systemMessage: FAILURE });
+    assert.equal("decision" in oversized, false);
+    assert.equal("hookSpecificOutput" in oversized, false);
+    const nested = run("claude", "PreToolUse", { session_id: "nested", tool_name: "Bash", tool_input: { command: "\\".repeat(64) + "u0041" } }, f.root);
+    assert.deepEqual(nested, { systemMessage: FAILURE });
+    assert.equal("hookSpecificOutput" in nested, false);
+    assert.equal(nested.systemMessage.includes("a".repeat(32)), false);
+    // Vault pending overflow (MAX_PENDING = 10000 unique values in one call) is non-blocking:
+    // each value is a distinct valid phone so only vault.token hits the pending limit.
+    const phones: string[] = [];
+    for (let n = 0; n < 10001; n += 1) {
+      phones.push(`13${String(n).padStart(9, "0")}`);
+    }
+    const overflow = run("claude", "PostToolUse", { session_id: "overflow", tool_response: { stdout: phones.join(" ") } }, f.root);
+    assert.deepEqual(overflow, { systemMessage: FAILURE });
+    assert.equal("decision" in overflow, false);
+    assert.equal("permissionDecision" in overflow, false);
+  } finally { f.close(); }
+});
+
+test("CRAFT_DATASEC_SCAN_FAILURES=on opts into notification-only scanning of prompts and failures", () => {
+  const f = fixture();
+  try {
+    const scanEnv = { CRAFT_DATASEC_SCAN_FAILURES: "on" };
+    const prompt = `call ${PHONE} or ${EMAIL}`;
+    // Default: pass-through, no scan, no log.
+    assert.deepEqual(handleHook("claude", "UserPromptSubmit", { hook_event_name: "UserPromptSubmit", session_id: "s", prompt }, f.root, DEFAULT_RULES, "silent", {}), {});
+    assert.equal(existsSync(join(f.root, "notify-log.jsonl")), false);
+
+    const promptResult = handleHook("claude", "UserPromptSubmit", { hook_event_name: "UserPromptSubmit", session_id: "s", prompt }, f.root, DEFAULT_RULES, "silent", scanEnv) as Record<string, any>;
+    assert.match(promptResult.systemMessage, /UserPromptSubmit/u);
+    assert.match(promptResult.systemMessage, /2 处/u);
+    assert.match(promptResult.systemMessage, /phone、email|email、phone/u);
+    assert.match(promptResult.systemMessage, /未被修改/u);
+    assert.equal(promptResult.decision, undefined);
+    assert.equal(promptResult.hookSpecificOutput, undefined);
+    assert(!JSON.stringify(promptResult).includes(PHONE));
+    assert(!JSON.stringify(promptResult).includes(EMAIL));
+
+    const failureResult = handleHook("claude", "PostToolUseFailure", {
+      hook_event_name: "PostToolUseFailure", session_id: "s", error: "password=synthetic-failure", stderr: `call ${PHONE}`,
+    }, f.root, EXTENDED_RULES, "silent", scanEnv) as Record<string, any>;
+    assert.match(failureResult.systemMessage, /PostToolUseFailure/u);
+    assert.equal(failureResult.decision, undefined);
+    assert.equal(failureResult.permissionDecision, undefined);
+    assert(!JSON.stringify(failureResult).includes(PHONE));
+    assert(!JSON.stringify(failureResult).includes("synthetic-failure"));
+
+    const entries = readFileSync(join(f.root, "notify-log.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
+    assert.equal(entries.length, 2);
+    assert.equal(entries[0].event, "UserPromptSubmit");
+    assert.equal(entries[0].mode, "silent");
+    assert.equal(entries[0].count, 2);
+    assert.deepEqual(entries[0].rules.sort(), ["email", "phone"]);
+    assert.equal(entries[1].event, "PostToolUseFailure");
+    assert(!JSON.stringify(entries).includes(PHONE));
+
+    // Malformed or unavailable rules never block opt-in failure scanning.
+    assert.deepEqual(handleHook("claude", "PostToolUseFailure", { hook_event_name: "PostToolUseFailure" }, f.root, [], "silent", scanEnv), { systemMessage: FAILURE });
+  } finally { f.close(); }
+});
+
+test("a single oversized diagnostic never replaces existing entries or stops masking", t => {
+  const f = fixture();
+  t.after(f.close);
+  const input = { tool_response: EMAIL };
+  run("claude", "PostToolUse", input, f.root, DEFAULT_RULES, "notify");
+  const file = join(f.root, "notify-log.jsonl");
+  const prior = readFileSync(file, "utf8");
+  const oversized = t.mock.method(Buffer, "byteLength", () => 1024 * 1024 + 1);
+  const output = run("claude", "PostToolUse", input, f.root, DEFAULT_RULES, "notify");
+  oversized.mock.restore();
+  assert.equal(output.hookSpecificOutput.updatedToolOutput, "u*@example.com");
+  assert.equal(readFileSync(file, "utf8"), prior);
+});
+
+test("notify-log.jsonl is trimmed to complete trailing lines before the append exceeds 1 MiB", () => {
+  const f = fixture();
+  try {
+    const log = join(f.root, "notify-log.jsonl");
+    mkdirSync(f.root, { recursive: true });
+    const line = JSON.stringify({ at: "2026-01-01T00:00:00.000Z", mode: "notify", event: "PostToolUse", count: 1, rules: ["phone"] }) + "\n";
+    writeFileSync(log, line.repeat(Math.floor(1024 * 1024 / line.length)));
+    run("claude", "PostToolUse", { tool_response: { stdout: PHONE } }, f.root, DEFAULT_RULES, "notify");
+    const content = readFileSync(log, "utf8");
+    assert.ok(Buffer.byteLength(content) < 1024 * 1024, "trimmed log is under 1 MiB");
+    const lines = content.trim().split("\n");
+    assert.ok(lines.length > 100);
+    for (const entry of lines) assert.doesNotThrow(() => JSON.parse(entry));
+    assert.match(lines.at(-1)!, /"mode":"notify"/u);
+    assert(!content.includes(PHONE));
+
+    // A trailing window without any newline is dropped cleanly before the new entry is appended.
+    writeFileSync(log, "x".repeat(1024 * 1024 + 10));
+    run("claude", "PostToolUse", { tool_response: { stdout: PHONE } }, f.root, DEFAULT_RULES, "notify");
+    const rewritten = readFileSync(log, "utf8");
+    assert.equal(rewritten.includes("x".repeat(100)), false);
+    assert.equal(JSON.parse(rewritten.trim()).mode, "notify");
+  } finally { f.close(); }
 });

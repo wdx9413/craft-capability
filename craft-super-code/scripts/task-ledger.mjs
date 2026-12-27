@@ -3,7 +3,7 @@
  * task-ledger.mjs — append-only 任务账本（TSV）。
  *
  * 用途：把裁决（ruling）、决定（decision）、证据（evidence）、暂缓（deferred）
- * 逐条追加到 <root>/.super-code/ledger.tsv，供后续 session / reviewer 审计。
+ * 逐条追加到 <CRAFT_DATA_DIR>/.../worktrees/<wt>/tmp/ledger.tsv，供后续 session / reviewer 审计。
  * 账本只追加、永不改写历史：每次 add 写一行，列固定为
  *   ts  kind  ticket  what  why  evidence  result
  * 字段内的 tab / 换行会被替换为空格，保证一行一条、可安全解析。
@@ -24,10 +24,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveRuntimeStatePath, resolveRuntimeTmpDir } from "./lib/runtime-paths.mjs";
 
 const KINDS = ["ruling", "decision", "evidence", "deferred"];
 const COLUMNS = ["ts", "kind", "ticket", "what", "why", "evidence", "result"];
-const DEFAULT_FILE = path.join(".super-code", "ledger.tsv");
+const DEFAULT_FILE = "ledger.tsv"; // resolved under the runtime state dir (~/.craft_data/.../tmp)
 
 class UsageError extends Error {}
 
@@ -43,7 +44,7 @@ function usage() {
   node scripts/task-ledger.mjs --help
 
 说明：
-  账本默认位于 <root>/.super-code/ledger.tsv，列为
+  账本默认位于 <CRAFT_DATA_DIR>/.../worktrees/<wt>/tmp/ledger.tsv，列为
   ts / kind / ticket / what / why / evidence / result。
   --file 可指定其他路径，但必须位于 --root 目录内。
 
@@ -154,11 +155,11 @@ function isWithin(target, dir) {
   return rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 }
 
-/** 账本路径必须在 root 内；--file 可为相对 root 或绝对路径。 */
+/** 账本路径必须在 root 或 craft 运行时状态目录内；--file 可为相对 root 或绝对路径。 */
 function resolveLedgerFile(root, raw) {
-  const resolved = raw ? path.resolve(root, raw) : path.join(root, DEFAULT_FILE);
-  if (!isWithin(resolved, root)) {
-    throw new UsageError("--file 必须位于 --root 目录内");
+  const resolved = raw ? path.resolve(root, raw) : resolveRuntimeStatePath(root, DEFAULT_FILE);
+  if (!isWithin(resolved, root) && !isWithin(resolved, resolveRuntimeTmpDir(root))) {
+    throw new UsageError("--file 必须位于 --root 或 craft 运行时状态目录内");
   }
   return resolved;
 }

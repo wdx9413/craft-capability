@@ -1,29 +1,77 @@
 # Craft DataSec CLI
 
-采用「能自动脱敏即原位脱敏、无法脱敏则继续执行、不做任何拦截或阻断」策略。默认只检查文本中的中国大陆手机号和邮箱（自动识别并放行 `git@host:group/repo.git`、`ssh://` / `git+ssh://` 等 Git SSH 仓库地址，同时保留真实邮箱检测）。支持原位改写的 `PreToolUse`（Claude/Codex `updatedInput`、Antigravity `overwrite`）与 `PostToolUse` 自动脱敏；无法原位改写的事件（如 `UserPromptSubmit`、`PreInvocation`、`PostToolUseFailure`、Antigravity `PostToolUse`）及附件/脚本/异常场景一律放行不阻塞。
+> **默认保护范围（设计决策）**：DataSec 默认只检查中国大陆手机号和邮箱；凭据、API Key、私钥、JWT、密码、身份证、银行卡等类别不默认开启，风险按产品定位由用户按需启用（`CRAFT_DATASEC_PROFILE=strict`、`CRAFT_DATASEC_RULES` 或项目规则）。整体定位是本地轻量接触信息脱敏，不是企业 DLP/全量 secret scanner。详见 [ADR-0004](../docs/adr/0004-datasec-default-contact-pii-scope.md)。
 
-- 用 CRAFT_DATASEC_RULES 逐项追加内置规则。CRAFT_DATASEC_PROFILE=strict 额外启用凭据、身份证、银行卡及高风险命令检查。显式配置的项目自定义规则仍生效。
-- CRAFT_DATASEC_ATTACHMENTS=on 单独开启未检查附件的拦截。这个开关不会自动执行 OCR 或文档解析。只有显式调用下面的文件检查命令才启动对应解析器。
-- 用 node bin/hook.mjs rules 核对实际规则。未配置其他规则时，不会因密码、密钥或身份证等类别命中而脱敏。请勿依赖默认设置保护此类信息。其他插件自身的日志、存储保护独立生效。
+采用「能自动脱敏即原位脱敏、无法脱敏则继续执行、不做任何拦截或阻断」策略。默认只检查文本中的中国大陆手机号和邮箱（自动识别并放行 `git@host:group/repo.git`、`ssh://` / `git+ssh://` 等 Git SSH 仓库地址，同时保留真实邮箱检测）。支持原位改写的 `PreToolUse`（Claude/Codex `updatedInput`、Antigravity `overwrite`）与 `PostToolUse`（Claude `updatedToolOutput`、Codex `reason`）自动脱敏；无法原位改写的事件一律放行不阻塞。脱敏失败时返回可见的非阻塞提示 `FAILURE`（不回显原文、不改写参数、不含任何权限决定），工具仍照常执行。
+
+- 用 CRAFT_DATASEC_RULES 逐项追加内置规则。CRAFT_DATASEC_PROFILE=strict 额外启用凭据、身份证、银行卡。项目自定义规则需先通过信任校验（见下）。
+- CRAFT_DATASEC_ATTACHMENTS=on 只影响显式入口：`flow` 与 `protect --`（`cli.ts` 的 `protectMedia`）。**注册 Hook 路径不读取该变量，也不会因附件而拦截或阻断**；Hook 事件仍只做原位脱敏。该开关不执行 OCR 或文档解析，只有显式调用文件检查命令才启动对应解析器。
+- 用 node bin/hook.mjs rules 核对实际规则（含 `customRules` 状态）。未配置其他规则时，不会因密码、密钥或身份证等类别命中而脱敏。请勿依赖默认设置保护此类信息。其他插件自身的日志、存储保护独立生效。
+
+## Hook 事件覆盖范围（与代码一致）
+
+打包器 `scripts/build-cli-plugins.mjs` 为 DataSec 注册的事件只有：
+
+| 宿主 | 已注册事件 | 行为 |
+| --- | --- | --- |
+| Claude | `UserPromptSubmit`、`PostToolUseFailure`（仅可选提示）、`PreToolUse`（matcher `*`）、`PostToolUse`（matcher `*`）、`SessionEnd` | 原位脱敏（`updatedInput` / `updatedToolOutput`）；`SessionEnd` 删除该宿主会话映射 |
+| Codex | `UserPromptSubmit`（仅可选提示）、`PreToolUse`（matcher `*`）、`PostToolUse`（matcher `*`）、`SessionEnd` | 原位脱敏（`updatedInput`；PostToolUse 用 `decision:"block"` + `reason` 承载**替换后的内容**，不是拦截工具执行）；`SessionEnd` 同上 |
+| Antigravity | 仅 `PreToolUse` | 原位脱敏 `overwrite`（仅差异字段）；其余事件直接返回 `{}` |
+
+未接线的 Antigravity `PreInvocation`、`PostToolUse` 与 `Stop` 一律放行。Claude 和 Codex 的 `PostToolUse` 只改写 `tool_response`，同级的 `error` / `stderr` / `stdout` / `error_message` / `errorMessage` 字段默认不扫描，可按下文开启提示。宿主未随事件发送的结果不可检查。需要阻断时请使用宿主权限或手工 `protect --`。
+
+可选失败事件扫描：设置 `CRAFT_DATASEC_SCAN_FAILURES=on` 后，`hook.mjs` 在 Claude 与 Codex 的 `UserPromptSubmit`、Claude 的 `PostToolUseFailure` 上扫描 `prompt` / `content` / 整个失败载荷，命中时返回 `{ systemMessage: ... }`，只报数量与规则名，**不回显任何原值、不返回 `decision`、不返回 `permissionDecision`**，并在 `notify-log.jsonl` 记录一条计数（含 `silent` 模式）。默认关闭时这两个事件在 `silent` 模式下完全不扫描，直接返回 `{}`。该开关只对**已接线或手工调用** `hook.mjs` 的事件生效；Antigravity 与 `PreInvocation` 路径不经过这段逻辑。
+
+**PreToolUse 永不返回 `permissionDecision`（含 `allow`）**：改写只通过 `updatedInput` / `overwrite` 表达，宿主保留自己的权限弹窗与审批判断（ADR-0005 第 4 条）。
 
 实际拦截和替换取决于宿主事件与模式。源入口 cli.ts，由仓库 scripts/build-cli-plugins.mjs 打包。
 
 ```sh
 npm run build
 npm run typecheck
-npm run coverage
+npm test          # rules.ts 100% 行/分支/函数覆盖门槛
+npm run test:all  # 全部 tests/*.test.ts
 ```
 
 不会安装 `sanitize`，不会自动注册 hook，也不会修改已有插件或公司 PII 配置。
 
+## 模式与提示
 
-映射由 Datasec 独立持有，不依赖 Craft 主库。每个会话一个目录，进程内映射按批次追加到加密 JSONL：每条记录用 AES-256-GCM 加密，认证标签绑定占位符，一次 `flush` 只追加一次并 `fsync`。规则仍为 JSON 文件。POSIX 下密钥和映射日志权限为 0600，宿主与会话目录为 0700；拒绝符号链接和不安全权限。Windows 不执行 POSIX mode 检查，因此不承诺 0600/0700。正常 SessionEnd 删除该宿主的会话映射及密钥，启动时另做 7 天 TTL 清理；进程退出仅清除内存。
+`CRAFT_DATASEC_MODE` 取 `silent`（默认）/ `notify` / `ask`：
+
+- `silent` 默认原位脱敏，正常替换不提示、不写诊断日志。非预期检查失败会返回 `systemMessage`，同一宿主和会话只提示一次。各 Hook 进程共用会话目录中的空标记，不记录原文，也不会为提示创建映射密钥。`SessionEnd` 随会话清理标记。缺少会话 ID 或无法写入标记时仍会提示，无法保证节流。暂停、未接线事件、无可检查字段等预期跳过不提示。显式启用的失败事件扫描按上文规则提示命中。
+- `notify` 在 Claude 和 Codex 上脱敏并附带一句只含数量与规则类别的 `systemMessage`。`notify` 与 `ask` 每次遇到非预期的检查失败都会提示。
+- `ask`：在 `notify` 基础上把每个被映射的值以 HMAC 摘要写入 `notify-log.jsonl`，供 `craft datasec review` 逐值决定“放行原文”；例外只作用于当前会话与本任务已授权的本地编辑目标。邮箱只做部分掩码、永不映射，因此没有放行路径。
+
+## 私有映射与会话目录
+
+映射由 Datasec 独立持有，不依赖 Craft 主库。每个会话一个目录，进程内映射按批次追加到加密 JSONL：每条记录用 AES-256-GCM 加密，认证标签绑定占位符，一次 `flush` 只追加一次并 `fsync`。规则仍为 JSON 文件。POSIX 下密钥和映射日志权限为 0600，宿主与会话目录为 0700；拒绝符号链接和不安全权限。Windows 不执行 POSIX mode 检查（`isPrivateDirectory` / `isPrivateFile` 在 `win32` 直接跳过 mode/uid 判断），因此不承诺 0600/0700，这是已确认的平台边界。`sessionDirectory`、构造器与 `removeSession` 都会校验宿主名（仅 `claude`/`codex`/`antigravity`）和 64 位十六进制会话哈希，非法值直接抛错，避免路径穿越。正常 SessionEnd 删除该宿主的会话映射及密钥，启动时另做 7 天 TTL 清理；进程退出仅清除内存。
+
+`notify-log.jsonl` 上限为 1 MiB。追加前会预留新条目的字节数，必要时只保留尾部至多 512 KiB 的完整行。单条诊断超过 1 MiB 时跳过该条，脱敏照常执行。诊断文件以 `0o600` 创建（POSIX）。
 
 旧版无宿主归属的目录只允许通过未指定 host 的兼容读取入口隔离读取。新 Hook 始终显式传入宿主。首次启动时，旧库的 token/name/value 行会迁移到加密日志，随后删除明文 `mappings.sqlite` 及其 `-wal`/`-shm`；迁移失败则保留只读兼容，下次启动重试。
 
+## 项目自定义规则（需信任）
+
+`.craft/datasec-rules.local.md`、`.craft/datasec-rules.md`、`.craft/datasec-rules/*.md` 是**仓库作者提供的输入**，按 [ADR-0005](../docs/adr/0005-repository-configuration-trust.md) 处理：
+
+1. **信任门**：加载前对参与解析的文件集合算 `digestFiles()` 摘要，检查 `datasec-custom-rules` 信任键 `(kind, realpath(root), sha256)`。未信任时**不加载任何自定义规则**（返回空列表、不抛错、不阻断 Hook），并把状态记入诊断。放行方式（由用户本人执行）：
+
+   ```sh
+   node "<插件目录>/bin/craft-trust.mjs" digest --kind datasec-custom-rules --root "REPO"
+   node "<插件目录>/bin/craft-trust.mjs" trust --kind datasec-custom-rules --digest "sha256:..." --root "REPO"
+   ```
+
+   源码环境使用 `shared/trust-cli.mjs`。文件改动一个字节即摘要失效，规则自动停用。测试同样需要对当前摘要授权。
+2. **预算与语法限制**。跳过符号链接、单文件超过 64 KiB 的文件和第 32 个文件之后的文件。入选文件合计超过 64 KiB 或读取不完整时，整组规则停用，诊断为 `total_size_exceeded` 或 `rule_read_failed`。摘要校验和解析使用同一份文件快照。有效规则最多 50 条，超出时标 `truncated`。规则名不得占用内置名称。`pattern` 长度上限 1024，正则须能编译。`flags` 只接受 `i` / `u` 的无重复组合，`g` / `d` 由 Sanitizer 自行添加。
+3. **ReDoS 静态检查**：`isSafeCustomPattern()` 拒绝把“可变长度量词组”再套一层可重复量词的模式（`(a+)+`、`(a*)*`、`(a+)*`、`(.*)*`、`(a?)+`、`(a{1,3})+`、`(a+){2,}`），允许 `EMP-[0-9]{6}`、`sk-live-[A-Za-z0-9]{16,}`、`(?:[0-9]{4}-){3}[0-9]{4}` 等线性写法。
+4. **可观测**：`rules` / `doctor` / `status` 输出 `customRules` 字段：`state`（`none` / `active` / `untrusted` / `rejected` / `empty`）、`trusted`、`count`、`digest`、`reason`、`files`、`skippedFiles`、`rejectedRules`、`truncated`，未信任时另有 `hint` 给出上面那条 craft-trust 命令。
+
+内置 `private_key` 规则仅在 `strict` 或显式启用该规则时生效。BEGIN 头之后最多扫描 131072 个字符，遇到下一个 `-----BEGIN ` 立即停止。`tests/rules.test.ts` 用 1k、2k、4k、8k、16k 个缺少 END 的 BEGIN 标记分别测量 5 次，每组中位耗时需小于 50 ms。
+
 ## 数据流向检查
 
-向 `node bin/hook.mjs flow TARGET` 的标准输入传入文本。目标支持 input、arguments、success、failure、timeout、attachment、temporary、memory、report。返回类别、次数和建议决定，退出码 0 表示规则未命中，1 表示需阻断或脱敏，2 表示无法检查。此命令不执行传输，不能证明宿主已拦截数据。二进制附件需先在本机安全提取文本。
+向 `node bin/hook.mjs flow TARGET` 的标准输入传入文本。目标支持 input、arguments、success、failure、timeout、attachment、temporary、memory、report、external、cache、subagent、context、evaluation、handoff。返回类别、次数和建议决定，退出码 0 表示规则未命中，1 表示需阻断或脱敏，2 表示无法检查。此命令不执行传输，不能证明宿主已拦截数据。二进制附件需先在本机安全提取文本。
 
 检查同时覆盖原文和 JSON 解码后的字段，count 取两次命中数的较大值。嵌套编码过深或疑似 JSON 无法解析时返回退出码 2。规则检查不能代替授权或宿主实测。
 
@@ -31,23 +79,17 @@ npm run coverage
 
 ## 本地脚本预检
 
-Claude 的失败输出可能在 PostToolUseFailure 到达前已对模型可见。PreToolUse 会在执行前只读检查 Bash 和 PowerShell 命令中的本地脚本。例如 `bash fixture.sh`、`./task.sh`、`python3 -u debug.py`、`node check.js`、`pwsh -File check.ps1`。预检不执行脚本，不保存脚本文本，也不代替宿主审批。
-
-- 直接脚本文本命中启用的敏感规则时拒绝执行。扫描覆盖脚本全文，因此注释和测试样本也可能命中。
-- Claude 仅在 CRAFT_DATASEC_PROFILE=strict 时对无法核验的脚本请求人工检查。已识别的脚本如不在当前目录内、路径含符号链接、文件有多个硬链接、无法读取 UTF-8 文本、含二进制零字节或超过 256 KiB，将视为无法核验。当前命令已切换目录或需要检查超过 8 个脚本时同样处理。
-- 普通开发命令和通过预检的脚本继续使用原宿主权限。预检只能识别有限的字面量路径与常见选项。复杂 Shell 表达式、包管理器间接调用、动态拼接、导入文件、运行时环境和预检后文件变化仍可能产生敏感输出。高风险会话可显式设置 `CRAFT_DATASEC_BLOCK_SHELL=1` 禁用命令工具。
-
-Codex 和 Antigravity 没有单独的失败事件时，PreToolUse 也会预检 exec_command、shell_command、shell 和 run_command 给出的命令字符串或三元素的 -c、-lc 调用。严格配置下命令直接打印完整环境、显式输出常见凭据变量，或本地脚本命中当前启用的规则时，插件向宿主返回拒绝。默认仅处理已识别风险，普通命令、未识别的语法或无法读取的文件保留原宿主权限。设置 CRAFT_DATASEC_SCRIPT_PREFLIGHT=strict 可进一步拒绝已识别但无法检查的脚本，设为 off 关闭这两端的新增预检。只有命令工作目录与宿主提供的工作目录一致时才读脚本，插件不跟随工作目录覆盖到其他位置。
+注册的 `PreToolUse` 检查工具参数，未调用 `script-preflight.ts` 中的本地脚本检查函数。直接执行 `bash fixture.sh` 时，Hook 不会自动读取脚本正文。`CRAFT_DATASEC_BLOCK_SHELL=1` 会体现在诊断字段 `shellBlockConfigured`，DataSec 自身不据此阻断工具。脚本执行权限仍由宿主控制。需要在输出交给宿主前检查两个输出流时，可显式使用 `protect --`。
 
 ## 失败输出与媒体检查范围
 
-Claude 的 PostToolUseFailure 收到错误文本后，也检查同一事件的 stderr、工具响应和其他结构字段。命中后请求停止，不回显原始数据。宿主此前已保存或发送的副本无法撤回。Claude 和 Codex 若在 PostToolUse 的 tool_response 旁附带 error、stderr、stdout、error_message 或 errorMessage，命中敏感规则也请求停止，响应中不包含这些原文。宿主未发送的结果不可检查，返回停止请求不能证明宿主已经阻断或替换。
+Claude 的 `PostToolUseFailure` 和两端的 `UserPromptSubmit` 默认静默放行，`notify` / `ask` 可记录命中计数。设置 `CRAFT_DATASEC_SCAN_FAILURES=on` 后，除上述事件外，还会扫描 Claude 和 Codex `PostToolUse` 的 `error`、`stderr`、`stdout`、`error_message`、`errorMessage` 旁路字段。只读字段命中只附加提示，不能替换其原文，也无法撤回宿主此前保存或发送的副本。需要显式检查输出时可用 `flow failure` 或 `protect --`。
 
-设置 CRAFT_DATASEC_ATTACHMENTS=on 后，三端 Hook、flow 和显式保护命令会检查媒体数据 URI、带媒体 MIME 类型的二进制字段及已识别的附件结构。flow 对无法检查的媒体返回 2，包括本地 JSONL 文件中的记录。protect -- 对命令的两个输出流分别检查，发现媒体、敏感内容或无法解析的疑似结构化输出时一并隐藏，并保留已完成子进程的退出码。普通日志中的独立 JSON 对象行也会检查。混排的任意文本片段、无类型的原始编码、OCR 和宿主未提供的附件仍无法可靠判定。
+媒体与不透明内容（`data:` URI、带媒体 MIME 的二进制字段、`attachments`/`images`/`files` 等结构）在 Hook 路径上**永不阻断**：`opaqueAttachments()` 只在 `flow` 与 `protect --` 中参与判定，命中时返回 `uninspectable` / 扣留输出。`protect --` 对命令的两个输出流分别检查，发现媒体、敏感内容或无法解析的疑似结构化输出时一并隐藏，并保留已完成子进程的退出码；POSIX 下信号终止的子进程 `status` 为 `null`，按未完成处理返回退出码 2 并提示 withheld，Windows 自杀进程报告 `status 1 / signal null`，此时保留该退出码与空输出。普通日志中的独立 JSON 对象行也会检查。混排的任意文本片段、无类型的原始编码、OCR 和宿主未提供的附件仍无法可靠判定。
 
 ## 显式图片文字检查
 
-在当前工作目录中执行 `node bin/hook.mjs flow attachment --ocr screenshot.png`。也可把 attachment 替换为其他 flow 目标。此操作只做本地检查，不发送图片，不给工具授权。三端 Hook 仅在显式启用附件拦截后阻断未验证的媒体，不自动启动 OCR。
+在当前工作目录中执行 `node bin/hook.mjs flow attachment --ocr screenshot.png`。也可把 attachment 替换为其他 flow 目标。此操作只做本地检查，不发送图片，不给工具授权。Hook 不自动启动 OCR，也不会因媒体内容阻断。
 
 - 仅接受工作目录内的普通单硬链接文件。支持静态 PNG 和经本地 FFmpeg 解码为 PNG 的 JPEG。上限 4 MiB、每边 8192 像素、总计 800 万像素，最多处理 4096 个后续数据块。程序拒绝符号链接、动画和越界图片，移除附属元数据后经管道传递图像。
 - 可选依赖为本机已有的 Tesseract 和英文语言包。仅在 `/usr/bin`、`/opt/homebrew/bin`、`/usr/local/bin` 依次查找固定程序，不搜索 PATH 或工作区，不接受自定义启动参数。单次限时 5 秒，输出缓冲上限 64 KiB。检查进程不保存图片副本或识别文本，结果不回显原文、文件名及引擎错误详情。

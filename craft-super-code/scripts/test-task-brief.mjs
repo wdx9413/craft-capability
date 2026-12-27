@@ -68,7 +68,9 @@ test('repeated diagnostics and rollbacks offer continuation without bypassing ve
   assert.deepEqual(preview('切到前端'), {});
   assert.deepEqual(preview('目标：前端联调'), {});
   const before = updateBrief({ ...opts, data: { constraints: ['不能改签名'], watch_out: ['保留时区'], next: ['恢复测试'] } });
-  assert.equal(fs.statSync(before.file).mode & 0o777, 0o600);
+  assert.equal(path.relative(env.XDG_STATE_HOME, before.file).split(path.sep).slice(0, 2).join('/'), 'craft/briefs');
+  assert.ok(fs.lstatSync(before.file).isFile());
+  if (process.platform !== 'win32') assert.equal(fs.statSync(before.file).mode & 0o777, 0o600);
   const after = updateBrief({ ...opts, snapshot: { ...snapshot, uncommitted: '(clean)' }, data: { constraints: ['生产只读'] } });
   assert.match(after.content, /回滚/);
   assert.match(after.content, /不能改签名/);

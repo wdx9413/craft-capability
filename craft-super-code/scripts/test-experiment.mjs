@@ -6,8 +6,10 @@ import os from 'node:os';
 import { digest } from './lib/worktree-snapshot.mjs';
 import { dispatch } from './lib/dispatch.mjs';
 import { experiment } from './lib/experiment.mjs';
+import { getTaskDir } from './lib/task-state.mjs';
 import { advise } from '../../craft-usage/advice.mjs';
 import { compare } from '../../craft-usage/experiment.mjs';
+import './fixtures/isolated-state.mjs';
 
 function evidence() {
   const manifest = ['fix', 'plan'].map((name) => ({
@@ -102,7 +104,7 @@ test('trial is local, approved by digest, revocable and rolled back on failed ve
     planVersion: 1,
     approved: true,
     approvedPlanHash: 'plan' };
-  const dir = path.join(root, '.craft/tmp/tasks/task');
+  const dir = getTaskDir(root, task.taskId);
   fs.mkdirSync(dir, { recursive: true });
   const read = (approval) => experiment(root, task, { SC_EXPERIMENT_APPROVAL: approval });
   const { binding } = experiment(root, task);

@@ -9,15 +9,16 @@ import { estimateCostUsd, loadPricingTable } from "../pricing.ts";
 import { runCraftUsage } from "../cli.ts";
 import { recordTrace } from "craft-common-base/trace";
 
-test("Antigravity transcript parser attributes CLI & MCP buckets and deduplicates responses", async () => {
+test("Antigravity transcript parser attributes CLI & MCP buckets and deduplicates responses", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-18T00:00:00Z") });
   const roots = resolveAntigravityLogRoots({ ANTIGRAVITY_DATA_DIR: "/tmp/agy" });
-  assert.deepEqual(roots, ["/tmp/agy/brain"]);
+  assert.deepEqual(roots, [path.join("/tmp/agy", "brain")]);
   assert.equal(resolveAntigravityLogRoots({}).length, 3);
 
   const lines = [
     "",
     "not-json",
-    JSON.stringify({ id: "r1", timestamp: "2026-12-16T08:00:00Z", model: "gemini-4-neon", command: "craft-cb outline src/App.java", usage: { input_tokens: 1200, output_tokens: 300, cache_read_tokens: 800 } }),
+    JSON.stringify({ id: "r1", timestamp: "2026-12-16T08:00:00Z", model: "gemini-4-neon", command: "craft-cb outline src/App.java", usage: { input_tokens: 1200, output_tokens: 300, cache_read_tokens: 800, cache_write_tokens: 0 } }),
     JSON.stringify({ id: "r1", timestamp: "2026-12-16T08:00:01Z", model: "gemini-4-neon", usage: { input_tokens: 1200, output_tokens: 300 } }),
     JSON.stringify({ id: "r2", timestamp: "2026-12-16T08:01:00Z", model: "gemini-4-carbon", command: "craft-verify --mode test", usageMetadata: { promptTokenCount: 500, candidatesTokenCount: 100, thoughtsTokenCount: 200 } }),
     // Real Antigravity PLANNER_RESPONSE format: top-level token fields + created_at + step_index
@@ -46,7 +47,11 @@ test("Antigravity transcript parser attributes CLI & MCP buckets and deduplicate
     const brainDir = path.join(tmp, "brain");
     const logDir = path.join(brainDir, "conv-1", ".system_generated", "logs");
     fs.mkdirSync(logDir, { recursive: true });
-    fs.writeFileSync(path.join(logDir, "transcript.jsonl"), `${lines.join("\n")}\n`, "utf8");
+    const file = path.join(logDir, "transcript.jsonl");
+    fs.writeFileSync(file, `${lines.join("\n")}\n`, "utf8");
+    fs.utimesSync(file, new Date(), new Date());
+    const env = { ANTIGRAVITY_DATA_DIR: tmp, CRAFT_PRICING_FILE: path.join(tmp, "pricing.json") };
+    fs.writeFileSync(env.CRAFT_PRICING_FILE, JSON.stringify({ "gemini-4-neon": { input: 1, output: 2 } }));
     const loaded = await readAntigravityLogs([brainDir, path.join(tmp, "missing")]);
     assert.equal(loaded.parsed.usage.length, 3);
     assert.equal(loaded.unavailable.length, 1);
@@ -54,7 +59,7 @@ test("Antigravity transcript parser attributes CLI & MCP buckets and deduplicate
     // CLI smoke for antigravity host with pricing estimate
     assert.equal((await runCraftUsage(["--help"])).exitCode, 0);
     assert.equal((await runCraftUsage(["--host", "bad"])).exitCode, 2);
-    const cliRes = await runCraftUsage(["--days", "30", "--host", "antigravity", "--json"], { ANTIGRAVITY_DATA_DIR: tmp });
+    const cliRes = await runCraftUsage(["--days", "30", "--host", "antigravity", "--json"], env);
     assert.equal(cliRes.exitCode, 0);
     const parsedCli = JSON.parse(cliRes.output);
     assert.equal(parsedCli.host, "antigravity");
@@ -63,10 +68,11 @@ test("Antigravity transcript parser attributes CLI & MCP buckets and deduplicate
     assert.ok(parsedCli.by_model.length >= 2);
     assert.equal(parsedCli.by_model.every((m: { host: string }) => m.host === "antigravity"), true);
 
-    const cliText = await runCraftUsage(["--days", "30", "--host", "antigravity"], { ANTIGRAVITY_DATA_DIR: tmp });
+    const cliText = await runCraftUsage(["--days", "30", "--host", "antigravity"], env);
     assert.equal(cliText.exitCode, 0);
     assert.equal(cliText.output.includes("undefined |"), false);
     assert.match(cliText.output, /antigravity \| gemini-4-neon/);
+    assert.match(cliText.output, /cache_w=0/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

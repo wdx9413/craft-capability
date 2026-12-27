@@ -43,7 +43,8 @@ const EPHEMERAL_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 function safeRealpath(p) {
   const abs = path.resolve(p || process.cwd());
   try {
-    return fs.realpathSync(abs);
+    // Git for Windows reports long names, whereas os.tmpdir() may contain 8.3 aliases.
+    return fs.realpathSync.native(abs);
   } catch {
     return abs;
   }
@@ -76,7 +77,7 @@ export function resolveCraftDataRoot(options = {}) {
   const preferred = options.dataDir
     || process.env.CRAFT_DATA_DIR
     || path.join(options.homeDir || os.homedir(), ".craft_data");
-  if (isWritableDir(preferred)) return safeRealpath(preferred);
+  if (isWritableDir(preferred)) return fs.realpathSync(preferred);
   const fallback = path.join(os.tmpdir(), "craft-data");
   try { fs.mkdirSync(fallback, { recursive: true }); } catch { /* best-effort */ }
   return fallback;

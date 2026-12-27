@@ -10,6 +10,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { digestValue, isTrusted } from "../../../shared/trust.mjs";
+import { isSafeCustomPattern, MAX_RULE_FILE_BYTES, MAX_RULE_FILES, MAX_CUSTOM_RULES } from "../../../craft-datasec/custom-rules.ts";
 
 const JS_EXTS = [".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts", ".vue", ".svelte"];
 const PY_EXTS = [".py", ".pyi"];
@@ -381,10 +383,9 @@ function isNonSymlinkDir(dirPath) {
  * Load declarative project security rules from `.craft/security-rules.md` or
  * `.craft/security-rules/*.local.md` (hookify-style YAML frontmatter).
  */
-export function loadProjectSecurityRules(repoRoot) {
-  if (!repoRoot) return [];
+export function securityRuleSnapshot(repoRoot) {
   const craftDir = path.join(repoRoot, ".craft");
-  if (!isNonSymlinkDir(craftDir)) return [];
+  if (!isNonSymlinkDir(craftDir)) return null;
 
   const candidateFiles = [];
   const singleFile = path.join(craftDir, "security-rules.md");
@@ -398,9 +399,23 @@ export function loadProjectSecurityRules(repoRoot) {
     }
   }
 
-  const parsed = [];
+  if (!candidateFiles.length || candidateFiles.length > MAX_RULE_FILES) return null;
+  let budget = MAX_RULE_FILE_BYTES;
+  const files = [];
   for (const file of candidateFiles) {
-    const raw = fs.readFileSync(file, "utf8");
+    budget -= fs.statSync(file).size;
+    if (budget < 0) return null;
+    files.push({ file, raw: fs.readFileSync(file, "utf8") });
+  }
+  return { files, digest: digestValue({ securityRules: files }) };
+}
+
+export function loadProjectSecurityRules(repoRoot, options = {}) {
+  if (!repoRoot) return [];
+  const snapshot = securityRuleSnapshot(repoRoot);
+  if (!snapshot || !isTrusted("craft-config", repoRoot, snapshot.digest, { dataDir: options.dataDir }).trusted) return [];
+  const parsed = [];
+  for (const { file, raw } of snapshot.files) {
     const blocks = raw.split(/\n(?=---\s*\n\s*name\s*:)/u);
     for (const block of blocks) {
       const m = /^---\s*\n([\s\S]*?)\n---\s*\n?([\s\S]*)$/u.exec(block.trim());
@@ -416,21 +431,15 @@ export function loadProjectSecurityRules(repoRoot) {
       if (enabled && enabled.toLowerCase() === "false") continue;
       const name = field("name") || path.basename(file, ".md");
       const pattern = field("pattern");
-      if (!pattern) continue;
-      let regex;
+      const pathPattern = field("path_pattern");
+      if (!isSafeCustomPattern(pattern) || (pathPattern && !isSafeCustomPattern(pathPattern))) continue;
+      if (parsed.length >= MAX_CUSTOM_RULES) return parsed;
+      let regex, pathRegex;
       try {
         regex = new RegExp(pattern, "u");
+        if (pathPattern) pathRegex = new RegExp(pathPattern, "u");
       } catch {
         continue;
-      }
-      const pathPattern = field("path_pattern");
-      let pathRegex = null;
-      if (pathPattern) {
-        try {
-          pathRegex = new RegExp(pathPattern, "u");
-        } catch {
-          pathRegex = null;
-        }
       }
       const action = field("action").toLowerCase() === "warn" ? "warn" : "block";
       const severity = (field("severity") || "HIGH").toUpperCase();
@@ -526,7 +535,7 @@ export function scanContentForSecurity(relPath, content, options = {}) {
   if (!normalizedPath || typeof content !== "string" || !content.trim()) return [];
   if (!options.includeTests && TEST_OR_FIXTURE_RE.test(normalizedPath)) return [];
 
-  const customRules = options.customRules ?? loadProjectSecurityRules(options.repoRoot);
+  const customRules = options.customRules ?? loadProjectSecurityRules(options.repoRoot, options);
   const rules = [...BUILTIN_SECURITY_PATTERNS, ...customRules];
   const lines = content.split(/\r?\n/u);
   const findings = [];

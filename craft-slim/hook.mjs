@@ -5,16 +5,21 @@
  * Transparently wraps safe single read-only / noisy-output commands (and safe
  * `cd <safe-dir> && <single-readonly-cmd>` forms) with
  * `craft-slim.mjs --hint <kind> [--no-save] -- <cmd>` on Antigravity
- * (overwrite.CommandLine) and Claude Code / Codex (hookSpecificOutput.updatedInput).
+ * (overwrite.CommandLine) and Claude Code / Codex (hookSpecificOutput.updatedInput,
+ * preserving the host's original `command` / `cmd` / `CommandLine` field key).
  * Never touches pipes, redirects, subshells, extra chained commands, or write commands.
+ * Never returns `permissionDecision: "allow"`: rewriting input must not grant host approval.
+ * Raw logs are opt-in inside the hook (`--no-save` unless `CRAFT_SLIM_SAVE_RAW=1`), and
+ * sensitive commands always receive `--no-save`.
  */
 import { EXTENDED_RULES, Sanitizer } from '../craft-datasec/rules.ts';
+import { containsRedaction } from '../craft-datasec/structured.ts';
 import { resolveActiveRules } from '../craft-datasec/custom-rules.ts';
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const UNSAFE_SHELL_RE = /[|><;`\n\r]|\$\(|&&|\|\|/u;
+const UNSAFE_SHELL_RE = /[|><;`&\n\r]|\$\(/u;
 const SAFE_CD_DIR_RE = /^[A-Za-z0-9._/@ -]+$/u;
 const PATH_TRAVERSAL_RE = /(?:^|\/)\.\.(?:\/|$)/u;
 const SENSITIVE_CMD_RE = /\b(?:secret|secrets|token|tokens|password|passwd|pwd|credential|credentials|apikey|api[_-]?key|private[_-]?key|dotenv|env)\b|(?:^|[\s/'"=])\.env(?:\b|\.)/iu;
@@ -180,7 +185,7 @@ function detectSingleCommandHint(cmd) {
 export function isSensitiveCommand(command) {
   const cmd = String(command || "").trim();
   if (!cmd) return false;
-  if (SENSITIVE_CMD_RE.test(cmd) || /^(?:kubectl|docker)\s+logs\b/u.test(cmd)) return true;
+  if (SENSITIVE_CMD_RE.test(cmd.replaceAll("_", "-")) || /^(?:kubectl|docker)\b.*\blogs\b/u.test(cmd) || /[$%]/u.test(cmd)) return true;
   if (/^kubectl\b.*\b(?:get|describe)\s+(?:secrets?|cm|configmaps?)\b/iu.test(cmd)) return true;
   if (/^docker\s+inspect\b/iu.test(cmd)) {
     return !SAFE_DOCKER_INSPECT_FORMAT_RE.test(cmd);
@@ -201,7 +206,7 @@ export function analyzeSlimCommand(command) {
     cdPrefix: split.cdPrefix,
     innerCommand: split.innerCommand,
     hint,
-    noSave: isSensitiveCommand(split.innerCommand),
+    noSave: isSensitiveCommand(split.innerCommand) || Boolean(split.cdPrefix && isSensitiveCommand(split.cdPrefix)),
   };
 }
 
@@ -225,11 +230,23 @@ export function decideSlimHook(payload, options = {}) {
     payload?.hookSpecificOutput?.updatedInput || payload?.updatedInput) return {};
   if (env.CRAFT_DATASEC_BLOCK_SHELL === '1' ||
     (env.CRAFT_SHELL_REWRITER !== undefined && env.CRAFT_SHELL_REWRITER !== 'craft-slim')) return {};
+  const event = payload?.hook_event_name ?? payload?.hookEventName;
+  const tool = payload?.toolCall?.name ?? payload?.tool_name;
+  if (event && event !== "PreToolUse") return {};
+  if (tool && !/^(?:Bash|exec_command|shell|shell_command|run_command)$/u.test(tool)) return {};
   const isAntigravity = options.host === "antigravity" || Boolean(payload?.toolCall);
-  const cmdField = payload?.tool_input && typeof payload.tool_input.cmd === "string" ? "cmd" : "command";
-  const command = isAntigravity
-    ? payload?.toolCall?.args?.CommandLine
-    : payload?.tool_input?.[cmdField];
+  const toolInput = payload?.tool_input && typeof payload.tool_input === "object" && !Array.isArray(payload.tool_input)
+    ? payload.tool_input
+    : null;
+  const agCommand = payload?.toolCall?.args?.CommandLine;
+  let cmdField = null;
+  let command;
+  if (isAntigravity && typeof agCommand === "string") {
+    command = agCommand;
+  } else if (toolInput) {
+    cmdField = ["command", "cmd", "CommandLine"].find((key) => typeof toolInput[key] === "string") || null;
+    command = cmdField ? toolInput[cmdField] : undefined;
+  }
 
   if (typeof command !== 'string') return {};
   const repoRoot = isAntigravity
@@ -242,17 +259,23 @@ export function decideSlimHook(payload, options = {}) {
     const activeDatasecRules = resolveActiveRules(repoRoot, env);
     const combinedRules = [...activeDatasecRules, ...EXTENDED_RULES];
     const scan = new Sanitizer(combinedRules, () => '');
-    scan.text(command);
+    // updatedInput also echoes the original timeout, description and other sibling fields.
+    const args = isAntigravity ? payload.toolCall.args : toolInput;
+    if (containsRedaction(JSON.stringify(args))) return {};
+    scan.value(args);
     scanCount = scan.count;
   } catch {
     return {};
   }
-  if (scanCount || command.includes('[CRAFT_')) return {};
+  if (scanCount) return {};
   const analysis = analyzeSlimCommand(command);
   if (!analysis) return {};
 
   const slimBin = resolveSlimBin(options);
-  const noSaveFlag = analysis.noSave ? " --no-save" : "";
+  // Rewriting input never grants host permission: no `permissionDecision` is returned.
+  // Sensitive commands always use --no-save; other wrapped commands stay save-free unless opted in.
+  const saveRawOptIn = String(env.CRAFT_SLIM_SAVE_RAW ?? "").trim() === "1";
+  const noSaveFlag = analysis.noSave || !saveRawOptIn ? " --no-save" : "";
   const slimCmd = `node "${slimBin}" --hint ${analysis.hint}${noSaveFlag} -- ${analysis.innerCommand}`;
   const wrapped = analysis.cdPrefix ? `${analysis.cdPrefix} && ${slimCmd}` : slimCmd;
 
@@ -266,9 +289,8 @@ export function decideSlimHook(payload, options = {}) {
   return {
     hookSpecificOutput: {
       hookEventName: "PreToolUse",
-      permissionDecision: "allow",
       updatedInput: {
-        ...payload.tool_input,
+        ...toolInput,
         [cmdField]: wrapped,
       },
     },
@@ -284,6 +306,7 @@ export function processRawSlimHook(raw, options = {}) {
   }
 }
 
+/** @param {{host?: string, stdin?: NodeJS.ReadStream, stdout?: NodeJS.WriteStream}} [options] */
 export async function runSlimHookCli({ host, stdin = process.stdin, stdout = process.stdout } = {}) {
   if (stdin.isTTY) {
     stdout.write("{}\n");

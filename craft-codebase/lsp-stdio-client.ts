@@ -4,9 +4,11 @@ import { realpathSync } from "node:fs";
 import { relative, resolve, isAbsolute, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { JsonObject } from 'craft-common-store-local/store';
-import { MAX_LSP_DOCUMENTS, MAX_RELATION_SYMBOLS } from "./lsp-config.ts";
+import { MAX_LSP_DOCUMENTS, MAX_RELATION_SYMBOLS, minimalLspEnv } from "./lsp-config.ts";
 import { cacheLspDocumentSymbols, lspDocumentSymbolsDigest, normalizeLspSymbols } from "./lsp-adapter.ts";
 import { collectLspRelations, selectLspRelationSymbols } from "./lsp-relations.ts";
+
+export { minimalLspEnv } from "./lsp-config.ts";
 
 export type LspSnapshotDocument = { readonly path: string; readonly language: string; readonly content: string; readonly source_digest: string;
   readonly cached_symbols?: readonly JsonObject[]; readonly cached_symbols_digest?: string };
@@ -44,10 +46,13 @@ export function ignoreLspStdinError(_error: Error): void {}
  * documents. No shell is used, and this adapter is never invoked by automatic
  * repository indexing. The caller owns the server trust decision and snapshot.
  */
-export async function analyzeLspSnapshot(input: LspStdioRequest, timeoutMs = input.request_timeout_ms ?? DEFAULT_TIMEOUT_MS, environment: NodeJS.ProcessEnv = process.env): Promise<JsonObject> {
+export async function analyzeLspSnapshot(input: LspStdioRequest, timeoutMs = input.request_timeout_ms ?? DEFAULT_TIMEOUT_MS, environment?: NodeJS.ProcessEnv): Promise<JsonObject> {
   validateRequest(input, timeoutMs);
   const cwd = realpathSync(resolve(input.cwd));
-  const child = spawn(input.command, [...(input.args ?? [])], { cwd, shell: false, stdio: ["pipe", "pipe", "pipe"], env: environment });
+  // Always spawn with the allowlisted, secret-free environment; caller-supplied
+  // variables only add toolchain-specific keys (JAVA_HOME/GOPATH/...).
+  const childEnv = minimalLspEnv(environment);
+  const child = spawn(input.command, [...(input.args ?? [])], { cwd, shell: false, stdio: ["pipe", "pipe", "pipe"], env: childEnv });
   const pending = new Map<number | string, Pending>();
   let nextId = 0;
   let buffer = Buffer.alloc(0);

@@ -145,6 +145,60 @@ test("existing protected ranges are not sanitized twice", () => {
   assert.equal(sanitizer.text(token), token);
 });
 
+test("protected ranges are swept linearly in every relative position", () => {
+  const token = P("word", "0123456789abcdef0123456789abcdef");
+  const sanitizer = new Sanitizer([
+    { name: "digits", pattern: "[0-9]{3}" },
+    { name: "word", pattern: "[A-Za-z]+" },
+  ], (name) => `[${name}]`);
+  // Match before a protected token, a match overlapping its interior, and a match after it.
+  assert.equal(sanitizer.text(`123 ${token} 456`), `[digits] ${token} [digits]`);
+  assert.equal(sanitizer.text(`abc${token}`), `[word]${token}`);
+  assert.equal(sanitizer.text(`${token} 789`), `${token} [digits]`);
+});
+
+test("private_key redacts real PEM blocks with a bounded linear pattern", () => {
+  const dash = "-----";
+  const begin = dash + "BEGIN ";
+  const end = dash + "END ";
+  const sanitizer = new Sanitizer(enabledBuiltinRules("private_key"), () => "[KEY]");
+  for (const kind of ["RSA ", "EC ", "DSA ", "OPENSSH ", "ENCRYPTED ", ""]) {
+    const block = `${begin}${kind}PRIVATE KEY${dash}\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A\nline2\n${end}${kind}PRIVATE KEY${dash}`;
+    assert.equal(sanitizer.text(block), "[KEY]", kind || "plain");
+  }
+  const unfinished = `${begin}PRIVATE KEY${dash}\nbody without end`;
+  assert.equal(sanitizer.text(unfinished), unfinished);
+  // A nested BEGIN marker cannot be swallowed by the outer block; only the inner block matches.
+  const nested = `${begin}PRIVATE KEY${dash}\n${begin}PRIVATE KEY${dash}\nbody\n${end}PRIVATE KEY${dash}`;
+  assert.equal(sanitizer.text(nested), `${begin}PRIVATE KEY${dash}\n[KEY]`);
+  // The body is capped at 131072 characters.
+  const body = "A".repeat(131072);
+  assert.equal(sanitizer.text(`${begin}PRIVATE KEY${dash}${body}${end}PRIVATE KEY${dash}`), "[KEY]");
+  const overCap = `${begin}PRIVATE KEY${dash}${body}A${end}PRIVATE KEY${dash}`;
+  assert.equal(sanitizer.text(overCap), overCap);
+});
+
+test("repeated private_key BEGIN markers stay linear instead of backtracking", () => {
+  const begin = "-----" + "BEGIN PRIVATE KEY" + "-----\n";
+  const sanitizer = new Sanitizer(enabledBuiltinRules("private_key"), () => "[KEY]");
+  for (const count of [1000, 2000, 4000, 8000, 16000]) {
+    const text = begin.repeat(count);
+    const times = Array.from({ length: 5 }, () => {
+      const started = performance.now();
+      const out = sanitizer.text(text);
+      const elapsed = performance.now() - started;
+      assert.equal(out, text);
+      return elapsed;
+    });
+    const median = times.sort((a, b) => a - b)[2]!;
+    assert.ok(median < 50, `${count} BEGIN markers took ${median.toFixed(1)}ms (median)`);
+  }
+  const bulk = begin.repeat(64000);
+  const started = performance.now();
+  assert.equal(sanitizer.text(bulk), bulk);
+  assert.ok(performance.now() - started < 5000, "64k BEGIN markers should stay linear");
+});
+
 test("overlapping matches are ignored and later matches still sanitize", () => {
   const sanitizer = new Sanitizer([
     { name: "wide", pattern: "abcdef" },

@@ -25,7 +25,7 @@ function inventory(folder) {
   const entries = fs.readdirSync(folder, { recursive: true, withFileTypes: true });
   if (entries.length > 1024) throw Error('Oversized package');
   const paths = entries.filter((entry) => !entry.isDirectory())
-    .map((entry) => path.relative(folder, path.join(entry.parentPath, entry.name))).sort();
+    .map((entry) => path.relative(folder, path.join(entry.parentPath, entry.name)).split(path.sep).join('/')).sort();
   for (const rel of paths) hash.update(rel.split(path.sep).join('/')).update('\0').update(read(folder, rel));
   return [paths.length, hash.digest('hex')];
 }

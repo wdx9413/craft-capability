@@ -66,10 +66,10 @@ function detectPluginBucket(obj: Record<string, unknown>): CraftPlugin | null {
 }
 
 function asNum(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
-function extractUsage(raw: Record<string, unknown>): TokenUsage | null {
+function extractUsage(raw: Record<string, unknown>): Pick<UsageRecord, 'usage' | 'outputKind'> | null {
   const nested = (raw.usage && typeof raw.usage === "object" ? raw.usage : raw.usageMetadata) as Record<string, unknown> | undefined;
   const src = nested && typeof nested === "object" ? nested : raw;
   const inputTokens = asNum(src.input_tokens ?? src.promptTokenCount);
@@ -84,7 +84,8 @@ function extractUsage(raw: Record<string, unknown>): TokenUsage | null {
     ...(cacheWriteTokens !== undefined ? { cache_write_tokens: cacheWriteTokens } : {}),
     ...(reasoningTokens !== undefined ? { reasoning_tokens: reasoningTokens } : {}),
   };
-  return Object.keys(usage).length > 0 ? usage : null;
+  if (!Object.keys(usage).length) return null;
+  return src.output_tokens == null && src.candidatesTokenCount != null ? { usage, outputKind: 'visible' } : { usage };
 }
 
 /** Parse Antigravity JSONL transcript lines into host-neutral usage/cost records. */
@@ -147,7 +148,7 @@ export function parseAntigravityLines(lines: readonly string[], conversationId =
           id,
           at,
           model,
-          usage,
+          ...usage,
           ...taskMetadata(obj),
           ...(bucket ? { plugin: bucket, plugins: [bucket] } : {}),
         });

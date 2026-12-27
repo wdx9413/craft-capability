@@ -4,9 +4,9 @@
  *
  * 用途：把质量门拦截后的修复过程固化为可审计状态机：
  *   start → attempt* → verify → resolve
- * 状态文件为 <root>/.super-code/rework/state.json（schema super-code.rework.v1）。
+ * 状态文件为 私有工作树目录 tmp/rework/state.json（schema super-code.rework.v1）。
  * 所有写操作先写临时文件再 rename，保证原子性；resolve 后归档到
- * .super-code/rework/archive/，以便下一轮拦截重新从干净状态开始。
+ * tmp/rework/archive/，以便下一轮拦截重新从干净状态开始。
  *
  * 用法：
  *   node scripts/rework.mjs start  --root DIR --gate NAME --reason TEXT --command TEXT [--exit-code N] [--max-attempts 3] [--data JSON]
@@ -16,7 +16,7 @@
  *   node scripts/rework.mjs status  --root DIR [--json]
  *   node scripts/rework.mjs --help
  *
- * --data 仅用于测试注入（例如 {"forced_exit":0} 强制 verify 成功、
+ * --data 仅用于传递演练时间戳（例如
  * {"created_at":"..."} 固定时间戳）；生产不应使用。
  *
  * 退出码：0 成功/pass，1 拒绝/检查失败，2 用法/IO 错误。
@@ -32,7 +32,8 @@ import { fileURLToPath } from "node:url";
 const SCHEMA = "super-code.rework.v1";
 const DEFAULT_MAX_ATTEMPTS = 3;
 const VERIFY_TIMEOUT_MS = 120000;
-const STATE_REL = [".super-code", "rework", "state.json"];
+import { resolveRuntimeStatePath, findRuntimeStateFile } from './lib/runtime-paths.mjs';
+const STATE_REL = ["rework", "state.json"];
 
 class UsageError extends Error {}
 class RefusedError extends Error {}
@@ -153,30 +154,36 @@ function parseArgs(argv) {
   return args;
 }
 
-function statePath(root) {
-  return path.join(root, ...STATE_REL);
+export function statePath(root) {
+  return resolveRuntimeStatePath(root, ...STATE_REL);
 }
 
-function archiveDir(root) {
-  return path.join(root, ".super-code", "rework", "archive");
+export function archiveDir(root) {
+  return resolveRuntimeStatePath(root, "rework", "archive");
 }
 
 function readState(root) {
-  const p = statePath(root);
+  const p = findRuntimeStateFile(root, STATE_REL, [".super-code", "rework", "state.json"]);
   if (!fs.existsSync(p)) return null;
   try {
     const value = JSON.parse(fs.readFileSync(p, "utf8"));
-    return value && value.schema === SCHEMA ? value : null;
+    if (value?.schema !== SCHEMA) return null;
+    // A repository-supplied historical snapshot must never supply executable commands or proof.
+    if (p !== statePath(root)) {
+      value.command = null;
+      if (value.status === 'verified_pending_evidence') value.status = 'active';
+    }
+    return value;
   } catch {
     return null;
   }
 }
 
 function writeJsonAtomic(filePath, value) {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
   const temp = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
   try {
-    fs.writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`);
+    fs.writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600, flag: 'wx', flush: true });
     fs.renameSync(temp, filePath);
   } finally {
     try { fs.rmSync(temp, { force: true }); } catch { /* 忽略清理失败 */ }
@@ -260,27 +267,12 @@ function cmdVerify(args, root, data) {
   const command = args.commandText || state.command;
   if (!command || !String(command).trim()) throw new UsageError("verify 需要 --command 或状态中已有 command");
 
-  let status = null;
-  let stdout = "";
-  let stderr = "";
-  let error = null;
-  if (Object.prototype.hasOwnProperty.call(data, "forced_exit")) {
-    status = Number(data.forced_exit);
-    if (!Number.isInteger(status)) throw new UsageError("--data.forced_exit 必须是整数");
-  } else {
-    const result = spawnSync(command, {
-      shell: true,
-      cwd: root,
-      encoding: "utf8",
-      timeout: VERIFY_TIMEOUT_MS,
-      maxBuffer: 8 * 1024 * 1024,
-      windowsHide: true,
-    });
-    status = result.status;
-    stdout = String(result.stdout || "");
-    stderr = String(result.stderr || "");
-    if (result.error) error = String(result.error.message);
-  }
+  if (Object.hasOwn(data, 'forced_exit')) throw new UsageError('verify requires a real command result');
+  const result = spawnSync(command, {
+    shell: true, cwd: root, encoding: 'utf8', timeout: VERIFY_TIMEOUT_MS,
+    maxBuffer: 8 * 1024 * 1024, windowsHide: true,
+  });
+  const { status, stdout = '', stderr = '', error } = result;
   const exitCode = error || status === null ? 1 : status;
   const at = nowIso(data.at);
 
@@ -335,7 +327,7 @@ function cmdResolve(args, root, data) {
     : parsed.toISOString().replace(/[:.]/g, "-");
   const archivePath = path.join(dir, `${stamp}-${randomUUID().slice(0, 8)}.json`);
   writeJsonAtomic(archivePath, state);
-  fs.rmSync(filePath, { force: true });
+  if (!fs.existsSync(path.join(root, '.super-code', 'rework', 'state.json'))) fs.rmSync(filePath, { force: true });
 
   output({ ok: true, status: "resolved", archived: path.relative(root, archivePath).split(path.sep).join("/"), state }, args);
   return 0;

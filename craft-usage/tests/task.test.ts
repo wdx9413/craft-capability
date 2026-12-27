@@ -1,6 +1,58 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { reconcileTask } from '../task.ts';
+import { normalizeTokens, summarizeMetering, requestCostEvidence, parseCodexLines, dedupeCodex, parseAntigravityLines } from '../index.ts';
+
+test('a common request has the same budget, estimate and evidence across host formats', () => {
+  const at = '2026-01-01T00:00:01Z';
+  const table = { local: { input: 2, cache_read: 1, cache_write: 4, output: 10, reasoning: 5 } };
+  const common = { cache_read_tokens: 60, cache_write_tokens: 10, output_tokens: 20, reasoning_tokens: 5 };
+  const claude = { id: '1', host: 'claude' as const, at, model: 'local', usage: { ...common, input_tokens: 30 } };
+  const [codex] = dedupeCodex(parseCodexLines([JSON.stringify({ timestamp: at, type: 'token_usage_record', payload: {
+    task_id: 't', stage: 'rework', agent_id: 'sub', retry_count: 1, duration_ms: 180, provider_name: 'openai',
+    trace_id: 'a'.repeat(32), span_id: 'b'.repeat(16), parent_span_id: 'c'.repeat(16), response_id: '1', model: 'local',
+    usage: { input_tokens: 100, cached_input_tokens: 60, cache_write_input_tokens: 10, output_tokens: 20, reasoning_output_tokens: 5 },
+  } })]).usage);
+  const [gemini] = parseAntigravityLines([JSON.stringify({ id: '1', timestamp: at, model: 'local',
+    usageMetadata: { promptTokenCount: 100, cachedContentTokenCount: 60, cache_write_tokens: 10, candidatesTokenCount: 15, thoughtsTokenCount: 5 } })]).usage;
+  const ledger = { schema: 'craft.requests.v1', task: 't', closed: true, requests: [claude, codex, gemini].map(({ id, host }) => ({
+    id, host, task: 't', stage: 'rework', agent: 'sub', usdMicros: 81 })) };
+  const result = reconcileTask('t', [claude, codex, gemini, codex], ledger, table, undefined, 361);
+  assert.equal(result.budget.state, 'within');
+  assert.equal(result.budget.observedInputOutput, 360);
+  assert.equal(result.billing.estimatedUsd, 0.001005);
+  assert.equal(result.billing.actualUsd, 0.000243);
+  assert.equal(result.diagnostics.retries.requests, 1);
+  assert.equal(result.diagnostics.byStage.rework.requests, 3);
+  assert.equal(result.diagnostics.byAgent.sub.actualUsd, 0.000243);
+  assert.equal(result.diagnostics.byRetry[1].actualUsd, 0.000081);
+  assert.equal(result.diagnostics.byRetry.unknown.requests, 2);
+  assert.equal(result.diagnostics.reworkOrRetry.requests, 3);
+  assert.equal(result.diagnostics.rework.actualUsd, 0.000243);
+  assert.equal(result.diagnostics.unknownRetries, 2);
+  assert.equal(result.diagnostics.measuredDurations, 1);
+  assert.equal(codex.parentSpanId, 'c'.repeat(16));
+  assert.equal(new Set(result.requests.map(r => r.requestHash)).size, 3);
+  for (const r of result.requests) {
+    assert.equal(r.estimatedUsd, 0.000335);
+    assert.equal(r.estimateState, 'known');
+    assert.equal(r.normalized.total_tokens, 120);
+    assert.equal(r.normalized.visible_output_tokens, 15);
+  }
+  assert.throws(() => reconcileTask('t', [codex], [{ ...ledger.requests[1], retry: -1 }]), /retry/);
+  assert.throws(() => reconcileTask('t', [codex], [{ ...ledger.requests[1], retry: 2 }]), /Conflicting/);
+});
+
+test('partial measurements never assemble a fictitious full request or silently overflow', () => {
+  const r = { host: 'codex' as const, id: '1', model: 'local', at: '', usage: { input_tokens: 3, cache_read_tokens: 0 } };
+  const missing = summarizeMetering([r, { ...r, usage: { output_tokens: 5 } }], 1);
+  assert.deepEqual(missing.total_tokens, { known: 0, unknown: 3, observed: 8, state: 'partial', value: null });
+  assert.equal(normalizeTokens(r).uncached_input_tokens, 3);
+  assert.equal(summarizeMetering([]).total_tokens.state, 'unknown');
+  assert.throws(() => normalizeTokens({ ...r, usage: { input_tokens: Number.MAX_SAFE_INTEGER, output_tokens: 1 } }), /Unsafe/);
+  assert.equal(requestCostEvidence({ ...r, usage: { reasoning_tokens: 2 } }, { local: { input: 1, output: 2 } }).estimatedUsd, 0.000004);
+  assert.equal(requestCostEvidence({ ...r, usage: { ...r.usage, output_tokens: 3 } }, { local: { input: 1, output: 2, reasoning: 1 } }).estimateState, 'partial');
+});
 test('request IDs are scoped to hosts and conflicts never double charge', () => {
   const row = { host: 'claude' as const, id: 'r', model: 'x', at: '', usage: { input_tokens: 9 } };
   const link = { host: row.host, id: row.id, task: 't', stage: 'dev', agent: 'sub' };
@@ -24,7 +76,7 @@ test('task CLI keeps missing logs unknown', async (t) => {
   const path = await import('node:path');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-'));
   t.after(() => fs.rmSync(dir, { recursive: true }));
-  const env = { CODEX_HOME: dir, CLAUDE_CONFIG_DIR: dir };
+  const env = { CODEX_HOME: dir, CLAUDE_CONFIG_DIR: dir, ANTIGRAVITY_DATA_DIR: dir, CRAFT_TRACE: 'off', CRAFT_PRICING_FILE: path.join(dir, 'missing') };
   const file = path.join(dir, 'links.json');
   const task = () => runCraftUsage(['task', 't', '--links', file, '--host', 'codex'], env);
   assert.equal((await task()).exitCode, 2);
@@ -57,7 +109,7 @@ test('explicit host metadata binds usage across hosts, missing task IDs stay unk
   const { dedupeClaude, dedupeCodex } = await import('../aggregate.ts');
   const meta = { task_id: 't', stage: 'implement', agent_id: 'worker' };
   const usage = { input_tokens: 4, output_tokens: 2 };
-  const timestamp = new Date().toISOString();
+  const timestamp = '2026-12-24T09:00:00Z';
   const claude = JSON.stringify({ ...meta, type: 'assistant', timestamp, message: { id: 'r', model: 'x', usage } });
   const codex = JSON.stringify({ type: 'token_usage_record', timestamp, payload: { ...meta, response_id: 'r', usage } });
   const agy = JSON.stringify({ craft_task_id: 't', id: 'r', timestamp, usage });
@@ -72,19 +124,22 @@ test('explicit host metadata binds usage across hosts, missing task IDs stay unk
 });
 
 test('task CLI finds explicit metadata without a link file', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-25T12:00:00Z') });
   const { runCraftUsage } = await import('../cli.ts');
   const fs = await import('node:fs');
   const os = await import('node:os');
   const path = await import('node:path');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-auto-'));
   t.after(() => fs.rmSync(dir, { recursive: true }));
-  const env = { CODEX_HOME: dir, CLAUDE_CONFIG_DIR: dir, ANTIGRAVITY_DATA_DIR: dir };
+  const env = { CODEX_HOME: dir, CLAUDE_CONFIG_DIR: dir, ANTIGRAVITY_DATA_DIR: dir, CRAFT_TRACE: 'off', CRAFT_PRICING_FILE: path.join(dir, 'missing') };
   fs.mkdirSync(path.join(dir, 'sessions'));
-  fs.writeFileSync(path.join(dir, 'sessions', 'row.jsonl'), JSON.stringify({
+  const file = path.join(dir, 'sessions', 'row.jsonl');
+  fs.writeFileSync(file, JSON.stringify({
     type: 'token_usage_record',
-    timestamp: new Date().toISOString(),
+    timestamp: '2026-12-24T10:00:00Z',
     payload: { model: 'x', task_id: 'x1', response_id: 'r1', usage: { input_tokens: 120 } },
   }));
+  fs.utimesSync(file, new Date(), new Date());
   const report = await runCraftUsage(['task', 'x1'], env);
   const filtered = await runCraftUsage(['task', 'x1', '--host', 'codex'], env);
   assert.equal(JSON.parse(filtered.output).matched, 1);
@@ -135,6 +190,7 @@ test('pricing snapshots follow request time, expose rework and never substitute 
 });
 
 test('UTC efficiency groups host requests without time-based assignment or exposing context', async t => {
+  t.mock.method(Date.prototype, 'getTimezoneOffset', () => 0);
   const { runCraftUsage } = await import('../cli.ts');
   const { auditSessionContent } = await import('../session-audit.ts');
   const fs = await import('node:fs');
@@ -142,7 +198,7 @@ test('UTC efficiency groups host requests without time-based assignment or expos
   const path = await import('node:path');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'period-'));
   t.after(() => fs.rmSync(dir, { recursive: true }));
-  const env = { CODEX_HOME: dir, CLAUDE_CONFIG_DIR: dir, ANTIGRAVITY_DATA_DIR: dir };
+  const env = { CODEX_HOME: dir, CLAUDE_CONFIG_DIR: dir, ANTIGRAVITY_DATA_DIR: dir, CRAFT_TRACE: 'off', CRAFT_PRICING_FILE: path.join(dir, 'missing') };
   fs.mkdirSync(path.join(dir, 'sessions'));
   const lines = ['2026-01-31', '2026-02-01', '2026-02-02', '2026-02-04'].map((day, i) =>
     JSON.stringify({ type: 'token_usage_record',

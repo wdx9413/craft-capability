@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { compare } from '../../../craft-usage/experiment.mjs';
-import { sanitizeTaskId } from './task-state.mjs';
+import { getTaskDir } from './task-state.mjs';
 import { readEvidence } from './report.mjs';
 import { safePath } from './tool-cli.mjs';
 import { digest } from './worktree-snapshot.mjs';
@@ -15,20 +15,20 @@ export function experiment(root, task, env = process.env) {
     if (task.approved !== true || !task.planHash || task.approvedPlanHash !== task.planHash) {
       return { ...result, status: 'unapproved' };
     }
-    const dir = path.join('.craft/tmp/tasks', sanitizeTaskId(task.taskId));
-    const file = safePath(root, path.join(dir, 'experiment.json'));
+    const dir = getTaskDir(root, task.taskId);
+    const file = safePath(dir, 'experiment.json');
     if (!fs.existsSync(file)) return { ...result, status: 'absent' };
-    const raw = readEvidence(root, file, 1048576);
+    const raw = readEvidence(dir, file, 1048576);
     const input = JSON.parse(raw);
     if (input.binding !== binding) return { ...result, status: 'stale' };
     const summary = compare(input);
     const preview = { ...result, summary, replay: summary.replay };
     if (summary.replay.length) return { ...preview, status: 'regression' };
     if (!summary.eligible) return { ...preview, status: 'inconclusive' };
-    const outcomes = safePath(root, path.join(dir, 'outcomes.json'));
+    const outcomes = safePath(dir, 'outcomes.json');
     if (fs.existsSync(outcomes)) {
       const key = digest(JSON.stringify([task.planHash, task.planVersion]));
-      const row = JSON.parse(readEvidence(root, outcomes, 32768))[key];
+      const row = JSON.parse(readEvidence(dir, outcomes, 32768))[key];
       if (row && (!row.passed || row.failures || row.firstAcceptance === false ||
           row.latestAcceptance === false)) return { ...preview, status: 'rollback' };
     }

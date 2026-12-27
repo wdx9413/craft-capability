@@ -53,7 +53,7 @@ async function main() {
   }
   const root = resolve(input.cwd || process.cwd());
   const workspace = resolve(
-    process.env.SC_ORCH_WORKSPACE || input.workspace || resolve(root, ".super-code", "orchestration"),
+    process.env.SC_ORCH_WORKSPACE || input.workspace || resolveRuntimeStatePath(root, "orchestration"),
   );
   const state = readJson(resolve(workspace, "state.json"));
   if (!state || !state.tasks || typeof state.tasks !== "object") {

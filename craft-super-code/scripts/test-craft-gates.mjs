@@ -26,6 +26,8 @@ import { buildResumeCommands, buildRolloverPrompt, collectMultiRepoSummary, main
 import { computeWorkspaceDiffFingerprint } from "./lib/diff-fingerprint.mjs";
 import { startLoop } from "./craft-loop.mjs";
 
+import './fixtures/isolated-state.mjs';
+
 const here = path.dirname(fileURLToPath(import.meta.url));
 
 test("craft-coverage evaluates changed lines AND branches across LCOV, Cobertura, and JaCoCo", () => {
@@ -115,14 +117,16 @@ test("craft-coverage evaluates changed lines AND branches across LCOV, Cobertura
     fs.writeFileSync(path.join(root, "new.js"), "export const b = 1;\n", "utf8");
 
     const lcovFile = path.join(root, "cov.lcov");
-    fs.writeFileSync(lcovFile, "SF:a.js\nDA:1,1\nBRDA:1,0,0,1\nend_of_record\nSF:new.js\nDA:1,1\nend_of_record\n", "utf8");
+    fs.writeFileSync(lcovFile, "SF:a.js\nDA:1,1\nBRDA:1,0,0,1\nend_of_record\nSF:new.js\nDA:1,1\nBRF:0\nend_of_record\n", "utf8");
     const passRes = runCoverageGate({ coverage: lcovFile, root, base: "HEAD", diff: null, includeUntracked: true, lineThreshold: 100, branchThreshold: 100 });
     assert.equal(passRes.exitCode, 0);
     assert.equal(JSON.parse(fs.readFileSync(path.join(resolveRuntimeTmpDir(root), "coverage-last.json"), "utf8")).ok, true);
 
     // Cobertura & JaCoCo via runCoverageGate + --diff
     const diffFile = path.join(root, "d.patch");
-    fs.writeFileSync(diffFile, diff, "utf8");
+    fs.writeFileSync(diffFile, '+++ b/pkg/mod.py\n@@ -11 +11 @@\n', 'utf8');
+    fs.writeFileSync(path.join(root, 'absent.patch'), diff, 'utf8');
+    assert.equal(runCoverageGate({ root, coverage: lcovFile, diff: 'absent.patch' }).report.status, 'unverified');
     const cobFile = path.join(root, "cob.xml");
     fs.writeFileSync(cobFile, cob, "utf8");
     assert.equal(runCoverageGate({ coverage: cobFile, root, base: "HEAD", diff: diffFile, includeUntracked: false, lineThreshold: 100, branchThreshold: 100 }).exitCode, 0);
@@ -135,6 +139,7 @@ test("craft-coverage evaluates changed lines AND branches across LCOV, Cobertura
     assert.equal(pyGate.report.format, "coveragepy-json");
     assert.equal(pyGate.report.lines.rate, 100);
     assert.equal(pyGate.report.branches.rate, 50);
+    fs.writeFileSync(diffFile, '+++ b/com/demo/App.java\n@@ -5 +5 @@\n', 'utf8');
     const jacFile = path.join(root, "jac.xml");
     fs.writeFileSync(jacFile, jac, "utf8");
     assert.equal(runCoverageGate({ coverage: jacFile, root, base: "HEAD", diff: diffFile, includeUntracked: false, lineThreshold: 100, branchThreshold: 100 }).exitCode, 0);
@@ -145,6 +150,7 @@ test("craft-coverage evaluates changed lines AND branches across LCOV, Cobertura
     assert.equal(runCoverageGate({ coverage: "missing.lcov", root, base: "HEAD", diff: null, includeUntracked: false, lineThreshold: 100, branchThreshold: 100 }).exitCode, 2);
 
     // Fail path prints uncovered lines and branches
+    fs.writeFileSync(diffFile, '+++ b/src/a.ts\n@@ -1 +1,2 @@\n', 'utf8');
     fs.writeFileSync(lcovFile, lcov, "utf8");
     const failRun = runCoverageGate({ coverage: lcovFile, root, base: "HEAD", diff: diffFile, includeUntracked: false, lineThreshold: 100, branchThreshold: 100 });
     assert.equal(failRun.exitCode, 1);
@@ -158,7 +164,7 @@ test("craft-coverage evaluates changed lines AND branches across LCOV, Cobertura
     assert.throws(() => parseCoverageArgs(["--coverage", "x", "--line-threshold", "101"]), /line-threshold/);
     assert.throws(() => parseCoverageArgs(["--coverage", "x", "--branch-threshold", "-1"]), /branch-threshold/);
     assert.equal(coverageMain(["--coverage", lcovFile, "--root", root, "--base", "HEAD", "--diff", diffFile, "--line-threshold", "50", "--branch-threshold", "30", "--json"]), 0);
-    assert.equal(coverageMain(["--coverage", lcovFile, "--root", root, "--include-untracked"]), 0);
+    assert.equal(coverageMain(["--coverage", lcovFile, "--root", root, "--include-untracked"]), 1);
     assert.match(execFileSync(process.execPath, [path.join(here, "craft-coverage.mjs"), "--help"], { encoding: "utf8" }), /Usage:/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
@@ -275,7 +281,7 @@ test('stop-gate allows high context and enforces loop/quality, loop tick, verify
     assert.equal(decideStopGate({ cwd: root }).continue, true);
 
     // Non-git task has no verifiable Git snapshot
-    const tmpDir = path.join(root, ".craft", "tmp");
+    const tmpDir = resolveRuntimeTmpDir(root);
     fs.mkdirSync(tmpDir, { recursive: true });
     fs.writeFileSync(path.join(tmpDir, "task-gate.json"), JSON.stringify({ gate: "plan", approved: true }), "utf8");
     assert.deepEqual(decideStopGate({ hookEventName: "Stop", terminationReason: "NO_TOOL_CALL", cwd: root }, { host: "antigravity" }).reason.includes("target_unknown"), true);

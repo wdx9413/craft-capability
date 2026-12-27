@@ -16,6 +16,14 @@ const MAX_TOTAL_EVENTS = 4_000;
 const MAX_VARIABLE_CANDIDATES = 32;
 const MAX_FLOWS = 4_000;
 const MAX_FIXED_POINT_STEPS = 50_000;
+export const DATA_FLOW_BUDGET_ERROR = /budget/iu;
+
+/** Structured partial result for callers that do not want a budget exception to abort their response. */
+export function dataFlowBudgetResult(symbolId: string, variable: string, reason: string): JsonObject {
+  return { status: "partial", reason: "budget_exceeded", detail: reason, language: "typescript", symbol_id: symbolId,
+    variable, candidates: [], definitions: [], uses: [], flows: [], partial_reasons: [reason],
+    source_content_included: false, interprocedural: false };
+}
 
 function isFunctionLike(node: ts.Node): node is ts.FunctionLikeDeclaration {
   return getTypeScript().isFunctionDeclaration(node) || getTypeScript().isMethodDeclaration(node) || getTypeScript().isConstructorDeclaration(node)

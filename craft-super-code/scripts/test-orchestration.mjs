@@ -6,6 +6,7 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { readTaskEvidence, writeTaskState } from './lib/task-state.mjs';
 import { artifacts } from './lib/artifacts.mjs';
+import { isolatedState } from './fixtures/isolated-state.mjs';
 
 function workspace(t) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'craft-flow-')));
@@ -16,7 +17,8 @@ function workspace(t) {
   write('order.mjs', 'export default 0;');
   git('add', '.');
   git('-c', 'user.email=dev-local', '-c', 'user.name=dev', 'commit', '-qm', 'base');
-  const env = { PATH: process.env.PATH, HOME: root, SC_TASK_ID: 'job', CRAFT_TRACE: 'off' };
+  /** @type {NodeJS.ProcessEnv} */
+  const env = { ...isolatedState, PATH: process.env.PATH, SC_TASK_ID: 'job', CRAFT_TRACE: 'off' };
   const cli = (code, ...args) => {
     const file = path.join(import.meta.dirname, 'craft-delivery.mjs');
     const result = spawnSync(process.execPath, [file, ...args, '--json'], { cwd: root, env, encoding: 'utf8' });
@@ -75,6 +77,7 @@ test('drive rechecks artifacts, plan and remaining budget across handoffs', (t) 
   cli(0, 'map', '--actor', 'dev', '--data', JSON.stringify(data));
   const plain = cli(0, 'run');
   const flows = [{ file: '.craft/plan.txt', stages: ['attachment', 'cache'] }];
+  fs.mkdirSync(path.join(root, '.craft'));
   write('.craft/flow.json', JSON.stringify({ task: 'job', revision: plain.revision, nodes: [], flows }));
   const args = ['drive', '--file', '.craft/flow.json'];
   write('.craft/plan.txt', 'safe');
@@ -146,6 +149,7 @@ test('manual flow plans cannot be dropped when executing a mapped test', (t) => 
   const plain = cli(0, 'run');
   const flows = [{ file: '.craft/attachment.txt', stages: ['attachment', 'memory'] }];
   const plan = { task: 'job', revision: plain.revision, nodes: [], flows };
+  fs.mkdirSync(path.join(root, '.craft'));
   write('.craft/plan.json', JSON.stringify(plan));
   const args = ['run', '--file', '.craft/plan.json'];
   write(flows[0].file, contact);

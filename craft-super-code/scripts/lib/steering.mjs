@@ -4,7 +4,7 @@ import { learn, lessons } from '../../../craft-context/learning.mjs';
 import { allocate } from '../../../craft-slim/allocation.mjs';
 import { select, pressure, summarize } from '../../../craft-usage/selection.mjs';
 import { readEvidence } from './report.mjs';
-import { safePath } from './tool-cli.mjs';
+import { safePath, safeRuntimePath } from './tool-cli.mjs';
 import { digest } from './worktree-snapshot.mjs';
 
 export function cohort(task) {
@@ -17,18 +17,18 @@ export function priorTasks(root, task) {
   if (process.env.CRAFT_CTX_AUTO_LEARN === 'off') return { policy: 'disabled' };
   const history = [];
   try {
-    const directory = safePath(root, '.craft/tmp/tasks');
+    const directory = safeRuntimePath(root, 'tasks');
     const group = cohort(task);
     const ids = fs.readdirSync(directory);
     if (ids.length > 64) return { policy: 'partial' };
     for (const id of ids) {
       if (id === task.taskId) continue;
-      const file = safePath(root, path.join(directory, id, 'outcomes.json'));
+      const file = safePath(directory, path.join(id, 'outcomes.json'));
       if (!fs.existsSync(file)) continue;
-      const data = JSON.parse(readEvidence(root, file, 32768));
-      const state = path.join(directory, id, 'state.json');
+      const data = JSON.parse(readEvidence(directory, file, 32768));
+      const state = safePath(directory, path.join(id, 'state.json'));
       if (!fs.existsSync(state)) continue;
-      const plan = JSON.parse(readEvidence(root, state, 65536));
+      const plan = JSON.parse(readEvidence(directory, state, 65536));
       if (!plan.approved || plan.planHash !== plan.approvedPlanHash || plan.taskId !== id) continue;
       if (plan.mode !== task.mode || cohort(plan) !== group) continue;
       const row = data[digest(JSON.stringify([plan.planHash, plan.planVersion]))];

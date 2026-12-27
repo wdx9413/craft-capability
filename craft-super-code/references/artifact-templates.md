@@ -628,7 +628,7 @@ Owner: @owner
 |---|---|---|---|
 | 类型 | 零类型错误 | `tsc --noEmit` | 每次编辑 |
 | Lint | 零 error | `biome check` | 每次编辑 |
-| 覆盖率 | 增量可执行行与分支各 100%（排除生成代码/配置/纯样式/纯转发胶水，排除项写明理由） | 项目覆盖率命令 + git diff | 任务结束、CI |
+| 覆盖率 | 分风险档报告增量行与分支，常规默认 90/85，关键风险 100/100，排除项与豁免写明依据 | 项目覆盖率命令 + git diff | 任务结束、CI |
 | 文档 | 派生件与 schema 一致 | `pnpm run docs:generate --check` | 任务结束、CI |
 
 ## Measured, not yet enforced

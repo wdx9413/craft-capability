@@ -27,7 +27,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "node --experimental-strip-types --test --experimental-test-coverage --test-coverage-lines=100 --test-coverage-functions=100 --test-coverage-branches=100 --test-coverage-include=rules.ts tests/rules.test.ts"
+    "test": "node --experimental-strip-types --test --experimental-test-coverage --test-coverage-lines=100 --test-coverage-functions=100 --test-coverage-branches=100 --test-coverage-include=rules.ts tests/rules.test.ts",
+    "test:all": "node --experimental-strip-types --test tests/*.test.ts"
   },
   "engines": {
     "node": ">=23"
@@ -43,5 +44,8 @@
   "bugs": {
     "url": "https://github.com/wdx9413/craft-capability/issues"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "dependencies": {
+    "craft-common-base": "0.28.0"
+  }
 }

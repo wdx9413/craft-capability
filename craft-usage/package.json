@@ -40,5 +40,8 @@
   "bugs": {
     "url": "https://github.com/wdx9413/craft-capability/issues"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "dependencies": {
+    "craft-common-base": "0.28.0"
+  }
 }

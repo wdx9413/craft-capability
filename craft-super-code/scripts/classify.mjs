@@ -17,7 +17,7 @@
 import fs from 'node:fs';
 import { knowledgeEntries } from 'craft-common-base/context-assets';
 import { detect } from './detect-stack.mjs';
-import { projectPolicy } from './lib/project-policy.mjs';
+import { projectPolicy, coverageForPath, coverageRisks } from './lib/project-policy.mjs';
 import { documentImpact } from './lib/document-impact.mjs';
 import { readBaseline } from './lib/source-baseline.mjs';
 import { lifecyclePlan } from './lib/lifecycle.mjs';
@@ -192,7 +192,8 @@ function usage() {
   --task-id ID     绑定或指定任务 ID（默认复用同分支活动任务或自动生成）
   --reject TEXT      明确否决项，可重复指定，随任务约束保留
   --constraint TEXT  可重复指定用户约束，参与 planHash 计算
-  --line-threshold N / --branch-threshold N  任务增量行、分支最低百分比，分别默认 100
+  --line-threshold N / --branch-threshold N  任务增量行、分支百分比，普通改动默认 90/85
+  --coverage-risk critical|high|normal|low  风险分级；关键路径自动提升，不得调低项目及 CI 下限
   --plan-summary TEXT  当前方案摘要，参与 planHash 计算
   --acceptance LIST  逗号分隔的验收项列表，参与 planHash 计算
   --require-coverage  标记本次任务必须执行增量覆盖率门禁
@@ -265,6 +266,10 @@ function parseArgs(argv) {
         (args.constraints ??= []).push(arg === '--reject' ? 'REJECT ' + value : value);
         break;
       }
+      case '--coverage-risk':
+        args.coverageRisk = argv[++i];
+        if (!Object.hasOwn(coverageRisks, args.coverageRisk)) throw new UsageError('invalid --coverage-risk');
+        break;
       case '--line-threshold':
       case '--branch-threshold': {
         const value = argv[++i];
@@ -542,6 +547,15 @@ function replanReasons(root, previous, report, files) {
     const after = report.thresholds[key];
     if (after < before) reasons.push(`${name}覆盖率门槛从 ${before}% 降至 ${after}%`);
   }
+  if (previous.configuration?.riskPolicy || report.configuration.riskPolicy) {
+    for (const file of retained) {
+      const before = coverageForPath(previous.configuration ?? { thresholds: previous.thresholds }, file);
+      const after = coverageForPath(report.configuration, file);
+      if (Object.keys(coverageRisks.critical).some(key => after.thresholds[key] < (before.thresholds?.[key] ?? 100))) {
+        reasons.push(`降低了 ${file} 的覆盖率门槛`);
+      }
+    }
+  }
   return reasons;
 }
 
@@ -552,6 +566,7 @@ function formatText(report) {
     'stack: ' + JSON.stringify(report.stack || report.project.stack.languages),
     'knowledge: ' + report.project.knowledge.join(', '),
     'coverage: ' + JSON.stringify(report.configuration.thresholds) + ' ' + JSON.stringify(report.configuration.sources),
+    ...report.coveragePlan.map(p => `  ${p.file}: ${p.risk} ${p.thresholds.lineThreshold}/${p.thresholds.branchThreshold}`),
     `artifacts: ${ARTIFACT_KEYS.map((key) => `${key}=${yesNo(report.artifacts[key])}`).join('  ')}`,
     `ci: ${yesNo(report.ci)}  tests: ${yesNo(report.tests)}`,
     `protectedHits: ${report.protectedHits.join(', ') || '(none)'}`,
@@ -708,6 +723,7 @@ export function main(argv = process.argv.slice(2)) {
     acceptanceItems: options.acceptance,
   });
   report.configuration = configuration;
+  report.coveragePlan = options.files.map(file => ({ file, ...coverageForPath(configuration, file) }));
   const entries = ['AGENTS.md','README.md',...Object.values(configuration.docs)];
   const present = knowledgeEntries(root,options.files,Object.values(configuration.docs));
   const detected = detect(root);

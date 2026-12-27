@@ -8,6 +8,9 @@ import { pathToFileURL } from 'node:url';
 import { collectAssertions, readAssertions } from './lib/assertion-evidence.mjs';
 import { runVerify } from './craft-verify.mjs';
 
+import { resolveRuntimeTmpDir } from './lib/runtime-paths.mjs';
+import './fixtures/isolated-state.mjs';
+
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'proof-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -68,7 +71,7 @@ test('actual node verification records assertion proof separately from the exit 
   const { root, source, cmd } = fixture(t);
   execFileSync('git', ['init', '-q'], { cwd: root });
   execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=fixture', 'commit', '--allow-empty', '-qm', 'base'], { cwd: root });
-  const commands = () => JSON.parse(fs.readFileSync(path.join(root, '.craft/tmp/tasks/proof/verify-last.json'), 'utf8')).testCommands;
+  const commands = () => JSON.parse(fs.readFileSync(path.join(resolveRuntimeTmpDir(root), 'tasks/proof/verify-last.json'), 'utf8')).testCommands;
   const verify = () => runVerify({ root, taskId: 'proof', mode: 'test', command: cmd, antiGaming: true });
   const pass = verify();
   assert.equal(pass.ok, true, pass.text);

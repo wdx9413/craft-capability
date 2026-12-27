@@ -30,19 +30,25 @@ import {
   recordBreakerFailure,
   resetBreaker,
 } from "./lib/circuit-breaker.mjs";
-import { digest } from './lib/worktree-snapshot.mjs';
+import { digest, git } from './lib/worktree-snapshot.mjs';
 import { identify, reviewedRetirement } from './lib/delivery.mjs';
 import { recordAttempt } from './lib/outcomes.mjs';
 import { scanRepoAntiGaming } from "./gate-edit-check.mjs";
-import { runCoverageGate } from "./craft-coverage.mjs";
-import { computeTargetFingerprint } from "./lib/diff-fingerprint.mjs";
-import { sanitizeTaskId, getTaskDir, readTaskState, recordTaskEvidence, updateDeliveryStatus } from "./lib/task-state.mjs";
+import { parseChangedLines, runCoverageGate } from "./craft-coverage.mjs";
+import { classifyChangedFiles, computeTargetFingerprint } from "./lib/diff-fingerprint.mjs";
+import { isTestFile, scanQuality } from './test-quality-check.mjs';
+import { mutationReport, runSelective } from './mutation-gate.mjs';
+import { sanitizeTaskId, getTaskDir, readTaskState, readTaskEvidence, recordTaskEvidence, updateDeliveryStatus } from "./lib/task-state.mjs";
 import { scanChanges as scanSecurityChanges } from "./craft-security.mjs";
-import { projectPolicy } from "./lib/project-policy.mjs";
+import { coverageForPath, projectPolicy } from "./lib/project-policy.mjs";
 import { refineCommandsIncrementally, scanDiffSimplicity } from "./lib/incremental-verify.mjs";
 import { detectMavenRetryAction, prepareVerifyEnv } from "./lib/env-learner.mjs";
 import { findRuntimeFile, resolveRuntimeTmpDir } from "./lib/runtime-paths.mjs";
 import { readEnvProfile, resetEnvProfile, writeEnvProfile } from "../../shared/project-anchor.mjs";
+import { isTrusted } from "../../shared/trust.mjs";
+import { resolveVerifyPlan } from "./lib/verify-plan.mjs";
+import { wrapUntrustedBlock, wrapUntrustedDocument } from "../../shared/untrusted.mjs";
+export { detectDefaultCommands, resolveVerifyPlan } from "./lib/verify-plan.mjs";
 
 export function parseVerifyArgs(argv) {
   const args = {
@@ -65,6 +71,7 @@ export function parseVerifyArgs(argv) {
     resetEnv: false,
     probe: false,
     reset: false,
+    trustCommands: false,
     json: false,
     help: false,
   };
@@ -77,6 +84,15 @@ export function parseVerifyArgs(argv) {
     else if (arg === "--ctx-use-id") args.ctxUseId = argv[++i];
     else if (arg === "--task-id") args.taskId = argv[++i] || null;
     else if (arg === "--cmd") args.command = argv[++i] || "";
+    else if (['--mutate', '--regression', '--mutation-report'].includes(arg)) {
+      const value = argv[++i];
+      if (!value || value.startsWith('-')) throw Error(`${arg} requires a file`);
+      args[arg === '--mutation-report' ? 'mutationReport' : arg.slice(2)] = value;
+    }
+    else if (arg === '--max-mutants') {
+      args.maxMutants = Number(argv[++i]);
+      if (!Number.isSafeInteger(args.maxMutants) || args.maxMutants < 1 || args.maxMutants > 5) throw Error('--max-mutants expects 1..5');
+    }
     else if (arg === "--timeout-ms") args.timeoutMs = Number(argv[++i]);
     else if (arg === "--max-lines") args.maxLogLines = Number(argv[++i]);
     else if (arg === "--no-anti-gaming") args.antiGaming = false;
@@ -86,12 +102,17 @@ export function parseVerifyArgs(argv) {
     else if (arg === "--coverage") args.coverage = argv[++i];
     else if (arg === "--include-untracked") args.includeUntracked = true;
     else if (arg === "--check-all-scripts") args.checkAllScripts = true;
+    else if (arg === '--sample') {
+      args.sample = Number(argv[++i]);
+      if (!Number.isSafeInteger(args.sample) || args.sample < 1 || args.sample > 100) throw Error('--sample expects 1..100');
+    }
     else if (arg === "--full") args.full = true;
     else if (arg === "--incremental") args.incremental = true;
     else if (arg === "--show-env") args.showEnv = true;
     else if (arg === "--reset-env") args.resetEnv = true;
     else if (arg === "--probe") args.probe = true;
     else if (arg === "--reset-breaker") args.reset = true;
+    else if (arg === "--trust-commands") args.trustCommands = true;
     else if (arg === "--json") args.json = true;
     else if (arg === "--help" || arg === "-h") args.help = true;
     else throw new Error(`unknown option: ${arg}`);
@@ -103,29 +124,6 @@ export function parseVerifyArgs(argv) {
     throw new Error(`invalid scope: ${args.scope}`);
   }
   return args;
-}
-
-/** Auto-detect sensible verification commands for Java / TS-JS / Python / Go repos. */
-export function detectDefaultCommands(repoRoot) {
-  const pomPath = path.join(repoRoot, "pom.xml");
-  if (fs.existsSync(pomPath)) {
-    const pom = fs.readFileSync(pomPath, "utf8");
-    return /<skipTests>\s*true\s*<\/skipTests>/iu.test(pom) ? ["mvn test -DskipTests=false"] : ["mvn test"];
-  }
-  if (fs.existsSync(path.join(repoRoot, "gradlew"))) return ["./gradlew test"];
-  if (fs.existsSync(path.join(repoRoot, "build.gradle")) || fs.existsSync(path.join(repoRoot, "build.gradle.kts"))) return ["gradle test"];
-  if (fs.existsSync(path.join(repoRoot, "go.mod"))) return ["go test ./..."];
-  if (fs.existsSync(path.join(repoRoot, "pyproject.toml")) || fs.existsSync(path.join(repoRoot, "pytest.ini"))) return ["pytest -q"];
-  const pkgPath = path.join(repoRoot, "package.json");
-  if (fs.existsSync(pkgPath)) {
-    try {
-      const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
-      if (pkg?.scripts?.test) return ["npm test"];
-    } catch {
-      // malformed package.json falls through
-    }
-  }
-  return [];
 }
 
 /** Probe repository build stack, commands, and known gotchas, caching to `.craft/profile.json`. */
@@ -176,73 +174,9 @@ export function probeProjectProfile(repoRoot) {
   return profile;
 }
 
-function readCachedProfileCommands(repoRoot, mode) {
-  const file = findRuntimeFile(repoRoot, "profile.json");
-  const legacyFile = path.join(repoRoot, ".craft", "profile.json");
-  const chosen = fs.existsSync(file) ? file : legacyFile;
-  if (!fs.existsSync(chosen)) return [];
-  try {
-    const profile = JSON.parse(fs.readFileSync(chosen, "utf8"));
-    const cmds = profile?.commands || {};
-    if (mode === "all") return [cmds.lint, cmds.typecheck, cmds.build, cmds.test].filter(Boolean);
-    return typeof cmds[mode] === "string" && cmds[mode] ? [cmds[mode]] : [];
-  } catch {
-    return [];
-  }
-}
-
 /** Resolve commands from CLI `--cmd`, `.craft/config.yaml`, `.super-code/policy.json`, or stack auto-detect. */
 export function resolveVerifyCommands(repoRoot, mode, explicitCmd, craftConfig, checkAllScripts = false) {
-  if (explicitCmd) return [explicitCmd];
-  const v = craftConfig.verify || {};
-  if (mode === "all") {
-    if (Array.isArray(v.all) && v.all.length > 0) return [...v.all];
-    const picked = [v.lint, v.typecheck, v.build, v.test].filter(Boolean);
-    if (picked.length > 0) return picked;
-  } else if (typeof v[mode] === "string" && v[mode]) {
-    return [v[mode]];
-  }
-
-  const policyPath = path.join(repoRoot, ".super-code", "policy.json");
-  if (fs.existsSync(policyPath)) {
-    try {
-      const policy = JSON.parse(fs.readFileSync(policyPath, "utf8"));
-      const modes = mode === "all" ? ["fast", "full"] : [mode];
-      const cmds = [];
-      for (const m of modes) {
-        const list = Array.isArray(policy?.checks?.[m]) ? policy.checks[m] : [];
-        for (const cmd of list) {
-          if (typeof cmd === "string" && cmd.trim() && !cmd.trim().startsWith("#")) cmds.push(cmd.trim());
-        }
-      }
-      if (cmds.length > 0) return cmds;
-    } catch {
-      // fall through to auto-detect
-    }
-  }
-  const cachedProfile = readCachedProfileCommands(repoRoot, mode);
-  if (cachedProfile.length > 0) return cachedProfile;
-
-  if (mode === "all" && checkAllScripts) {
-    const pkgPath = path.join(repoRoot, "package.json");
-    if (fs.existsSync(pkgPath)) {
-      const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
-      const ordered = ["lint", "typecheck", "build", "test"]
-        .filter((key) => typeof pkg?.scripts?.[key] === "string" && pkg.scripts[key].trim())
-        .map((key) => (key === "test" ? "npm test" : `npm run ${key}`));
-      if (ordered.length > 0) return ordered;
-    }
-  }
-  if (mode === "all" || mode === "test") return detectDefaultCommands(repoRoot);
-  // A successful test run says nothing about a requested lint, typecheck or build.
-  const pkgPath = path.join(repoRoot, "package.json");
-  if (!fs.existsSync(pkgPath)) return [];
-  try {
-    const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
-    return pkg?.scripts?.[mode] ? [`npm run ${mode}`] : [];
-  } catch {
-    return [];
-  }
+  return resolveVerifyPlan(repoRoot, mode, explicitCmd, craftConfig, checkAllScripts).commands;
 }
 
 function defaultExec(command, cwd, timeoutMs, coverage = process.env.NODE_V8_COVERAGE, extraEnv = null) {
@@ -342,11 +276,56 @@ function appendRecoveryDraft(repoRoot, failureEntry, commands, nowIso, taskId) {
   return draft;
 }
 
+// The runner always executes the worktree. Never attribute its result to a
+// different index or commit. Untracked files have no hunks: scan them in full.
+function behaviorScope(root, fp, base) {
+  if (!fp.ok) return null;
+  // Workspace and index fingerprints are always HEAD-relative. Do not lend a
+  // successful run against another revision to this receipt or a later coverage gate.
+  if (fp.scope !== 'commit' && base !== 'HEAD' && git(root, 'rev-parse', '--verify', '--end-of-options', `${base}^{commit}`) !== fp.baseSha) return null;
+  const flags = ['diff', '--no-ext-diff', '--no-textconv', '--unified=0'];
+  if (fp.scope !== 'workspace' && git(root, ...flags, '--name-only', ...(fp.scope === 'commit' ? ['HEAD'] : []), '--')) return null;
+  const refs = fp.scope === 'commit' ? [fp.baseSha, fp.headSha] : fp.scope === 'staged' ? ['--cached', fp.baseSha] : [fp.baseSha];
+  const lines = parseChangedLines(git(root, ...flags, ...refs, '--'));
+  const { executableFiles } = classifyChangedFiles(root, { files: [...fp.files, ...lines.keys()] });
+  return { files: executableFiles, targets: executableFiles.filter(f => !isTestFile(f)), lines };
+}
+
+function behaviorEvidence(root, proof, config, scope, options) {
+  const { checks, behaviorLinks } = proof;
+  if (!scope || checks.tests !== 'pass') return;
+  const { targets, files, lines } = scope;
+  const strategy = config.testStrategy;
+  const quality = scanQuality(root, files, strategy, lines);
+  const missing = targets.filter(file => !behaviorLinks.some(link => link.file === file));
+  const high = targets.filter(file => ['high', 'critical'].includes(coverageForPath(config, file).risk));
+  const selected = strategy.mutationTesting === 'always' ? targets : strategy.mutationTesting === 'high-risk' ? high : [];
+  proof.quality = { ...quality, missing, required: strategy.requireBehaviorAssertions, mutationTesting: strategy.mutationTesting, selected };
+  if (options.mutationReport) {
+    proof.mutation = mutationReport(root, path.resolve(root, options.mutationReport), {
+      targets: selected.length ? selected : targets, tests: behaviorLinks.map(link => link.test), lines,
+    });
+  }
+  if (selected.length && !proof.mutation) proof.mutation = { status: 'unverified', reason: 'no_authorized_mutation' };
+  const blocked = quality.findings.some(f => f.severity === 'major');
+  if (blocked || proof.mutation?.status === 'fail') checks.behavior = 'fail';
+  else if (!quality.incomplete.length && targets.length && !missing.length && !proof.executed.some(item => item.status !== 'pass') &&
+    (!options.mutationReport || proof.mutation.status === 'pass')) checks.behavior = 'pass';
+}
+
 export function runVerify(options, deps = {}) {
   const repoRoot = path.resolve(options.root);
-  const saveOutcome = (...args) => {
+  const checks = { syntax: 'unverified', compile: 'unverified', tests: 'unverified', behavior: 'unverified', review: 'unverified', acceptance: 'unverified' };
+  const proof = { checks, executed: [], behaviorLinks: [] };
+  const isolated = options.mutate || options.regression;
+  const invalid = message => ({ ok: false, exitCode: 2, ...proof, status: 'unverified', text: `craft-verify: ${message}` });
+  if (isolated && (!options.command || options.mutationReport || (options.mutate && options.regression))) {
+    return invalid('choose one isolated check and explicitly authorize --cmd "node --test test-file.mjs"');
+  }
+  if (options.maxMutants !== undefined && !options.mutate) return invalid('--max-mutants requires --mutate');
+  const saveOutcome = (root, outcome, id) => {
     deps.beforePersist?.();
-    return persistVerifyOutcome(...args);
+    return persistVerifyOutcome(root, { ...proof, ...outcome }, id);
   };
   const execFn = deps.exec ?? defaultExec;
   const craftConfig = loadCraftConfig(repoRoot);
@@ -359,7 +338,7 @@ export function runVerify(options, deps = {}) {
   const taskMetric = taskId ? {
     task_hash: createHash("sha256").update(JSON.stringify([path.resolve(repoRoot), taskId])).digest("hex").slice(0, 24),
   } : {};
-  const breakerRoot = taskId ? getTaskDir(repoRoot, taskId) : repoRoot;
+  const breakerRoot = taskId ? { root: repoRoot, taskId } : repoRoot;
   const priorBreaker = readBreakerState(breakerRoot);
   const priorFailure = priorBreaker.history.length > 0
     ? { ...priorBreaker.history[priorBreaker.history.length - 1], strikes: priorBreaker.strikes }
@@ -413,7 +392,20 @@ export function runVerify(options, deps = {}) {
     return { exitCode: 0, ok: true, breakerOpen: false, profile, text: `PROBED | stacks=${profile.stacks.join(",") || "unknown"} | ${cmdList}${noteText}` };
   }
 
-  const rawCommands = resolveVerifyCommands(repoRoot, options.mode, options.command, craftConfig, options.checkAllScripts === true);
+  const verifyPlan = resolveVerifyPlan(repoRoot, options.mode, options.command, craftConfig, options.checkAllScripts === true);
+  const rawCommands = verifyPlan.commands;
+  if (verifyPlan.requiresTrust && options.trustCommands !== true && !isTrusted("verify-commands", repoRoot, verifyPlan.digest, { dataDir: options.dataDir }).trusted) {
+    return {
+      exitCode: 2,
+      ok: false,
+      breakerOpen: false,
+      untrusted: true,
+      digest: verifyPlan.digest,
+      source: verifyPlan.source,
+      text: `craft-verify: untrusted_configuration: ${verifyPlan.source} 验证命令未获授权，未执行。请用户在项目根目录审查后运行 craft-trust trust --kind verify-commands --root . --digest ${verifyPlan.digest}，或显式传 --cmd "<命令>" / --trust-commands 以本次授权执行。\n` +
+        wrapUntrustedDocument([wrapUntrustedBlock("verify-commands", rawCommands.join("\n"), { source: verifyPlan.source })]),
+    };
+  }
   if (rawCommands.length === 0) {
     return {
       exitCode: 2,
@@ -422,10 +414,12 @@ export function runVerify(options, deps = {}) {
       text: "craft-verify: no verification command configured (.craft/config.yaml) or detected",
     };
   }
-  let policyVerify = { scope: "incremental", mavenDisableJacocoCheck: true };
-  try {
-    policyVerify = projectPolicy(repoRoot, {}, undefined, true).verify || policyVerify;
-  } catch { /* fall back to default incremental policy */ }
+  const task = readTaskState(repoRoot, { taskId }).task;
+  let config;
+  try { config = projectPolicy(repoRoot, {}, task?.configuration); }
+  catch (error) { return invalid(error.message); }
+  const policyVerify = config.verify;
+  if (options.mutate && config.testStrategy.mutationTesting === 'off') return invalid('mutationTesting is off');
   const incrementalPlan = refineCommandsIncrementally(repoRoot, rawCommands, {
     explicitCmd: Boolean(options.command),
     full: options.full === true,
@@ -434,7 +428,10 @@ export function runVerify(options, deps = {}) {
     mode: options.mode,
     baseRef,
     changedFiles: deps.changedFiles,
+    sample: options.sample,
+    history: readTaskEvidence(repoRoot, 'verify', { taskId })?.nodeExecution,
   });
+  proof.selection = incrementalPlan.selection ?? { reason: incrementalPlan.reason };
   const envPrep = prepareVerifyEnv(repoRoot, incrementalPlan.commands, { resolveJavaHome: deps.resolveJavaHome });
   const commands = envPrep.commands;
   const extraEnv = envPrep.extraEnv;
@@ -455,11 +452,38 @@ export function runVerify(options, deps = {}) {
   const testCommands = [];
   const assertionEvidence = [];
   const nodeExecution = [];
+  const stopEvidence = (reason, status = 'unverified') => {
+    const exitCode = status === 'fail' ? 1 : 2;
+    const result = { ...proof, exitCode, status, reason, ok: false, breakerOpen: false, testCommands, assertionEvidence, nodeExecution };
+    saveOutcome(repoRoot, { at: new Date().toISOString(), commands,
+      ...buildEvidenceMeta(beforeFp, computeTargetFingerprint(repoRoot, { scope, baseRef }), status), ...result }, taskId);
+    return { ...result, text: `${status.toUpperCase()} | ${reason}` };
+  };
+  let selection, probe;
+  if (isolated || commands.some(cmd => /^node --test /u.test(cmd))) {
+    try { selection = behaviorScope(repoRoot, beforeFp, baseRef); }
+    catch (error) { return stopEvidence(error.message); }
+  }
+  if (isolated) {
+    try {
+      if (!selection?.targets.includes(isolated)) throw Error('select a changed production source');
+      probe = runSelective({ ...options, root: repoRoot, lines: selection.lines.get(isolated) });
+    } catch (error) { return stopEvidence(error.message); }
+    proof[options.regression ? 'regression' : 'mutation'] = probe;
+    if (!probe.ok) {
+      checks.behavior = probe.status;
+      checks.tests = probe.current === 'passed' ? 'pass' : probe.current === 'assertion_failed' ? 'fail' : 'unverified';
+      return stopEvidence(probe.reason ?? (options.regression ? 'regression_not_proven' : 'mutation_not_proven'), probe.status);
+    }
+  }
   for (let idx = 0; idx < commands.length; idx += 1) {
     let cmd = commands[idx];
-    let res = runAntiGaming && /^node --test /u.test(cmd)
-      ? collectAssertions(cmd, repoRoot, (directory) => execFn(cmd, repoRoot, timeoutMs, directory, extraEnv))
-      : execFn(cmd, repoRoot, timeoutMs, process.env.NODE_V8_COVERAGE, extraEnv);
+    // The isolated check already ran this exact test in a private copy. Never
+    // fall through to executing it again in the user's working directory.
+    let res = probe ? { exitCode: 0, durationMs: probe.durationMs, behaviorLinks: probe.assertions, assertionsRun: true }
+      : /^node --test /u.test(cmd)
+        ? collectAssertions(cmd, repoRoot, (directory) => execFn(cmd, repoRoot, timeoutMs, directory, extraEnv), selection?.lines)
+        : execFn(cmd, repoRoot, timeoutMs, process.env.NODE_V8_COVERAGE, extraEnv);
     let raw = [res.stdout, res.stderr, res.error].filter(Boolean).join("\n");
     if (res.exitCode !== 0) {
       const retry = detectMavenRetryAction(cmd, raw, repoRoot, {
@@ -484,21 +508,31 @@ export function runVerify(options, deps = {}) {
     if (res.assertionEvidence) assertionEvidence.push(res.assertionEvidence);
     totalDurationMs += res.durationMs;
     deps.beforePersist?.();
+    const kind = /^node --check /u.test(cmd) ? 'syntax'
+      : /^(?:mvn test-compile|(?:gradle|\.\/gradlew) testClasses|go vet|python3? -m py_compile|(?:npx )?tsc)\b/u.test(cmd) ? 'compile'
+      : /^(?:node --test|(?:python3? -m )?pytest|go test|(?:npx )?(?:vitest|jest)|(?:npm|pnpm|yarn|mvn|gradle|\.\/gradlew) test)\b/u.test(cmd) ? 'tests' : 'command';
+    const observed = probe?.passed > 0 || /(?:\b[1-9]\d* passed\b|(?:ℹ|#) pass [1-9]\d*\b|^ok\s+\S+\s+[\d.]+s|Tests run: [1-9]\d*, Failures: 0, Errors: 0)/mu.test(raw);
+    const skipped = /(?:\b[1-9]\d* (?:skipped|deselected|todo|pending|xfailed)\b|(?:ℹ|#) (?:skipped|todo|cancelled) [1-9]\d*\b|#\s*(?:skip|todo)\b(?!\s+0\b)|--- SKIP:|\[no tests to run\]|Skipped: [1-9]\d*)/imu.test(raw);
+    const status = res.exitCode !== 0 ? 'fail' : kind === 'tests' && (!observed || skipped) ? 'unverified' : 'pass';
+    proof.executed.push({ command: cmd, kind, status, exitCode: res.exitCode });
+    checks[kind] = status;
     // Only link explicit test files from successful runner invocations reporting actual passes.
-    if (res.exitCode === 0 && res.assertionsRun !== false && !/(?:\b[1-9]\d* (?:skipped|deselected|todo|pending|xfailed)\b|(?:ℹ|#) (?:skipped|todo|cancelled) [1-9]\d*\b|#\s*(?:skip|todo)\b(?!\s+0\b)|--- SKIP:|\[no tests to run\])/imu.test(raw) &&
+    if (status === 'pass' && res.assertionsRun !== false && !skipped &&
         /^(?:node --test |(?:python3? -m )?pytest |go test |(?:npx )?(?:vitest|jest) )/u.test(cmd) &&
-        !/[;&|<>\x60$\r\n]|--(?:test-name-pattern|test-skip-pattern|test-only|test-shard|grep|filter|shard|changedSince|onlyChanged|collect-only|listTests|testNamePattern)|\s-(?:[kt]|m(?!\s+pytest\b)|(?:run|skip)\b)/u.test(cmd) && /(?:\b[1-9]\d* passed\b|(?:ℹ|#) pass [1-9]\d*\b|^ok\s+\S+\s+[\d.]+s)/mu.test(raw)) {
+        !/[;&|<>\x60$\r\n]|--(?:test-name-pattern|test-skip-pattern|test-only|test-shard|grep|filter|shard|changedSince|onlyChanged|collect-only|listTests|testNamePattern)|\s-(?:[kt]|m(?!\s+pytest\b)|(?:run|skip)\b)/u.test(cmd) && observed) {
       testCommands.push(cmd);
       if (res.nodeExecution) nodeExecution.push(res.nodeExecution);
+      if (res.assertionsRun && res.behaviorLinks) proof.behaviorLinks.push(...res.behaviorLinks);
     }
     combinedRaw += `${raw}\n`;
     if (res.exitCode !== 0) {
       const saved = persistRawVerifyLog(repoRoot, raw, new Date(), taskId);
       const dehydrated = dehydrateFailureLog(raw, { maxLines: maxLogLines });
       const breaker = recordBreakerFailure(breakerRoot, dehydrated.signature, { limit: strikeLimit });
-      const header = `FAIL | ${cmd} (exit ${res.exitCode}, ${(res.durationMs / 1000).toFixed(2)}s, strike ${breaker.strikes}/${strikeLimit})`;
+      const header = `FAIL | exit ${res.exitCode}, ${(res.durationMs / 1000).toFixed(2)}s, strike ${breaker.strikes}/${strikeLimit}`;
       const pointer = formatFullLogPointer(saved.relativePath, dehydrated.totalLines);
-      const bodyLines = [header, ...dehydrated.lines, pointer];
+      const output = wrapUntrustedBlock("verify", [cmd, ...dehydrated.lines].join("\n"), { source: "command-output" });
+      const bodyLines = [header, wrapUntrustedDocument([output]), pointer];
       if (activeCtxIds.length > 0) {
         bodyLines.push(`ctx_session: ${activeCtxIds.join(",")} (if misleading, identify the specific --ids before feedback)`);
       }
@@ -624,9 +658,26 @@ export function runVerify(options, deps = {}) {
     }
   }
 
+  if (checks.tests === 'pass') {
+    try {
+      if (selection === undefined) selection = behaviorScope(repoRoot, beforeFp, baseRef);
+      behaviorEvidence(repoRoot, proof, config, selection, options);
+    } catch (error) { return stopEvidence(error.message); }
+  }
+  const requiredMutation = options.mutationReport || (config.testStrategy.mutationTesting === 'always' && proof.quality?.selected.length);
+  if (requiredMutation && proof.mutation?.status !== 'pass') {
+    const status = proof.mutation?.status ?? 'unverified';
+    checks.behavior = status;
+    return stopEvidence(proof.mutation?.reason ?? 'mutation_not_proven', status);
+  }
   if (options.coverage) {
     const covGate = deps.coverageGate ?? runCoverageGate;
+    const current = computeTargetFingerprint(repoRoot, { scope, baseRef });
+    const verified = checks.tests === 'pass' && checks.behavior === 'pass' && !incrementalPlan.noMappedTests &&
+      beforeFp.ok && current.ok && current.digest === beforeFp.digest && current.baseSha === beforeFp.baseSha && current.branch === beforeFp.branch;
     const covRes = covGate({
+      verifyReceipt: verified ? { ...proof, scope, taskId, baseSha: beforeFp.baseSha, branch: beforeFp.branch,
+        diffHash: beforeFp.digest, status: 'pass', ok: true, exitCode: 0 } : undefined,
       coverage: options.coverage,
       root: repoRoot,
       base: baseRef,
@@ -634,14 +685,16 @@ export function runVerify(options, deps = {}) {
       taskId,
       diff: null,
       includeUntracked: options.includeUntracked === true,
-      ...readTaskState(repoRoot, { taskId }).task?.thresholds,
+      ...task?.thresholds,
     });
     if (covRes.exitCode !== 0) {
       const afterFp = computeTargetFingerprint(repoRoot, { scope, baseRef });
+      if (afterFp.digest !== beforeFp.digest) checks.behavior = 'unverified';
       saveOutcome(repoRoot, {
         at: new Date().toISOString(),
         ok: false,
         exitCode: covRes.exitCode,
+        coverageFailure: !!covRes.report,
         commands,
         recoveredFromFailure: false,
         ctxSessionIds: activeCtxIds,
@@ -655,6 +708,7 @@ export function runVerify(options, deps = {}) {
   const afterFp = computeTargetFingerprint(repoRoot, { scope, baseRef });
   const evidenceMeta = buildEvidenceMeta(beforeFp, afterFp, "pass");
   const nowIso = new Date().toISOString();
+  if (!afterFp.ok || evidenceMeta.mutatedDuringRun || beforeFp.branch !== afterFp.branch || beforeFp.baseSha !== afterFp.baseSha) checks.behavior = 'unverified';
   if (evidenceMeta.mutatedDuringRun) {
     saveOutcome(repoRoot, {
       at: nowIso,
@@ -684,6 +738,21 @@ export function runVerify(options, deps = {}) {
     };
   }
 
+  if (incrementalPlan.noMappedTests || proof.executed.some(item => item.status === 'unverified')) {
+    checks.tests = 'unverified';
+    const reason = incrementalPlan.noMappedTests ? 'no_mapped_tests' : 'missing_test_results';
+    const result = { ...proof, ok: false, exitCode: 2, status: 'unverified', reason, breakerOpen: false };
+    saveOutcome(repoRoot, { at: nowIso, commands, ...evidenceMeta, ...result, testCommands, assertionEvidence, nodeExecution }, taskId);
+    return { ...result, text: `UNVERIFIED | ${reason} | ${incrementalPlan.notes.join(' | ')}` };
+  }
+  // The legacy command result is distinct from delivery evidence. Preserve the
+  // command's exit status, but never allow a partial test to certify a mapped change.
+  if (checks.tests === 'pass' && checks.behavior !== 'pass') {
+    if (config.testStrategy.requireBehaviorAssertions && (!selection || selection.targets.length)) testCommands.length = 0;
+    if (isolated || options.mutationReport || requiredMutation || proof.quality?.findings.some(f => f.rule === 'production-test-branch')) {
+      return stopEvidence(proof.quality?.findings[0]?.rule ?? 'missing_behavior_assertions', checks.behavior);
+    }
+  }
   resetBreaker(breakerRoot);
   const capturedDraft = priorFailure ? appendRecoveryDraft(repoRoot, priorFailure, commands, nowIso, taskId) : null;
   saveOutcome(repoRoot, {
@@ -699,11 +768,14 @@ export function runVerify(options, deps = {}) {
     nodeExecution,
     antiGaming: runAntiGaming,
     retirement,
-    ctxUseId: options.ctxUseId,
+    ctxUseId: checks.behavior === 'pass' ? options.ctxUseId : undefined,
   }, taskId);
   const summary = summarizePassCount(combinedRaw, commands.length);
   const passBase = formatVerifyPass(summary, totalDurationMs);
   const passParts = [passBase, ...incrementalPlan.notes, ...envNotes];
+  if (proof.quality) passParts.push(`behavior=${checks.behavior}`);
+  if (proof.regression) passParts.push(`regression=${proof.regression.status}`);
+  if (proof.mutation) passParts.push(`mutation=${proof.mutation.status}`);
   const simplicityFindings = deps.simplicityScan
     ? deps.simplicityScan(repoRoot, baseRef)
     : scanDiffSimplicity(repoRoot, baseRef);
@@ -733,6 +805,7 @@ export function runVerify(options, deps = {}) {
     exitCode: 0,
     ok: true,
     breakerOpen: false,
+    ...proof,
     text: passText,
     assertionEvidence,
     nodeExecution,
@@ -750,7 +823,7 @@ export function main(argv = process.argv.slice(2)) {
     return 2;
   }
   if (options.help) {
-    process.stdout.write("Usage: craft-verify [--root DIR] [--mode all|build|lint|typecheck|test] [--cmd CMD] [--full|--incremental] [--show-env|--reset-env] [--max-lines N] [--anti-gaming|--no-anti-gaming] [--reset-breaker] [--json]\n");
+    process.stdout.write("Usage: craft-verify [--root DIR] [--mode all|build|lint|typecheck|test] [--cmd CMD] [--trust-commands] [--full|--incremental] [--sample N] [--mutate SOURCE [--max-mutants 1..5] | --regression SOURCE [--base REF] | --mutation-report FILE] [--show-env|--reset-env] [--max-lines N] [--anti-gaming|--no-anti-gaming] [--reset-breaker] [--json]\n");
     return 0;
   }
   const result = runVerify(options);

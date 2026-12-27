@@ -1,16 +1,33 @@
 # Craft Slim CLI
 
-`craft-slim -- COMMAND` 压缩差异和长日志，优先展示严重错误并保留退出码。敏感数据请使用 `--no-save`。原文缓存统一隔离保存在 `~/.craft_data/projects/<slug>/worktrees/<wtHash>/tmp/slim`（非项目目录落 `~/.craft_data/runtime/ephemeral/<hash>/tmp/slim`），**不在代码仓库或 worktree 中创建 `.craft/`**，默认最多保留 50 份且不超过 7 天。设置 `CRAFT_SLIM=off` 关闭 Hook 改写。
+`craft-slim -- COMMAND` 压缩差异和长日志，优先展示严重错误并保留退出码。原文缓存统一隔离保存在 `resolveProjectAnchor(root).worktreeTmpDir/slim`，即 `~/.craft_data/projects/<slug>/worktrees/<wtHash>/tmp/slim`（非项目目录落 `~/.craft_data/runtime/ephemeral/<hash>/tmp/slim`），**不在代码仓库或 worktree 中创建 `.craft/`**，默认最多保留 50 份且不超过 7 天。设置 `CRAFT_SLIM=off` 关闭 Hook 改写。
+
+保存开关：Hook 包装的命令默认带 `--no-save`（除非宿主环境设置 `CRAFT_SLIM_SAVE_RAW=1`）；敏感命令（密钥、token、密码、secrets/configmaps、无白名单 `--format` 的 `docker inspect` 等）无论如何都会带 `--no-save`，原始日志不落盘。直接 CLI 调用默认保存（未发现敏感内容时），`--no-save` 禁用保存，`--save` 显式开启保存。
+
+## Hook 行为与边界
+
+- Hook 只包装白名单内的单条只读/检查命令（`git diff|log|status`、`rg/grep/ag`、`ls/tree`、`find`、`pytest/eslint/tsc`、测试构建类、`kubectl get|describe|logs`、`docker ps|logs|inspect`、`gh pr|issue|run`、安全 `jq`），以及安全的 `cd <safe-dir> && <单条只读命令>`。
+- 管道、重定向、子 shell、命令链、写命令一律不改写。MCP 工具输出、编辑器读文件、子代理输出不经过 Hook，不会被脱水。
+- Hook **从不返回 `permissionDecision`（包括 `"allow"`）**：改写输入不等于授权，是否放行由宿主决定。Antigravity 返回 `overwrite.CommandLine`；Claude/Codex 返回 `hookSpecificOutput.updatedInput`，并保留宿主原始字段键（`CommandLine` / `command` / `cmd`）。
 
 ## 任务内差异
 
-设置 SC_TASK_ID 后，同一命令重复执行会比较错误行集合。added、persistent 和 absent 表示新增、持续出现和本次未见，未见不能证明恢复。设置 CRAFT_SLIM_FOCUS 为路径或关键词时优先补充最多五个匹配行。相同任务的工具可复用内容完全一致且不含关键失败的缓存。禁用保存可用 --no-save。
+设置 SC_TASK_ID 后，同一命令重复执行会比较错误行集合。added、persistent 和 absent 表示新增、持续出现和本次未见，未见不能证明恢复。设置 CRAFT_SLIM_FOCUS 为路径或关键词时优先补充最多五个匹配行。相同任务的工具可复用内容完全一致且不含关键失败的缓存。
+
+`--expand PATH` 会检查日志文件名中的任务哈希前缀。读取带任务标识的日志时，`SC_TASK_ID` 必须匹配。缺少该变量或需要跨任务读取时，须显式传 `--cross-task` 或设置 `CRAFT_SLIM_CROSS_TASK=1`。无任务标识的旧日志仍可读取。符号链接与硬链接日志一律拒绝回读。
 
 CRAFT_SLIM_INTENT 可设为 review、diagnose、search，分别优先处理差异、日志和检索结果。显式 --hint 优先。CRAFT_SLIM_CONTEXT_PCT 达到 70 时收紧输出预算，关键失败无法保留时返回完整的已清洗文本。可用相同 SC_TASK_ID 在 Usage trace 核对重复输出和回读。
 
-同一任务重复读取相同文本时，显式给出的 CRAFT_SLIM_FOCUS 优先于相同内容提示。压缩预算紧张时，优先为命中行保留位置，随后再次检查关键错误是否齐全。
+同一任务重复读取普通日志时，显式给出的 CRAFT_SLIM_FOCUS 优先于相同内容提示。压缩预算紧张时会再次检查关键错误和堆栈是否齐全。
 
-错误提取、压缩校验和重复读取共用失败识别规则，覆盖中文失败、异常、超时、权限不足、拒绝、错误和非零退出码，以及 exit status。高压缩时若无法保留关键行，返回清洗后的完整输出。规则可能保留“无错误”等否定描述。字符估算不用于核账。
+错误提取、压缩校验和重复读取共用失败识别规则：覆盖中文（失败/错误/异常/超时/崩溃/拒绝/权限不足/段错误/内存不足）、日文（エラー/失敗）、韩文（오류/실패）、常见异常类名（AssertionError、RuntimeError、NullPointerException、TypeError 等）、`FATAL/SEVERE/CRITICAL/CRIT/EMERG/PANIC`、`✗/✘/❌` 标记和非零退出码。`✔/✓/√/PASS` 开头的通过行即使测试名含 "Error" 也不会被误判为失败。高压缩时若无法保留关键行，返回清洗后的完整输出。规则可能保留“无错误”等否定描述。字符估算不用于核账。
+
+## JSON 与 grep 保留规则
+
+- JSON 数组优先保留检测到的全部失败项，包括嵌套数组中的错误和非零退出码。再按预算选取开头两条、末条及最多 8 个统计或结构离群项。错误项的 `error/message/msg/stack/reason/detail/cause/code/status/exitCode` 等字段在 600 字符内完整保留，超长字段用省略号标明。嵌套诊断内容递归到深度 5 后保留子树。
+- 错误字段仍装不下时返回完整的已清洗文本。含错误的 JSON 和 NDJSON 会保留诊断内容，重复读取、差异摘要和聚焦行都不会替换它。
+- 当非空行中至少 80% 为独立 JSON 对象或数组时，Slim 按 NDJSON 处理。压缩摘要统计 `records/errors/non2xx/omitted/unparsed/long_omitted/truncated`。超过 4096 字符且未完整展示的长行只计一次。疑似截断或格式损坏的结构化记录会标为 `[REDACTED] [truncated or invalid JSON]`，该次输出不缓存。只有结果给出 `raw` 路径时才可用 `--expand` 回读。
+- grep 命中行 ≤160 字符完整保留；更长行在已知匹配词时（`--pattern`、`CRAFT_SLIM_GREP_PATTERN` 或从命令参数推断）围绕匹配位置取约 120 字符窗口并加 `...`，未知时保留前 60 + `...` + 后 60 字符（错误/标识符常在行尾）。
 
 ## 根据实际回读调整保留量
 

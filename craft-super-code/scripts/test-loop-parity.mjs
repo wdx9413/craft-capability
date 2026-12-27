@@ -47,8 +47,9 @@ function exitClassOf(code) {
   return EXIT_CLASS_BY_CODE.get(code) ?? 'unknown';
 }
 
+import { statePath as loopRuntimeStatePath } from './loop.mjs';
 function statePath(root) {
-  return path.join(root, '.super-code', 'loop', 'state.json');
+  return loopRuntimeStatePath(root);
 }
 
 function readState(root) {
@@ -138,7 +139,7 @@ function executeRun(run, root) {
         res = cli(['tick', '--root', root]);
         break;
       case 'complete_the_work':
-        res = cli(['done', '--root', root]);
+        res = cli(['done', '--root', root, '--evidence', 'parity done']);
         break;
       case 'cancel':
         res = cli(['stop', '--root', root]);

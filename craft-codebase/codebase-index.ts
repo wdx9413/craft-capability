@@ -2,8 +2,8 @@ import { observeOperation } from 'craft-common-log/index';
 import { CodeSymbolSearchIndex, codeContextCandidates } from "./context-search.ts";
 import { codebaseUsageWeights } from "./usage-signals.ts";
 import { matchDefinitionEdges } from "./definition-query.ts";
-import { buildControlFlowGraph } from "./control-flow.ts";
-import { buildDataFlowGraph } from "./data-flow.ts";
+import { buildControlFlowGraph, controlFlowBudgetResult, CONTROL_FLOW_BUDGET_ERROR } from "./control-flow.ts";
+import { buildDataFlowGraph, dataFlowBudgetResult, DATA_FLOW_BUDGET_ERROR } from "./data-flow.ts";
 import { queryCheckpointCallers, queryCheckpointDiagnostics } from "./lsp-diagnostics-query.ts";
 import { contextAssetMatches, contextAssetRef, requiredContextRef } from 'craft-common-base/context-assets';
 import { assertContextReadCurrent, type ContextReadRef } from 'craft-common-store-local/context-access-guard';
@@ -27,6 +27,8 @@ const MAX_GRAPH_EDGES = GRAPH_BUDGET.maxEdges;
 const MAX_IMPORT_GRAPH_BYTES = GRAPH_BUDGET.maxImportBytes;
 const MAX_GRAPH_BYTES = GRAPH_BUDGET.maxGraphBytes;
 const MAX_SHARD_BYTES = 1_000_000;
+/** Cap retained query receipts per workspace on the raw records table. */
+const MAX_QUERY_RECEIPTS = 500;
 const MAX_ROUTE_BYTES = 64 * 1024 * 1024;
 const MAX_ROUTE_SHARD_BYTES = 4 * 1024 * 1024;
 const CURRENT_GRAPH_STORAGE = "sharded-v4";
@@ -336,7 +338,8 @@ export class CodebaseIndexKernel {
     if (Buffer.byteLength(JSON.stringify(input), "utf8") > MAX_IMPORT_GRAPH_BYTES) throw new Error("Analysis exceeds import graph byte budget");
     const analyzer = text(input.analyzer, "analysis.analyzer"); const analyzerVersion = text(input.analyzer_version, "analysis.analyzer_version");
     if (analyzer.length > 100 || analyzerVersion.length > 100) throw new Error("Analyzer identity exceeds budget");
-    if (!Array.isArray(input.nodes) || !input.nodes.length || input.nodes.length > MAX_GRAPH_NODES || !Array.isArray(input.edges) || input.edges.length > MAX_GRAPH_EDGES) throw new Error("Analysis nodes/edges exceed budget or are missing");
+    if (!Array.isArray(input.nodes) || !input.nodes.length || !Array.isArray(input.edges)) throw new Error("Analysis nodes/edges are missing");
+    if (input.nodes.length > MAX_GRAPH_NODES || input.edges.length > MAX_GRAPH_EDGES) throw new Error("Analysis nodes/edges exceed budget");
     const entries = new Map((checkpoint.entries as JsonObject[]).map((entry) => [String(entry.path), entry]));
     const verifiedByPath = new Map<string, VerifiedRepositorySource>();
     for (const source of verifiedSources ?? []) {
@@ -395,6 +398,7 @@ export class CodebaseIndexKernel {
       if (item.declaration_kind !== undefined && (typeof item.declaration_kind !== "string" || !item.declaration_kind.trim() || item.declaration_kind.length > 100))
         throw new Error("Analysis declaration kind must be a non-empty string of at most 100 characters");
       return { id: identifier(item.id, "node.id"), kind: item.kind, path, name: text(item.name, "node.name"), source_digest: file.digest, span: range(item.span, file), language: text(item.language, "node.language"),
+        ...(typeof item.signature_digest === "string" && /^sha256:[a-f0-9]{64}$/u.test(item.signature_digest) ? { signature_digest: item.signature_digest } : {}),
         ...(item.declaration_kind === undefined ? {} : { declaration_kind: item.declaration_kind }),
         ...(item.declaration_span === undefined ? {} : { declaration_span: range(item.declaration_span, file) }) };
     });
@@ -728,7 +732,14 @@ export class CodebaseIndexKernel {
     const flow = supportsPython
       ? analyzePythonControlFlow({ ...source, language }, { id: symbol.id, name: symbol.name, startOffset })
       : supportsJava ? analyzeJavaControlFlow(source, { id: symbol.id, name: symbol.name, startOffset })
-        : { result: buildControlFlowGraph(source.content, source.path, symbol.id, startOffset) };
+        : (() => {
+          try { return { result: buildControlFlowGraph(source.content, source.path, symbol.id, startOffset) }; }
+          catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            if (CONTROL_FLOW_BUDGET_ERROR.test(message)) return { result: controlFlowBudgetResult(message) };
+            throw error;
+          }
+        })();
     const result = controlFlowFallback(flow, supportsJava ? "java" : "python");
     return this.receipt("control_flow_query", index, workspace,
       { node_id: symbol.id, source_digest: source.digest }, { ...result, path: symbol.path, source_digest: source.digest });
@@ -753,7 +764,14 @@ export class CodebaseIndexKernel {
     const flow = supportsPython
       ? analyzePythonDataFlow({ ...source, language }, { id: symbol.id, name: symbol.name,
         startOffset: Number((symbol.span as JsonObject).start_offset) }, variable)
-      : { result: buildDataFlowGraph(source.content, source.path, symbol.id, Number((symbol.span as JsonObject).start_offset), variable) };
+      : (() => {
+        try { return { result: buildDataFlowGraph(source.content, source.path, symbol.id, Number((symbol.span as JsonObject).start_offset), variable) }; }
+        catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          if (DATA_FLOW_BUDGET_ERROR.test(message)) return { result: dataFlowBudgetResult(symbol.id, variable, message) };
+          throw error;
+        }
+      })();
     const result = dataFlowFallback(flow, language, symbol.id, variable);
     return this.receipt("data_flow_query", index, workspace,
       { node_id: symbol.id, variable, source_digest: source.digest }, { ...result, path: symbol.path, source_digest: source.digest });
@@ -980,12 +998,7 @@ export class CodebaseIndexKernel {
         throw new Error("Repository snapshot changed before index publication");
     }
     const projectGraphStore = useProjectGraph ? new ProjectGraphStore(String(workspace.root_path), String(identity.workspace_id), this.store.paths) : null;
-    if (projectGraphStore) {
-      for (const record of immutableGraphRecords) projectGraphStore.put(record.id, { ...record.payload, id: record.id, version: 1 });
-      for (const route of edgeRouteRecords) projectGraphStore.put(route.descriptor.id,
-        { ...route.payload, route_digest: route.descriptor.digest, id: route.descriptor.id, version: 1 });
-    }
-    return this.store.transaction(() => {
+    const commit = () => this.store.transaction(() => {
       if (guard) {
         const current = this.store.get("workspace", String(identity.workspace_id));
         const activation = this.store.get("codebase_activation", `codebase_activation_${identity.workspace_id}`);
@@ -1019,6 +1032,11 @@ export class CodebaseIndexKernel {
         graph_storage: projectGraphStore ? PROJECT_GRAPH_STORAGE : CURRENT_GRAPH_STORAGE, ...manifest, graph_manifest_digest: stableDigest(manifest),
         diagnostics, raw_content_stored: false });
     });
+    if (!projectGraphStore) return commit();
+    return projectGraphStore.publish([
+      ...immutableGraphRecords.map(record => ({ ...record.payload, id: record.id, version: 1 })),
+      ...edgeRouteRecords.map(route => ({ ...route.payload, route_digest: route.descriptor.digest, id: route.descriptor.id, version: 1 })),
+    ], commit);
     };
     const fence = (this.store as CraftStore & { withProjectRootWriteFence?: (root: string, operation: () => JsonObject) => JsonObject }).withProjectRootWriteFence;
     return useProjectGraph && fence ? fence.call(this.store, String(workspace.root_path), () => {
@@ -1248,7 +1266,9 @@ export class CodebaseIndexKernel {
       }
     }
     for (const file of files) {
-      const source = fileNodes.get(file.path)!; const imports = /\b(?:import|export)\s+(?:[^"']*?\s+from\s+)?["']([^"']+)["']/gu;
+      const source = fileNodes.get(file.path)!;
+      // Bound the import clause and avoid matching the same whitespace in two quantifiers.
+      const imports = /\b(?:import|export)(?=\s)(?:[^"';]{0,4096}?\bfrom)?\s+["']([^"']+)["']/gu;
       for (const match of file.content.matchAll(imports)) {
         const specifier = String(match[1]); const target = this.resolveImport(file.path, specifier, fileNodes); if (!target) { diagnostics.push({ kind: "unresolved_import", path: file.path, specifier, source_span: span(file.content, Number(match.index), String(match[0]).length) }); continue; }
         const sourceSpan = span(file.content, Number(match.index), String(match[0]).length); edges.push({ id: edgeId("imports", source.id, target.id, sourceSpan), kind: "imports", from_node_id: source.id, to_node_id: target.id, provenance: "extracted", confidence: "high", source_span: sourceSpan });
@@ -1267,11 +1287,27 @@ export class CodebaseIndexKernel {
     const candidates = [raw, ...["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"].map((ext) => `${raw}.${ext}`), ...["ts", "tsx", "js", "jsx"].map((ext) => `${raw}/index.${ext}`)]; return candidates.map((candidate) => files.get(candidate)).find((node) => node !== undefined);
   }
   private node(nodes: readonly Node[], id: string): Node { const node = nodes.find((candidate) => candidate.id === id); if (!node) throw new Error("Codebase node is not in index"); return node; }
+  prune(args: JsonObject): JsonObject {
+    const workspaceId = identifier(args.workspace_id, "workspace_id");
+    this.store.get("workspace", workspaceId);
+    return this.store.transaction(database => ({ workspace_id: workspaceId, limit: MAX_QUERY_RECEIPTS,
+      removed: this.trimReceipts(database, workspaceId) }));
+  }
+
+  private trimReceipts(database: CraftStore["database"], workspaceId: string): number {
+    const result = database.prepare(`DELETE FROM records WHERE rowid IN (
+      SELECT rowid FROM records WHERE kind='codebase_query_receipt' AND json_extract(payload_json,'$.workspace_id')=?
+      ORDER BY rowid DESC LIMIT -1 OFFSET ?)`)
+      .run(workspaceId, MAX_QUERY_RECEIPTS);
+    return Number(result.changes);
+  }
+
   private receipt(kind: string, index: JsonObject, workspace: JsonObject, query: JsonObject, result: JsonObject): JsonObject {
     const identity = { kind, index_id: index.id, index_revision_digest: index.identity_digest, workspace_id: workspace.id, query, result_digest: stableDigest(result) }; const receiptId = `codebase_receipt_${stableDigest(identity).slice(-20)}`;
-    return this.store.transaction(() => {
+    return this.store.transaction((database) => {
       const existing = this.store.find("codebase_query_receipt", receiptId);
       const receipt = existing ?? this.store.create("codebase_query_receipt", receiptId, { ...identity, receipt_digest: stableDigest(identity), content_free: true, analyzer: index.analyzer, analysis: index.analysis });
+      this.trimReceipts(database, String(workspace.id));
       return { ...result, receipt, index: this.indexStatus(index, workspace) };
     });
   }

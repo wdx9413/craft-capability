@@ -9,11 +9,12 @@ import { writeTaskState, readTaskState, getTaskDir } from './lib/task-state.mjs'
 import { learning, notice, toolEvent } from './lib/events.mjs';
 import { runDelivery } from './lib/advance.mjs';
 import { dispatch, taskGoal } from './lib/dispatch.mjs';
+import { isolatedState } from './fixtures/isolated-state.mjs';
 
 function workspace(t) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'events-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
-  const env = { HOME: root, XDG_STATE_HOME: root, SC_TASK_ID: 'job', CRAFT_TRACE: 'off', PATH: process.env.PATH };
+  const env = { ...isolatedState, SC_TASK_ID: 'job', CRAFT_TRACE: 'off', PATH: process.env.PATH };
   const git = (...args) => execFileSync('git', args, { cwd: root, env });
   git('init', '-q', '-b', 'feature');
   git('-c', 'user.name=test', '-c', 'user.email=test', 'commit', '--allow-empty', '-qm', 'base');
@@ -76,6 +77,8 @@ test('only correction category persists, delivery refreshes scoped facts and blo
   const from = { repo: 0, index: 0, line: 1 };
   const runtime = { edges: [{ from, to: { ...from, index: 1 }, count: 7 }] };
   const file = '.craft/runtime.json';
+  assert.equal(fs.existsSync(path.join(root, '.craft')), false);
+  fs.mkdirSync(path.join(root, '.craft'));
   fs.writeFileSync(path.join(root, file), JSON.stringify({ task: 'job', revision: result.revision, nodes: [], runtime }));
   const observed = runDelivery(root, task.taskId, undefined, undefined, file);
   assert.ok(observed.impact.business.intelligence.services.some((edge) => edge.count === 7));

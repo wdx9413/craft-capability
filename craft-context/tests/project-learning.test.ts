@@ -14,7 +14,8 @@ test('project storage follows the git common directory and migrates only on appl
     globalDir = path.join(base, 'user');
   const store = (root: string) => new CraftContextStore(root, { globalDir });
   fs.mkdirSync(main);
-  const legacy = store(main).tierDir('local');
+  const legacy = path.join(main, '.craft', 'context', 'local');
+  fs.mkdirSync(legacy, { recursive: true });
   const entry = store(main).upsert({
     member: 'memory', confirmedByUser: true,
     concept: 'rule',
@@ -186,7 +187,12 @@ test('unverified identity, symlink roots and malformed migrations fail closed', 
   const globalDir = path.join(base, 'user');
   fs.mkdirSync(root);
   const store = () => new CraftContextStore(root, { globalDir });
-  assert.equal(store().withWriter(() => fs.existsSync(globalDir)), false);
+  const globalLock = `${globalDir}.context-writer.lock`;
+  assert.equal(store().withWriter(() => {
+    assert.equal(JSON.parse(fs.readFileSync(path.join(globalLock, 'owner.json'), 'utf8')).pid, process.pid);
+    return fs.existsSync(globalDir);
+  }), false);
+  assert.equal(fs.existsSync(globalLock), false);
   fs.mkdirSync(path.join(root, '.git'));
   assert.throws(store, /Cannot verify/);
   fs.rmdirSync(path.join(root, '.git'));
@@ -337,7 +343,8 @@ test('a bound recovery becomes trial and an independent adopted verification pro
   assert.ok(store.forget(trial.id, true).applied);
   fs.writeFileSync(drafts, JSON.stringify({ taskId: 'A', headline: 'private error message', command: 'node --test', at }));
   fs.utimesSync(drafts, new Date(), new Date(Date.now() + 1000));
-  fs.unlinkSync(path.join(dir, 'ctx-distill-state.json'));
+  const distillState = path.join(store.runtimeTmpDir(), 'ctx-distill-state.json');
+  if (fs.existsSync(distillState)) fs.unlinkSync(distillState);
   store.capturePending('A');
   store.capturePending();
   store.capturePending('A');
@@ -458,8 +465,11 @@ test('private reviews bind generic text and scope before independent projects ca
   assert.equal(apply().exitCode, 1);
   const file = path.join(globalDir, fs.readdirSync(globalDir).find((name) => name.startsWith('review-'))!);
   const raw = fs.readFileSync(file, 'utf8');
-  fs.chmodSync(file, 0o644);
-  assert.throws(() => portableRule(globalDir, summary), /Unsafe/);
+  // POSIX chmod makes a file group/other readable; Windows ACLs ignore mode bits.
+  if (process.platform !== 'win32') {
+    fs.chmodSync(file, 0o644);
+    assert.throws(() => portableRule(globalDir, summary), /Unsafe/);
+  }
   fs.chmodSync(file, 0o600);
   fs.writeFileSync(file, raw.replace('输入条件一致', '有失败样本'));
   assert.throws(() => portableRule(globalDir, summary), /changed/);

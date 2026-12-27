@@ -32,10 +32,12 @@ function runHook(input, env = {}, args = []) {
     encoding: "utf8",
     stdio: ["pipe", "pipe", "ignore"],
     // Fixtures select the host explicitly, independent of the parent terminal.
-    env: { ...process.env, CODEX_SANDBOX: "", CODEX_THREAD_ID: "", CLAUDE_PLUGIN_ROOT: "", CLAUDECODE: "", ...env },
+    env: { ...process.env, CRAFT_DATA_DIR: path.join(tmp, "data"), CRAFT_TRACE_DIR: path.join(tmp, "trace"), CODEX_SANDBOX: "", CODEX_THREAD_ID: "", CLAUDE_PLUGIN_ROOT: "", CLAUDECODE: "", ...env },
     cwd: tmp,
   });
-  return JSON.parse(result.trim() || "{}");
+  const decision = JSON.parse(result.trim() || "{}");
+  assert.notEqual(decision.hookSpecificOutput?.permissionDecision, "allow");
+  return decision;
 }
 
 function bashEvent(command, extra = {}) {
@@ -62,6 +64,23 @@ function expectDecision(command, expected, env = {}) {
     assert.ok(json.hookSpecificOutput.permissionDecisionReason.length > 0);
   }
 }
+
+test("信任库只允许用户在终端授权，agent 可以查询摘要", () => {
+  expectDecision("craft-trust approve-policy --root .", "deny");
+  expectDecision('node "plugin/bin/craft-trust.mjs" trust --kind verify-commands', "deny");
+  expectDecision("node shared/trust-cli.mjs approve-policy", "deny");
+  expectDecision("craft-trust digest --kind quality-gate", "allow");
+  expectDecision('node "plugin/bin/craft-ctx.mjs" sync apply --confirm-share', 'ask');
+  expectDecision('craft-ctx publish apply --confirm-share', 'ask');
+  expectDecision('craft-ctx restore apply --confirm-import', 'ask');
+  expectDecision('craft-ctx sources list', 'allow');
+  expectDecision('craft-ctx curate apply --public --confirm-personal --confirm-public', 'ask');
+  expectDecision('craft-ctx documents-git diff --target handbook', 'allow');
+  expectDecision('craft-ctx documents-git commit --target handbook --confirm-commit', 'ask');
+  expectDecision('craft-ctx documents-git push --target handbook --confirm-push', 'ask');
+  expectDecision('node craft-context/cli.ts sync apply --confirm-share', 'ask');
+  expectDecision('node other/cli.ts sync apply', 'allow');
+});
 
 test("catastrophic 命令硬 deny", () => {
   for (const command of [

@@ -107,7 +107,10 @@ export interface MappingPreview { rule: string; digest: string; preview: string 
 function sessionDirectory(root: string, host: VaultHost | undefined, sessionHash: string): string {
   if (!/^[a-f0-9]{64}$/.test(sessionHash)) throw new Error("Invalid session hash");
   let directory = root;
-  if (host !== undefined) directory = join(root, host);
+  if (host !== undefined) {
+    if (!isValidVaultHost(host)) throw new Error("Invalid vault Host");
+    directory = join(root, host);
+  }
   directory = join(directory, sessionHash);
   if (!existsSync(directory)) throw new Error("Unknown session directory");
   if (!isPrivateDirectory(lstatSync(directory))) throw new Error("Unsafe vault directory");
@@ -177,6 +180,32 @@ function sweep(root: string, now = Date.now()): void {
   try { writeFileSync(marker, "", { mode: 0o600 }); } catch { /* Best effort. */ }
 }
 
+function ensureSessionDirectory(root: string, session: string, host?: VaultHost): string {
+  if (!session) throw new Error("Missing session identity");
+  privateDirectory(root);
+  if (host !== undefined) {
+    if (!isValidVaultHost(host)) throw new Error("Invalid vault Host");
+    root = join(root, host);
+    privateDirectory(root);
+  }
+  sweep(root);
+  const directory = join(root, createHash("sha256").update(session).digest("hex"));
+  privateDirectory(directory);
+  return directory;
+}
+
+/** Independent hook processes compete for one empty marker, without creating a mapping key. */
+export function firstSessionFailure(root: string, session: string, host: VaultHost): boolean {
+  let marker: string | undefined;
+  try {
+    marker = join(ensureSessionDirectory(root, session, host), ".failure-notified");
+    writeFileSync(marker, "", { flag: "wx", mode: 0o600 });
+    return true;
+  } catch (error) {
+    return !marker || (error as NodeJS.ErrnoException).code !== "EEXIST";
+  }
+}
+
 export class TokenVault {
   private readonly directory: string;
   /** Directory name for this session: the hash the review CLI needs, never the session id. */
@@ -189,17 +218,8 @@ export class TokenVault {
   private readonly log: string;
   private closed = false;
   constructor(root: string, session: string, host?: VaultHost) {
-    if (!session) throw new Error("Missing session identity");
-    privateDirectory(root);
-    if (host !== undefined) {
-      if (!isValidVaultHost(host)) throw new Error("Invalid vault Host");
-      root = join(root, host);
-      privateDirectory(root);
-    }
-    this.directory = join(root, createHash("sha256").update(session).digest("hex"));
+    this.directory = ensureSessionDirectory(root, session, host);
     this.sessionHash = basename(this.directory);
-    privateDirectory(this.directory);
-    sweep(root);
     this.publishKey();
     this.key = readPrivate(join(this.directory, "key"));
     if (this.key.length !== 32) throw new Error("Invalid vault key");

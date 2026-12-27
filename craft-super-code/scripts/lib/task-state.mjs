@@ -1,5 +1,6 @@
-import { projectPolicy } from './project-policy.mjs';
+import { coverageForPath, projectPolicy } from './project-policy.mjs';
 import { baselineProblem } from './source-baseline.mjs';
+import { recordRepair } from './repair-budget.mjs';
 import { targets } from './progress.mjs';
 import { inspectStages } from './lifecycle.mjs';
 import { productStatus } from './delivery.mjs';
@@ -84,9 +85,9 @@ function readJsonSafe(filePath) {
 }
 
 function writeJsonAtomic(filePath, data) {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
   const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}\n`, "utf8");
+  fs.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600, flag: 'wx', flush: true });
   fs.renameSync(tmpPath, filePath);
 }
 
@@ -208,8 +209,6 @@ export function readTaskState(root, options = {}) {
   const nowMs = options.nowMs ?? Date.now();
   const ttlMs = options.ttlMs ?? TASK_TTL_MS;
   const currentBranch = options.currentBranch !== undefined ? options.currentBranch : getCurrentBranch(resolvedRoot);
-  const tmpDir = resolveRuntimeTmpDir(resolvedRoot);
-
   let task = null;
   let source = "none";
   let taskId = options.taskId ? sanitizeTaskId(options.taskId) : null;
@@ -333,6 +332,7 @@ export function writeTaskState(root, input, options = {}) {
     lifecycle: input.lifecycle ?? prev?.lifecycle,
     strictLifecycle: input.strictLifecycle ?? prev?.strictLifecycle,
     retrospective: planChanged ? ['replan'] : prev?.retrospective,
+    repair: planChanged ? undefined : prev?.repair,
     approvedPlanHash,
     approvedAt: approved ? nowIso : null,
     gate: input.gate || prev?.gate || "plan",
@@ -396,7 +396,7 @@ export function updateDeliveryStatus(root, deliveryStatus, options = {}) {
   const legacyPath = findRuntimeFile(resolvedRoot, "task-gate.json");
   const legacy = readJsonSafe(legacyPath);
   if (legacy && (!stateInfo.taskId || !legacy.taskId || legacy.taskId === stateInfo.taskId)) {
-    writeJsonAtomic(legacyPath, { ...legacy, deliveryStatus, updatedAt: nowIso });
+    writeJsonAtomic(path.join(tmpDir, 'task-gate.json'), { ...legacy, deliveryStatus, updatedAt: nowIso });
   }
   return nextTask;
 }
@@ -427,7 +427,8 @@ export function recordTaskEvidence(root, kind, receipt, options = {}) {
       const deliveryStatus = kind === "verify" && enriched.exitCode === 3 ? "handed_off" : taskState.deliveryStatus;
       const retrospective = new Set(taskState.retrospective);
       if (receipt.ok === false || receipt.verdict === 'FINDINGS') retrospective.add(kind);
-      writeJsonAtomic(statePath, { ...taskState, retrospective: [...retrospective], evidence, deliveryStatus });
+      const repair = recordRepair(taskState, kind, enriched);
+      writeJsonAtomic(statePath, { ...taskState, repair, retrospective: [...retrospective], evidence, deliveryStatus });
     }
   }
   return enriched;
@@ -463,14 +464,20 @@ export function bumpTaskReworkCounter(root, key, maxRounds, options = {}) {
 export function clearTaskReworkCounter(root, options = {}) {
   const resolvedRoot = path.resolve(root);
   const taskId = options.taskId ? sanitizeTaskId(options.taskId) : null;
-  const paths = [path.join(resolveRuntimeTmpDir(resolvedRoot), "stop-rework.json"), path.join(resolvedRoot, ".craft", "tmp", "stop-rework.json")];
+  const paths = [path.join(resolveRuntimeTmpDir(resolvedRoot), "stop-rework.json")];
   if (taskId) paths.push(path.join(getTaskDir(resolvedRoot, taskId), "stop-rework.json"));
   for (const p of paths) {
     if (fs.existsSync(p)) fs.rmSync(p, { force: true });
   }
 }
 
-export function checkReceiptFreshness(receipt, { fp, currentBranch, taskId }) {
+export function resolveCoverageBase(root, ref) {
+  const result = spawnSync('git', ['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`],
+    { cwd: root, encoding: 'utf8', windowsHide: true, timeout: 3000 });
+  return result.status === 0 ? result.stdout.trim() : null;
+}
+
+export function checkReceiptFreshness(receipt, { fp, currentBranch, taskId, root }) {
   const reasons = [];
   if (receipt.mutatedDuringRun === true || (receipt.beforeDigest && receipt.afterDigest && receipt.beforeDigest !== receipt.afterDigest)) {
     reasons.push("mutated_during_run");
@@ -484,6 +491,12 @@ export function checkReceiptFreshness(receipt, { fp, currentBranch, taskId }) {
   if (receipt.scope && receipt.scope !== fp.scope) {
     reasons.push("scope_mismatch");
   }
+  // Older coverage receipts copied HEAD into baseSha even when diff used another ref.
+  const customBase = receipt.base && receipt.base !== 'HEAD' && receipt.base !== fp.baseSha;
+  if ((receipt.baseSha !== undefined && receipt.baseSha !== fp.baseSha) || receipt.base === null ||
+      (customBase && fp.scope !== 'commit' && (!root || resolveCoverageBase(root, receipt.base) !== fp.baseSha))) {
+    reasons.push('base_mismatch');
+  }
   const recordedHash = receipt.diffHash ?? receipt.afterDigest ?? null;
   if (!recordedHash || !fp.digest || recordedHash !== fp.digest) {
     reasons.push("stale_diff_hash");
@@ -491,6 +504,80 @@ export function checkReceiptFreshness(receipt, { fp, currentBranch, taskId }) {
   return { fresh: reasons.length === 0, reasons, recordedHash };
 }
 
+const coverageMetrics = ['lines', 'branches'];
+
+function validCounts(row) {
+  return coverageMetrics.every(key => {
+    const item = row[key];
+    return Number.isSafeInteger(item?.total) && Number.isSafeInteger(item.covered) &&
+      item.covered >= 0 && item.covered <= item.total && item.status !== 'unverified';
+  }) && row.lines.total > 0;
+}
+
+function meetsPair(row, thresholds) {
+  return meetsThreshold(row.lines.covered, row.lines.total, thresholds.lineThreshold) &&
+    meetsThreshold(row.branches.covered, row.branches.total, thresholds.branchThreshold);
+}
+
+export function hasBehavior(verify, taskState, fp) {
+  return taskState.effectiveApproved && verify?.taskId === taskState.taskId && verify.ok === true && verify.diffHash === fp.digest &&
+    verify.status === 'pass' && verify.exitCode === 0 && verify.checks?.tests === 'pass' && verify.checks.behavior === 'pass' &&
+    verify.scope === fp.scope && verify.branch === fp.branch && verify.baseSha === fp.baseSha && fp.baseSha === taskState.task.baseSha &&
+    checkReceiptFreshness(verify, { fp, currentBranch: fp.branch, taskId: taskState.taskId }).fresh;
+}
+
+// Recompute the decision on delivery: a stored waiver is never proof of a current assertion.
+export function coverageDecision(report, config, { fp, taskState, verify }) {
+  const incomplete = { status: 'unverified', reason: 'incomplete_coverage' };
+  if (report.status === 'unverified' || report.missingDiffFiles?.length || report.missingFiles?.length || report.staleReports?.length ||
+      report.missingLineData?.length || report.missingBranchData?.length) return incomplete;
+  const files = classifyChangedFiles(null, { fingerprint: fp }).executableFiles;
+  const excluded = new Set(Array.isArray(report.excluded) ? report.excluded : []);
+  if (report.executedTests?.length && (!hasBehavior(verify,taskState,fp) || !Array.isArray(verify.behaviorLinks) ||
+      !report.executedTests.every(test => verify.behaviorLinks.some(link => link.test === test && !excluded.has(link.file))))) return incomplete;
+  if (report.status === 'not_applicable' && report.lines?.total === 0 && report.branches?.total === 0 && files.every(file => excluded.has(file))) {
+    return { status: 'not_applicable', reason: 'no_executable_changes' };
+  }
+  if (!validCounts(report)) return incomplete;
+  const groups = report.groups;
+  const failed = { status: 'fail', reason: 'coverage_below_threshold' };
+  const passed = { status: 'pass', reason: 'ok' };
+  // Legacy aggregate receipts must clear every applicable floor, and never qualify for a waiver.
+  if (groups === undefined) {
+    if (report.thresholdMet !== undefined || config.riskPolicy.risk || Object.keys(config.riskPolicy.paths).length) return incomplete;
+    return files.every(file => meetsPair(report, coverageForPath(config, file).thresholds)) ? passed : failed;
+  }
+  if (!Array.isArray(groups) || !groups.length || groups.some(g => !g || !validCounts(g) || !Array.isArray(g.files) || !g.files.length)) return incomplete;
+  const measured = new Set(groups.flatMap(group => group.files));
+  if (report.base !== null && files.some(file => !measured.has(file) && !excluded.has(file))) return incomplete;
+  if (coverageMetrics.some(key => !Array.isArray(report[key].uncovered)) || [...measured].some(file => typeof file !== 'string')) return incomplete;
+  if (coverageMetrics.some(key => ['total', 'covered'].some(field =>
+    groups.reduce((n, group) => n + group[key][field], 0) !== report[key][field]))) return incomplete;
+  let thresholdMet = true, low = true;
+  for (const group of groups) {
+    for (const file of group.files) {
+      const policy = coverageForPath(config, file);
+      if (policy.risk !== group.risk) return incomplete;
+      thresholdMet &&= meetsPair(group, policy.thresholds);
+      low &&= policy.risk === 'low';
+    }
+  }
+  const { smallChangeLines, smallChangeBranches } = config.testStrategy;
+  const lines = report.lines.total < smallChangeLines;
+  const branches = report.branches.total < smallChangeBranches;
+  const { project, floor } = config.riskPolicy;
+  const hard = key => Math.max(project[key] ?? 0, floor[key] ?? 0, config.overrides[key] ?? 0);
+  const minimums = { lineThreshold: hard('lineThreshold'), branchThreshold: hard('branchThreshold') };
+  const reason = thresholdMet ? 'threshold_met' : !low ? 'not_low_risk' : !lines || !branches ? 'not_small'
+    : !meetsPair(report, minimums) ? 'explicit_floor'
+    : !report.lines.covered || (report.branches.total && !report.branches.covered) ? 'missing_hits'
+    : report.base === null || !hasBehavior(verify, taskState, fp) ? 'missing_behavior' : 'verified_low_risk';
+  const applied = reason === 'verified_low_risk';
+  const items = [...(lines ? report.lines.uncovered : []), ...(branches ? report.branches.uncovered : [])].map(item => ({ ...item, reason }));
+  if (applied && items.length !== report.lines.total - report.lines.covered + report.branches.total - report.branches.covered) return incomplete;
+  const smallChange = { lines, branches, smallChangeLines, smallChangeBranches, applied, reason, items };
+  return { ...(thresholdMet || applied ? passed : failed), thresholdMet, smallChange };
+}
 
 /**
  * Shared delivery evidence evaluator used by verify, coverage, review, stop-gate,
@@ -562,9 +649,13 @@ export function evaluateDeliveryEvidence(root, options = {}) {
     verify = { status: "unverified", reason: "missing_verify", receipt: null };
   } else {
     const fresh = checkReceiptFreshness(verifyRec, { fp, currentBranch, taskId });
-    if (verifyRec.ok !== true || verifyRec.status === "fail") {
+    if (verifyRec.checks?.behavior === 'fail') {
+      verify = { status: 'fail', reason: 'behavior_failed', receipt: verifyRec };
+    } else if (verifyRec.status === 'unverified' || (fileClasses.requiresCoverage && verifyRec.ok && verifyRec.checks && verifyRec.checks.tests !== 'pass')) {
+      verify = { status: 'unverified', reason: verifyRec.reason || 'missing_test_results', receipt: verifyRec };
+    } else if (verifyRec.ok !== true || verifyRec.status === "fail") {
       verify = { status: "fail", reason: "verify_failed", exitCode: verifyRec.exitCode ?? 1, receipt: verifyRec };
-    } else if (!fresh.fresh || verifyRec.status === "unverified") {
+    } else if (!fresh.fresh) {
       verify = { status: "unverified", reason: fresh.reasons[0] || "unverified", reasons: fresh.reasons, receipt: verifyRec };
     } else {
       verify = { status: "pass", reason: "ok", diffHash: fresh.recordedHash, receipt: verifyRec };
@@ -573,7 +664,7 @@ export function evaluateDeliveryEvidence(root, options = {}) {
 
   // 2) Coverage evaluation
   const covRequired = hasChanges && fileClasses.requiresCoverage;
-  const { lineThreshold = 100, branchThreshold = 100 } = task?.thresholds ?? {};
+  const config = task?.configuration ?? projectPolicy(resolvedRoot, task?.thresholds, undefined, true);
   let coverage;
   if (!hasChanges) {
     coverage = { status: "not_applicable", reason: "no_changes", required: false, receipt: covRec };
@@ -588,18 +679,15 @@ export function evaluateDeliveryEvidence(root, options = {}) {
     coverage = {status:'unverified', reason:'configuration_changed', required:true, receipt:covRec};
   } else if (!covRec) {
     coverage = { status: 'unverified', reason: 'missing_coverage', required: true, receipt: null };
-  } else if (covRec.ok !== true || covRec.status === "fail" || [covRec.lines,covRec.branches].some(
-    (item, index) => !Number.isSafeInteger(item?.total) || !Number.isSafeInteger(item.covered) ||
-      item.total < 0 || item.covered < 0 || item.covered > item.total ||
-      !meetsThreshold(item.covered, item.total, [lineThreshold, branchThreshold][index]),
-  ) || !(covRec.lines.total || covRec.branches.total)) {
+  } else if (covRec.status !== 'unverified' && (covRec.ok !== true || covRec.status === 'fail')) {
     coverage = { status: "fail", reason: "coverage_below_threshold", required: covRequired, receipt: covRec };
   } else {
-    const fresh = checkReceiptFreshness(covRec, { fp, currentBranch, taskId });
-    if (!fresh.fresh || covRec.status === "unverified") {
+    const fresh = checkReceiptFreshness(covRec, { fp, currentBranch, taskId, root: resolvedRoot });
+    if (!fresh.fresh) {
       coverage = { status: "unverified", reason: fresh.reasons[0] || "stale_diff_hash", reasons: fresh.reasons, required: covRequired, receipt: covRec };
     } else {
-      coverage = { status: "pass", reason: "ok", required: covRequired, diffHash: fresh.recordedHash, receipt: covRec };
+      const decision = coverageDecision(covRec, config, { fp, taskState, verify: verifyRec });
+      coverage = { ...decision, required: covRequired, diffHash: fresh.recordedHash, receipt: covRec };
     }
   }
 
@@ -624,7 +712,7 @@ export function evaluateDeliveryEvidence(root, options = {}) {
   } else {
     const nonDocFiles = fileClasses.files.filter((f) => !fileClasses.docFiles.includes(f));
     const isPureTests = nonDocFiles.length > 0 && nonDocFiles.every((f) => TEST_FILE_RE.test(f));
-    const hasHighRiskPath = nonDocFiles.some((f) => HIGH_RISK_PATH_RE.test(f))
+    const hasHighRiskPath = nonDocFiles.some(f => HIGH_RISK_PATH_RE.test(f) || coverageForPath(config, f).risk === 'critical')
       || task?.publicApiChange === true
       || task?.stateOrConcurrency === true;
     const isSmartExempt = autoReviewMode === "smart" && !task?.strictLifecycle && (

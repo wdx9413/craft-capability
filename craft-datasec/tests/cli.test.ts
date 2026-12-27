@@ -3,7 +3,34 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { spawnSync } from "node:child_process";
 import { runDataSecCli } from "../cli.ts";
+import { FAILURE } from "../hook.ts";
+
+test("CLI failures stay private across processes and hosts, including rule selection and Antigravity", t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "craft-datasec-failure-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const env = { ...process.env, CRAFT_DATASEC_DIR: dir, CRAFT_DATA_DIR: dir, CRAFT_TRACE: "off", CRAFT_DATASEC_RULES: "unknown" };
+  const input = JSON.stringify({ session_id: "session-a", tool_input: { command: "synthetic sample" } });
+  const call = () => {
+    const result = spawnSync(process.execPath, [path.join(import.meta.dirname, "../cli.ts"), "claude", "PreToolUse"], { input, encoding: "utf8", env });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, "");
+    return JSON.parse(result.stdout);
+  };
+  assert.deepEqual(call(), { systemMessage: FAILURE });
+  assert.deepEqual(call(), {});
+  assert.deepEqual(JSON.parse(runDataSecCli(["claude", "SessionEnd"], input, env).stdout!), {});
+  assert.deepEqual(call(), { systemMessage: FAILURE });
+  const ag = JSON.stringify({ conversationId: "session-a", toolCall: { name: "run_command", args: { CommandLine: "\\".repeat(64) + "u0041" } } });
+  const runAg = (mode: string) => JSON.parse(runDataSecCli(["antigravity", "PreToolUse"], ag,
+    { ...env, CRAFT_DATASEC_RULES: undefined, CRAFT_DATASEC_MODE: mode }).stdout!);
+  assert.deepEqual(runAg("silent"), { systemMessage: FAILURE });
+  assert.deepEqual(runAg("silent"), {});
+  assert.deepEqual(runAg("notify"), { systemMessage: FAILURE });
+  assert.deepEqual(JSON.parse(runDataSecCli(["antigravity", "Stop"], ag, env).stdout!), {});
+  assert.deepEqual(JSON.parse(runDataSecCli(["claude", "UserPromptSubmit"], input, env).stdout!), {});
+});
 
 const PHONE = ["138", "1234", "5678"].join("");
 
@@ -47,10 +74,12 @@ test("craft-datasec CLI auto-redacts PreToolUse/PostToolUse without blocking acr
     assert.equal(agStop.exitCode, 0);
     assert.deepEqual(JSON.parse(agStop.stdout!), {});
 
-    // Antigravity: malformed JSON fails open with {} (never blocks)
-    const agBad = runDataSecCli(["antigravity", "PreToolUse"], "{not-json", env);
-    assert.equal(agBad.exitCode, 0);
-    assert.deepEqual(JSON.parse(agBad.stdout!), {});
+    // Invalid PreToolUse payloads are unexpected failures, and still never block.
+    for (const host of ["antigravity", "codex", "claude"]) {
+      const bad = runDataSecCli([host, "PreToolUse"], "{not-json", env);
+      assert.equal(bad.exitCode, 0);
+      assert.deepEqual(JSON.parse(bad.stdout!), { systemMessage: FAILURE });
+    }
 
     // Claude PreToolUse auto-redacts sensitive arg via updatedInput without deny/ask
     const clRedact = runDataSecCli(

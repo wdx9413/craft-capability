@@ -198,10 +198,10 @@ test("craft-slim CLI args, wrapped command execution, stdin pipe, and direct ent
     assert.equal(realRun.exitCode, 0);
     assert.equal(realRun.result.text, "real-ok");
 
-    const direct = spawnSync(process.execPath, [path.resolve("craft-slim/slim.mjs"), "--help"], { encoding: "utf8" });
+    const direct = spawnSync(process.execPath, [path.join(import.meta.dirname, "slim.mjs"), "--help"], { encoding: "utf8" });
     assert.equal(direct.status, 0);
     assert.match(direct.stdout, /Usage: craft-slim/);
-    const directPipe = spawnSync(process.execPath, [path.resolve("craft-slim/slim.mjs"), "--no-save"], { input: "piped\n", encoding: "utf8" });
+    const directPipe = spawnSync(process.execPath, [path.join(import.meta.dirname, "slim.mjs"), "--no-save"], { input: "piped\n", encoding: "utf8" });
     assert.equal(directPipe.status, 0);
     assert.equal(directPipe.stdout.trim(), "piped");
   } finally {
@@ -230,16 +230,19 @@ test("craft-slim-hook safely wraps allowlisted read-only/check commands on Antig
   // Antigravity overwrite
   const ag = decideSlimHook({ toolCall: { args: { CommandLine: "git diff HEAD" } } }, { slimBin: "/bin/craft-slim.mjs" });
   assert.equal(ag.decision, undefined);
-  assert.equal(ag.overwrite.CommandLine, 'node "/bin/craft-slim.mjs" --hint diff -- git diff HEAD');
+  assert.equal(ag.overwrite.CommandLine, 'node "/bin/craft-slim.mjs" --hint diff --no-save -- git diff HEAD');
 
   // Claude updatedInput + Codex exec_command `cmd` field + default resolveSlimBin
   const cl = decideSlimHook({ tool_input: { command: "rg foo src/", timeout: 5000 } });
-  assert.equal(cl.hookSpecificOutput.permissionDecision, "allow");
-  assert.match(cl.hookSpecificOutput.updatedInput.command, /slim\.mjs" --hint grep -- rg foo src\//);
+  assert.equal(cl.hookSpecificOutput.permissionDecision, undefined);
+  assert.equal("permissionDecision" in cl.hookSpecificOutput, false);
+  assert.ok(!JSON.stringify(cl).includes('"permissionDecision"'));
+  assert.match(cl.hookSpecificOutput.updatedInput.command, /slim\.mjs" --hint grep --no-save -- rg foo src\//);
   assert.equal(cl.hookSpecificOutput.updatedInput.timeout, 5000);
   const cx = decideSlimHook({ tool_input: { cmd: "git diff HEAD" } }, { slimBin: "/bin/craft-slim.mjs" });
-  assert.equal(cx.hookSpecificOutput.permissionDecision, "allow");
-  assert.equal(cx.hookSpecificOutput.updatedInput.cmd, 'node "/bin/craft-slim.mjs" --hint diff -- git diff HEAD');
+  assert.equal(cx.hookSpecificOutput.permissionDecision, undefined);
+  assert.equal("permissionDecision" in cx.hookSpecificOutput, false);
+  assert.equal(cx.hookSpecificOutput.updatedInput.cmd, 'node "/bin/craft-slim.mjs" --hint diff --no-save -- git diff HEAD');
 
   // Raw parser & CLI wrapper
   assert.deepEqual(processRawSlimHook(""), {});
@@ -260,18 +263,18 @@ test("craft-slim-hook safely wraps allowlisted read-only/check commands on Antig
   try {
     fs.writeFileSync(path.join(fakeDir, "craft-slim.mjs"), "", "utf8");
     const bundled = decideSlimHook({ toolCall: { args: { CommandLine: "git log -n 5" } } }, { baseDir: fakeDir });
-    assert.match(bundled.overwrite.CommandLine, /craft-slim\.mjs" --hint log -- git log -n 5/);
+    assert.match(bundled.overwrite.CommandLine, /craft-slim\.mjs" --hint log --no-save -- git log -n 5/);
   } finally {
     fs.rmSync(fakeDir, { recursive: true, force: true });
   }
 
-  const directHook = spawnSync(process.execPath, [path.resolve("craft-slim/hook.mjs"), "--host", "antigravity"], {
+  const directHook = spawnSync(process.execPath, [path.join(import.meta.dirname, "hook.mjs"), "--host", "antigravity"], {
     input: JSON.stringify({ toolCall: { args: { CommandLine: "echo hi" } } }),
     encoding: "utf8",
   });
   assert.equal(directHook.status, 0);
   assert.equal(directHook.stdout.trim(), "{}");
-  const directHookNoHost = spawnSync(process.execPath, [path.resolve("craft-slim/hook.mjs")], {
+  const directHookNoHost = spawnSync(process.execPath, [path.join(import.meta.dirname, "hook.mjs")], {
     input: JSON.stringify({ tool_input: { command: "echo hi" } }),
     encoding: "utf8",
   });
@@ -451,12 +454,13 @@ test("craft-slim enforces private raw-log permissions, size cap, scoped auto-pru
       assert.equal(unignoredRes.gitignore_hint, undefined);
       assert.equal(fs.existsSync(gitignorePath), false);
       assert.equal(fs.existsSync(excludePath) ? fs.readFileSync(excludePath, "utf8") : "", excludeBefore);
-      assert.ok(checkSlimGitIgnore(gitRepo));
-      fs.writeFileSync(gitignorePath, ".craft/tmp/\n", "utf8");
+      assert.ok(unignoredRes.rawPath && path.resolve(unignoredRes.rawPath).startsWith(path.resolve(resolveProjectAnchor(gitRepo).worktreeTmpDir)));
       assert.equal(checkSlimGitIgnore(gitRepo), null);
 
-      // Throwing gitCheckFn fails open
-      assert.equal(checkSlimGitIgnore(gitRepo, () => { throw new Error("boom"); }), null);
+      // .gitignore content never produces a stale hint because logs never live in .craft/
+      fs.writeFileSync(gitignorePath, "node_modules/\n", "utf8");
+      assert.equal(checkSlimGitIgnore(gitRepo), null);
+      assert.equal(compressOutput(bigLog, { root: gitRepo, maxLines: 12, saveRaw: true, env: { CRAFT_TRACE: "off" } }).gitignore_hint, undefined);
     } finally {
       fs.rmSync(gitRepo, { recursive: true, force: true });
     }
@@ -471,19 +475,19 @@ test("craft-slim-hook supports safe cd&&cmd, expanded read-only whitelist, and -
     { toolCall: { args: { CommandLine: "cd packages/app && git diff HEAD" } } },
     { slimBin: "/bin/craft-slim.mjs" },
   );
-  assert.equal(cdSimple.overwrite.CommandLine, 'cd packages/app && node "/bin/craft-slim.mjs" --hint diff -- git diff HEAD');
+  assert.equal(cdSimple.overwrite.CommandLine, 'cd packages/app && node "/bin/craft-slim.mjs" --hint diff --no-save -- git diff HEAD');
 
   const cdQuoted = decideSlimHook(
     { tool_input: { command: 'cd "my repo/sub" && rg foo src/' } },
     { slimBin: "/bin/craft-slim.mjs" },
   );
-  assert.equal(cdQuoted.hookSpecificOutput.updatedInput.command, 'cd "my repo/sub" && node "/bin/craft-slim.mjs" --hint grep -- rg foo src/');
+  assert.equal(cdQuoted.hookSpecificOutput.updatedInput.command, 'cd "my repo/sub" && node "/bin/craft-slim.mjs" --hint grep --no-save -- rg foo src/');
 
   const cdSingleQuoted = decideSlimHook(
     { tool_input: { command: "cd 'sub dir' && git status -s" } },
     { slimBin: "/bin/craft-slim.mjs" },
   );
-  assert.equal(cdSingleQuoted.hookSpecificOutput.updatedInput.command, "cd 'sub dir' && node \"/bin/craft-slim.mjs\" --hint status -- git status -s");
+  assert.equal(cdSingleQuoted.hookSpecificOutput.updatedInput.command, "cd 'sub dir' && node \"/bin/craft-slim.mjs\" --hint status --no-save -- git status -s");
 
   // Unsafe cd rejections: path traversal, dash, shell meta, extra chains, pipes, redirects
   for (const unsafe of [
@@ -577,7 +581,7 @@ test("craft-slim-hook supports safe cd&&cmd, expanded read-only whitelist, and -
   );
   assert.equal(
     dockerSafeInspect.overwrite.CommandLine,
-    "node \"/bin/craft-slim.mjs\" --hint auto -- docker inspect --format '{{.State.Status}}' web",
+    "node \"/bin/craft-slim.mjs\" --hint auto --no-save -- docker inspect --format '{{.State.Status}}' web",
   );
 });
 test("craft-slim preserves JSON array outliers, contiguous stack frames, and adapts to context pressure", () => {
@@ -685,7 +689,7 @@ test('scoped changes and controlled raw expansion', async t => {
   const expand = async (...args) => {
     let out = '';
     const sink = { write(s) { out += s; } };
-    const code = await slimMain(['--root', root, '--expand', result.rawPath, ...args], { stdout: sink, stderr: sink });
+    const code = await slimMain(['--root', root, '--expand', result.rawPath, ...args], { stdout: sink, stderr: sink, env: opts.env });
     return { code, out };
   };
   assert.match((await expand('--lines', '131:132')).out, /compile src\/131/);
@@ -923,8 +927,8 @@ test('verified task expansions increase retention without copying cached logs or
   const env = { SC_TASK_ID: 'retention-private', CRAFT_TRACE_DIR: root, CRAFT_SLIM_FEEDBACK: 'on' };
   const raw = Array.from({ length: 400 }, (_, i) => 'progress item number ' + i).join('\n');
   const run = (args, overrides = {}) => {
-    const result = spawnSync(process.execPath, [path.resolve('craft-slim/slim.mjs'), '--root', root, ...args], {
-      input: raw, encoding: 'utf8', env: { ...env, ...overrides },
+    const result = spawnSync(process.execPath, [path.join(import.meta.dirname, 'slim.mjs'), '--root', root, ...args], {
+      input: raw, encoding: 'utf8', env: { ...process.env, ...env, ...overrides },
     });
     assert.equal(result.status, 0, result.stderr);
     return result.stdout;
@@ -933,8 +937,8 @@ test('verified task expansions increase retention without copying cached logs or
   const opts = { env, root };
   const log = path.join(root, fs.readdirSync(root).find(file => file.endsWith('.jsonl')));
   const expand = ['--expand', first.rawPath, '--lines', '100:200'];
-  run(expand, { SC_TASK_ID: 'foreign' });
-  run(expand, { SC_TASK_ID: 'foreign' });
+  run(['--cross-task', ...expand], { SC_TASK_ID: 'foreign' });
+  run(expand, { SC_TASK_ID: 'foreign', CRAFT_SLIM_CROSS_TASK: '1' });
   assert.doesNotMatch(compressOutput(raw, { root, env: { ...env, SC_TASK_ID: 'foreign' } }).text, /number 195\b/u);
   run(expand);
   const evidence = fs.readFileSync(log, 'utf8').trim().split('\n').at(-1);

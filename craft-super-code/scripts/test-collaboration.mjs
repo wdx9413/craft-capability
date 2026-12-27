@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { isolatedState } from './fixtures/isolated-state.mjs';
 import { recordTrace } from 'craft-common-base/trace';
 import { writeTaskState, readTaskEvidence } from './lib/task-state.mjs';
 
@@ -23,7 +24,7 @@ test('run proposes scoped tests without executing them and surfaces measured rer
   git('-c', 'user.name=test', '-c', 'user.email=test-local', 'commit', '-qm', 'base');
   const scopeFiles = ['calc.ts', 'order.ts', 'order.test.ts', 'other.test.ts', 'calc.test.ts', 'notes.md', 'test_notes.py'];
   writeTaskState(root, { taskId: 'demo', mode: 'manual', scopeFiles, acceptanceItems: ['price'] }, { approvePlan: true });
-  const env = { PATH: process.env.PATH, HOME: root, SC_TASK_ID: 'demo', CRAFT_TRACE_DIR: path.join(root, '.craft', 'trace') };
+  const env = { ...isolatedState, PATH: process.env.PATH, SC_TASK_ID: 'demo' };
   const run = (...args) => JSON.parse(execFileSync(process.execPath,
     [path.join(import.meta.dirname, 'craft-delivery.mjs'), 'run', '--json', ...args], { cwd: root, env }));
   assert.equal(run().action, 'implement');
@@ -34,6 +35,8 @@ test('run proposes scoped tests without executing them and surfaces measured rer
   assert.deepEqual(first.impact.candidates, ['calc.test.ts', 'order.test.ts']);
   assert.deepEqual(first.impact.indirect, ['order.test.ts']);
   assert.equal(first.impact.advisory, true);
+  assert.equal(fs.existsSync(path.join(root, '.craft')), false);
+  fs.mkdirSync(path.join(root, '.craft'));
   const plan = { task: 'demo', revision: first.revision, nodes: [] };
   write('.craft/plan.json', JSON.stringify(plan));
   assert.deepEqual(run('--file', '.craft/plan.json').planning.steps, []);

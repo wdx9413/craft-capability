@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { atomic, digest, sensitive } from './worktree-snapshot.mjs';
-import { getTaskDir, readTaskEvidence } from './task-state.mjs';
+import { readTaskEvidence } from './task-state.mjs';
 import { readBreakerState } from './circuit-breaker.mjs';
 import { Sanitizer, EXTENDED_RULES } from '@craft/capability-datasec/rules';
 
@@ -49,7 +49,7 @@ export function parseRequest(text) {
 }
 
 export function repeatedFailure(root, state) {
-  const breaker = readBreakerState(state.taskId ? getTaskDir(root, state.taskId) : root);
+  const breaker = readBreakerState(state.taskId ? { root, taskId: state.taskId } : root);
   const verify = readTaskEvidence(root, 'verify', state);
   return breaker.strikes >= 2 && breaker.lastHash && verify?.ok === false &&
     (verify.breakerTripped || verify.signature?.hash === breaker.lastHash);

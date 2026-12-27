@@ -2,7 +2,7 @@
 /**
  * bash-audit.mjs — PostToolUse(Bash) hook。
  *
- * 把已执行的敏感 Bash 命令追加到任务账本（.super-code/ledger.tsv），供事后追责。
+ * 把已执行的敏感 Bash 命令（脱敏后）追加到任务账本（~/.craft_data/.../tmp/ledger.tsv），供事后追责。
  * 只记"值得审计"的命令（版本库写操作、删除/移动/改权限、破坏性 SQL、发布部署），
  * 不记 ls/git status/npm test 这类日常命令，避免账本噪声。
  *
@@ -15,6 +15,7 @@ import { existsSync, readFileSync, writeSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import process from "node:process";
+import { Sanitizer, EXTENDED_RULES } from "@craft/capability-datasec/rules";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = resolve(HERE, "..");
@@ -76,9 +77,11 @@ async function main() {
     emit({ continue: true });
     return;
   }
+  const scan = new Sanitizer(EXTENDED_RULES, () => "[REDACTED]");
+  const safeCommand = scan.text(command.slice(0, 200));
   const result = spawnSync(process.execPath, [
     ledger, "add", "--root", root, "--kind", "evidence",
-    "--what", `bash: ${command.slice(0, 200)}`,
+    "--what", `bash: ${safeCommand}`,
     "--why", `敏感命令类别: ${kinds.join(",")}`,
     "--evidence", `exit=${input.tool_response?.exit_code ?? "unknown"}`,
   ], { encoding: "utf8", timeout: 10000, windowsHide: true, cwd: root });

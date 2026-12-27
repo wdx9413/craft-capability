@@ -3,12 +3,14 @@
   "owner": {
     "name": "Craft team"
   },
-  "description": "Read-only host token usage accounting for Claude Code and Codex",
+  "description": "Read-only token usage, cost estimation, and plugin trace health CLI (craft-usage) across Claude Code, Codex, and Google Antigravity.",
   "plugins": [
     {
       "name": "craft-usage",
       "source": "./",
-      "description": "Read-only host token usage accounting library — metadata-only plugin"
+      "description": "Read-only token usage, cost estimation, and plugin trace health CLI (craft-usage) across Claude Code, Codex, and Google Antigravity.",
+      "version": "0.46.1"
     }
-  ]
+  ],
+  "version": "0.46.1"
 }

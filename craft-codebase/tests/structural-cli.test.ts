@@ -7,6 +7,7 @@ import { detectLanguage, parseSourceStructure } from "../structural-parser.ts";
 import { StructuralCodebaseIndex } from "../structural-index.ts";
 import { runCraftCb, runCraftCbAsync } from "../cli.ts";
 import { LazyLspBroker } from "../lsp-broker.ts";
+import { digestValue, isTrusted, recordTrust } from "../../shared/trust.mjs";
 
 test("structural parser handles Java, TS/JS, Python, and Go with doc comments and annotations", () => {
   assert.equal(detectLanguage("OrderService.java"), "java");
@@ -172,10 +173,24 @@ test("craft-cb supports outline, symbol, annotation-aware read, WAL incremental 
 
     fs.mkdirSync(path.join(root, ".craft"), { recursive: true });
     fs.writeFileSync(path.join(root, ".craft", "config.yaml"), "codebase:\n  lsp:\n    java:\n      command: jdtls\n", "utf8");
-    const fakeBroker = new LazyLspBroker({ transport: async (_, method, params) => { assert.ok(params.textDocument); assert.ok(params.position); return method === "textDocument/implementation" ? [{ uri: "file:///OrderImpl.java" }] : []; } });
+    let brokerCalls = 0;
+    const fakeBroker = new LazyLspBroker({ transport: async (_, method, params) => { brokerCalls++; assert.ok(params.textDocument); assert.ok(params.position); return method === "textDocument/implementation" ? [{ uri: "file:///OrderImpl.java" }] : []; } });
+    const untrusted = await runCraftCbAsync(["impact", "createOrder", "--lsp", "--root", root, "--json"], root, fakeBroker);
+    assert.equal(untrusted.exitCode, 0);
+    assert.equal(brokerCalls, 0, "untrusted repository LSP config must never spawn a server");
+    const untrustedJson = JSON.parse(untrusted.output);
+    assert.equal(untrustedJson.lsp_status.mode, "fallback");
+    assert.equal(untrustedJson.lsp_status.reason, "untrusted_repository_lsp_config");
+    assert.equal(untrustedJson.lsp_status.repository_lsp_config_trusted, false);
+
+    // Explicit digest-based trust authorizes the configured command.
+    const cfgDigest = digestValue({ java: { command: "jdtls" } });
+    assert.equal(isTrusted("lsp", root, cfgDigest).trusted, false);
+    recordTrust("lsp", root, cfgDigest);
     const cfgLsp = await runCraftCbAsync(["impact", "createOrder", "--lsp", "--root", root], root, fakeBroker);
     assert.equal(cfgLsp.exitCode, 0);
     assert.match(cfgLsp.output, /\[lsp:java\] 1 semantic/);
+    assert.ok(brokerCalls > 0);
   } finally {
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   }

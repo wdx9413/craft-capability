@@ -1,0 +1,10 @@
+# Packaged resources retain their checkout bytes in the 0.46.1 Git release.
+# Pin the existing line endings so core.autocrlf cannot change plugin digests.
+craft-codebase/analyzers/*.java text eol=crlf
+craft-codebase/analyzers/*.py text eol=crlf
+docs/advice.md text eol=crlf
+craft-super-code/references/*.md text eol=crlf
+craft-super-code/references/orchestration-protocol.md text eol=lf
+craft-super-code/plugin-skills/*/SKILL.md text eol=crlf
+craft-super-code/plugin-skills/craft-super-code/SKILL.md text eol=lf
+craft-super-code/agents/*.md text eol=lf

@@ -36,6 +36,27 @@ export interface TokenUsage {
   readonly reasoning_tokens?: number;
 }
 
+export interface RequestAttribution {
+  readonly task: string;
+  readonly stage: string;
+  readonly agent: string;
+  /** Zero is the initial attempt. Absent means no retry evidence. */
+  readonly retry?: number;
+}
+
+export interface RequestMetadata {
+  readonly attribution?: RequestAttribution;
+  readonly provider?: string;
+  readonly traceId?: string;
+  readonly spanId?: string;
+  readonly parentSpanId?: string;
+  readonly startedAt?: string;
+  readonly endedAt?: string;
+  readonly durationMs?: number;
+  /** Gemini candidates exclude thoughts, unlike a total output count. */
+  readonly outputKind?: 'visible';
+}
+
 /**
  * One billed model response after de-duplication.
  *
@@ -43,8 +64,7 @@ export interface TokenUsage {
  * timestamp among the content blocks that repeat the same usage, so a response
  * can never be split across two hour/day buckets.
  */
-export interface UsageRecord {
-  readonly attribution?: { task: string; stage: string; agent: string };
+export interface UsageRecord extends RequestMetadata {
   readonly host: HostName;
   /** Stable de-duplication key: Claude `requestRef`/`message.id`, Codex `response_id`. */
   readonly id: string;

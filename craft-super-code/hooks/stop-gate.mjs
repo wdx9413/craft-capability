@@ -24,17 +24,21 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { recordTrace } from "craft-common-base/trace";
 import { handleContextMonitor } from './context-monitor.mjs';
-import { tickLoop } from "../scripts/craft-loop.mjs";
+import { readLoopState, tickLoop } from "../scripts/craft-loop.mjs";
+import { decideQualityGate } from "./quality-gate.mjs";
+import { wrapUntrustedBlock, wrapUntrustedDocument } from "../../shared/untrusted.mjs";
 import { readTaskEvidence, evaluateDeliveryEvidence, updateDeliveryStatus, readTaskState, bumpTaskReworkCounter, clearTaskReworkCounter } from "../scripts/lib/task-state.mjs";
 
-const DEFAULT_MAX_REWORK_ROUNDS = 3;
+import { repairPause } from '../scripts/lib/repair-budget.mjs';
+
+const DEFAULT_MAX_REWORK_ROUNDS = 2;
 
 export function decideStopGate(input, options = {}) {
   const env = options.env || process.env;
   const nowMs = options.nowMs ?? Date.now();
   const isAntigravity = options.host === "antigravity" || input?.hookEventName === "Stop" || typeof input?.terminationReason === "string";
   const allow = () => (isAntigravity ? {} : { continue: true });
-  const block = (reason) => (isAntigravity ? { decision: "continue", reason } : { decision: "block", stopReason: reason, reason });
+  const block = (reason) => (isAntigravity ? { decision: "continue", reason } : { decision: "block", reason });
 
   if (String(env.SC_STOP_GATE || "").trim().toLowerCase() === "off") return allow();
   if (isAntigravity && input?.terminationReason && input.terminationReason !== "NO_TOOL_CALL") return allow();
@@ -47,7 +51,7 @@ export function decideStopGate(input, options = {}) {
   const state = readTaskState(root, { taskId: env.SC_TASK_ID, nowMs });
   const identity = { taskId: state.taskId };
   const session = ownerFor(input, env);
-  const hasLoopFile = fs.existsSync(path.join(root, ".super-code", "loop", "state.json"));
+  const hasLoopFile = Boolean(readLoopState(root));
   const hasVerifyFile = fs.existsSync(findRuntimeFile(root, "verify-last.json"));
   const hasBreakerFile = fs.existsSync(findRuntimeFile(root, "circuit-breaker.json")) || fs.existsSync(findRuntimeFile(root, "verify-strikes.json"));
   const hasExistingBrief = Boolean(session && env.SC_CONTINUITY !== 'off' && fs.existsSync(briefFile(root, state, session, env)));
@@ -71,13 +75,25 @@ export function decideStopGate(input, options = {}) {
       process.stderr.write('[craft] brief unavailable: ' + error.message + '\n');
     }
   }
+  // A budget stop ends automatic retries, never the outstanding acceptance check.
+  const paused = state.effectiveApproved && repairPause(state.task, env);
+  if (paused) {
+    updateDeliveryStatus(root, 'handed_off', identity);
+    return isAntigravity ? { reason:paused.text } : { ...allow(), systemMessage:paused.text };
+  }
   // 2) Active bounded loop -> advance tick and continue.
   const loopTick = tickLoop(root);
   if (loopTick.action === "continue") {
-    const reason = `Super Code stop-gate: 有界循环迭代 ${loopTick.state.iteration}/${loopTick.state.maxIterations} 进行中（goal: ${loopTick.state.prompt}）。请继续推进未完成项，完成后运行 craft-loop.mjs done。`;
+    const goalData = wrapUntrustedBlock("loop goal", loopTick.state.prompt, { source: "loop-state" }, 1200);
+    const reason = `Super Code stop-gate: 有界循环迭代 ${loopTick.state.iteration}/${loopTick.state.maxIterations} 进行中。\n${wrapUntrustedDocument([goalData])}\n请继续推进未完成项，完成后运行 craft-loop.mjs done --evidence ... 或 --verify-cmd ...。`;
     recordTrace({ plugin: "craft-super-code", cmd: "stop-gate", host, outcome: "denied", durationMs: performance.now() - started, repoRoot: root, metrics: { reason: "loop_continue", iteration: loopTick.state.iteration } }, { env });
     return block(reason);
   }
+
+  // Leave time for the host's 15 s Stop hook deadline. Other events cannot trigger shell execution.
+  const quality = (input?.hook_event_name || input?.hookEventName) === "Stop"
+    ? decideQualityGate(root, env, 10000) : null;
+  if (quality?.decision === "block") return block(quality.reason);
 
   if (!state.exists && !env.SC_TASK_ID && (input?.cwd || options.root || input?.workspacePaths?.length)) {
     const last = readTaskEvidence(root, "verify");
@@ -125,6 +141,10 @@ export function decideStopGate(input, options = {}) {
   clearTaskReworkCounter(root, identity);
   recordTrace({ plugin: "craft-super-code", cmd: "stop-gate", host, outcome: "ok", durationMs: performance.now() - started, repoRoot: root, metrics: { decision: "allow" } }, { env });
   const advice = handleContextMonitor(input, { root, host, env, state, signal, stop: true });
+  if (quality?.systemMessage) {
+    const message = [quality.systemMessage, advice?.systemMessage].filter(Boolean).join("\n");
+    return isAntigravity ? { reason: message } : { ...allow(), ...advice, systemMessage: message };
+  }
   return { ...allow(), ...advice };
 }
 

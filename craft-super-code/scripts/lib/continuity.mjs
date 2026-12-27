@@ -3,6 +3,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { git, directory, atomic, digest, capture, recover, sensitive } from './worktree-snapshot.mjs';
+import { resolveRuntimeTmpDir } from './runtime-paths.mjs';
 
 const now = () => new Date().toISOString();
 const text = (value) => (sensitive(String(value)) ? '[redacted]' : String(value || '').replace(/[\r\n\x00-\x1f]+/gu, ' ').trim().slice(0, 320));
@@ -10,7 +11,13 @@ const active = (tasks, branch) => tasks.find((t) => t.branch === branch && !t.ar
 const ownerKey = (owner) => (owner ? digest(String(owner)).slice(0, 24) : null);
 const occupied = (task, owner) => task?.lease && Date.parse(task.lease.until) > Date.now() && task.lease.key !== ownerKey(owner);
 const branchOf = (root) => git(root, 'branch', '--show-current');
-const common = (root) => fs.realpathSync(git(root, 'rev-parse', '--path-format=absolute', '--git-common-dir'));
+// Windows: fs.realpathSync leaves 8.3 short names (ADMINI~1) unexpanded while
+// git and fs.realpathSync.native return long names; canonicalize before comparing.
+export const canon = (p) => { try { return fs.realpathSync.native(p); } catch { return fs.realpathSync(p); } };
+export function sameWorktree(a, b) {
+  return Boolean(a && b && fs.existsSync(a) && fs.existsSync(b) && canon(a) === canon(b));
+}
+const common = (root) => canon(git(root, 'rev-parse', '--path-format=absolute', '--git-common-dir'));
 const storePath = (root, write) => directory(common(root), 'craft', write);
 
 function load(dir) {
@@ -26,7 +33,7 @@ function load(dir) {
 export function currentTaskId(root, branch) {
   if (!branch || !fs.existsSync(path.join(root, '.git'))) return null;
   const task = active(registry(root), branch);
-  return task?.worktreePath === fs.realpathSync(root) ? task.taskId : null;
+  return sameWorktree(task?.worktreePath, root) ? task.taskId : null;
 }
 
 export function registry(root) {
@@ -150,7 +157,7 @@ function update(task, opts) {
 function verifyPath(root, task) {
   const wt = task.worktreePath;
   if (!wt || !fs.existsSync(wt) || common(root) !== common(wt) || branchOf(wt) !== task.branch ||
-      fs.realpathSync(wt) !== fs.realpathSync(git(wt, 'rev-parse', '--show-toplevel'))) throw Error('Worktree missing or branch changed; use doctor');
+      canon(wt) !== canon(git(wt, 'rev-parse', '--show-toplevel'))) throw Error('Worktree missing or branch changed; use doctor');
   return wt;
 }
 
@@ -159,11 +166,18 @@ function observe(root, task) {
   task.head = git(wt, 'rev-parse', 'HEAD');
   task.lastCommitAt = git(wt, 'log', '-1', '--format=%cI');
   task.dirtyCount = git(wt, 'status', '--porcelain', '--untracked-files=all', '-z').split('\0').filter(Boolean).length;
+  const tmp = resolveRuntimeTmpDir(wt);
   const read = (name) => {
-    const file = path.join(wt, '.craft', 'tmp', `${name}.json`);
     try {
-      if (fs.realpathSync(file) !== path.join(fs.realpathSync(wt), '.craft', 'tmp', `${name}.json`) || fs.statSync(file).size > 512 * 1024) return {};
-      return JSON.parse(fs.readFileSync(file, 'utf8')) ?? {};
+      const file = name + '.json';
+      const runtime = path.join(tmp, file);
+      const current = fs.existsSync(runtime);
+      const target = current ? runtime : path.join(wt, '.craft', 'tmp', file);
+      const expected = current ? canon(tmp) : path.join(canon(wt), '.craft', 'tmp');
+      if (canon(target) !== path.join(expected, file)) return {};
+      const stat = fs.lstatSync(target, { throwIfNoEntry: false });
+      if (!stat?.isFile() || stat.size > 512 * 1024) return {};
+      return JSON.parse(fs.readFileSync(target, 'utf8')) ?? {};
     } catch { return {}; }
   };
   const gate = read('task-gate');
@@ -203,7 +217,7 @@ export function startTask(root, plan, opts) {
     }
     const base = git(root, 'rev-parse', '--verify', '--end-of-options', `${plan.baseBranch}^{commit}`);
     git(root, 'worktree', 'add', '-q', '-b', plan.branch, plan.worktreePath, base);
-    const task = fresh(root, plan.branch, fs.realpathSync(plan.worktreePath), opts);
+    const task = fresh(root, plan.branch, canon(plan.worktreePath), opts);
     update(task, opts);
     event(task, 'start');
     tasks.push(task);
@@ -215,9 +229,9 @@ export function startTask(root, plan, opts) {
 
 export function register(root, opts) {
   return transaction(root, (tasks) => {
-    const wt = fs.realpathSync(path.resolve(root, opts.worktreePath || '.'));
+    const wt = canon(path.resolve(root, opts.worktreePath || '.'));
     const task = active(tasks, opts.branch) ?? fresh(root, opts.branch, wt, opts);
-    if (task.worktreePath !== wt && fs.existsSync(task.worktreePath)) throw Error('Branch is already registered elsewhere');
+    if (fs.existsSync(task.worktreePath) && canon(task.worktreePath) !== wt) throw Error('Branch is already registered elsewhere');
     update(task, opts);
     task.worktreePath = wt;
     observe(root, task);
@@ -249,11 +263,10 @@ export function hookTask(root, input, kind, env = process.env, protectedBranches
   if (protectedBranch(loadGitTopologyConfig(root), branch)) return;
   const owner = ownerFor(input, env);
   return transaction(root, (tasks, dir) => {
-    const task = active(tasks, branch) ?? fresh(root, branch, fs.realpathSync(root), {});
-    if (task.worktreePath !== fs.realpathSync(root)) {
-      if (fs.existsSync(task.worktreePath)) throw Error('Worktree path changed; check doctor');
-      task.worktreePath = fs.realpathSync(root);
-    }
+    const wt = canon(root);
+    const task = active(tasks, branch) ?? fresh(root, branch, wt, {});
+    if (!fs.existsSync(task.worktreePath) || canon(task.worktreePath) !== wt) throw Error('Worktree path changed; check doctor');
+    task.worktreePath = wt;
     const host = env.CODEX_HOME ? 'codex' : 'cli';
     update(task, { owner, host: input?.hookEventName ? 'antigravity' : host });
     if (kind === 'open' || env.SC_SNAPSHOT === 'off') {
@@ -281,7 +294,7 @@ export function taskList(root, worktrees = [], days = 14) {
       merged: wt?.mergedToMain ?? Boolean(task.mergedAt),
       livePath: wt?.path,
       occupied: !!occupied(task),
-      moved: !!wt && wt.path !== task.worktreePath };
+      moved: !!wt?.available && !sameWorktree(wt.path, task.worktreePath) };
   }).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
@@ -339,11 +352,11 @@ export function taskCommand(root, cmd, opts, state) {
     // Git updates the worktree list on move. Never infer a handoff to a different session.
     const relocated = cmd === 'resume' && opts.task === task.taskId && current === task &&
       task.lease?.key === ownerKey(opts.owner) && task.worktreePath && !fs.existsSync(task.worktreePath) &&
-      state.worktrees.some(w => w.available && w.branch === task.branch && w.path === fs.realpathSync(root)) &&
+      state.worktrees.some(w => w.available && w.branch === task.branch && sameWorktree(w.path, root)) &&
       git(root, 'rev-parse', 'HEAD') === task.head;
     update(task, opts);
     if (relocated) {
-      task.worktreePath = fs.realpathSync(root);
+      task.worktreePath = canon(root);
       verifyPath(root, task);
       event(task, 'relocated');
     }

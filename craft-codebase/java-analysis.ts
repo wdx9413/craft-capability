@@ -25,24 +25,14 @@ function moduleAnalyzerCandidate(moduleUrl: string | null, fileName: string): st
   catch { return []; }
 }
 
-export function resolveJavaAnalyzerPath(cwd = process.cwd(), fileExists: (path: string) => boolean = existsSync,
+export function resolveJavaAnalyzerPath(_cwd = process.cwd(), fileExists: (path: string) => boolean = existsSync,
   moduleUrl: string | null = import.meta.url): string | undefined {
-  const entry = process.argv[1] ?? "";
-  const candidates = [...moduleAnalyzerCandidate(moduleUrl, "AnalyzeJava.java"),
-    join(dirname(entry), "..", "..", "scripts", "codebase", "analyzers", "AnalyzeJava.java"),
-    join(cwd, "scripts", "codebase", "analyzers", "AnalyzeJava.java"),
-    join(cwd, "capability", "craft-codebase", "analyzers", "AnalyzeJava.java")];
-  return candidates.find(fileExists);
+  return moduleAnalyzerCandidate(moduleUrl, "AnalyzeJava.java").find(fileExists);
 }
 
-export function resolveJavaControlFlowAnalyzerPath(cwd = process.cwd(), fileExists: (path: string) => boolean = existsSync,
+export function resolveJavaControlFlowAnalyzerPath(_cwd = process.cwd(), fileExists: (path: string) => boolean = existsSync,
   moduleUrl: string | null = import.meta.url): string | undefined {
-  const entry = process.argv[1] ?? "";
-  const candidates = [...moduleAnalyzerCandidate(moduleUrl, "AnalyzeJavaControlFlow.java"),
-    join(dirname(entry), "..", "..", "scripts", "codebase", "analyzers", "AnalyzeJavaControlFlow.java"),
-    join(cwd, "scripts", "codebase", "analyzers", "AnalyzeJavaControlFlow.java"),
-    join(cwd, "capability", "craft-codebase", "analyzers", "AnalyzeJavaControlFlow.java")];
-  return candidates.find(fileExists);
+  return moduleAnalyzerCandidate(moduleUrl, "AnalyzeJavaControlFlow.java").find(fileExists);
 }
 
 function execute(command: string, args: string[], input: string): string {
@@ -99,7 +89,7 @@ export function analyzeJavaCheckpoint(files: readonly RepositoryFile[], options:
       if (typeof raw.path !== "string" || !filesByPath.has(raw.path) || !Array.isArray(raw.nodes) || !Array.isArray(raw.edges)
         || raw.source_digest !== filesByPath.get(raw.path)!.digest || typeof raw.package_name !== "string"
         || !Number.isInteger(raw.unresolved_calls) || !Number.isInteger(raw.unresolved_imports)
-        || typeof raw.incremental_safe !== "boolean" || raw.budget_limited !== false) {
+        || typeof raw.incremental_safe !== "boolean" || typeof raw.budget_limited !== "boolean") {
         return { diagnostic: { language: "java", status: "failed", reason: "invalid_java_file_unit" } };
       }
       const unit = { ...raw, analyzer: "jdk-compiler-tree", analyzer_version: JAVA_ANALYZER_VERSION } as unknown as Omit<JavaFileUnit, "unit_digest">;
@@ -110,6 +100,7 @@ export function analyzeJavaCheckpoint(files: readonly RepositoryFile[], options:
     } catch (error) {
       let code: string | undefined;
       try { code = (error as NodeJS.ErrnoException).code; } catch { /* A malformed thrown value cannot skip snapshot cleanup. */ }
+      if (code === "ENOBUFS") return { diagnostic: { language: "java", status: "partial", reason: "output_budget_exceeded", budget_limited: true } };
       const reason = code === "ENOENT" ? "jdk_unavailable" : code === "ETIMEDOUT" ? "analysis_timed_out" : "analysis_failed";
       return { diagnostic: { language: "java", status: "unavailable", reason } };
     }

@@ -37,7 +37,7 @@
         "--case=npm-test"
       ],
       "timeout_s": 120,
-      "expected_behavior": "npm test 67/67 通过且三个核心文件 100% 行/分支/函数覆盖率",
+      "expected_behavior": "npm test 99/99 通过且三个核心文件 100% 行/分支/函数覆盖率",
       "checks": [
         {
           "id": "exit",
@@ -56,7 +56,7 @@
           "kind": "json_equals",
           "path": "outputs/result.json",
           "key": "summary.testsPassed",
-          "equals": 67
+          "equals": 99
         },
         {
           "id": "tests-failed",

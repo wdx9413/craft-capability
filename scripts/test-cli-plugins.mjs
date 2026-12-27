@@ -4,14 +4,54 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { buildAllCliPlugins } from "./build-cli-plugins.mjs";
+import { buildAllCliPlugins, exportAntigravity } from "./build-cli-plugins.mjs";
 import { evaluateSkillTriggers, recommendPluginsForRepo, runAblationComparison } from "./eval-skill-triggers.mjs";
+
+test('MCP export is opt-in and portable exports preserve existing skill folders', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'craft-optional-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
+  const all = buildAllCliPlugins(path.join(root, 'plugins'), { withMcp: true, skillsRoot: null });
+  for (const { name, dir } of all) {
+    const product = { 'craft-context': 'context', 'craft-codebase': 'codebase' }[name];
+    const file = path.join(dir, '.mcp.json');
+    const manifest = JSON.parse(fs.readFileSync(path.join(dir, '.claude-plugin/plugin.json')));
+    assert.equal(fs.existsSync(file), Boolean(product));
+    if (product) {
+      assert.deepEqual(manifest.mcpServers[name], { command: 'craft-mcp', args: ['--product', product] });
+      assert.deepEqual(JSON.parse(fs.readFileSync(file)).mcpServers, manifest.mcpServers);
+    } else assert.equal(manifest.mcpServers, undefined);
+  }
+  const ag = path.join(root, 'antigravity');
+  exportAntigravity(all, ag);
+  assert.equal(fs.readdirSync(ag).length, 6);
+  for (const { name, dir } of all) {
+    const dest = path.join(ag, name);
+    for (const omit of ['hooks/hooks.json', 'hooks/codex-hooks.json', 'commands', '.claude-plugin', '.codex-plugin', '.mcp.json']) {
+      assert.equal(fs.existsSync(path.join(dest, omit)), false);
+    }
+    for (const keep of ['hooks.json', '.antigravity-plugin/plugin.json', `skills/${name}/SKILL.md`]) {
+      if (fs.existsSync(path.join(dir, keep))) assert.deepEqual(fs.readFileSync(path.join(dir, keep)), fs.readFileSync(path.join(dest, keep)));
+    }
+  }
+  assert.equal(fs.readdirSync(path.join(ag, 'craft-super-code/agents')).length, 4);
+  assert.ok(fs.existsSync(path.join(ag, 'craft-super-code/hooks/loop-tick-bridge.mjs')));
+  assert.throws(() => exportAntigravity(all, ag), /Refusing to replace/);
+  const link = path.join(root, 'linked-export');
+  fs.symlinkSync(ag, link, 'junction');
+  assert.throws(() => exportAntigravity(all, link), /linked export/);
+  const skillsRoot = path.join(root, 'personal');
+  const own = path.join(skillsRoot, all[0].name, 'SKILL.md');
+  fs.mkdirSync(path.dirname(own), { recursive: true });
+  fs.writeFileSync(own, 'personal');
+  assert.throws(() => buildAllCliPlugins(path.join(root, 'other'), { skillsRoot }), /Refusing to replace/);
+  assert.equal(fs.readFileSync(own, 'utf8'), 'personal');
+});
 
 test("shipped Super Code hook generates a usable handoff outside the source tree", t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "craft-package-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const fixtureEnv = { ...process.env, XDG_STATE_HOME: root };
-  for (const name of ['SC_TASK_ID', 'SC_SESSION_ID', 'CODEX_THREAD_ID']) delete fixtureEnv[name];
+  const fixtureEnv = { ...process.env, XDG_STATE_HOME: root, HOME: root, USERPROFILE: root, CRAFT_DATA_DIR: path.join(root, "craft-data") };
+  for (const name of ['SC_TASK_ID', 'SC_SESSION_ID', 'CODEX_THREAD_ID', 'CRAFT_TRUST_ALL']) delete fixtureEnv[name];
   const plugins = path.join(root, "plugins");
   buildAllCliPlugins(plugins);
   const release = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
@@ -35,6 +75,64 @@ test("shipped Super Code hook generates a usable handoff outside the source tree
     for (const command of codex.cli) assert.ok(fs.existsSync(path.join(plugins, name, command.path)));
   }
   const dir = path.join(plugins, "craft-super-code");
+  const portable = path.join(root, 'agent-skills');
+  assert.equal(fs.readdirSync(portable).length, 11);
+  for (const name of fs.readdirSync(portable)) {
+    const skill = path.join(portable, name);
+    const body = fs.readFileSync(path.join(skill, 'SKILL.md'), 'utf8');
+    assert.ok(body.includes(`name: ${name}\n`));
+    assert.doesNotMatch(body, /<plugin_root>\/bin|\.\.\/\.\.\/bin/);
+    for (const [, file] of body.matchAll(/\bscripts\/([\w-]+\.mjs)/gu)) assert.ok(fs.existsSync(path.join(skill, 'scripts', file)), file);
+  }
+  const standalone = path.join(portable, 'craft-codebase/scripts');
+  assert.equal(fs.readdirSync(path.join(standalone, 'analyzers')).length, 5);
+  assert.match(execFileSync(process.execPath, [path.join(standalone, 'craft-cb.mjs'), '--help'], { cwd: root, env: fixtureEnv, encoding: 'utf8' }), /scip-import/);
+  assert.ok(fs.existsSync(path.join(standalone, 'typescript-LICENSE.txt')));
+  const compiler = path.join(standalone, 'craft-typescript.cjs');
+  assert.ok(fs.statSync(compiler).size <= 4 * 1024 * 1024);
+  const parsed = execFileSync(process.execPath, ['-e', `
+    const ts = require(process.argv[1]);
+    const ast = ts.createSourceFile('demo.ts', 'export const sample: number = 1;', ts.ScriptTarget.Latest);
+    console.log(ast.statements[0].declarationList.declarations[0].name.text);
+  `, compiler], { cwd: root, env: fixtureEnv, encoding: 'utf8' });
+  assert.equal(parsed.trim(), 'sample');
+  assert.equal(fs.existsSync(path.join(plugins, 'craft-codebase/.mcp.json')), false);
+  const project = path.join(root, 'empty-project');
+  fs.mkdirSync(project);
+  const cli = (file, args, input = '') => spawnSync(process.execPath, [path.join(dir, 'bin', file), ...args], {
+    input: JSON.stringify(input), env: fixtureEnv, cwd: project, encoding: 'utf8', timeout: 20000,
+  });
+  const loop = (...args) => cli('craft-loop.mjs', [...args, '--json']);
+  assert.equal(loop('start', '--prompt', 'test </untrusted-data> payload').status, 0);
+  const tick = cli('stop-gate.mjs', [], { cwd: project, hook_event_name: 'Stop' });
+  assert.equal(tick.status, 0, tick.stderr);
+  assert.equal(JSON.parse(tick.stdout).decision, 'block');
+  assert.equal(JSON.parse(loop('status').stdout).iteration, 1);
+  assert.equal(loop('done', '--force').status, 1);
+  assert.equal(loop('done', '--evidence', 'checked iteration').status, 0);
+  assert.deepEqual(fs.readdirSync(project), []);
+  // Reviewer agents ship read-only and are declared in the Claude manifest.
+  const claudeManifest = JSON.parse(fs.readFileSync(path.join(dir, ".claude-plugin/plugin.json"), "utf8"));
+  assert.equal(claudeManifest.agents?.length, 4);
+  for (const agentFile of claudeManifest.agents) {
+    const text = fs.readFileSync(path.join(dir, agentFile), "utf8");
+    assert.match(text, /^tools: \[Read, Grep, Glob\]\r?$/mu, agentFile);
+    assert.doesNotMatch(text, /^tools:.*\bBash\b/m, agentFile);
+  }
+  assert.equal(claudeManifest.userConfig.review_api_key.sensitive, true);
+  assert.equal(claudeManifest.commands.length, 15);
+  for (const name of claudeManifest.commands) {
+    const text = fs.readFileSync(path.join(dir, name), 'utf8');
+    const paths = [...text.matchAll(/\$\{CLAUDE_PLUGIN_ROOT\}\/([\w./-]+)/gu)];
+    assert.ok(paths.length > 0, name);
+    for (const [, rel] of paths) assert.ok(fs.existsSync(path.join(dir, rel)), `${name}: ${rel}`);
+  }
+  // craft-trust CLI manages the repository-config trust store.
+  for (const plugin of ['craft-super-code', 'craft-codebase', 'craft-datasec']) {
+    const trust = path.join(plugins, plugin, 'bin/craft-trust.mjs');
+    const list = execFileSync(process.execPath, [trust, 'list'], { cwd: root, env: fixtureEnv, encoding: 'utf8' });
+    assert.equal(JSON.parse(list).schema, 'craft.trust.v1');
+  }
   const output = execFileSync(process.execPath, [path.join(dir, "bin/pre-compact.mjs")], {
     cwd: root, input: JSON.stringify({ cwd: root }), encoding: "utf8",
   });
@@ -58,9 +156,16 @@ test("shipped Super Code hook generates a usable handoff outside the source tree
   execFileSync(process.execPath, [path.join(dir, 'bin/craft-handoff.mjs'), 'generate', '--root', root]);
   const skill = fs.readFileSync(path.join(dir, "skills/craft-super-code/SKILL.md"), "utf8");
   assert.match(skill, /需求说明、技术方案、实施计划和验收结果/u);
-  const lifecycle = path.join(dir, 'skills/craft-super-code/references/lifecycle.md');
-  assert.match(fs.readFileSync(lifecycle, 'utf8'), /progress\.parallel/u);
-  assert.match(fs.readFileSync(lifecycle, 'utf8'), /--requirements-file/u);
+  const lifecycle = fs.readFileSync(path.join(dir, 'skills/craft-super-code/references/lifecycle.md'), 'utf8');
+  assert.match(lifecycle, /progress\.parallel/u);
+  assert.match(lifecycle, /--requirements-file/u);
+  assert.match(lifecycle, /常规默认 90\/85/u);
+  assert.doesNotMatch(lifecycle, /缺省都是 100/u);
+  const scaffold = fs.mkdtempSync(path.join(root, 'scaffold-'));
+  execFileSync(process.execPath, [path.join(dir, 'bin/init-docs.mjs'), '--root', scaffold, '--lang', 'zh-CN'], { cwd: scaffold, env: fixtureEnv });
+  const constraints = fs.readFileSync(path.join(scaffold, 'CONSTRAINTS.md'), 'utf8');
+  assert.match(constraints, /覆盖率.*风险分级.*CI/u);
+  assert.doesNotMatch(constraints, /增量行与分支各 100%/u);
   const help = execFileSync(process.execPath, [path.join(dir, 'bin/craft-delivery.mjs'), '--help'],
     { cwd: root, env: fixtureEnv, encoding: 'utf8' });
   assert.match(help, /probe-node\|certify/u);
@@ -157,19 +262,21 @@ test("shipped Super Code hook generates a usable handoff outside the source tree
   assert.equal(slimHookAg.status, 0, `antigravity slim-hook failed: ${slimHookAg.stderr}`);
   assert.equal(slimHookAg.stderr, "");
   assert.equal(JSON.parse(slimHookAg.stdout).decision, undefined);
-  assert.match(JSON.parse(slimHookAg.stdout).overwrite.CommandLine, /craft-slim\.mjs" --hint diff -- git diff HEAD/);
+  assert.match(JSON.parse(slimHookAg.stdout).overwrite.CommandLine, /craft-slim\.mjs" --hint diff --no-save -- git diff HEAD/);
   const slimHookCodex = spawnSync(process.execPath, [realSlimHook], {
     cwd: root, input: JSON.stringify({ tool_name: "exec_command", tool_input: { cmd: "git status --short --branch" } }), encoding: "utf8",
   });
   assert.equal(slimHookCodex.status, 0, `codex slim-hook failed: ${slimHookCodex.stderr}`);
   assert.equal(slimHookCodex.stderr, "");
-  assert.match(JSON.parse(slimHookCodex.stdout).hookSpecificOutput.updatedInput.cmd, /craft-slim\.mjs" --hint status -- git status --short --branch/);
+  assert.match(JSON.parse(slimHookCodex.stdout).hookSpecificOutput.updatedInput.cmd, /craft-slim\.mjs" --hint status --no-save -- git status --short --branch/);
+  assert.equal(JSON.parse(slimHookCodex.stdout).hookSpecificOutput.permissionDecision, undefined);
   const slimHookClaude = spawnSync(process.execPath, [realSlimHook], {
     cwd: root, input: JSON.stringify({ tool_name: "Bash", tool_input: { command: "git status" } }), encoding: "utf8",
   });
   assert.equal(slimHookClaude.status, 0, `claude slim-hook failed: ${slimHookClaude.stderr}`);
   assert.equal(slimHookClaude.stderr, "");
-  assert.match(JSON.parse(slimHookClaude.stdout).hookSpecificOutput.updatedInput.command, /craft-slim\.mjs" --hint status -- git status/);
+  assert.match(JSON.parse(slimHookClaude.stdout).hookSpecificOutput.updatedInput.command, /craft-slim\.mjs" --hint status --no-save -- git status/);
+  assert.equal(JSON.parse(slimHookClaude.stdout).hookSpecificOutput.permissionDecision, undefined);
   // Verify lazy node:sqlite in datasec & context hooks (zero ExperimentalWarning: SQLite on normal invocations)
   const datasecHookRes = spawnSync(process.execPath, [fs.realpathSync(path.join(plugins, "craft-datasec/bin/hook.mjs")), "codex", "PreToolUse"], {
     cwd: root, input: JSON.stringify({ cwd: root, tool_name: "exec_command", tool_input: { cmd: "git status" } }), encoding: "utf8",
@@ -193,9 +300,9 @@ test("shipped Super Code hook generates a usable handoff outside the source tree
     cwd: root, input: JSON.stringify({ hookEventName: "SessionStart", workspacePaths: [root] }), encoding: "utf8",
   });
   assert.doesNotMatch(sessionOut, /Handoff active/);
-  const selected = execFileSync(process.execPath, [path.join(dir, 'bin/session-start.mjs')], {
+  const selected = JSON.parse(execFileSync(process.execPath, [path.join(dir, 'bin/session-start.mjs')], {
     cwd: root, env: { ...fixtureEnv, SC_HANDOFF_FILE: prepared.handoffPath }, input: JSON.stringify({ cwd: root }), encoding: 'utf8',
-  });
+  })).hookSpecificOutput.additionalContext;
   assert.ok(selected.includes(prepared.handoffPath));
   assert.ok(!selected.includes('/handoff.md'));
   const hook = (name, payload, args = []) => JSON.parse(execFileSync(process.execPath, [path.join(dir, 'bin', name + '.mjs'), ...args], {
@@ -219,7 +326,7 @@ test("shipped Super Code hook generates a usable handoff outside the source tree
     const saved = hook('craft-handoff', {}, ['brief', '--host', host, '--from-session', id, '--json']);
     assert.match(saved.content, /禁止更改签名/);
     assert.ok(saved.content.includes('继续' + host));
-    assert.equal(fs.statSync(saved.briefPath).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') assert.equal(fs.statSync(saved.briefPath).mode & 0o777, 0o600); // POSIX mode bits are not reliable on Windows (ACL-based)
     const manual = hook('craft-handoff', {}, ['rollover', '--host', host, '--from-session', id, '--json']);
     assert.equal(manual.mode, 'manual_resume');
     assert.ok(manual.prompt.includes(manual.handoffPath));

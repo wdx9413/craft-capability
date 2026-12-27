@@ -1,10 +1,14 @@
 import { readdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
+import { count } from './metering.ts';
+import { requestMetadata as taskMetadata } from './request-metadata.ts';
+export { taskMetadata };
 import { join } from "node:path";
 import type {
   ContextCostEvent,
   HostLogRoots,
   InstructionInjection,
+  RequestMetadata,
   TokenUsage,
   UnavailableReason,
   UsageRange,
@@ -33,17 +37,7 @@ export interface CraftContextCostEvent extends ContextCostEvent {
  * matching `tool_result` can later be charged back. `craftCodebaseToolCallIds`
  * does the same for craft-codebase MCP calls.
  */
-// Only billing metadata can carry task identity. Never infer it from prompt text or time.
-export function taskMetadata(row: Record<string, unknown>) {
-  const task = asString(row.craft_task_id) ?? asString(row.task_id);
-  if (!task) return {};
-  return { attribution: { task,
-    stage: asString(row.stage) ?? 'unknown',
-    agent: asString(row.agent_id) ?? 'unknown' } };
-}
-
-export interface ClaudeUsageBlock {
-  readonly attribution?: import('./types.ts').UsageRecord['attribution'];
+export interface ClaudeUsageBlock extends RequestMetadata {
   readonly id: string;
   readonly at: string;
   readonly model: string;
@@ -65,8 +59,7 @@ export interface ParsedClaude {
 }
 
 /** One per-response Codex usage row, before de-duplication. */
-export interface CodexUsageBlock {
-  readonly attribution?: import('./types.ts').UsageRecord['attribution'];
+export interface CodexUsageBlock extends RequestMetadata {
   readonly id: string;
   readonly at: string;
   readonly turnId: string;
@@ -109,13 +102,12 @@ function asString(value: unknown): string | undefined {
 }
 
 function asNumber(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+  return count(value) ?? undefined;
 }
 
 /** Normalise a model slug: `group/free[1m]` → `group/free`. */
 export function normalizeModel(model: string): string {
-  const bracket = model.indexOf("[");
-  return bracket === -1 ? model : model.slice(0, bracket);
+  return model.replace(/\[[^\[\]]*\]/gu, "").trim();
 }
 
 function claudeUsage(raw: unknown): TokenUsage | undefined {
@@ -666,6 +658,8 @@ export async function readHostLogs(roots: HostLogRoots, range?: UsageRange): Pro
   const unavailable: UnavailableReason[] = [];
 
   const claudeUsage: ClaudeUsageBlock[] = [];
+  // A repeated block inside the window still belongs to the original request instant.
+  const earlierClaudeIds = new Set<string>();
   const claudeContext: CraftContextCostEvent[] = [];
   const claudeInstructions: InstructionInjection[] = [];
   const claudeToolResults: { toolUseId: string; at: string; chars: number }[] = [];
@@ -680,6 +674,7 @@ export async function readHostLogs(roots: HostLogRoots, range?: UsageRange): Pro
         for (const callId of block.craftToolCallIds) craftToolIds.add(callId);
         for (const callId of block.craftCodebaseToolCallIds) craftCodebaseToolIds.add(callId);
         if (inRange(block.at, fromMs, toMs)) claudeUsage.push(block);
+        else if (fromMs !== undefined && Date.parse(block.at) < fromMs) earlierClaudeIds.add(block.id);
       }
       for (const event of parsed.contextCosts) if (inRange(event.at, fromMs, toMs)) claudeContext.push(event);
       for (const result of parsed.toolResults) claudeToolResults.push(result);
@@ -721,7 +716,8 @@ export async function readHostLogs(roots: HostLogRoots, range?: UsageRange): Pro
   }
 
   return {
-    claude: { usage: claudeUsage, contextCosts: claudeContext, toolResults: claudeToolResults, instructions: claudeInstructions },
+    claude: { usage: claudeUsage.filter(block => !earlierClaudeIds.has(block.id)),
+      contextCosts: claudeContext, toolResults: claudeToolResults, instructions: claudeInstructions },
     codex: { usage: codexUsage, instructions: codexInstructions },
     unavailable,
   };

@@ -1,6 +1,11 @@
 import type { HookInput } from './hook.ts';
 import type { Json, Sanitizer } from './rules.ts';
 
+// A preceding hook may have replaced a value even when its decision envelope is absent.
+export function containsRedaction(text: string): boolean {
+  return /\[CRAFT_|\[REDACTED\]|[a-z0-9]\*@[a-z0-9.-]+\.[a-z]{2,}/iu.test(text);
+}
+
 export function opaqueAttachments(payload: HookInput) {
   // Inspect the JSON envelope only. Opaque bytes must never enter the vault.
   let remaining = 4096;

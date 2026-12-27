@@ -1,0 +1,18 @@
+export const TRUST_SCHEMA: string;
+export const POLICY_EDIT_GRANT_SCHEMA: string;
+export const TRUST_KINDS: readonly string[];
+export function canonicalJson(value: unknown): string;
+export function digestValue(value: unknown): string;
+export function digestFiles(files: readonly string[]): string;
+export function trustStorePath(options?: { dataDir?: string; homeDir?: string }): string;
+export function readTrustStore(options?: Record<string, unknown>): { schema: string; entries: Record<string, { kind: string; root: string; digest: string; approvedAt: string }>; grants: Record<string, { expiresAt: string }> };
+export function normalizeKind(kind: string): string;
+export function makeTrustKey(kind: string, root: string, digest: string): string;
+export function isTrusted(kind: string, root: string, digest: string, options?: Record<string, unknown>): { trusted: boolean; reason: string; key?: string; entry?: unknown };
+export function recordTrust(kind: string, root: string, digest: string, options?: Record<string, unknown>): { key: string; entry: unknown };
+export function revokeTrust(kind: string, root: string, digest?: string, options?: Record<string, unknown>): { removed: number };
+export function approvePolicyEdit(root: string, options?: { minutes?: number; dataDir?: string }): { expiresAt: string };
+export function commandDigest(root: string, kind: string, plan: unknown, files?: readonly string[]): string;
+export function reviewDigest(config: { review: unknown; sourcePath: string }): string;
+export function cliMain(argv: string[], inspectDigest: (root: string, kind: string, mode: string, checkAllScripts: boolean) => string | null | undefined): unknown;
+export function hasPolicyEditGrant(root: string, options?: Record<string, unknown>): boolean;

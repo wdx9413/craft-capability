@@ -27,16 +27,24 @@ Doctor 只读检查声明、Hook 文件和可执行权限，报告事件缺口�
 ## 安装
 
 ```bash
-# Claude Code 2.1.275+
+# Claude Code 2.1.275+（插件含 agents/ 只读 reviewer 与 commands/ slash 命令）
 /plugin marketplace add <owner>/<repo>
 /plugin install craft-super-code --marketplace <owner>/<repo>
 
-# Codex（manifest + openai.yaml overlay，已在本机验证安装）
+# Codex（安装后另行核对信任状态）
 codex plugin marketplace add <owner>/<repo>
 codex plugin add craft-super-code@<marketplace>
 ```
 
-二选一：不要同时装托管 plugin 和 `npx skills add`，否则会得到两套同名 skill。
+安装/升级 Codex 后必须运行 `/hooks` 并人工信任每条 Hook（Codex 按内容哈希信任，升级后需重新信任）；Antigravity 使用插件根 `hooks.json`（清单通过 `${ANTIGRAVITY_PLUGIN_ROOT}` 定位脚本，需在实际宿主复核变量支持）。不要同时装托管 plugin 和 `npx skills add`，否则会得到两套同名 skill。
+
+## 发布技能与状态
+
+市场包使用 `plugin-skills/` 中的 6 个正式技能，15 个斜杠命令将请求转到正式入口；源码 `skills/sc-*` 仅为开发兼容。4 个只读评审代理只获得 Read、Grep、Glob。`bin/craft-trust.mjs` 管理[仓库配置授权](../docs/adr/0005-repository-configuration-trust.md)，授权配置和授权修改策略是两件事。
+
+- `craft-loop start --prompt "目标" --max 10` 与 Stop 共用工作树运行时的 `loop/state.json`。默认 10 轮，最多 50 轮；连续 3 次 Git 指纹无变化会停止。`done --evidence "实测结果"` 记录声明，`done --verify-cmd "命令"` 只接受成功退出。`--force` 只覆盖未勾选的清单项，不能代替证据。
+- `craft-orchestrate next --spawn-plan --root DIR --host codex` 输出宿主任务单，不创建代理。`craft-autopilot record` 和 `craft-orchestrate record` 对已领取的任务要求当前 `--owner`，详见[编排协议](references/orchestration-protocol.md)。
+- `craft-rework verify` 必须实际执行命令；旧仓库状态不能提供可执行命令。`resolve --verified --evidence "…"` 需要成功回执。新状态不会写回 `.super-code/`。
 
 ## 支持的技术栈
 

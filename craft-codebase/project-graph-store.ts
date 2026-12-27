@@ -27,23 +27,41 @@ export class ProjectGraphStore {
     this.directory = safeDirectory(projectRoot, workspaceId, paths);
   }
 
-  put(id: string, record: JsonObject): void {
+  /** True only if this publication created the immutable file. */
+  put(id: string, record: JsonObject): boolean {
     if (!GRAPH_RECORD_ID.test(id) || record.id !== id) throw new Error("Invalid Codebase graph record");
     const path = this.path(id);
     if (existsSync(path)) {
       if (stableDigest(this.read(id)) !== stableDigest(record)) throw new Error("Project Codebase graph record integrity failure");
-      return;
+      return false;
     }
     const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
     const fd = openSync(temporary, "wx", 0o600);
     try {
-      writeFileSync(fd, `${JSON.stringify(record)}\n`, "utf8");
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
+      try {
+        writeFileSync(fd, `${JSON.stringify(record)}\n`, "utf8");
+        fsyncSync(fd);
+      } finally { closeSync(fd); }
+      linkSync(temporary, path);
+      return true;
+    } finally { unlinkSync(temporary); }
+  }
+
+  /** Called inside the project writer fence. Never remove a reused shard on rollback. */
+  publish(records: readonly JsonObject[], commit: () => JsonObject): JsonObject {
+    const created: string[] = [];
+    try {
+      for (const record of records) {
+        const id = String(record.id);
+        if (this.put(id, record)) created.push(id);
+      }
+      return commit();
+    } catch (error) {
+      // The store can report a retirement failure *after* committing the manifest.
+      if ((error as { committed?: boolean })?.committed === true) throw error;
+      for (const id of created) this.remove(id);
+      throw error;
     }
-    try { linkSync(temporary, path); }
-    finally { unlinkSync(temporary); }
   }
 
   read(id: string): JsonObject {
@@ -71,6 +89,17 @@ export class ProjectGraphStore {
       return [id, stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs];
     });
     return stableDigest(records);
+  }
+
+  /** Delete an unreferenced project-local graph record. */
+  remove(id: string): boolean {
+    if (!GRAPH_RECORD_ID.test(id)) throw new Error("Invalid Codebase graph record id");
+    const path = this.path(id);
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (!stat) return false;
+    if (stat.isSymbolicLink() || !stat.isFile()) throw new Error("Project Codebase graph record is unsafe");
+    unlinkSync(path);
+    return true;
   }
 
   private path(id: string): string {

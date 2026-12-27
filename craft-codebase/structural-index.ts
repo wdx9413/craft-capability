@@ -11,7 +11,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { loadCraftConfig } from "craft-common-base/craft-config";
+import { hasSymlinkPath } from "./repository-files.ts";
 import { resolveProjectAnchor } from "../shared/project-anchor.mjs";
+import { isTrusted, digestValue } from "../shared/trust.mjs";
 import { capOutputLines, DEFAULT_MAX_IMPACT_ITEMS, formatBoundedList, formatPipeLine, type BoundedListItem } from "craft-common-base/compact-output";
 import {
   defaultStructuralBackend,
@@ -324,6 +326,8 @@ function overlapsAny(startLine: number, endLine: number, ranges: readonly LineRa
 export class StructuralCodebaseIndex {
   readonly repoRoot: string;
   readonly dbPath: string;
+  /** Repository `.craft/config.yaml` LSP entries are never executed without explicit `lsp` trust. */
+  readonly lspConfigStatus: { readonly status: "none" | "trusted" | "untrusted"; readonly digest: string | null; readonly trusted: boolean | null };
   readonly #backend: StructuralParserBackend;
   readonly #db: DatabaseSync;
   readonly #excludes: Set<string>;
@@ -331,15 +335,25 @@ export class StructuralCodebaseIndex {
   constructor(repoRoot: string, options: StructuralIndexOptions = {}) {
     this.repoRoot = path.resolve(repoRoot);
     this.#backend = options.backend ?? defaultStructuralBackend;
-    const cfg = loadCraftConfig(this.repoRoot);
-    this.#excludes = new Set([...DEFAULT_EXCLUDES, ...(cfg.codebase.exclude ?? [])]);
+    let cfg: ReturnType<typeof loadCraftConfig> | undefined;
+    try { cfg = loadCraftConfig(this.repoRoot); }
+    catch { cfg = undefined; }
+    const lspConfig = cfg?.codebase.lsp;
+    if (!lspConfig || Object.keys(lspConfig).length === 0) {
+      this.lspConfigStatus = { status: "none", digest: null, trusted: null };
+    } else {
+      const digest = digestValue(lspConfig);
+      const trusted = isTrusted("lsp", this.repoRoot, digest).trusted;
+      this.lspConfigStatus = { status: trusted ? "trusted" : "untrusted", digest, trusted };
+    }
+    this.#excludes = new Set([...DEFAULT_EXCLUDES, ...(cfg?.codebase.exclude ?? [])]);
     this.dbPath = options.dbPath ?? resolveProjectAnchor(this.repoRoot).codeIndexDb;
     fs.mkdirSync(path.dirname(this.dbPath), { recursive: true });
     this.#db = new DatabaseSync(this.dbPath);
     this.#db.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = NORMAL;
-      PRAGMA busy_timeout = 3000;
+      PRAGMA busy_timeout = 5000;
       CREATE TABLE IF NOT EXISTS files (
         rel_path TEXT PRIMARY KEY,
         language TEXT NOT NULL,
@@ -407,11 +421,18 @@ export class StructuralCodebaseIndex {
   private walkSourceFiles(scopeRel?: string): string[] {
     const startDir = scopeRel ? path.resolve(this.repoRoot, scopeRel) : this.repoRoot;
     if (!fs.existsSync(startDir)) return [];
-    const stat = fs.statSync(startDir);
-    if (stat.isFile()) {
-      const rel = normalizePosixPath(path.relative(this.repoRoot, startDir));
-      return detectLanguage(rel) ? [rel] : [];
+    const relativeToRepo = normalizePosixPath(path.relative(this.repoRoot, startDir));
+    if (relativeToRepo.startsWith("..") || path.isAbsolute(relativeToRepo)) return [];
+    const gitFiles = this.gitListedSourceFiles();
+    if (gitFiles) {
+      const scopePrefix = relativeToRepo === "." ? "" : relativeToRepo;
+      return gitFiles.filter((rel) => {
+        if (scopePrefix && rel !== scopePrefix && !rel.startsWith(`${scopePrefix}/`)) return false;
+        return Boolean(detectLanguage(rel)) && !rel.split("/").some((segment) => this.#excludes.has(segment))
+          && fs.existsSync(path.join(this.repoRoot, rel)) && !hasSymlinkPath(this.repoRoot, rel);
+      }).sort();
     }
+    if (fs.lstatSync(startDir).isFile()) return detectLanguage(relativeToRepo) ? [relativeToRepo] : [];
     const found: string[] = [];
     const stack = [startDir];
     while (stack.length > 0) {
@@ -429,7 +450,48 @@ export class StructuralCodebaseIndex {
     return found.sort();
   }
 
-  /** Incrementally refresh files whose `mtime_ms` + `size` + `sha256` changed, or backfill legacy DB imports. */
+  /**
+   * Enumerate repository source files through Git so `.gitignore` and other
+   * standard excludes are honored. Returns `null` outside a Git work tree so
+   * the caller can fall back to the directory walk.
+   */
+  private gitListedSourceFiles(): string[] | null {
+    let raw: string;
+    try {
+      raw = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], {
+        cwd: this.repoRoot,
+        encoding: "utf8",
+        timeout: 10_000,
+        maxBuffer: 32 * 1024 * 1024,
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+    } catch {
+      return null;
+    }
+    const paths = [...new Set(raw.split("\0").filter(Boolean))].map((entry) => normalizePosixPath(entry));
+    if (!paths.length) return [];
+    // `--exclude-standard` only filters untracked paths; recheck tracked paths
+    // against ignore rules, best-effort, so tracked-but-ignored files are skipped too.
+    let ignored = new Set<string>();
+    try {
+      const checked = execFileSync("git", ["check-ignore", "--no-index", "-z", "--stdin"], {
+        cwd: this.repoRoot,
+        input: paths.map((entry) => `${entry}\0`).join(""),
+        encoding: "utf8",
+        timeout: 10_000,
+        maxBuffer: 32 * 1024 * 1024,
+        stdio: ["pipe", "pipe", "ignore"],
+      });
+      ignored = new Set(checked.split("\0").filter(Boolean).map((entry) => normalizePosixPath(entry)));
+    } catch (error) {
+      // Exit status 1 simply means no paths were ignored.
+      const status = (error as { status?: number }).status;
+      if (status !== undefined && status !== 0 && status !== 1) return paths.filter((entry) => !entry.startsWith("../"));
+    }
+    return paths.filter((entry) => !ignored.has(entry) && !entry.startsWith("../") && !path.isAbsolute(entry));
+  }
+
+  /** Incrementally refresh files whose content digest changed, or backfill legacy DB imports. */
   sync(scopeRel?: string): { parsed: number; reused: number; removed: number } {
     const diskFiles = this.walkSourceFiles(scopeRel);
     const diskSet = new Set(diskFiles);
@@ -446,21 +508,23 @@ export class StructuralCodebaseIndex {
     let reused = 0;
     let removed = 0;
 
-    this.#db.exec("BEGIN");
+    this.#db.exec("BEGIN IMMEDIATE");
     try {
       for (const rel of diskFiles) {
         const full = path.join(this.repoRoot, rel);
         const st = fs.statSync(full);
         const existing = getFile.get(rel) as { mtime_ms: number; size: number; sha256: string; imports_indexed: number } | undefined;
-        if (existing && existing.imports_indexed === 1 && existing.mtime_ms === st.mtimeMs && existing.size === st.size) {
-          reused += 1;
-          continue;
-        }
+        // Always verify the current content digest before trusting cached
+        // symbols/dependencies: `touch` and same-size edits can keep mtime/size
+        // identical (or within coarse timestamp resolution), so mtime+size alone
+        // must never bypass the digest check.
         const content = fs.readFileSync(full, "utf8");
         const sha = createHash("sha256").update(content, "utf8").digest("hex");
         const language = detectLanguage(rel)!;
         if (existing && existing.imports_indexed === 1 && existing.sha256 === sha) {
-          upsertFile.run(rel, language, st.mtimeMs, st.size, sha);
+          if (existing.mtime_ms !== st.mtimeMs || existing.size !== st.size) {
+            upsertFile.run(rel, language, st.mtimeMs, st.size, sha);
+          }
           reused += 1;
           continue;
         }
@@ -481,17 +545,16 @@ export class StructuralCodebaseIndex {
         parsed += 1;
       }
 
-      if (!scopeRel) {
-        const cached = this.#db.prepare("SELECT rel_path FROM files").all() as Array<{ rel_path: string }>;
-        const delFile = this.#db.prepare("DELETE FROM files WHERE rel_path = ?");
-        for (const row of cached) {
-          if (!diskSet.has(row.rel_path)) {
-            delFile.run(row.rel_path);
-            deleteSymbols.run(row.rel_path);
-            deleteRefs.run(row.rel_path);
-            deleteImports.run(row.rel_path);
-            removed += 1;
-          }
+      const cached = this.#db.prepare("SELECT rel_path FROM files").all() as Array<{ rel_path: string }>;
+      const delFile = this.#db.prepare("DELETE FROM files WHERE rel_path = ?");
+      for (const row of cached) {
+        if (scopeRel && row.rel_path !== scopeRel && !row.rel_path.startsWith(`${scopeRel}/`)) continue;
+        if (!diskSet.has(row.rel_path)) {
+          delFile.run(row.rel_path);
+          deleteSymbols.run(row.rel_path);
+          deleteRefs.run(row.rel_path);
+          deleteImports.run(row.rel_path);
+          removed += 1;
         }
       }
       this.#db.exec("COMMIT");

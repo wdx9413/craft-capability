@@ -6,9 +6,10 @@
  * Commands:
  *   craft-usage [summary] [--days N] [--host all|claude|codex|antigravity] [--json]
  *   craft-usage trace [--days N] [--plugin all|craft-codebase|craft-super-code|craft-context|craft-datasec|craft-usage] [--root DIR] [--trace-dir DIR] [--json]
+ *   craft-usage otel [--input records.json | --latest] [--days N] [--from ISO] [--to ISO] [--host all|claude|codex|antigravity] [--include-prompt]
  */
 import { outcomes, forecast, billing } from './outcomes.ts';
-import { reconcileTask } from './task.ts';
+import { deliveryBudget, reconcileTask } from './task.ts';
 import { findLatestSessionFile } from "./latest.ts";
 import fs from "node:fs";
 import path from "node:path";
@@ -25,11 +26,12 @@ import {
   aggregateCraftCodebase,
   aggregateCraftSuperCode,
   emptyTotals,
-  METRIC_KEYS,
   type MetricTotals,
-  type TokenRow,
 } from "./aggregate.ts";
-import { estimateCostUsd, loadPricingTable, type PricingTable } from "./pricing.ts";
+import type { UsageRecord } from './types.ts';
+import { summarizeMetering, type Metering, type MeasurementState } from './metering.ts';
+import { estimateRequest, readPricing, PRICING_NOTE, type PricingTable } from "./pricing.ts";
+import { isIsoTimestamp, parseOtelRecords, serializeOtel } from "./otel.ts";
 import { buildTraceHealthReport, formatTraceHealthReport } from "./trace-report.ts";
 import { collectGitReceipt, type GitReceiptSummary } from "./git-receipt.ts";
 import { renderUsageHtmlReport, writeUsageHtmlReport, type HtmlFindingItem } from "./html-report.ts";
@@ -40,51 +42,51 @@ export interface ModelSummaryRow {
   readonly requests: number;
   readonly tokens: MetricTotals;
   readonly est_usd: number | null;
+  readonly metering: Metering;
+  readonly estimate_state: MeasurementState;
 }
 
-function summarizeByModel(
-  groups: readonly { readonly host: "claude" | "codex" | "antigravity"; readonly rows: readonly TokenRow[] }[],
-  pricing: PricingTable,
-): ModelSummaryRow[] {
-  const grouped = new Map<string, { host: string; model: string; requests: number; tokens: MetricTotals }>();
-  for (const { host, rows } of groups) {
+function summarizeByModel(records: readonly UsageRecord[], pricing: PricingTable): ModelSummaryRow[] {
+  const grouped = Map.groupBy(records, row => `${row.host}|${row.model}`);
+  return [...grouped.values()].map((rows): ModelSummaryRow => {
+    const { host, model } = rows[0];
+    const tokens = emptyTotals();
+    let estimated: number | null = null;
+    let complete = true;
     for (const row of rows) {
-      const key = `${host}|${row.model}`;
-      let acc = grouped.get(key);
-      if (!acc) {
-        acc = { host, model: row.model, requests: 0, tokens: emptyTotals() };
-        grouped.set(key, acc);
-      }
-      acc.requests += row.requests;
-      for (const m of METRIC_KEYS) {
-        const v = row.tokens[m];
-        if (v !== null) acc.tokens[m] = (acc.tokens[m] ?? 0) + v;
-      }
+      addUsage(tokens, row.usage);
+      const cost = estimateRequest(row, pricing);
+      if (cost.estimatedUsd !== null) estimated = (estimated ?? 0) + cost.estimatedUsd;
+      if (cost.estimateState !== 'known') complete = false;
     }
-  }
-  return [...grouped.values()]
-    .map((g) => ({ ...g, est_usd: estimateCostUsd(g.model, g.tokens, pricing).usd }))
+    return { host, model, requests: rows.length, tokens, metering: summarizeMetering(rows), est_usd: estimated,
+      estimate_state: estimated === null ? 'unknown' : complete ? 'known' : 'partial' };
+  })
     .sort((a, b) => (b.est_usd ?? -1) - (a.est_usd ?? -1) || ((b.tokens.input_tokens ?? 0) - (a.tokens.input_tokens ?? 0)));
 }
 
-function sumEstimatedUsd(rows: readonly ModelSummaryRow[]): { total_est_usd: number; unpriced_models: string[] } {
-  let sum = 0;
-  const unpriced: string[] = [];
+function sumEstimatedUsd(rows: readonly ModelSummaryRow[]) {
+  let sum: number | null = null;
+  const unpriced = new Set<string>();
   for (const r of rows) {
-    if (r.est_usd === null) unpriced.push(r.model);
-    else sum += r.est_usd;
+    if (r.est_usd === null) unpriced.add(r.model);
+    else sum = (sum ?? 0) + r.est_usd;
   }
-  return { total_est_usd: Number(sum.toFixed(4)), unpriced_models: [...new Set(unpriced)] };
+  return { total_est_usd: sum === null ? null : Number(sum.toFixed(12)), unpriced_models: [...unpriced] };
+}
+
+function fmtMetric(value: number | null): string {
+  return value?.toString() ?? "n/a";
 }
 
 function fmtTokens(t: MetricTotals): string {
   const parts = [
-    `in=${t.input_tokens ?? 0}`,
-    `out=${t.output_tokens ?? 0}`,
-    `cache_r=${t.cache_read_tokens ?? 0}`,
+    `in=${fmtMetric(t.input_tokens)}`,
+    `out=${fmtMetric(t.output_tokens)}`,
+    `cache_r=${fmtMetric(t.cache_read_tokens)}`,
   ];
-  if (t.cache_write_tokens) parts.push(`cache_w=${t.cache_write_tokens}`);
-  if (t.reasoning_tokens) parts.push(`reason=${t.reasoning_tokens}`);
+  if (t.cache_write_tokens !== null) parts.push(`cache_w=${t.cache_write_tokens}`);
+  if (t.reasoning_tokens !== null) parts.push(`reason=${t.reasoning_tokens}`);
   return parts.join(" ");
 }
 
@@ -98,13 +100,14 @@ export async function runCraftUsage(argv: readonly string[], env: Record<string,
     }
   }
   const task = argv[0] === 'task' ? argv[1] : undefined;
-  if (argv[0] === 'task') {
-    if (!task || task.startsWith('-') || (argv[2] === '--links' && !argv[3])) return { exitCode: 2, output: 'Usage: task ID [--links FILE]' };
-  }
-  const links = task && argv[2] === '--links' ? argv[3] : undefined;
-  if (task) argv = argv.slice(links ? 4 : 2);
+  if (argv[0] === 'task' && (!task || task.startsWith('-'))) return { exitCode: 2, output: 'Usage: task ID [--links FILE] [--enforce-budget]' };
   const periodReport = argv[0] === 'report' || argv[0] === 'efficiency';
-  if (periodReport) argv = argv.slice(1);
+  const otelExport = argv[0] === 'otel';
+  if (task) argv = argv.slice(2);
+  else if (periodReport || otelExport) argv = argv.slice(1);
+  let links: string | undefined;
+  let inputFile: string | undefined;
+  let includePrompt = false;
   let period = 'day';
   let start = '';
   let end = '';
@@ -113,12 +116,14 @@ export async function runCraftUsage(argv: readonly string[], env: Record<string,
   let auditFile = "";
   let latest = false;
   let days = 7;
+  let explicitDays = false;
   let host: "all" | "claude" | "codex" | "antigravity" = "all";
   let plugin: TracePlugin | "all" = "all";
   let root: string | undefined;
   let traceDir: string | undefined;
   let htmlPath: string | undefined;
   let withGit = false;
+  let enforceBudget = false;
   let json = false;
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -126,27 +131,38 @@ export async function runCraftUsage(argv: readonly string[], env: Record<string,
     if (arg === "--help" || arg === "-h") {
       return {
         exitCode: 0,
-        output: 'Usage: craft-usage [summary|trace|outcomes [DIR ...]|task ID [--links FILE]|efficiency|report [--period day|week|month --from DATE --to DATE]|diagnose|audit <session.jsonl|--latest>] [--days N] [--host all|claude|codex|antigravity] [--plugin all|craft-codebase|craft-super-code|craft-context|craft-datasec|craft-slim|craft-usage] [--root DIR] [--with-git] [--html FILE] [--json]',
+        output: 'Usage: craft-usage [summary|trace|outcomes [DIR ...]|task ID [--links FILE] [--enforce-budget]|efficiency|report [--period day|week|month --from DATE --to DATE]|otel [--input FILE | --latest] [--include-prompt] [--from ISO] [--to ISO] [--days N]|diagnose|audit <session.jsonl|--latest>] [--days N] [--host all|claude|codex|antigravity] [--plugin all|craft-codebase|craft-super-code|craft-context|craft-datasec|craft-slim|craft-usage] [--root DIR] [--with-git] [--html FILE] [--json]',
       };
-    } else if (arg === "summary" || arg === "trace" || arg === "audit") {
+    } else if (!task && !periodReport && !otelExport && (arg === "summary" || arg === "trace" || arg === "audit")) {
       subcmd = arg;
-    } else if (arg === "--latest" && subcmd === "audit") {
+    } else if (arg === "--latest" && (subcmd === "audit" || otelExport)) {
       latest = true;
+    } else if (arg === "--input" && otelExport && !inputFile) {
+      inputFile = argv[++i];
+      if (!inputFile || inputFile.startsWith("-")) return { exitCode: 2, output: "otel --input requires a records file" };
+    } else if (arg === "--include-prompt" && otelExport) {
+      includePrompt = true;
+    } else if (arg === "--links" && task && !links) {
+      links = argv[++i];
+      if (!links || links.startsWith("-")) return { exitCode: 2, output: "task --links requires a file" };
+    } else if (arg === "--enforce-budget" && task) {
+      enforceBudget = true;
     } else if (periodReport && arg === '--period') {
       period = argv[++i] ?? '';
-    } else if (periodReport && arg === '--from') {
-      start = argv[++i] ?? 'invalid';
-    } else if (periodReport && arg === '--to') {
-      end = argv[++i] ?? 'invalid';
+    } else if ((periodReport || otelExport) && arg === '--from') {
+      start = argv[++i] || 'invalid';
+    } else if ((periodReport || otelExport) && arg === '--to') {
+      end = argv[++i] || 'invalid';
     } else if (arg === "--days") {
+      explicitDays = true;
       days = Number(argv[++i]);
       if (!Number.isSafeInteger(days) || days < 1 || !Number.isFinite(new Date(Date.now() - days * 86_400_000).getTime())) {
         return { exitCode: 2, output: "craft-usage: --days requires a positive integer within the date range" };
       }
     } else if (arg === "--host") {
-      const h = argv[++i] ?? "all";
+      const h = argv[++i];
       if (h !== "all" && h !== "claude" && h !== "codex" && h !== "antigravity") {
-        return { exitCode: 2, output: `craft-usage: invalid host ${h}` };
+        return { exitCode: 2, output: "craft-usage: expected --host all|claude|codex|antigravity" };
       }
       host = h;
     } else if (arg === "--plugin") {
@@ -206,38 +222,57 @@ export async function runCraftUsage(argv: readonly string[], env: Record<string,
 
   const date = (s: string) => /^\d{4}-\d{2}-\d{2}$/u.test(s) && Number.isFinite(Date.parse(s)) &&
     new Date(s).toISOString().startsWith(s);
-  if (!['day', 'week', 'month'].includes(period) || ((start || end) && (!date(start) || !date(end) || start >= end))) {
+  if (periodReport && (!['day', 'week', 'month'].includes(period) || ((start || end) && (!date(start) || !date(end) || start >= end)))) {
     return { exitCode: 2, output: 'Expected --period day|week|month and paired UTC --from YYYY-MM-DD --to YYYY-MM-DD (exclusive)' };
   }
-  const from = new Date(start || Date.now() - days * 86_400_000).toISOString();
-  const to = new Date(end || Date.now()).toISOString();
-  const tzOffsetMinutes = -new Date().getTimezoneOffset();
-  const pricing = loadPricingTable(env);
+  const now = Date.now();
+  const fromMs = start ? Date.parse(start) : now - days * 86_400_000;
+  const toMs = end ? Date.parse(end) : now;
+  if (otelExport) {
+    if ((inputFile && latest) || (includePrompt && !inputFile)) {
+      return { exitCode: 2, output: 'Use otel --input FILE [--include-prompt] or --latest' };
+    }
+    const lower = inputFile && !start && !explicitDays ? -Infinity : fromMs;
+    const upper = inputFile && !end && !explicitDays ? Infinity : toMs;
+    if ((start && !isIsoTimestamp(start)) || (end && !isIsoTimestamp(end)) || lower >= upper) {
+      return { exitCode: 2, output: 'Expected ISO --from before --to (exclusive), with a timezone for timestamps' };
+    }
+    if (inputFile) {
+      try {
+        if (!fs.lstatSync(inputFile).isFile()) throw new Error('Expected a file');
+        const records = parseOtelRecords(JSON.parse(fs.readFileSync(inputFile, 'utf8')))
+          .filter(row => (host === 'all' || row.host === host) && Date.parse(row.at) >= lower && Date.parse(row.at) < upper);
+        return { exitCode: 0, output: serializeOtel(records, { includePrompt }) };
+      } catch {
+        return { exitCode: 2, output: 'craft-usage otel: invalid or unreadable --input records file' };
+      }
+    }
+  }
+  const from = new Date(fromMs).toISOString();
+  const to = new Date(toMs).toISOString();
+  // JS Date#getTimezoneOffset() convention: UTC+8 = -480, UTC-5 = +300.
+  const tzOffsetMinutes = new Date().getTimezoneOffset();
   const roots = resolveHostLogRoots(env);
-  const logs = host === "antigravity"
-    ? { claude: { usage: [], contextCosts: [], toolResults: [], instructions: [] }, codex: { usage: [], instructions: [] }, unavailable: [] }
-    : await readHostLogs(roots, { from, to });
+  const logs = await readHostLogs({
+    claude: host === "all" || host === "claude" ? roots.claude : [],
+    codex: host === "all" || host === "codex" ? roots.codex : [],
+  }, { from, to });
   const agy = host === "claude" || host === "codex"
     ? { parsed: { usage: [], contextCosts: [], instructions: [] }, unavailable: [] }
     : await readAntigravityLogs(resolveAntigravityLogRoots(env), { from });
 
-  const ccReport = buildUsageReport({
-    logs,
-    host: host === "claude" || host === "codex" ? host : "both",
-    tzOffsetMinutes,
-  });
-
-  const agyUsage = agy.parsed.usage.filter((r) => r.at >= from);
-  const aggOpts = { tzOffsetMinutes, granularity: "day" as const, charsPerToken: 3.5 };
+  const agyUsage = agy.parsed.usage.filter(row => Date.parse(row.at) >= fromMs && Date.parse(row.at) <= toMs);
   const allCcRecords = recordsFromLogs(logs);
-  if (periodReport) {
-    const records = [...allCcRecords, ...agyUsage].filter(row => (host === 'all' || row.host === host) &&
-      Date.parse(row.at) >= Date.parse(from) && Date.parse(row.at) < Date.parse(to));
+  if (periodReport || otelExport) {
+    const records = [...allCcRecords, ...agyUsage].filter(row => (host === 'all' || row.host === host) && Date.parse(row.at) < toMs);
+    if (otelExport) return { exitCode: 0, output: serializeOtel(records) };
     const groups = new Map<string, typeof records>();
     for (const row of records) {
-      const day = new Date(row.at);
-      if (period === 'week') day.setUTCDate(day.getUTCDate() - ((day.getUTCDay() + 6) % 7));
-      const key = day.toISOString().slice(0, period === 'month' ? 7 : 10);
+      // Bucket by LOCAL wall clock using the same JS getTimezoneOffset() convention
+      // as aggregate.bucketKey, then rewind to the start of the local week (Monday).
+      const local = new Date(Date.parse(row.at) - tzOffsetMinutes * 60_000);
+      if (period === 'week') local.setUTCDate(local.getUTCDate() - ((local.getUTCDay() + 6) % 7));
+      const key = local.toISOString().slice(0, period === 'month' ? 7 : 10);
       const group = groups.get(key) ?? [];
       group.push(row);
       groups.set(key, group);
@@ -258,6 +293,7 @@ export async function runCraftUsage(argv: readonly string[], env: Record<string,
         }
       }
       return { bucket,
+        metering: summarizeMetering(rows),
         requests: rows.length,
         hosts: Object.fromEntries(byHost),
         tasks: tasks.size,
@@ -274,40 +310,41 @@ export async function runCraftUsage(argv: readonly string[], env: Record<string,
         host,
         unavailable,
         coverage: records.length ? 'partial' : 'unknown',
+        tz_offset_minutes: tzOffsetMinutes,
         buckets }, null, 2) };
   }
+  const { table: pricing, info: pricingSource } = readPricing(env);
   if (task) {
+    const enforced = enforceBudget || env.CRAFT_TASK_TOKEN_ENFORCE === '1';
     try {
       const records = [...allCcRecords, ...agyUsage].filter(row => host === 'all' || row.host === host);
       const result = reconcileTask(task, records, links ? JSON.parse(fs.readFileSync(links, 'utf8')) : [], pricing, env.CRAFT_PRICING_HISTORY,
         env.CRAFT_TASK_TOKEN_LIMIT === undefined ? undefined : Number(env.CRAFT_TASK_TOKEN_LIMIT));
       const collaboration = taskSignals(root ?? process.cwd(), task, { env, traceDir }, result);
-      return { exitCode: 0,
-        output: JSON.stringify({ ...result,
+      const delivery = enforced ? deliveryBudget(env) : undefined;
+      const budget = { ...result.budget, advisory: !enforced, enforced, delivery };
+      const stop = enforced && (budget.state === 'reached' || (delivery && delivery.state !== 'within'));
+      return { exitCode: stop ? 1 : 0,
+        output: JSON.stringify({ ...result, budget, advisory: budget.advisory, enforced,
           collaboration,
-          forecast: forecast(result.budget.observedInputOutput, env.CRAFT_TASK_PROGRESS_PCT, result.budget.tokenLimit) }, null, 2) };
-    } catch { return { exitCode: 2, output: 'Invalid, missing or conflicting request links or pricing history' }; }
+          forecast: forecast(budget.observedInputOutput, env.CRAFT_TASK_PROGRESS_PCT, budget.tokenLimit) }, null, 2) };
+    } catch { return { exitCode: 2, output: 'Invalid, missing or conflicting request links, budget or pricing history' }; }
   }
-  const claudeOverview = host === "codex" || host === "antigravity"
-    ? []
-    : aggregateOverview(allCcRecords.filter((r) => r.host === "claude"), aggOpts);
-  const codexOverview = host === "claude" || host === "antigravity"
-    ? []
-    : aggregateOverview(allCcRecords.filter((r) => r.host === "codex"), aggOpts);
+  const ccReport = buildUsageReport({
+    logs,
+    host: host === "claude" || host === "codex" ? host : "both",
+    tzOffsetMinutes,
+  });
+  const aggOpts = { tzOffsetMinutes, granularity: "day" as const, charsPerToken: 3.5 };
   const agyOverview = aggregateOverview(agyUsage, aggOpts);
   const agyContext = aggregateCraftContext(agyUsage, aggOpts);
   const agyCodebase = aggregateCraftCodebase(agyUsage, aggOpts);
   const agySuperCode = aggregateCraftSuperCode(agyUsage, aggOpts);
 
-  const byModel = summarizeByModel(
-    [
-      { host: "claude", rows: claudeOverview },
-      { host: "codex", rows: codexOverview },
-      { host: "antigravity", rows: agyOverview },
-    ],
-    pricing,
-  );
+  const records = [...allCcRecords, ...agyUsage];
+  const byModel = summarizeByModel(records, pricing);
   const costTotals = sumEstimatedUsd(byModel);
+  const estimateLabel = costTotals.total_est_usd === null ? "unpriced" : `$${costTotals.total_est_usd.toFixed(4)}`;
 
   const permissionDenied = [...logs.unavailable, ...agy.unavailable].filter((u) => /EPERM|EACCES|operation not permitted|permission denied/iu.test(u.reason));
 
@@ -318,8 +355,12 @@ export async function runCraftUsage(argv: readonly string[], env: Record<string,
   const summary = {
     days,
     host,
+    metering: summarizeMetering(records),
+    estimate_state: costTotals.total_est_usd === null ? 'unknown' : byModel.every(m => m.estimate_state === 'known') ? 'known' : 'partial',
     estimated_usd_total: costTotals.total_est_usd,
     unpriced_models: costTotals.unpriced_models,
+    pricing_source: pricingSource,
+    pricing_note: PRICING_NOTE,
     by_model: byModel,
     claude_codex: {
       total: totalTokens(ccReport.overview.daily),
@@ -345,9 +386,9 @@ export async function runCraftUsage(argv: readonly string[], env: Record<string,
         m.host,
         m.model,
         String(m.requests),
-        String(m.tokens.input_tokens ?? 0),
-        String(m.tokens.output_tokens ?? 0),
-        String(m.tokens.cache_read_tokens ?? 0),
+        fmtMetric(m.tokens.input_tokens),
+        fmtMetric(m.tokens.output_tokens),
+        fmtMetric(m.tokens.cache_read_tokens),
         m.est_usd === null ? "unpriced" : m.est_usd.toFixed(4),
       ]),
     ];
@@ -364,7 +405,7 @@ export async function runCraftUsage(argv: readonly string[], env: Record<string,
       htmlPath,
       renderUsageHtmlReport({
         title: `Craft Usage Report (${days}d, host=${host})`,
-        subtitle: `Models=${byModel.length} | Est USD=$${summary.estimated_usd_total.toFixed(4)} | Self-contained local report (zero network calls)`,
+        subtitle: `Models=${byModel.length} | Est USD=${estimateLabel} | Self-contained local report (zero network calls)`,
         data: summary as unknown as Record<string, unknown>,
         findings: htmlFindings,
         csvRows,
@@ -375,9 +416,9 @@ export async function runCraftUsage(argv: readonly string[], env: Record<string,
   if (json) return { exitCode: 0, output: JSON.stringify(summary, null, 2) };
 
   const lines = [
-    `craft-usage (${days}d, host=${host}, est_usd=$${summary.estimated_usd_total.toFixed(4)})`,
-    `claude+codex | total: ${fmtTokens(summary.claude_codex.total)} | ctx: in=${summary.claude_codex.craft_context.input_tokens ?? 0} cb: in=${summary.claude_codex.craft_codebase.input_tokens ?? 0} sc: in=${summary.claude_codex.craft_super_code.input_tokens ?? 0}`,
-    `antigravity  | responses=${summary.antigravity.responses} | total: ${fmtTokens(summary.antigravity.total)} | ctx: in=${summary.antigravity.craft_context.input_tokens ?? 0} cb: in=${summary.antigravity.craft_codebase.input_tokens ?? 0} sc: in=${summary.antigravity.craft_super_code.input_tokens ?? 0}`,
+    `craft-usage (${days}d, host=${host}, est_usd=${estimateLabel})`,
+    `claude+codex | total: ${fmtTokens(summary.claude_codex.total)} | ctx: in=${fmtMetric(summary.claude_codex.craft_context.input_tokens)} cb: in=${fmtMetric(summary.claude_codex.craft_codebase.input_tokens)} sc: in=${fmtMetric(summary.claude_codex.craft_super_code.input_tokens)}`,
+    `antigravity  | responses=${summary.antigravity.responses} | total: ${fmtTokens(summary.antigravity.total)} | ctx: in=${fmtMetric(summary.antigravity.craft_context.input_tokens)} cb: in=${fmtMetric(summary.antigravity.craft_codebase.input_tokens)} sc: in=${fmtMetric(summary.antigravity.craft_super_code.input_tokens)}`,
   ];
   if (gitReceipt) {
     const commitDisplay = gitReceipt.gitUnavailable ? "?" : (gitReceipt.commitsWithOurWork === null ? "–" : String(gitReceipt.commitsWithOurWork));

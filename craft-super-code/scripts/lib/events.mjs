@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import path from 'node:path';
 import { eventPlan } from '../../../../craft-common/craft-common-base/event-plan.mjs';
 import { getTaskDir } from './task-state.mjs';
 import { atomic, digest } from './worktree-snapshot.mjs';
@@ -37,7 +36,7 @@ export function notice(root, state, event, signals, env, intent, validate) {
   if (env.SC_TEST_IMPACT !== 'off') offers.push({ role: 'impact', id: 'tests', cost: 1, quality: 1 });
   const { selected } = eventPlan({ event, offers, signals, approved: true });
   if (event === 'prompt' && selected.includes('facts') && /^(?:纠正|更正|correction)\s*[:：]/iu.test(intent)) {
-    const file = safePath(root, path.join(getTaskDir(root, task.taskId), 'correction.json'));
+    const file = safePath(getTaskDir(root, task.taskId), 'correction.json');
     validate();
     atomic(file, JSON.stringify({ plan: task.planHash, topic: category(intent) }));
     return '已标记用户纠正的知识类别，复核项目证据后再采纳。';
@@ -54,8 +53,8 @@ export function learning(root, task, { revision, files, validateOwner, impact, a
   try {
     const dir = getTaskDir(root, task.taskId);
     const read = (name) => {
-      const file = safePath(root, path.join(dir, name));
-      return fs.existsSync(file) ? JSON.parse(readEvidence(root, file, 65536)) : {};
+      const file = safePath(dir, name);
+      return fs.existsSync(file) ? JSON.parse(readEvidence(dir, file, 65536)) : {};
     };
     const prior = read('learning.json');
     const correction = read('correction.json');
@@ -70,7 +69,7 @@ export function learning(root, task, { revision, files, validateOwner, impact, a
     const refresh = changed || Boolean(environment && prior.environment !== environment);
     if (refresh) {
       validateOwner();
-      atomic(path.join(dir, 'learning.json'), JSON.stringify({ source, topics, environment }));
+      atomic(safePath(dir, 'learning.json'), JSON.stringify({ source, topics, environment }));
     }
     return { refresh, topics, pending, advisory: true };
   } catch {

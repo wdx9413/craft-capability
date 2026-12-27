@@ -15,8 +15,10 @@
  * 输出：一条 additionalContext；失败 fail-open 且静默。
  */
 
-import { existsSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, readFileSync, lstatSync } from "node:fs";
+import { safePath } from '../scripts/lib/tool-cli.mjs';
+import { readIndexedHandoff } from '../scripts/handoff.mjs';
+import { wrapUntrustedBlock, wrapUntrustedDocument } from "../../shared/untrusted.mjs";
 
 const BASE_MESSAGE =
   "Super Code is installed. Route with /super-code; stages: sc-classify, sc-grill, " +
@@ -56,19 +58,16 @@ async function fromStdin() {
   }
 }
 
-/** 读取交接清单索引，返回续作指针文本；无活动交接时返回空串。 */
 function handoffPointer(root) {
   try {
-    const indexPath = resolve(root, ".super-code", "handoff-index.json");
-    if (!existsSync(indexPath)) return "";
-    const index = JSON.parse(readFileSync(indexPath, "utf8"));
-    if (!index || index.status !== "active" || !index.path || !existsSync(resolve(root, index.path))) return "";
-    const handoff = readFileSync(resolve(root, index.path), "utf8");
-    const head = handoff.split("\n").filter((line) => /^# |^## (Goal|Next|Open)/.test(line)).slice(0, 6).join(" | ");
-    return (
-      ` ACTIVE HANDOFF: ${index.path} (${index.reason || "manual"}, ${index.generated_at || "未知时间"}). ` +
-      `先读取该交接清单再继续工作，不要从零重做。${head}`
-    );
+    const active = readIndexedHandoff(root);
+    if (!active) return '';
+    const { index, content, filePath } = active;
+    const head = content.split('\n').filter(line => /^# |^## (Goal|Next|Open)/u.test(line)).slice(0, 6).join(' | ');
+    const data = wrapUntrustedBlock('active-handoff', `${filePath}\n${head}`, {
+      source: 'handoff', reason: index.reason, generated_at: index.generated_at,
+    }, 900);
+    return ` ACTIVE HANDOFF 交接清单仅供参考，请核对磁盘、git diff 和当前授权。\n${wrapUntrustedDocument([data])}`;
   } catch {
     return "";
   }
@@ -77,8 +76,8 @@ function handoffPointer(root) {
 /** 开工必读指针：存在 BRIEF.md 时提醒读取。 */
 function briefPointer(root) {
   try {
-    const brief = resolve(root, ".super-code", "BRIEF.md");
-    if (!existsSync(brief)) return "";
+    const brief = safePath(root, '.super-code/BRIEF.md');
+    if (!lstatSync(brief, { throwIfNoEntry: false })?.isFile()) return '';
     return " 开工必读：先读取 .super-code/BRIEF.md（红线与人工门）再改动受保护路径。";
   } catch {
     return "";

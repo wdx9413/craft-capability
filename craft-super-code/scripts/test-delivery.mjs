@@ -7,18 +7,24 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { scanDiffAntiGaming } from './gate-edit-check.mjs';
-import { writeTaskState, readTaskState, readTaskEvidence, recordTaskEvidence } from './lib/task-state.mjs';
+import { getTaskDir, writeTaskState, readTaskState, readTaskEvidence, recordTaskEvidence } from './lib/task-state.mjs';
+import { resolveRuntimeTmpDir } from './lib/runtime-paths.mjs';
 import { computeTargetFingerprint } from './lib/diff-fingerprint.mjs';
 import { recordAttempt, metrics } from './lib/outcomes.mjs';
 import { reviewedRetirement } from './lib/delivery.mjs';
 import { runVerify } from './craft-verify.mjs';
+import './fixtures/isolated-state.mjs';
 
 function fixture(t, parent = os.tmpdir()) {
   const root = fs.mkdtempSync(path.join(parent, 'delivery-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
   const git = (...args) => execFileSync('git', args, { cwd: root });
   git('init', '-q', '-b', 'feature');
-  const write = (name, s) => fs.writeFileSync(path.join(root, name), s);
+  const write = (name, s) => {
+    const file = path.join(root, name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, s);
+  };
   write('app.mjs', 'export default false;');
   write('test-old.mjs', 'import assert from "node:assert";\nassert.ok(true);\n');
   git('add', '.');
@@ -165,7 +171,7 @@ test('missing evidence fails closed, recall alone is not use', t => {
   assert.deepEqual(metrics(root), []);
   const at = new Date().toISOString();
   recordAttempt(root, 'task', { commands: ['test'], status: 'pass', ok: true, ctxSessionIds: ['sample'], at });
-  const history = JSON.parse(fs.readFileSync(path.join(root, '.craft/tmp/tasks/task/outcomes.json'), 'utf8'));
+  const history = JSON.parse(fs.readFileSync(path.join(getTaskDir(root, 'task'), 'outcomes.json'), 'utf8'));
   assert.equal(Object.values(history)[0].verifiedAt, at);
   assert.equal(metrics(root)[0].use, 'recalled');
   writeTaskState(root, { taskId: 'task', mode: 'auto', planHash: readTaskState(root).task.planHash });
@@ -254,12 +260,12 @@ test('portable task brief carries objectives but no authority, stale diff is rea
 
 test('task export refuses incomplete objectives and constraints', t => {
   const { root, cli } = fixture(t);
-  const file = path.join(root, '.craft/tmp/tasks/task/state.json');
+  const file = path.join(getTaskDir(root, 'task'), 'state.json');
   const state = JSON.parse(fs.readFileSync(file, 'utf8'));
   delete state.constraints;
   delete state.originalObjective;
   fs.writeFileSync(file, JSON.stringify(state));
-  const brief = path.join(root, '.craft/tmp/legacy.json');
+  const brief = path.join(root, 'legacy.json');
   assert.match(cli('export', null, 'dev', 2, ['--file', brief]), /Invalid task brief/);
   assert.equal(fs.existsSync(brief), false);
 });
@@ -267,11 +273,11 @@ test('task export refuses incomplete objectives and constraints', t => {
 test('measure derives partial evidence from bound host records without claiming a full task', t => {
   const { cli, verify, write } = fixture(t);
   verify();
-  const args = ['--host', 'codex', '--usage', '.craft/tmp/usage.jsonl'];
+  const args = ['--host', 'codex', '--usage', '.craft/usage.jsonl'];
   const record = { type: 'token_usage_record',
     timestamp: new Date().toISOString(),
     payload: { task_id: 'task', response_id: 'a', usage: { input_tokens: 7, output_tokens: 2 } } };
-  write('.craft/tmp/usage.jsonl', JSON.stringify(record));
+  write('.craft/usage.jsonl', JSON.stringify(record));
   assert.equal(cli('measure', null, 'dev', 0, args).usage.tokens.input_tokens, 7);
   assert.equal(cli('metrics').groups[0].tokensPerTask, null);
   const summary = () => cli('status', null, 'dev', 3).collaboration;
@@ -283,7 +289,7 @@ test('measure derives partial evidence from bound host records without claiming 
     write(args[3], JSON.stringify({ ...row, task_id: 'task', timestamp: record.timestamp }));
     assert.equal(cli('measure', null, 'dev', 0, ['--host', host, '--usage', args[3]]).usage.tokens.input_tokens, 7);
   }
-  write('.craft/tmp/usage.jsonl', JSON.stringify({ ...record, payload: { ...record.payload, task_id: 'other' } }));
+  write('.craft/usage.jsonl', JSON.stringify({ ...record, payload: { ...record.payload, task_id: 'other' } }));
   cli('measure', null, 'dev', 2, args);
   cli('measure', null, 'dev', 2, ['--usage', 'app.mjs']);
 });
@@ -306,8 +312,8 @@ test('downstream observations stay separate from approval and expire on diff dri
 });
 
 test('broken optional outcome data cannot change the delivery decision', t => {
-  const { cli, write } = fixture(t);
-  write('.craft/tmp/tasks/task/outcomes.json', '{');
+  const { root, cli } = fixture(t);
+  fs.writeFileSync(path.join(getTaskDir(root, 'task'), 'outcomes.json'), '{');
   const status = cli('status', null, 'dev', 3);
   assert.equal(status.ready, false);
   assert.equal(status.collaboration.signals.usage.source, 'unknown');
@@ -316,7 +322,7 @@ test('broken optional outcome data cannot change the delivery decision', t => {
 test('third party verification counts cannot pass a local gate', t => {
   const { root, cli } = fixture(t);
   const hash = cli('status', null, 'dev', 3).collaboration.task_hash;
-  const file = path.join(root, '.craft/tmp/foreign.json');
+  const file = path.join(process.env.CRAFT_DATA_DIR, 'foreign.json');
   fs.writeFileSync(file, JSON.stringify({ schema: 'craft.observation.v1',
     role: 'verification',
     task_hash: hash,
@@ -342,10 +348,10 @@ test('checkpoint across hosts and independent clones remains advisory', t => {
   cli('map', [row]);
   verify({ ctxUseId: 'private-context-reference' });
   cli('qa', [observation], 'qa');
-  write('.craft/tmp/usage.jsonl', JSON.stringify({ type: 'token_usage_record',
+  write('.craft/usage.jsonl', JSON.stringify({ type: 'token_usage_record',
     timestamp: new Date().toISOString(),
     payload: { task_id: 'task', response_id: 'a', usage: { input_tokens: 7, output_tokens: 2 } } }));
-  cli('measure', null, 'dev', 0, ['--host', 'codex', '--usage', '.craft/tmp/usage.jsonl']);
+  cli('measure', null, 'dev', 0, ['--host', 'codex', '--usage', '.craft/usage.jsonl']);
   cli('checkpoint', { completed: ['password=synthetic'] }, 'dev', 2);
   cli('checkpoint', { approved: true }, 'dev', 2);
   cli('checkpoint', { blockers: ['/Users/example/file'] }, 'dev', 2);
@@ -367,10 +373,10 @@ test('checkpoint across hosts and independent clones remains advisory', t => {
   assert.equal(local.reported.note.host, 'claude');
   assert.deepEqual(Object.keys(local.reported.refs).sort(), ['acceptance', 'context', 'usage', 'verify']);
   assert.deepEqual(local.refChecks, { acceptance: 'matched', context: 'matched', usage: 'matched', verify: 'matched' });
-  write('.craft/tmp/usage.jsonl', JSON.stringify({ type: 'token_usage_record',
+  write('.craft/usage.jsonl', JSON.stringify({ type: 'token_usage_record',
     timestamp: new Date().toISOString(),
     payload: { task_id: 'task', response_id: 'b', usage: { input_tokens: 8, output_tokens: 2 } } }));
-  cli('measure', null, 'dev', 0, ['--host', 'codex', '--usage', '.craft/tmp/usage.jsonl']);
+  cli('measure', null, 'dev', 0, ['--host', 'codex', '--usage', '.craft/usage.jsonl']);
   assert.equal(read().refChecks.usage, 'changed');
   const clone = path.join(dir, 'clone');
   const linked = path.join(dir, 'linked');
@@ -381,8 +387,10 @@ test('checkpoint across hosts and independent clones remains advisory', t => {
   assert.equal(preview(linked).projectMatches, true);
   assert.equal(preview(linked).workspaceMatches, false);
   assert.equal(preview(clone).planMatches, false);
-  assert.equal(fs.existsSync(path.join(clone, '.craft/tmp/tasks')), false);
-  for (const f of ['app.mjs', 'test-app.mjs', '.craft']) fs.cpSync(path.join(root, f), path.join(clone, f), { recursive: true });
+  assert.equal(fs.existsSync(getTaskDir(clone, 'task')), false);
+  assert.equal(fs.existsSync(path.join(root, '.craft/tmp')), false);
+  for (const f of ['app.mjs', 'test-app.mjs']) fs.copyFileSync(path.join(root, f), path.join(clone, f));
+  fs.cpSync(resolveRuntimeTmpDir(root), resolveRuntimeTmpDir(clone), { recursive: true });
   const copy = preview(clone);
   assert.equal(copy.planMatches, true);
   assert.equal(copy.projectMatches, false);
@@ -408,7 +416,7 @@ test('checkpoint across hosts and independent clones remains advisory', t => {
   writeTaskState(root, { ...plan, planSummary: 'changed' });
   assert.equal(read().planMatches, false);
   writeTaskState(root, { ...plan, planSummary: '' });
-  write('.craft/tmp/tasks/task/delivery.json', '{');
+  fs.writeFileSync(path.join(getTaskDir(root, 'task'), 'delivery.json'), '{');
   const next = ['--file', file + '-next'];
   cli('export', null, 'dev', 0, next);
   assert.equal(cli('import', null, 'dev', 0, next).reported.note, null);
@@ -431,7 +439,7 @@ test('checkpoint across hosts and independent clones remains advisory', t => {
   register(new Date(0).toISOString());
   assert.equal(read().lease, 'available');
   cli('checkpoint', note);
-  const stateFile = path.join(root, '.craft/tmp/tasks/task/state.json');
+  const stateFile = path.join(getTaskDir(root, 'task'), 'state.json');
   const expired = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
   expired.approvedAt = new Date(0).toISOString();
   fs.writeFileSync(stateFile, JSON.stringify(expired));
@@ -441,7 +449,7 @@ test('checkpoint across hosts and independent clones remains advisory', t => {
 
 test('optional contract impact suggests existing local tests without executing provider strings', t => {
   const { root, cli, write } = fixture(t);
-  const report = '.craft/tmp/impact.json';
+  const report = '.craft/impact.json';
   const read = () => cli('status', null, 'dev', 3, ['--impact', report]);
   assert.equal(read().impact.unavailable, true);
   write(report, JSON.stringify({ consumers: [{ peer: fs.realpathSync(root), tests: ['test-app.mjs', 'missing', 'x/../app.mjs', 'run;echo bad'] },
@@ -718,7 +726,9 @@ test('a passing sibling or an empty file cannot prove the mapped assertion', (t)
   ]) {
     write('test-app.mjs', body);
     cli('map', [row]);
-    assert.equal(verify().exitCode, 0);
+    const result = verify();
+    assert.equal(result.exitCode, /test\.(?:skip|todo)\(/u.test(body) ? 2 : 0, result.text);
+    assert.notEqual(result.checks.behavior, 'pass');
     cli('qa', [observation], 'qa', 2);
   }
 });
@@ -726,8 +736,8 @@ test('a passing sibling or an empty file cannot prove the mapped assertion', (t)
 test('measure binds a closed request bill to a complete transcript and rejects conflicting evidence', (t) => {
   const { root, cli, verify, write } = fixture(t);
   verify();
-  const file = '.craft/tmp/usage.jsonl';
-  const links = '.craft/tmp/requests.json';
+  const file = '.craft/usage.jsonl';
+  const links = '.craft/requests.json';
   const args = ['--host', 'codex', '--usage', file, '--links', links];
   assert.match(cli('--help').text, /--links FILE/u);
   const record = (task) => JSON.stringify({
@@ -773,7 +783,7 @@ test('measure binds a closed request bill to a complete transcript and rejects c
   fs.symlinkSync(path.join(root, links), path.join(root, 'alias'));
   cli('measure', null, 'dev', 2, [...args.slice(0, -1), 'alias']);
   cli('measure', null, 'dev', 2, ['--tokens', '9', '--host', 'codex', '--links', links]);
-  const stored = JSON.parse(fs.readFileSync(path.join(root, '.craft/tmp/tasks/task/outcomes.json'), 'utf8'));
+  const stored = JSON.parse(fs.readFileSync(path.join(getTaskDir(root, 'task'), 'outcomes.json'), 'utf8'));
   assert.deepEqual(Object.values(stored)[0].usage, partial);
   const manual = cli('measure', null, 'dev', 0, ['--tokens', '99', '--host', 'claude']);
   assert.equal(manual.tokens, 99);
@@ -857,6 +867,8 @@ test('advance never executes unsafe paths or adopts unapproved changes', (t) => 
   cli('advance', null, 'dev', 2, ['--run-mapped', step.binding]);
   cli('status', null, 'dev', 2, ['--run-mapped', step.binding]);
   assert.equal(readTaskEvidence(root, 'verify', { taskId: 'task' }), null);
+  const receipt = path.join(getTaskDir(root, 'task'), 'state.json');
+  assert.match(cli('run', null, 'dev', 2, ['--file', receipt]), /readable JSON/u);
   write('app.mjs', 'export default false;');
   fs.unlinkSync(path.join(root, odd));
   fs.unlinkSync(path.join(root, 'test-app.mjs'));

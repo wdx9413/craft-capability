@@ -95,6 +95,9 @@ public final class AnalyzeJava {
     private final Map<String, Integer> syntaxErrorsByPath;
     private final Set<String> edgeKeys = new HashSet<String>();
     private final Set<String> selectedPaths;
+    private final Map<String, String> nodePathById = new HashMap<String, String>();
+    private final Map<String, Integer> omittedNodesByPath = new HashMap<String, Integer>();
+    private final Map<String, Integer> omittedEdgesByPath = new HashMap<String, Integer>();
     private int syntaxErrors, compilerErrors, unmappedCompilerErrors, omittedNodes, omittedEdges;
 
     private AnalyzeJava(Path root, Trees trees, List<Unit> units, Set<String> selectedPaths,
@@ -361,7 +364,12 @@ public final class AnalyzeJava {
     }
 
     private boolean addNode(Node node) {
-        if (nodes.size() >= MAX_NODES) { omittedNodes++; return false; }
+        nodePathById.putIfAbsent(node.id, node.path);
+        if (nodes.size() >= MAX_NODES) {
+            omittedNodes++;
+            omittedNodesByPath.merge(node.path, 1, Integer::sum);
+            return false;
+        }
         if (nodesById.containsKey(node.id)) return false;
         nodes.add(node); nodesById.put(node.id, node); return true;
     }
@@ -370,7 +378,12 @@ public final class AnalyzeJava {
         if (from == null || to == null || start < 0 || end < start) return;
         String key = kind + "\0" + from + "\0" + to + "\0" + start + "\0" + end;
         if (!edgeKeys.add(key)) return;
-        if (edges.size() >= MAX_EDGES) { omittedEdges++; return; }
+        if (edges.size() >= MAX_EDGES) {
+            omittedEdges++;
+            String ownerPath = nodePathById.get(from);
+            if (ownerPath != null) omittedEdgesByPath.merge(ownerPath, 1, Integer::sum);
+            return;
+        }
         edges.add(new Edge(kind, from, to, start, end));
     }
 
@@ -399,8 +412,12 @@ public final class AnalyzeJava {
             boolean safe = unmappedCompilerErrors == 0 && compilerErrorsByPath.getOrDefault(unit.path, 0) == 0
                 && syntaxErrorsByPath.getOrDefault(unit.path, 0) == 0 && unit.unresolvedCalls == 0 && unit.unresolvedImports == 0
                 && omittedNodes == 0 && omittedEdges == 0;
+            int unitOmittedNodes = omittedNodesByPath.getOrDefault(unit.path, 0);
+            int unitOmittedEdges = omittedEdgesByPath.getOrDefault(unit.path, 0);
             out.append("],\"unresolved_calls\":").append(unit.unresolvedCalls).append(",\"unresolved_imports\":")
-                .append(unit.unresolvedImports).append(",\"incremental_safe\":").append(safe).append(",\"budget_limited\":false}");
+                .append(unit.unresolvedImports).append(",\"incremental_safe\":").append(safe)
+                .append(",\"budget_limited\":").append(unitOmittedNodes > 0 || unitOmittedEdges > 0)
+                .append(",\"omitted_nodes\":").append(unitOmittedNodes).append(",\"omitted_edges\":").append(unitOmittedEdges).append("}");
         }
         out.append("],\"diagnostics\":{\"backend\":\"jdk-compiler-tree\",\"external_resolution\":false,\"syntax_errors\":")
             .append(syntaxErrors).append(",\"compiler_errors\":").append(compilerErrors).append(",\"unresolved_calls\":")

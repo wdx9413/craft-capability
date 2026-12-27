@@ -4,9 +4,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { efficiency } from './lib/efficiency.mjs';
-import { writeTaskState } from './lib/task-state.mjs';
+import { getTaskDir, writeTaskState } from './lib/task-state.mjs';
 import { recordAcceptance, recordAttempt, measureUsage, metrics } from './lib/outcomes.mjs';
 import { indicators, effectiveness } from '../../craft-usage/effectiveness.mjs';
+import './fixtures/isolated-state.mjs';
 
 function fixture(t) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'efficiency-')));
@@ -37,7 +38,8 @@ test('cache shares scoped positions, rechecks changes and respects ownership and
   assert.equal(revised.sameRevision, false);
   assert.equal(revised.reused, 0);
   assert.doesNotMatch(JSON.stringify(initial), /privateMarker/u);
-  assert.doesNotMatch(fs.readFileSync(path.join(root, '.craft/tmp/tasks/task/slim-index.json'), 'utf8'),
+  assert.equal(fs.existsSync(path.join(root, '.craft')), false);
+  assert.doesNotMatch(fs.readFileSync(path.join(getTaskDir(root, task.taskId), 'slim-index.json'), 'utf8'),
     /privateMarker/u);
   assert.equal(read({ CRAFT_SLIM_EXPAND: 'nearby' }).cache.delta.length, 4);
   assert.equal(read({ CRAFT_SLIM_EXPAND: 'full' }).cache.delta.length, 6);
@@ -117,7 +119,7 @@ test('closed billing, interventions, latency and recurring signatures use indepe
 test('bounded cache degrades on unsafe files, invalid scopes and competing cache paths', (t) => {
   const { root, params, read } = fixture(t);
   const { focus } = params.impact.business;
-  const dir = path.join(root, '.craft/tmp/tasks/task');
+  const dir = getTaskDir(root, 'task');
   fs.writeFileSync(path.join(root, 'a.ts'), 'x\nabcdef\n\ny');
   focus.limit = 1;
   assert.equal(read().cache.deferred, 1);

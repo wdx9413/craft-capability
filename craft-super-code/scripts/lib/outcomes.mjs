@@ -12,12 +12,12 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { atomic, digest } from './worktree-snapshot.mjs';
 import { readTaskState, getTaskDir } from './task-state.mjs';
-import { requireInput, safePath } from './tool-cli.mjs';
+import { requireInput, safePath, safeRuntimePath } from './tool-cli.mjs';
 
 function sample(root, taskId) {
   const { task } = readTaskState(root, { taskId });
   requireInput(task?.taskId, 'No current task');
-  const file = safePath(root, path.join(getTaskDir(root, task.taskId), 'outcomes.json'));
+  const file = safePath(getTaskDir(root, task.taskId), 'outcomes.json');
   const all = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
   const key = digest(JSON.stringify([task.planHash, task.planVersion]));
   all[key] ||= { mode: task.mode, attempts: 0, failures: 0, uses: [], recalled: false };
@@ -158,11 +158,11 @@ export function measure(root, taskId, tokens, source) {
 }
 
 export function metrics(root, useId) {
-  const dir = safePath(root, '.craft/tmp/tasks');
+  const dir = safeRuntimePath(root, 'tasks');
   const groups = new Map();
   const samples = new Map();
   for (const id of fs.existsSync(dir) ? fs.readdirSync(dir) : []) {
-    const file = safePath(root, path.join(dir, id, 'outcomes.json'));
+    const file = safePath(dir, path.join(id, 'outcomes.json'));
     if (!fs.existsSync(file)) continue;
     for (const row of Object.values(JSON.parse(fs.readFileSync(file, 'utf8')))) {
       if (useId && !row.uses.includes(digest(useId))) continue;

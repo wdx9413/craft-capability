@@ -57,11 +57,11 @@ test('a single loopback destination, no redirects, no bodies, deadline and build
   assert.equal((await run(httpArgs, 3)).status, 'closed');
 });
 
-test('Docker inspect uses a Unix socket and returns only container state', async (t) => {
+test('Docker inspect uses a local socket or named pipe and returns only container state', async (t) => {
   const { probe } = await import('./lib/local-probe.mjs');
   const { run, root } = fixture(t);
   await run(['runtime', 'container', '--container', '../'], 2);
-  const socket = path.join(root, 'docker.sock');
+  const socket = process.platform === 'win32' ? `\\\\.\\pipe\\${path.basename(root)}-docker` : path.join(root, 'docker.sock');
   const id = 'abc123abc123';
   const request = () => probe('container', { container: id }, socket);
   assert.equal((await request()).status, 'missing');

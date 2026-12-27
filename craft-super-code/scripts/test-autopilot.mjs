@@ -16,6 +16,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import { resolveRuntimeStatePath } from "./lib/runtime-paths.mjs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -110,12 +111,12 @@ function startProject(dir, extra = []) {
 }
 
 function stateOf(dir) {
-  const filePath = path.join(dir, ".super-code", "autopilot", "state.json");
+  const filePath = resolveRuntimeStatePath(dir, "autopilot", "state.json");
   return fs.existsSync(filePath) ? JSON.parse(fs.readFileSync(filePath, "utf8")) : null;
 }
 
 function workspaceOf(dir) {
-  return path.join(dir, ".super-code", "orchestration");
+  return resolveRuntimeStatePath(dir, "orchestration");
 }
 
 function orchStateOf(dir) {
@@ -245,7 +246,7 @@ test("rework 状态未闭环时拒绝 start，resolved 后允许", () => {
   const dir = makeRoot();
   try {
     const planPath = writePlan(dir);
-    const reworkFile = path.join(dir, ".super-code", "rework", "state.json");
+    const reworkFile = resolveRuntimeStatePath(dir, "rework", "state.json");
     fs.mkdirSync(path.dirname(reworkFile), { recursive: true });
     fs.writeFileSync(reworkFile, JSON.stringify({ schema: "super-code.rework.v1", status: "active" }), "utf8");
     const refused = run(["start", "--root", dir, "--plan", planPath, "--json"]);
@@ -286,7 +287,7 @@ test("next：failed → rework，失败原因来自 note", () => {
   try {
     startProject(dir);
     claim(dir, "T1");
-    const recorded = run(["record", "--root", dir, "--task", "T1", "--result", "failed", "--note", "单测失败", "--json"]);
+    const recorded = run(["record", "--owner", "tester", "--root", dir, "--task", "T1", "--result", "failed", "--note", "单测失败", "--json"]);
     assertSingleLineJson(recorded);
     assert.equal(recorded.json.rounds, 1);
 
@@ -311,7 +312,7 @@ test("record done 无 handoff 被 orchestrate 拒绝，轮次不变", () => {
   try {
     startProject(dir);
     claim(dir, "T1");
-    const rejected = run(["record", "--root", dir, "--task", "T1", "--result", "done", "--json"]);
+    const rejected = run(["record", "--owner", "tester", "--root", dir, "--task", "T1", "--result", "done", "--json"]);
     assert.equal(rejected.code, 1);
     assert.equal(rejected.json.ok, false);
     assert.match(String(rejected.json.reason), /handoff/i);
@@ -329,7 +330,7 @@ test("record 成功：rounds+1 且 orchestration state 变化", () => {
     claim(dir, "T1");
     const handoff = writeHandoff(dir, "T1");
     const before = orchStateOf(dir);
-    const recorded = run(["record", "--root", dir, "--task", "T1", "--result", "done", "--handoff", handoff, "--json"]);
+    const recorded = run(["record", "--owner", "tester", "--root", dir, "--task", "T1", "--result", "done", "--handoff", handoff, "--json"]);
     assertSingleLineJson(recorded);
     assert.equal(recorded.json.task, "T1");
     assert.equal(recorded.json.result, "done");
@@ -353,9 +354,9 @@ test("全部 done → final-review → final → done", () => {
   try {
     startProject(dir);
     claim(dir, "T1");
-    assert.equal(run(["record", "--root", dir, "--task", "T1", "--result", "done", "--handoff", writeHandoff(dir, "T1"), "--json"]).code, 0);
+    assert.equal(run(["record", "--owner", "tester", "--root", dir, "--task", "T1", "--result", "done", "--handoff", writeHandoff(dir, "T1"), "--json"]).code, 0);
     claim(dir, "T2");
-    const second = run(["record", "--root", dir, "--task", "T2", "--result", "done", "--handoff", writeHandoff(dir, "T2"), "--json"]);
+    const second = run(["record", "--owner", "tester", "--root", dir, "--task", "T2", "--result", "done", "--handoff", writeHandoff(dir, "T2"), "--json"]);
     assert.equal(second.code, 0, second.stderr);
     assert.equal(stateOf(dir).rounds, 2);
 
@@ -403,7 +404,7 @@ test("rounds 达到 max_rounds → stop", () => {
   try {
     startProject(dir, ["--max-rounds", "1"]);
     claim(dir, "T1");
-    const recorded = run(["record", "--root", dir, "--task", "T1", "--result", "done", "--handoff", writeHandoff(dir, "T1"), "--json"]);
+    const recorded = run(["record", "--owner", "tester", "--root", dir, "--task", "T1", "--result", "done", "--handoff", writeHandoff(dir, "T1"), "--json"]);
     assert.equal(recorded.code, 0, recorded.stderr);
     const next = run(["next", "--root", dir, "--json"]);
     assert.deepEqual(next.json, { action: "stop", reason: "max rounds" });

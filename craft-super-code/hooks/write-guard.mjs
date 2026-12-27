@@ -19,8 +19,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { recordTrace } from "craft-common-base/trace";
+import { wrapUntrustedBlock, wrapUntrustedDocument } from "../../shared/untrusted.mjs";
 import { scanContentForSecurity } from "../scripts/lib/security-patterns.mjs";
 import { scanSqlTextForDdl } from "../scripts/ddl-check.mjs";
+import { policyWriteDenial, findSecretInText, collectWriteText, policyProtectedPathDenial, normalizeRelPath } from "../scripts/lib/policy-guard.mjs";
 
 const WRITE_TOOLS = new Set(["write", "edit", "multiedit", "notebookedit", "write_file", "edit_file", "apply_patch"]);
 
@@ -31,7 +33,7 @@ const GENERATED_PATTERNS = [
 
 function extractTargetPath(toolInput) {
   if (!toolInput || typeof toolInput !== "object") return "";
-  for (const key of ["Path", "path", "file_path", "filePath", "target_file"]) {
+  for (const key of ["Path", "path", "file_path", "filePath", "target_file", "notebook_path"]) {
     if (typeof toolInput[key] === "string" && toolInput[key].trim()) return toolInput[key].trim();
   }
   const patchText = typeof toolInput.input === "string" ? toolInput.input : (typeof toolInput.patch === "string" ? toolInput.patch : "");
@@ -81,11 +83,6 @@ function extractWriteContent(toolInput, targetPath = "") {
     if (added.trim()) chunks.push(added);
   }
   return chunks.join("\n");
-}
-
-function toRelPosix(targetPath, root) {
-  const abs = path.isAbsolute(targetPath) ? targetPath : path.resolve(root, targetPath);
-  return path.relative(root, abs).replace(/\\/gu, "/");
 }
 
 import { evaluateDeliveryEvidence, readTaskState } from '../scripts/lib/task-state.mjs';
@@ -139,7 +136,7 @@ export function decideWriteGuard(input, options = {}) {
       }
     } catch (error) { return deny("Super Code: " + error.message); }
   }
-  const rel = toRelPosix(rawTarget, root);
+  const rel = normalizeRelPath(rawTarget, root);
   const host = isAntigravity ? "antigravity" : options.host;
 
   // Redline 1: Do not hand-edit lockfiles, vendor, or build artifacts.
@@ -149,6 +146,19 @@ export function decideWriteGuard(input, options = {}) {
     return deny(reason);
   }
 
+  // Redline 1.5: Protect guard policy/config files from unauthorized self-modification by the agent.
+  const policyDeny = policyWriteDenial(rel, root, { dataDir: env.CRAFT_DATA_DIR });
+  if (policyDeny) {
+    recordTrace({ plugin: "craft-super-code", cmd: "write-guard", host, outcome: "denied", durationMs: performance.now() - started, repoRoot: root, metrics: { rule: "policy_file_protected", path: rel } }, { env });
+    return deny(policyDeny);
+  }
+  const secretHit = findSecretInText(collectWriteText(toolInput));
+  if (secretHit) {
+    return deny(`Super Code write-guard: 写入内容疑似包含敏感凭据（${secretHit}），请改用凭据引用或脱敏占位符。`);
+  }
+  const protectedDeny = policyProtectedPathDenial(rel, root, env);
+  if (protectedDeny) return deny(protectedDeny);
+
   // Redline 2: Enforce pending manual Plan Gate before editing repository code (allow .craft/.super-code/.tmp/craft metadata).
   const isMetaPath = /^(?:\.craft|\.super-code|\.tmp\/craft)\//u.test(rel);
   if (!isMetaPath) {
@@ -156,7 +166,7 @@ export function decideWriteGuard(input, options = {}) {
     const gate = state.task;
     if (gate && !state.stale && Array.isArray(gate.constraints)) {
       if (gate.constraints.some(item => /^(?:read-only|只读|禁止写入)$/iu.test(item))) return deny('Super Code: 当前任务只读');
-      if (gate.constraints.includes('scope-only') && !gate.scopeFiles?.some(file => toRelPosix(file, root) === rel)) {
+      if (gate.constraints.includes('scope-only') && !gate.scopeFiles?.some(file => normalizeRelPath(file, root) === rel)) {
         return deny('Super Code: 目标超出本次批准的文件范围');
       }
     }
@@ -187,14 +197,15 @@ export function decideWriteGuard(input, options = {}) {
   if (!isMetaPath && String(env.SC_SEC_GUARD || "").trim().toLowerCase() !== "off") {
     const candidateContent = extractWriteContent(toolInput, options.checkedTarget || "");
     if (candidateContent) {
-      const secFindings = scanContentForSecurity(rel, candidateContent, { repoRoot: root })
+      const secFindings = scanContentForSecurity(rel, candidateContent, { repoRoot: root, dataDir: env.CRAFT_DATA_DIR })
         .filter((f) => f.action === "block");
       if (secFindings.length > 0) {
         const details = secFindings
           .slice(0, 5)
           .map((f) => `[${f.ruleName}/${f.cwe}] ${f.file}:${f.line} -> ${f.fixHint}`)
           .join("; ");
-        const reason = `Super Code write-guard (SECURITY AUTO-FIX): 拦截高危安全漏洞写入（共 ${secFindings.length} 处）：${details}。无需询问用户，请立即改用参数化查询或安全 API 重新写入；若已确认安全且有显式校验，可在同行/上一行加注释 \`craft-sec-ok: <原因>\`。`;
+        const evidence = wrapUntrustedBlock("security-findings", details, { source: "security-rules" });
+        const reason = `Super Code write-guard (SECURITY AUTO-FIX): 拦截高危安全漏洞写入（共 ${secFindings.length} 处）。请核实问题并改用参数化查询或安全 API。\n${wrapUntrustedDocument([evidence])}`;
         recordTrace(
           {
             plugin: "craft-super-code",

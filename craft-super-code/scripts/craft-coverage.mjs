@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * craft-coverage — Diff-scoped executable line & branch coverage gate (default 100% / 100%).
+ * craft-coverage — Diff-scoped executable line & branch coverage gate (normal 90% / 85%).
  *
  * Parses LCOV (JS/TS/Node), Cobertura XML (Python), or JaCoCo XML (Java),
  * intersects with changed lines from `git diff --unified=0 <base>` (plus optional
@@ -12,10 +12,12 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { stripTypeScriptTypes } from 'node:module';
 import { recordTrace } from "craft-common-base/trace";
 import { isInternalMetaPath, classifyChangedFiles, computeTargetFingerprint } from './lib/diff-fingerprint.mjs';
-import { projectPolicy } from './lib/project-policy.mjs';
-import { meetsThreshold, readTaskState, recordTaskEvidence } from './lib/task-state.mjs';
+import { coverageForPath, projectPolicy, coverageRisks } from './lib/project-policy.mjs';
+import { coverageDecision, hasBehavior, meetsThreshold, readTaskEvidence, readTaskState, recordTaskEvidence, resolveCoverageBase } from './lib/task-state.mjs';
+import { isTestFile } from './test-quality-check.mjs';
 
 class UsageError extends Error {}
 
@@ -42,6 +44,10 @@ export function parseLcov(text) {
     } else if (cur && line.startsWith("DA:")) {
       const [ln, hits] = line.slice(3).split(",").map(Number);
       cur.lines.set(ln, (cur.lines.get(ln) || 0) + hits);
+    } else if (cur && /^LF:\d+$/u.test(line)) {
+      cur.lineCount = Number(line.slice(3));
+    } else if (cur && /^BRF:\d+$/u.test(line)) {
+      cur.branchCount = Number(line.slice(4));
     } else if (cur && line.startsWith("BRDA:")) {
       const [lnRaw, block, branch, hitsRaw] = line.slice(5).split(",");
       cur.branches.push({
@@ -53,6 +59,10 @@ export function parseLcov(text) {
       cur = null;
     }
   }
+  for (const rec of map.values()) {
+    rec.lineData = rec.lineCount === undefined || rec.lineCount === rec.lines.size;
+    rec.branchData = rec.branchCount === undefined ? rec.branches.length > 0 : rec.branchCount === rec.branches.length;
+  }
   return map;
 }
 
@@ -62,6 +72,7 @@ export function parseCobertura(xml) {
   let cls;
   while ((cls = classRe.exec(String(xml))) !== null) {
     const rec = getOrCreateFileCov(map, cls[1]);
+    rec.branchData = /\bbranches-valid="\d+"/u.test(xml) || /(?:branch="false"|condition-coverage=")/u.test(cls[2]);
     const lineRe = /<line\b([^>]+)\/?>/gu;
     let lnMatch;
     while ((lnMatch = lineRe.exec(cls[2])) !== null) {
@@ -72,6 +83,7 @@ export function parseCobertura(xml) {
       const lineNo = Number(num[1]);
       rec.lines.set(lineNo, (rec.lines.get(lineNo) || 0) + Number(hits[1]));
       const cond = /condition-coverage="[^"]*\((\d+)\/(\d+)\)"/u.exec(attrs);
+      if (!cond && /\bbranch="true"/u.test(attrs)) rec.branchData = false;
       if (cond) {
         const covered = Number(cond[1]);
         const total = Number(cond[2]);
@@ -95,6 +107,7 @@ export function parseJacoco(xml) {
     while ((src = srcRe.exec(pkg[2])) !== null) {
       const file = pkgName ? `${pkgName}/${src[1]}` : src[1];
       const rec = getOrCreateFileCov(map, file);
+      rec.branchData = true;
       const lineRe = /<line\b[^>]*\bnr="(\d+)"[^>]*\bmi="(\d+)"[^>]*\bci="(\d+)"[^>]*\bmb="(\d+)"[^>]*\bcb="(\d+)"/gu;
       let ln;
       while ((ln = lineRe.exec(src[2])) !== null) {
@@ -118,6 +131,7 @@ export function parseCoveragePyJson(text) {
   const data = JSON.parse(text);
   for (const [file, info] of Object.entries(data.files || {})) {
     const rec = getOrCreateFileCov(map, file);
+    rec.branchData = data.meta?.branch_coverage !== false && Array.isArray(info.executed_branches) && Array.isArray(info.missing_branches);
     for (const ln of info.executed_lines || []) rec.lines.set(Number(ln), 1);
     for (const ln of info.missing_lines || []) rec.lines.set(Number(ln), 0);
     for (const [from, to] of info.executed_branches || []) rec.branches.push({ line: Number(from), id: `${from}->${to}`, hits: 1 });
@@ -129,6 +143,9 @@ export function parseCoveragePyJson(text) {
 export function mergeCoverageMaps(target, source) {
   for (const [file, rec] of source) {
     const dst = getOrCreateFileCov(target, file);
+    dst.lineData = dst.lineData !== false && rec.lineData !== false;
+    if (rec.lineCount !== undefined) dst.lineCount = dst.lineCount === undefined || dst.lineCount === rec.lineCount ? rec.lineCount : -1;
+    dst.branchData = (dst.branchData ?? true) && rec.branchData;
     for (const [ln, hits] of rec.lines) dst.lines.set(ln, (dst.lines.get(ln) || 0) + hits);
     const brIndex = new Map(dst.branches.map((b, i) => [`${b.line}:${b.id}`, i]));
     for (const br of rec.branches) {
@@ -218,29 +235,52 @@ export function parseChangedLines(diffText) {
 function lookupFileCoverage(covMap, relFile) {
   const norm = normalizePath(relFile);
   if (covMap.has(norm)) return covMap.get(norm);
-  for (const [key, rec] of covMap) {
-    if (key.endsWith(`/${norm}`) || norm.endsWith(`/${key}`)) return rec;
-  }
-  return null;
+  const matches = [...covMap.keys()].filter(key => key.endsWith(`/${norm}`) || norm.endsWith(`/${key}`));
+  return matches.length === 1 ? covMap.get(matches[0]) : null;
 }
 
-export function evaluateDiffCoverage(covMap, changedMap, { lineThreshold = 100, branchThreshold = 100 } = {}) {
+// Node's mapped LCOV counts erased TypeScript declarations in LF, but omits their DA records.
+// Check the entire file before accepting this discrepancy. Unmapped statements still block.
+export function executableChanges(file, source, changedLines, rec, scope = 'workspace') {
+  const raw = source.split(/\r?\n/u);
+  let lines = raw;
+  if (scope === 'workspace' && /\.[cm]?ts$/u.test(file) && rec && (rec.lineData === false || [...changedLines].some(ln => !rec.lines.has(ln)))) {
+    try { lines = stripTypeScriptTypes(source).split(/\r?\n/u); }
+    catch { return changedLines; }
+  }
+  const trivia = (line) => /^\s*(?:[{}];?|\/\/.*|\/\*.*\*\/)?\s*$/u.test(line) || (file.endsWith('.py') && /^\s*#/u.test(line));
+  if (lines !== raw && rec.lineData === false && rec.lineCount === raw.length - Number(source.endsWith('\n')) &&
+      lines.every((line, index) => rec.lines.has(index + 1) || trivia(line))) rec.lineData = true;
+  return new Set([...changedLines].filter(ln => rec?.lines.has(ln) || lines[ln - 1] === undefined || !trivia(lines[ln - 1])));
+}
+
+export function evaluateDiffCoverage(covMap, changedMap, { lineThreshold = coverageRisks.normal.lineThreshold, branchThreshold = coverageRisks.normal.branchThreshold } = {}) {
   let lineTotal = 0;
   let lineCovered = 0;
   let branchTotal = 0;
   let branchCovered = 0;
   const uncoveredLines = [];
   const uncoveredBranches = [];
-
+  const missingFiles = [], missingBranchData = [], missingLineData = [];
+  const seen = new Map();
   for (const [file, changedLines] of changedMap) {
+    if (!changedLines.size) continue;
     const rec = lookupFileCoverage(covMap, file);
-    if (!rec) continue;
+    if (!rec || seen.has(rec)) {
+      if (rec) missingFiles.push(seen.get(rec));
+      missingFiles.push(file);
+      continue;
+    }
+    seen.set(rec, file);
+    if (!rec.branchData) missingBranchData.push(file);
+    const before = lineTotal;
     for (const [ln, hits] of [...rec.lines.entries()].sort((a, b) => a[0] - b[0])) {
       if (!changedLines.has(ln)) continue;
       lineTotal += 1;
       if (hits > 0) lineCovered += 1;
       else uncoveredLines.push({ file, line: ln });
     }
+    if (rec.lineData === false || before === lineTotal || [...changedLines].some(ln => !rec.lines.has(ln))) missingLineData.push(file);
     for (const br of rec.branches) {
       if (!changedLines.has(br.line)) continue;
       branchTotal += 1;
@@ -249,24 +289,47 @@ export function evaluateDiffCoverage(covMap, changedMap, { lineThreshold = 100, 
     }
   }
 
-  const lineRate = lineTotal === 0 ? 100 : Math.round((lineCovered / lineTotal) * 10000) / 100;
-  const branchRate = branchTotal === 0 ? 100 : Math.round((branchCovered / branchTotal) * 10000) / 100;
-  const ok = meetsThreshold(lineCovered, lineTotal, lineThreshold)
-    && meetsThreshold(branchCovered, branchTotal, branchThreshold);
+  function metric(covered, total, threshold, uncovered, missing) {
+    const status = missingFiles.length || missing.length ? 'unverified' : !total ? 'not_applicable'
+      : meetsThreshold(covered, total, threshold) ? 'pass' : 'fail';
+    return { covered, total, rate: total ? Math.round(covered / total * 10000) / 100 : null, status, uncovered };
+  }
+  const lines = metric(lineCovered, lineTotal, lineThreshold, uncoveredLines, missingLineData);
+  const branches = metric(branchCovered, branchTotal, branchThreshold, uncoveredBranches, missingBranchData);
+  const ok = [lines, branches].every(m => m.status === 'pass' || m.status === 'not_applicable');
+  return { ok, lineThreshold, branchThreshold, lines, branches, missingFiles, missingLineData, missingBranchData };
+}
 
-  return {
-    ok,
-    lineThreshold,
-    branchThreshold,
-    lines: { covered: lineCovered, total: lineTotal, rate: lineRate, uncovered: uncoveredLines },
-    branches: { covered: branchCovered, total: branchTotal, rate: branchRate, uncovered: uncoveredBranches },
-  };
+function evaluatePolicy(covMap, changed, config) {
+  const result = evaluateDiffCoverage(covMap, changed, config.thresholds);
+  result.sources = config.sources;
+  const groups = new Map();
+  for (const [file, lines] of changed) {
+    const policy = coverageForPath(config, file);
+    const group = groups.get(policy.risk) ?? { ...policy, files: new Map() };
+    group.files.set(file, lines);
+    groups.set(policy.risk, group);
+  }
+  result.groups = [...groups.values()].map(({ files, thresholds, ...policy }) => ({
+    ...policy, files: [...files.keys()], ...evaluateDiffCoverage(covMap, files, thresholds),
+  }));
+  if (result.groups.length === 1) {
+    const { lineThreshold, branchThreshold, sources, risk } = result.groups[0];
+    Object.assign(result, { lineThreshold, branchThreshold, sources, risk });
+  }
+  for (const key of ['lines', 'branches']) {
+    if (result[key].status !== 'unverified' && result[key].total) {
+      result[key].status = result.groups.some(group => group[key].status === 'fail') ? 'fail' : 'pass';
+    }
+  }
+  result.ok = !result.missingFiles.length && result.groups.every(group => group.ok);
+  return result;
 }
 
 function addUntrackedFiles(root, changedMap) {
-  const out = execFileSync("git", ["-C", root, "ls-files", "--others", "--exclude-standard"], { encoding: "utf8" });
-  for (const rel of out.split(/\r?\n/u).map((s) => s.trim()).filter(Boolean)) {
-    if (isInternalMetaPath(rel)) continue;
+  const out = execFileSync("git", ["-C", root, "ls-files", "-z", "--others", "--exclude-standard"], { encoding: "utf8" });
+  for (const rel of out.split('\0').filter(Boolean)) {
+    if (isInternalMetaPath(rel) || !classifyChangedFiles(root, { files: [rel] }).requiresCoverage) continue;
     const abs = path.join(root, rel);
     const totalLines = fs.readFileSync(abs, "utf8").split(/\r?\n/u).length;
     const set = new Set();
@@ -304,6 +367,10 @@ export function parseCoverageArgs(argv) {
     else if (arg === "--task-id") args.taskId = argv[++i] || null;
     else if (arg === "--diff") args.diff = argv[++i];
     else if (arg === "--include-untracked") args.includeUntracked = true;
+    else if (arg === '--coverage-risk') {
+      args.coverageRisk = argv[++i];
+      if (!Object.hasOwn(coverageRisks, args.coverageRisk)) throw new UsageError('invalid --coverage-risk');
+    }
     else if (arg === "--line-threshold") args.lineThreshold = Number(argv[++i]);
     else if (arg === "--branch-threshold") args.branchThreshold = Number(argv[++i]);
     else if (arg === "--json") args.json = true;
@@ -330,8 +397,15 @@ export function runCoverageGate(options) {
   const root = path.resolve(options.root);
   const scope = options.scope || "workspace";
   const baseRef = options.base || "HEAD";
-  const taskId = options.taskId || process.env.SC_TASK_ID || readTaskState(root).taskId || null;
-  const beforeFp = computeTargetFingerprint(root, { scope, baseRef });
+  const requestedTask = options.taskId || process.env.SC_TASK_ID;
+  const taskState = readTaskState(root, { taskId: requestedTask });
+  const taskId = requestedTask || taskState.taskId;
+  const task = taskState.task;
+  const ref = options.diff || baseRef === 'HEAD' ? 'HEAD' : resolveCoverageBase(root, baseRef);
+  if (!ref) return { exitCode: 2, text: 'craft-coverage: invalid --base commit' };
+  const beforeFp = computeTargetFingerprint(root, { scope, baseRef: ref });
+  const baseSha = options.diff ? null : ref === 'HEAD' ? beforeFp.baseSha : ref;
+  const baseMismatch = !options.diff && baseSha !== beforeFp.baseSha;
 
   const rawSpecs = Array.isArray(options.coverage)
     ? options.coverage
@@ -363,36 +437,14 @@ export function runCoverageGate(options) {
   }
   const format = [...formats].join("+");
 
-  const diffArgs = scope === "staged"
-    ? ["-C", root, "diff", "--cached", "--unified=0", "--no-color", baseRef]
-    : ["-C", root, "diff", "--unified=0", "--no-color", baseRef, ...(scope === "commit" ? ["HEAD"] : [])];
+  const diff = (...args) => execFileSync('git', ['-C', root, '-c', 'core.quotePath=false', 'diff', '--no-ext-diff', '--no-textconv', ...args,
+    ...(scope === 'staged' ? ['--cached'] : []), '--end-of-options', baseSha, ...(scope === 'commit' ? [beforeFp.headSha] : []), '--'],
+    { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
   const diffText = options.diff
-    ? fs.readFileSync(path.resolve(root, options.diff), "utf8")
-    : execFileSync("git", diffArgs, { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
+    ? fs.readFileSync(path.resolve(root, options.diff), 'utf8')
+    : diff('--unified=0', '--no-color', '--src-prefix=a/', '--dst-prefix=b/');
   const changed = parseChangedLines(diffText);
-  if (!options.diff && (options.includeUntracked || taskId) && scope === "workspace") addUntrackedFiles(root, changed);
-
-  // Stale coverage detection: warn if any merged report is older than the latest modified source file.
-  let latestSourceMtime = 0;
-  for (const relFile of changed.keys()) {
-    const absFile = path.join(root, relFile);
-    if (fs.existsSync(absFile)) {
-      try {
-        const m = fs.statSync(absFile).mtimeMs;
-        if (m > latestSourceMtime) latestSourceMtime = m;
-      } catch { /* ignore */ }
-    }
-  }
-  const staleReports = [];
-  if (latestSourceMtime > 0 && (rawSpecs[0]?.toLowerCase() === "auto" || coveragePaths.length > 1)) {
-    for (const cp of coveragePaths) {
-      try {
-        if (fs.statSync(cp).mtimeMs + 2000 < latestSourceMtime) {
-          staleReports.push(normalizePath(path.relative(root, cp)));
-        }
-      } catch { /* ignore */ }
-    }
-  }
+  if (!options.diff && scope === 'workspace') addUntrackedFiles(root, changed);
 
   let generated;
   if (options.marketplaceBuild) {
@@ -404,52 +456,88 @@ export function runCoverageGate(options) {
       return { exitCode: 2, text: 'Cannot verify generated plugin copies against the requested build' };
     }
   }
-  const task = taskId ? readTaskState(root, { taskId }).task : null;
-  const config = projectPolicy(root, task ? {} : options, task?.configuration);
+  const config = projectPolicy(root, task ? (task.configuration ? {} : task.thresholds) : options, task?.configuration);
   if (task?.configuration && JSON.stringify(config) !== JSON.stringify(task.configuration))
     return {exitCode:2,text:'Configuration changed. Replan before verification.'};
-  const thresholds = task?.thresholds ?? config.thresholds;
-  const evalRes = evaluateDiffCoverage(covMap, changed, thresholds);
-  const afterFp = computeTargetFingerprint(root, { scope, baseRef });
-  const mutatedDuringRun = Boolean(beforeFp.ok && afterFp.ok && beforeFp.digest !== afterFp.digest);
-  const fileClasses = classifyChangedFiles(root, { fingerprint: afterFp });
-  const missingFiles = fileClasses.executableFiles.filter(f=>changed.get(f)?.size && !lookupFileCoverage(covMap,f));
-  let status;
-  let ok = evalRes.ok;
-  if (taskId && (options.diff || !beforeFp.ok || !afterFp.ok || missingFiles.length ||
-      (fileClasses.requiresCoverage && !evalRes.lines.total && !evalRes.branches.total))) {
-    status = "unverified";
-    ok = false;
-  } else if (mutatedDuringRun) {
-    status = "unverified";
-    ok = false;
-  } else if (!evalRes.ok) {
-    status = "fail";
-  } else if (evalRes.lines.total === 0 && evalRes.branches.total === 0 && fileClasses.isPureDocs) {
-    status = "not_applicable";
-  } else {
-    status = "pass";
+  const fileClasses = classifyChangedFiles(root, { files: [...changed.keys()] });
+  const executable = new Map(fileClasses.executableFiles.filter(f => changed.get(f)?.size).map(f => [f, changed.get(f)]));
+  // The default Node runner omits its test modules from LCOV. Only separate tests whose
+  // executed assertions are linked to a measured production change in this very run.
+  const verify = Object.hasOwn(options, 'verifyReceipt') ? options.verifyReceipt : readTaskEvidence(root, 'verify', { taskId });
+  const executedTests = [];
+  if (!options.diff && hasBehavior(verify,taskState,beforeFp) && Array.isArray(verify.behaviorLinks)) {
+    for (const {test,file} of verify.behaviorLinks) {
+      if (isTestFile(test) && !isTestFile(file) && executable.has(file) && executable.delete(test)) executedTests.push(test);
+    }
   }
+  const excluded = [...changed.keys(), ...(generated?.files ?? [])].filter(file => !executable.has(file));
+  const unaccounted = options.diff ? [] : classifyChangedFiles(root, { fingerprint: beforeFp }).executableFiles
+    .filter(file => !executable.has(file) && !excluded.includes(file));
+  if (unaccounted.length && !baseMismatch) {
+    // Deleted, empty and rename-only files have no hunk. Require an explicit zero-added numstat row.
+    const stats = diff('--numstat', '-z').split('\0');
+    for (let i = 0; i < stats.length; i++) {
+      const row = /^(\d+|-)\t(?:\d+|-)\t(.*)$/su.exec(stats[i]);
+      if (!row) continue;
+      if (!row[2]) i += 2; // Rename rows carry the old and new paths as two more NUL-delimited fields.
+      const file = row[2] || stats[i];
+      if (row[1] === '0' && unaccounted.includes(file)) excluded.push(file);
+    }
+  }
+  const missingDiffFiles = unaccounted.filter(file => !excluded.includes(file));
+  let latest = 0;
+  for (const [file, changedLines] of executable) {
+    if (path.isAbsolute(file) || file.split('/').includes('..')) return { exitCode: 2, text: 'Invalid diff path' };
+    const full = path.join(root, file);
+    const stat = fs.lstatSync(full, { throwIfNoEntry: false });
+    if (stat && !stat.isFile()) return { exitCode: 2, text: 'Expected regular source file' };
+    // Never use unstaged edits as evidence that a staged change contains only trivia.
+    if (!options.diff && scope !== 'commit') {
+      const source = scope === 'staged'
+        ? execFileSync('git', ['-C', root, 'cat-file', 'blob', `:${file}`], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
+        : fs.readFileSync(full, 'utf8');
+      const selected = executableChanges(file, source, changedLines, lookupFileCoverage(covMap, file), scope);
+      if (!selected.size) { executable.delete(file); excluded.push(file); continue; }
+      executable.set(file, selected);
+    }
+    if (stat) latest = Math.max(latest, stat.mtimeMs);
+  }
+  const staleReports = coveragePaths.filter(cp => fs.statSync(cp).mtimeMs < latest).map(cp => normalizePath(path.relative(root, cp)));
+  const evalRes = evaluatePolicy(covMap, executable, config);
+  const afterFp = computeTargetFingerprint(root, { scope, baseRef: ref });
+  const mutatedDuringRun = beforeFp.digest !== afterFp.digest || beforeFp.baseSha !== afterFp.baseSha || beforeFp.branch !== afterFp.branch;
+  const incomplete = missingDiffFiles.length || staleReports.length || mutatedDuringRun || (taskId && options.diff) ||
+    (!options.diff && (!beforeFp.ok || !afterFp.ok)) || evalRes.lines.status === 'unverified' || evalRes.branches.status === 'unverified';
+  const base = options.diff ? null : baseRef;
+  const decision = baseMismatch ? { status: 'unverified', reason: 'base_mismatch' }
+    : incomplete ? { status: 'unverified', reason: 'incomplete_coverage' }
+    : !executable.size ? { status: 'not_applicable', reason: 'no_executable_changes' }
+    : coverageDecision({ ...evalRes, excluded, executedTests, base }, config, { fp: afterFp, taskState, verify });
+  const { status } = decision;
+  const ok = status === 'pass' || status === 'not_applicable';
 
   const report = {
     schema: "super-code.coverage.v2",
     at: new Date().toISOString(),
     root,
-    missingFiles,
+    excluded,
+    executedTests,
+    headSha: afterFp.headSha,
     mergedFiles: coveragePaths.map((cp) => normalizePath(path.relative(root, cp))),
     ...(staleReports.length > 0 ? { staleReports } : {}),
     generated,
     format,
-    base: options.diff ? null : baseRef,
+    base,
     scope,
-    baseSha: afterFp.baseSha,
+    baseSha,
+    missingDiffFiles,
     branch: afterFp.branch,
     beforeDigest: beforeFp.digest,
     afterDigest: afterFp.digest,
-    diffHash: afterFp.ok ? afterFp.digest : null,
+    diffHash: afterFp.ok && !baseMismatch && !options.diff ? afterFp.digest : null,
     targetStatus: afterFp.status,
     mutatedDuringRun,
-    status,
+    ...decision,
     ...(taskId ? { taskId } : {}),
     ...evalRes,
     ok,
@@ -474,8 +562,17 @@ export function runCoverageGate(options) {
 
   const mergedTag = coveragePaths.length > 1 ? ` [${coveragePaths.length} files merged]` : "";
   const lines = [
-    `${report.ok ? "PASS" : "FAIL"} | diff-coverage (${format}${mergedTag}) lines=${report.lines.covered}/${report.lines.total} (${report.lines.rate}%) branches=${report.branches.covered}/${report.branches.total} (${report.branches.rate}%)`,
+    `${status.toUpperCase()} | diff-coverage (${format}${mergedTag}) base=${report.base || 'patch'} lines=${report.lines.covered}/${report.lines.total} (${report.lines.status}) branches=${report.branches.covered}/${report.branches.total} (${report.branches.status})`,
+    ...(baseMismatch ? [`  BASE_MISMATCH | ${baseSha} differs from ${scope} base ${beforeFp.baseSha}`] : []),
+    ...missingDiffFiles.map(file => `  MISSING_DIFF | ${file}`),
+    ...report.missingFiles.map(file => `  MISSING_FILE | ${file}`),
+    ...report.missingLineData.map(file => `  MISSING_LINE_DATA | ${file}`),
+    ...report.missingBranchData.map(file => `  MISSING_BRANCH_DATA | ${file}`),
   ];
+  for (const group of report.groups) lines.push(`  ${group.risk} | ${group.lineThreshold}/${group.branchThreshold} | ${group.files.join(', ')}`);
+  if (report.smallChange?.lines || report.smallChange?.branches) {
+    lines.push(`  SMALL_CHANGE | ${report.smallChange.reason} | waived=${report.smallChange.applied}`);
+  }
   for (const stale of staleReports) lines.push(`  STALE_COVERAGE | ${stale} is older than modified source file(s)`);
   for (const item of report.lines.uncovered.slice(0, 20)) lines.push(`  UNCOVERED_LINE | ${item.file}:${item.line}`);
   for (const item of report.branches.uncovered.slice(0, 20)) lines.push(`  UNCOVERED_BRANCH | ${item.file}:${item.line} [${item.branch}]`);
@@ -491,7 +588,7 @@ export function main(argv = process.argv.slice(2)) {
     return 2;
   }
   if (options.help) {
-    process.stdout.write('Usage: craft-coverage --coverage FILE|a,b|auto [--root DIR] [--base HEAD] [--diff FILE] [--include-untracked] [--marketplace-build DIGEST] [--line-threshold 100] [--branch-threshold 100] [--json]\n');
+    process.stdout.write('Usage: craft-coverage --coverage FILE|a,b|auto [--root DIR] [--base HEAD] [--diff FILE] [--include-untracked] [--marketplace-build DIGEST] [--coverage-risk critical|high|normal|low] [--line-threshold 90] [--branch-threshold 85] [--json]\n');
     return 0;
   }
   const result = runCoverageGate(options);

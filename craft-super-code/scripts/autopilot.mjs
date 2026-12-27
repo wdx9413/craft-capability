@@ -18,7 +18,7 @@
  *          [--budget-tokens N] [--max-rounds N] [--force]
  *   node scripts/autopilot.mjs status --root DIR [--json]
  *   node scripts/autopilot.mjs next   --root DIR [--json]
- *   node scripts/autopilot.mjs record --root DIR --task ID --result done|failed
+ *   node scripts/autopilot.mjs record --root DIR --task ID [--owner NAME] --result done|failed
  *          [--handoff PATH] [--changed-files a,b] [--note TEXT] [--json]
  *   node scripts/autopilot.mjs ruling --root DIR --text TEXT --why TEXT [--cost TEXT] [--json]
  *   node scripts/autopilot.mjs defer  --root DIR --text TEXT [--json]
@@ -42,9 +42,10 @@ import { fileURLToPath } from "node:url";
 
 const SCHEMA = "super-code.autopilot.v1";
 const DEFAULT_MAX_ROUNDS = 20;
-const STATE_REL = [".super-code", "autopilot", "state.json"];
-const REPORT_REL = [".super-code", "autopilot", "report.md"];
-const DEFAULT_WORKSPACE_REL = [".super-code", "orchestration"];
+import { resolveRuntimeStatePath, findRuntimeStateFile } from './lib/runtime-paths.mjs';
+const STATE_REL = ["autopilot", "state.json"];
+const REPORT_REL = ["autopilot", "report.md"];
+const DEFAULT_WORKSPACE_REL = ["orchestration"];
 const CHILD_TIMEOUT_MS = 300000;
 const CHILD_MAX_BUFFER = 32 * 1024 * 1024;
 
@@ -69,7 +70,7 @@ function usage() {
          [--budget-tokens N] [--max-rounds N] [--force]
   node scripts/autopilot.mjs status --root DIR [--json]
   node scripts/autopilot.mjs next   --root DIR [--json]
-  node scripts/autopilot.mjs record --root DIR --task ID --result done|failed
+  node scripts/autopilot.mjs record --root DIR --task ID [--owner NAME] --result done|failed
          [--handoff PATH] [--changed-files a,b] [--note TEXT] [--json]
   node scripts/autopilot.mjs ruling --root DIR --text TEXT --why TEXT [--cost TEXT] [--json]
   node scripts/autopilot.mjs defer  --root DIR --text TEXT [--json]
@@ -81,7 +82,7 @@ function usage() {
 
 说明：
   状态文件：<root>/.super-code/autopilot/state.json（schema ${SCHEMA}）
-  报告文件：<root>/.super-code/autopilot/report.md
+  报告文件：工作树运行时目录下的 autopilot/report.md
   start 的前置硬门依次为：orchestrate validate、
   未闭环的 rework 状态、以及已有 running 状态（需 --force）。
 
@@ -169,6 +170,10 @@ function parseArgs(argv) {
       }
       case "--force":
         args.force = true;
+        break;
+      case "--owner":
+        args.owner = rest[++i];
+        if (!args.owner) throw new UsageError("--owner 需要一个值");
         break;
       case "--task":
         args.task = rest[++i];
@@ -265,7 +270,8 @@ function resolvePluginRoot() {
 }
 
 function pluginScript(pluginRoot, name) {
-  const filePath = path.join(pluginRoot, "scripts", name);
+  const filePath = path.basename(process.argv[1]) === 'craft-autopilot.mjs'
+    ? path.join(here, 'craft-orchestrate.mjs') : path.join(pluginRoot, 'scripts', name);
   if (!fs.existsSync(filePath)) throw new UsageError(`插件脚本不存在：${filePath}`);
   return filePath;
 }
@@ -275,12 +281,16 @@ function resolveFromRoot(root, value) {
   return path.isAbsolute(text) ? path.normalize(text) : path.resolve(root, text);
 }
 
-function statePath(root) {
-  return path.join(root, ...STATE_REL);
+export function statePath(root) {
+  return resolveRuntimeStatePath(root, ...STATE_REL);
 }
 
-function reportPath(root) {
-  return path.join(root, ...REPORT_REL);
+export function reportPath(root) {
+  return resolveRuntimeStatePath(root, ...REPORT_REL);
+}
+
+function findStatePath(root) {
+  return findRuntimeStateFile(root, STATE_REL, [".super-code", "autopilot", "state.json"]);
 }
 
 function readJsonSafe(filePath) {
@@ -317,7 +327,7 @@ function normalizeState(raw) {
 }
 
 function readState(root) {
-  const filePath = statePath(root);
+  const filePath = findStatePath(root);
   if (!fs.existsSync(filePath)) return null;
   const raw = readJsonSafe(filePath);
   if (!raw || raw.schema !== SCHEMA) return null;
@@ -457,7 +467,7 @@ function cmdStart(args, root) {
   if (validate.status !== 0) return gateFailure(args, "validate", formatChildFailure(validate));
 
   // 硬门 (b)：存在未闭环的重修状态时先让人闭环，避免 autopilot 带病运行。
-  const reworkStateFile = path.join(root, ".super-code", "rework", "state.json");
+  const reworkStateFile = findRuntimeStateFile(root, ["rework", "state.json"], [".super-code", "rework", "state.json"]);
   if (fs.existsSync(reworkStateFile)) {
     const rework = readJsonSafe(reworkStateFile);
     const status = rework && typeof rework.status === "string" ? rework.status : "unreadable";
@@ -473,9 +483,9 @@ function cmdStart(args, root) {
 
   const workspace = args.workspace
     ? resolveFromRoot(root, args.workspace)
-    : path.join(root, ...DEFAULT_WORKSPACE_REL);
+    : resolveRuntimeStatePath(root, ...DEFAULT_WORKSPACE_REL);
   if (!fs.existsSync(path.join(workspace, "state.json"))) {
-    const init = runNode(orchestrate, ["init", "--plan", planPath, "--workspace", workspace], root);
+    const init = runNode(orchestrate, ["init", "--plan", planPath, "--root", root, "--workspace", workspace], root);
     if (init.status !== 0) return gateFailure(args, "init", formatChildFailure(init));
   }
 
@@ -659,7 +669,8 @@ function cmdRecord(args, root) {
 
   const pluginRoot = resolvePluginRoot();
   const orchestrate = pluginScript(pluginRoot, "orchestrate.mjs");
-  const argv = ["record", "--workspace", state.workspace, "--task", args.task, "--status", args.result];
+  const argv = ["record", "--root", root, "--workspace", state.workspace, "--task", args.task, "--status", args.result];
+  if (args.owner) argv.push("--owner", args.owner);
   if (args.handoff) {
     // 相对 handoff 先按 root 解析；找不到时再按 orchestration 工作区解析，
     // 方便直接传 handoffs/<id>.md。

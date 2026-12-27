@@ -3,10 +3,25 @@
 跨端统一记忆总线（`craft-ctx`），围绕 **热知识（`Knowledge`）**、**冷档案（`SessionArchive`）** 与 **本机环境画像（`EnvProfile`）** 管理个人跨会话资产，统一收口于 `~/.craft_data/{global,projects/<name>-<8位hash>,runtime}`，**不在代码仓库或 worktree 内自动建 `.craft/`**（详见 [GLOSSARY.md](../GLOSSARY.md) 与 [storage-and-memory-spec.md](../docs/storage-and-memory-spec.md)）。
 
 常用命令：
-- `craft-ctx search "<query>" [--history] [--host codex|claude|antigravity]`：查热知识（单仓自动穿透合法父工作区与 `global`，同源宿主自动去重）；加 `--history` 检索 Codex 冷层历史摘要。
-- `craft-ctx sync-hosts [--from codex,claude] [--dry-run]`：只读增量采集 Codex（`~/.codex/memories_v2/`）与 Claude（`~/.claude/projects/*/memory/`），全程自动脱敏。
+- `craft-ctx search "<query>" [--history] [--host codex|claude|antigravity] [--semantic] [--json]` 查热知识。宿主记忆按正文去重，排除同源宿主。项目内可读取合法父工作区的记忆，缺少工作目录或使用临时目录时只能召回全局宿主知识。`--history` 另查 Codex 冷层历史摘要。
+- `craft-ctx sync-hosts [--from codex,claude] [--dry-run]` 只读采集 Codex（`~/.codex/memories_v2/`）和 Claude（`~/.claude/projects/*/memory/`）。单独选一个来源只刷新该来源。删除和改名会清理对应的缓存和副本。同步后保存的是经过规则脱敏的本地明文。
+- `craft-ctx review-unattributed [--limit N] [--json]` 查看无法归属正式项目的 Claude 记忆预览。它们只保存在数据目录的 `runtime/unattributed-claude/` 下，最多保留 200 条，不自动注入。
 - `craft-ctx env [--show|--reset]`：查看或重置当前仓库的 `env.json`（本机 JDK/Maven 参数）。
 - 若本机存在旧版 `~/.craft-context/`，仍保持只读兼容，可用 `craft-ctx migrate --from ~/.craft-context` 迁入统一目录。
+
+## 召回、撤销和评测
+
+Hook 只展示完整的 `<untrusted-data>` 区块，最多 3 条。提示语、宿主前缀和外壳合计不超过 1,200 个字符。宿主匹配按有效查询词的命中比例评分，低于 0.25 时跳过。会话按实际展示的笔记修订和宿主正文哈希去重。`forget --apply` 和 `maintain --apply` 将受影响的摘要和正文哈希写入数据目录的 `global/tombstones.json`，阻止宿主副本再次召回。维护降级的本地记录仍可复核，原宿主文件不会改动。
+
+默认只走词法检索。`--semantic` 对经过作用域、有效性和来源检查的最多 24 条候选做混合检索。将本地词向量字典放在 `<CRAFT_DATA_DIR>/config/context-embeddings.json`，默认数据目录是 `~/.craft_data`。字典从词映射到等长有限数值数组，最多 8 MB、每个向量最多 8,192 维。下面是可用于验证的最小样例。
+
+```json
+{"bird":[1,0],"flamingo":[1,0],"reptile":[0,1],"crocodile":[0,1]}
+```
+
+`craft-ctx search bird --semantic --json` 可匹配带有 `flamingo` 的笔记。本地实现对已知词向量求和归一化，将余弦相似度至少为 0.25 的结果与词法分数合并。它不加载仓库脚本，不联网。程序接口 `searchAsync` 也接受 `craft-common-base/retrieval-port` 的 `retrievalPort`。JSON 的 `retrieval_mode` 为 `semantic` 或 `lexical`。未配置字典或读取失败会退回 BM25，并给出 `semantic_fallback_reason`，分别为 `provider_unconfigured` 或 `provider_unavailable`。
+
+在能力仓库根目录用 `node --experimental-strip-types scripts/eval-context-memory.mjs` 跑隔离评测。无记忆组总返回空集，纯 BM25 组检索全部原始记录，只追加组限制项目，带撤销组调用实际存储与宿主同步接口。12 个合成查询包括正例、负例、撤销后重放和跨项目探针。准确率按返回集合与预期一致的查询数计算，误召回率和泄露率分别按包含任一错误条目和任一外项目条目的查询数计算，分母均为全部查询。带撤销组必须全对且零泄露。这组数据仅用于本地回归。
 
 ## 档案与复核
 
@@ -57,6 +72,8 @@ ctx feedback --use-id USE --task B --outcome hit --evidence-id TEST_RESULT
 ctx promote --id ENTRY
 ctx history ENTRY
 ```
+
+任务回执和事件日志写入数据目录下当前工作树的 `tmp/` 或 `runtime/ephemeral/<hash>/tmp/`。按任务优先读 `tasks/<id>/`，旧版 `.craft/tmp` 仅作为只读兼容来源。交接按活动 `handoff-index.json` 定位，默认读 `handoff/handoff.md`，兼容旧版 `.tmp/craft/super-code-handoff/handoff.md`。`team` 兼容层位于个人存储的 `shared-team/<repoId>/`，不会写入仓库。运行时日志按 4 MiB 轮转。
 
 任务级并发请传 --task 或设置 SC_TASK_ID。检索支持 --path、--error、--no-synonyms，默认最多三条。Hook 只记录输出的条目。use 只表示采用。若用自动反馈，在专项验证中传 --task-id B --ctx-use-id USE，再用 feedback --from-verify --task B。相同证据不重复累计。失败原因无关时使用 unknown。misleading 配合 --counter-example 暂停错误版本，--narrow-boundary 收窄范围。撤销用 revoke --id ENTRY --event EVENT。
 

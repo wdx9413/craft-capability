@@ -52,7 +52,10 @@ export const EXTENDED_RULES: readonly Rule[] = [
   { name: 'password', pattern: String.raw`\b(?:password|passwd|pwd)\b["']?\s*[:=]\s*["']?([^\s"'\x60,;}{]{4,})`, flags: 'i', group: 1 },
   { name: 'provider_key', pattern: String.raw`\b(?:sk-[\w-]{24,}|gh[pousr]_[\w]{30,}|AKIA[A-Z0-9]{16})\b` },
   { name: 'jwt', pattern: String.raw`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}` },
-  { name: 'private_key', pattern: String.raw`-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----` },
+  // A private key block cannot contain another BEGIN marker. The negative lookahead stops
+  // each attempt at the next BEGIN and the body is capped, so repeated BEGIN markers without
+  // an END stay linear instead of backtracking quadratically over the whole text.
+  { name: 'private_key', pattern: String.raw`-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----(?:(?!-----BEGIN )[\s\S]){0,131072}?-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----` },
   { name: "chinese_name", pattern: String.raw`姓名["'\s:：]+([\p{Script=Han}]{2,4})`, flags: "u", group: 1, enabled: false },
   { name: "service_400", pattern: String.raw`(?<!\d)400[ -]?\d{3}[ -]?\d{4}(?!\d)`, enabled: false },
   { name: "landline", pattern: String.raw`(?<!\d)0(?:10|2\d|[3-9]\d{2})[ -]?\d{7,8}(?!\d)`, enabled: false },
@@ -160,8 +163,14 @@ export class Sanitizer {
     }
     matches.sort((a, b) => a.start - b.start || b.end - a.end);
     let end = 0, result = "";
+    // TOKEN_PATTERN is global, so protectedRanges are already sorted by start and disjoint.
+    // Both lists are ordered by start, so a single sweep pointer replaces a per-match scan of
+    // every protected range (linear instead of matches x ranges).
+    let protectedIndex = 0;
     for (const match of matches) {
-      if (match.start < end || protectedRanges.some(([start, stop]) => match.start < stop && match.end > start)) continue;
+      if (match.start < end) continue;
+      while (protectedIndex < protectedRanges.length && protectedRanges[protectedIndex][1] <= match.start) protectedIndex += 1;
+      if (protectedIndex < protectedRanges.length && match.end > protectedRanges[protectedIndex][0]) continue;
       // Offsets index the folded subject; slice the original text so full-width input is
       // preserved around the replacement.
       const value = text.slice(match.start, match.end);

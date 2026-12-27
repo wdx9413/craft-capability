@@ -3,58 +3,23 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { safePath } from './tool-cli.mjs';
-
-// Inspect up to two top-level operands. Strings and comments have already
-// been masked, so delimiters inside them do not change argument boundaries.
-function meaningful(body, raw, start) {
-  const open = body.indexOf('(', start);
-  const args = [];
-  let from = open + 1;
-  let depth = 0;
-  for (let i = from; i < Math.min(body.length, open + 8192); i++) {
-    const c = body[i];
-    if (depth === 0 && (c === ',' || c === ')')) {
-      args.push({ code: body.slice(from, i).trim(), text: raw.slice(from, i).trim() });
-      if (args.length === 2) break;
-      if (c === ')') {
-        const matcher = /^\s*\.\s*\w+\s*\(/u.exec(body.slice(i + 1, i + 128));
-        if (!matcher) break;
-        i += matcher[0].length;
-      }
-      from = i + 1;
-    } else if ('([{'.includes(c)) depth++;
-    else if (')]}'.includes(c)) depth--;
-  }
-  if (!args.length || args[0].text === args[1]?.text) return false;
-  const comparison = /equal|expect|match|toBe/iu.test(body.slice(start, open));
-  // Messages such as assert.ok(1, message) cannot turn literals into proof.
-  return args.slice(0, comparison ? 2 : 1).some(({ code }) =>
-    /[\p{L}$_]/u.test(code.replace(/\b(?:true|false|null|undefined|NaN|Infinity|0x[\da-f]+|\d+(?:e[+-]?\d+)?n?)\b/giu, '')));
-}
+import { inspectAssertions, linkedAssertions, maskCode } from '../test-quality-check.mjs';
 
 // Preserve UTF-16 offsets used by V8 while discarding string and comment contents.
 export function assertionOffsets(file) {
   const stat = fs.statSync(file);
   if (!stat.isFile() || stat.size > 1024 * 1024) return [];
-  const ignored = /\/\*[\s\S]*?\*\/|\/\/[^\r\n]*|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|`(?:\\[\s\S]|[^`\\])*`/gu;
   const raw = fs.readFileSync(file, 'utf8');
-  const body = raw.replace(ignored, (token) => {
-    if (token.startsWith('/')) return ' '.repeat(token.length);
-    const dynamic = token.startsWith('`') && token.includes('${');
-    return (dynamic ? 'x' : '0').repeat(token.length);
-  });
+  const body = maskCode(raw);
   if (/\b(?:it|test|describe)\s*\.\s*(?:skip|todo|only)\b/u.test(body)) return [];
-  if (/\bassert(?:\.ok)?\s*\(\s*true\s*[,)]/u.test(body)) return [];
-  const assertion = /\b(?:assert(?:\.\w+)?|strictEqual|deepStrictEqual)\s*\(\s*[^)\s]|\bexpect\s*\(\s*[^)\s][^;]*?\)\s*\.\w+/gu;
-  return [...body.matchAll(assertion)]
-    .filter((m) => meaningful(body, raw, m.index))
-    .map((m) => m.index);
+  const rows = inspectAssertions(raw, body);
+  return rows.length > 2048 || rows.some(row => row.rule) ? [] : rows.map(row => row.offset);
 }
 
 // A top-level module hit is insufficient. A nested function or branch may never run.
 function measured(source, functions) {
   const offsets = assertionOffsets(source);
-  if (!offsets.length || offsets.length > 2048) return false;
+  if (!offsets.length) return false;
   const ranges = functions.flatMap((fn) => fn.ranges);
   if (ranges.length * offsets.length > 4_000_000) return false;
   return offsets.every((offset) => {
@@ -82,21 +47,46 @@ function setupFiles(root, tests) {
   return files;
 }
 
+// V8 and pathToFileURL differ on the spelling of tilde in Windows short names.
+const coverageKey = url => url.replace(/%7e/giu, '~');
+
+// Loading an unchanged export must not prove a newly added, never called
+// function in the same module. Check first code offsets against V8's nested ranges.
+function touchesChange(root, file, functions, changed) {
+  if (!changed?.has(file)) return true;
+  const lines = changed.get(file);
+  const ranges = functions.flatMap(fn => fn.ranges);
+  if (!lines.size || ranges.length * lines.size > 4_000_000) return false;
+  const source = fs.readFileSync(safePath(root, file), 'utf8');
+  let offset = 0;
+  for (const [i, line] of maskCode(source).split('\n').entries()) {
+    if (lines.has(i + 1) && !/^\s*(?:[{}];?|import\b.*)?\s*$/u.test(line)) {
+      const start = offset + line.search(/\S/u);
+      const end = offset + line.length;
+      const enclosing = ranges.filter(r => r.startOffset <= start && start < r.endOffset);
+      const declared = functions.slice(1).filter(fn => fn.ranges[0].startOffset >= start && fn.ranges[0].startOffset < end);
+      if (enclosing.length && enclosing.every(r => r.count > 0) && (!declared.length || declared.some(fn => fn.ranges[0].count > 0))) return true;
+    }
+    offset += line.length + 1;
+  }
+  return false;
+}
+
 // A subprocess without a measured test is command-level evidence only.
 function recordWorker(execution, root, scripts, tests, sources) {
   const { budget } = execution;
   const setup = setupFiles(root, tests);
-  const files = new Set();
+  const files = new Map();
   for (const script of scripts) {
-    if (!script.url.startsWith('file:///') || sources.has(script.url) ||
+    if (!script.url.startsWith('file:///') || sources.has(coverageKey(script.url)) ||
       !script.functions.some((fn) => fn.ranges.some((range) => range.count > 0))) continue;
     const rel = path.relative(root, fileURLToPath(script.url)).split(path.sep).join('/');
     if (!/\.[cm]?[jt]sx?$/u.test(rel) || /(?:^|\/)(?:\.\.?|node_modules|\.craft|\.tmp\/craft)(?:\/|$)/u.test(rel)) continue;
-    if (!setup.has(rel)) files.add(rel);
+    if (!setup.has(rel)) files.set(rel, script.functions);
   }
   const list = tests.length === 1 ? [] : execution.unassigned;
   if (tests.length === 1) execution.workers.push({ test: tests[0], files: list });
-  for (const rel of files) {
+  for (const rel of files.keys()) {
     if (list.includes(rel)) continue;
     if (budget.remaining < rel.length) {
       budget.truncated = true;
@@ -105,6 +95,14 @@ function recordWorker(execution, root, scripts, tests, sources) {
     budget.remaining -= rel.length;
     list.push(rel);
   }
+  if (tests.length === 1 && list.length && !budget.truncated) {
+    const test = tests[0];
+    const links = linkedAssertions(test, fs.readFileSync(safePath(root, test), 'utf8'), list);
+    const eligible = new Set([...new Set(links.map(link => link.file))].filter(file =>
+      touchesChange(root, file, files.get(file), execution.changed)));
+    execution.links.push(...links.filter(link => eligible.has(link.file)));
+    if (execution.links.length > 2048) budget.truncated = true;
+  }
 }
 
 function inspect(root, directory, command, fresh, execution) {
@@ -112,7 +110,7 @@ function inspect(root, directory, command, fresh, execution) {
   for (const token of command.split(/[\s'"]+/u)) {
     if (!/\.[cm]?[jt]sx?$/u.test(token)) continue;
     const file = safePath(root, token);
-    paths.set(pathToFileURL(fs.realpathSync(file)).href, file);
+    paths.set(coverageKey(pathToFileURL(fs.realpathSync(file)).href), file);
   }
   const sources = new Set(paths.keys());
   const realRoot = fs.realpathSync(root);
@@ -133,9 +131,10 @@ function inspect(root, directory, command, fresh, execution) {
       const scripts = JSON.parse(fs.readFileSync(file, 'utf8')).result;
       const tests = [];
       for (const script of scripts) {
-        const source = paths.get(script.url);
+        const key = coverageKey(script.url);
+        const source = paths.get(key);
         if (source && measured(source, script.functions)) {
-          paths.delete(script.url);
+          paths.delete(key);
           tests.push(path.relative(root, source).split(path.sep).join('/'));
         }
       }
@@ -166,12 +165,12 @@ export function readAssertions(root, directory, command) {
 
 // Only a fresh, private execution directory can supply assertion evidence.
 // Existing reports are never imported. Only repository-relative names leave this boundary.
-export function collectAssertions(command, root, execute) {
+export function collectAssertions(command, root, execute, changed) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'craft-assertions-'));
   try {
     const result = execute(directory);
     try {
-      const execution = { workers: [],
+      const execution = { workers: [], links: [], changed,
         unassigned: [],
         budget: { truncated: false, remaining: 65536 } };
       result.assertionEvidence = inspect(root, directory, command, true, execution);
@@ -181,6 +180,7 @@ export function collectAssertions(command, root, execute) {
         result.nodeExecution = { workers,
           unassigned: unassigned.filter((f) => !direct.has(f)),
           truncated: budget.truncated };
+        result.behaviorLinks = budget.truncated ? [] : execution.links;
       }
     } catch {
       result.assertionEvidence = { reason: 'unreadable_report' };

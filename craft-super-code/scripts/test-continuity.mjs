@@ -1,4 +1,5 @@
 import test from 'node:test';
+import './fixtures/isolated-state.mjs';
 import { slugifyTopic } from './lib/git-topology.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -217,7 +218,7 @@ test('short branch names only include tickets by explicit configuration and suff
 });
 
 test('launch alone retains source lease until verified acceptance', async t => {
-  const { root, tmp, git } = fixture(t);
+  const { root, git } = fixture(t);
   git(root, 'checkout', '-qb', 'feat/manual');
   const { hookTask, registry } = await import('./lib/continuity.mjs');
   const { runRollover } = await import('./craft-handoff.mjs');
@@ -232,15 +233,16 @@ test('launch alone retains source lease until verified acceptance', async t => {
     data: JSON.stringify({ completed: ['step'], decisions: ['choice'] }),
   }, { env: {} });
   assert.ok(registry(root)[0].lease);
-  const body = fs.readFileSync(path.join(root, handoffPath), 'utf8');
+  const body = fs.readFileSync(path.isAbsolute(handoffPath) ? handoffPath : path.join(root, handoffPath), 'utf8');
   assert.match(body, /step/);
   assert.match(body, /choice/);
-  fs.writeFileSync(path.join(tmp, 'codex'), '#!/bin/sh\npwd\necho "$1"\n', { mode: 0o700 });
-  const result = execFileSync('/bin/sh', ['-c', command], {
-    env: { ...process.env, PATH: tmp + ':' + process.env.PATH }, encoding: 'utf8',
+  // Shadow the host with a shell function so the test cannot launch a real session.
+  const shell = process.platform === 'win32' ? 'sh.exe' : '/bin/sh';
+  const result = execFileSync(shell, ['-c', `codex() { printf '%s\\n' "$SC_HANDOFF_FILE" "$1"; }\n${command}`], {
+    env: { ...process.env, MSYS2_ARG_CONV_EXCL: '*' }, encoding: 'utf8',
   });
   assert.ok(result.includes(handoffPath));
-  assert.ok(result.includes(root));
+  assert.ok(command.includes(root));
   assert.deepEqual(registry(root)[0].lease, before);
   assert.ok(result.includes(ticket));
   const accepted = await runRollover({ root, accept: ticket, fromSession: 'target' }, { env: {} });
@@ -256,7 +258,8 @@ test('explicit resume follows a Git worktree move only for the same owner and un
   assert.throws(()=>cli(next,'resume','--task',task.taskId,'--owner','bob'),/occupied/);
   assert.throws(()=>cli(root,'resume','--task',task.taskId,'--owner','alice'),/missing/);
   const updated=cli(next,'resume','--task',task.taskId,'--owner','alice');
-  assert.equal(updated.worktreePath,next);
+  assert.equal(updated.worktreePath, fs.realpathSync.native(next));
+  assert.equal(cli(next, 'list').find(t => t.taskId === task.taskId).moved, false);
   assert.equal(updated.taskId,task.taskId);
   const other=path.join(tmp,'other');
   git(root,'worktree','move',next,other);

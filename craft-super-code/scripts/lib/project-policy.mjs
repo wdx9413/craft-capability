@@ -2,6 +2,65 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 
+export const coverageRisks = {
+  critical: { lineThreshold: 100, branchThreshold: 100 },
+  high: { lineThreshold: 95, branchThreshold: 90 },
+  normal: { lineThreshold: 90, branchThreshold: 85 },
+  low: { lineThreshold: 85, branchThreshold: 75 },
+};
+
+export const defaultTestStrategy = Object.freeze({
+  maxRepairRounds: 2, maxRepairTokens: null, smallChangeLines: 20, smallChangeBranches: 5,
+  requireBehaviorAssertions: true, mutationTesting: 'high-risk', detectRedundantTests: true, protectProductionCode: true,
+});
+
+function readStrategy(input) {
+  const strategy = { ...defaultTestStrategy, ...input };
+  for (const key of ['maxRepairRounds', 'maxRepairTokens', 'smallChangeLines', 'smallChangeBranches']) {
+    const value = strategy[key];
+    if (key === 'maxRepairTokens' && value === null) continue;
+    if (!Number.isSafeInteger(value) || value < 0) throw Error(`Invalid testStrategy.${key}`);
+  }
+  for (const key of ['requireBehaviorAssertions', 'detectRedundantTests', 'protectProductionCode']) {
+    if (typeof strategy[key] !== 'boolean') throw Error(`Invalid testStrategy.${key}`);
+  }
+  if (!['high-risk', 'always', 'off'].includes(strategy.mutationTesting)) throw Error('Invalid testStrategy.mutationTesting');
+  return strategy;
+}
+
+const criticalPath = /\b(?:auth(?:n|z|entication|ori[sz](?:e|ation))?|oauth2?|permissions?|rbac|acl|access control|grants?|tenants?|isolation|rls|billing|payments?|pay|refunds?|wallets?|money|funds?|transfers?|ledger|payouts?|withdrawals?|balances?|delet(?:e|ion)s?|purge|erase|drop|truncate|outbound|egress|webhooks?|exports?|pii|exfiltration)\b|授权|鉴权|权限|租户|隔离|支付|退款|资金|转账|删除|外发|导出/iu;
+const highPath = /\b(?:state machine|workflow|migrations?|schema|contracts?|security|secrets?|tokens?|guard|polic(?:y|ies))\b|状态机|迁移|核心契约/iu;
+
+function stronger(left, right) {
+  return (coverageRisks[left]?.lineThreshold ?? 0) >= (coverageRisks[right]?.lineThreshold ?? 0) ? left : right;
+}
+
+function resolveThresholds({ riskPolicy: policy, overrides }, risk) {
+  const thresholds = {}, sources = {};
+  for (const [key, standard] of Object.entries(coverageRisks.normal)) {
+    const base = risk ? coverageRisks[risk][key] : overrides[key] ?? policy.project[key] ?? standard;
+    const value = Math.max(base, overrides[key] ?? 0, policy.project[key] ?? 0, policy.floor[key] ?? 0);
+    thresholds[key] = value;
+    sources[key] = value === policy.floor[key] ? 'ci.coverage' : value === policy.project[key] ? '.super-code/policy.json'
+      : value === overrides[key] ? 'task' : risk ? `risk.${risk}` : 'default';
+  }
+  return { thresholds, sources };
+}
+
+export function coverageForPath(config, file) {
+  const normalized = file.replaceAll('\\', '/');
+  const words = normalized.replace(/([A-Z])([A-Z][a-z])/gu, '$1 $2').replace(/([a-z\d])([A-Z])/gu, '$1 $2').replace(/[_-]/gu, ' ');
+  const policy = config.riskPolicy;
+  if (!policy) return { thresholds: config.thresholds, sources: config.sources };
+  let risk = policy.risk;
+  for (const [pattern, tier] of Object.entries(policy.paths)) {
+    if (path.posix.matchesGlob(normalized, pattern)) risk = stronger(risk, tier);
+  }
+  if (criticalPath.test(words)) risk = 'critical';
+  else if (highPath.test(words)) risk = stronger(risk, 'high');
+  return { ...resolveThresholds(config, risk), risk: risk ?? 'normal' };
+}
+
 export function projectPolicy(root, options = {}, previous, probe = false) {
   const file = path.join(root, '.super-code', 'policy.json');
   const raw = fs.existsSync(file) ? fs.readFileSync(file,'utf8') : '{}';
@@ -13,8 +72,8 @@ export function projectPolicy(root, options = {}, previous, probe = false) {
     policy = {};
   }
   const digest = createHash('sha256').update(raw).digest('hex');
-  const thresholds = {}, sources = {}, overrides = {};
-  for (const section of [policy, policy.coverage, policy.docs, policy.review, policy.git, policy.verify, policy.ci?.coverage]) {
+  const overrides = {};
+  for (const section of [policy, policy.coverage, policy.docs, policy.review, policy.git, policy.verify, policy.ci?.coverage, policy.testStrategy]) {
     if (section !== undefined && (!section || typeof section !== 'object' || Array.isArray(section)))
       throw Error('Invalid project policy');
   }
@@ -27,9 +86,6 @@ export function projectPolicy(root, options = {}, previous, probe = false) {
         throw Error('Invalid coverage.' + key);
     }
     if (task !== undefined) overrides[key] = task;
-    const requested = task ?? project ?? 100;
-    thresholds[key] = Math.max(requested, floor ?? 0);
-    sources[key] = floor > requested ? 'ci.coverage' : task !== undefined ? 'task' : project !== undefined ? '.super-code/policy.json' : 'default';
   }
   const docs = {domain:'docs/domain',architecture:'docs/architecture',adr:fs.existsSync(path.join(root,'docs/adr')) ? 'docs/adr' : 'docs/decisions',
     contracts:'docs/contracts',requirements:'docs/requirements',testing:'docs/testing',runbooks:'docs/runbooks',data:'docs/data'};
@@ -69,5 +125,17 @@ export function projectPolicy(root, options = {}, previous, probe = false) {
   };
 
   const authoritative = Object.keys(docs).filter(key => Object.hasOwn(policy.docs ?? {},key));
-  return {thresholds, sources, overrides, docs, docsLanguage, review, git, verify, authoritative, digest, invalid, scope: 'repository-diff'};
+  const testStrategy = readStrategy(policy.testStrategy);
+  const { risk, paths = {}, ...project } = policy.coverage ?? {};
+  const chosen = options.coverageRisk ?? previous?.overrides?.coverageRisk;
+  if (!paths || typeof paths !== 'object' || Array.isArray(paths) || Object.keys(paths).some(pattern =>
+    !pattern.trim() || pattern.startsWith('/') || pattern.includes('\\') || pattern.split('/').includes('..'))) throw Error('Invalid coverage.paths');
+  for (const value of [risk, chosen, ...Object.values(paths)]) {
+    if (value !== undefined && (typeof value !== 'string' || !Object.hasOwn(coverageRisks, value))) throw Error('Invalid coverage.risk');
+  }
+  if (chosen) overrides.coverageRisk = chosen;
+  const riskPolicy = { risk: stronger(chosen, risk), paths, project, floor: policy.ci?.coverage ?? {} };
+  const base = resolveThresholds({ riskPolicy, overrides }, riskPolicy.risk);
+  return { ...base, overrides, docs, docsLanguage, review, git, verify, authoritative, digest, invalid,
+    scope: 'repository-diff', riskPolicy, testStrategy };
 }

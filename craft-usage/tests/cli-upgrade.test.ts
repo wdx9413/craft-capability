@@ -1,0 +1,307 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { runCraftUsage } from "../cli.ts";
+import { reconcileTask } from "../task.ts";
+
+function makeEnv(t: import("node:test").TestContext) {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-25T12:00:00Z") });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "craft-usage-cli-upg-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const sessions = path.join(dir, "sessions");
+  fs.mkdirSync(sessions, { recursive: true });
+  const env: Record<string, string | undefined> = {
+    CODEX_HOME: dir,
+    CLAUDE_CONFIG_DIR: path.join(dir, "claude"),
+    ANTIGRAVITY_DATA_DIR: path.join(dir, "agy"),
+    CRAFT_DATA_DIR: path.join(dir, "data"),
+    CRAFT_PRICING_FILE: path.join(dir, "missing.json"),
+    CRAFT_TRACE: "off",
+  };
+  const writeCodex = (rows: { id: string; at: string; usage: Record<string, number>; taskId?: string; model?: string }[]) => {
+    const file = path.join(sessions, "rollout.jsonl");
+    fs.writeFileSync(file, rows.map((row) => JSON.stringify({
+      type: "token_usage_record",
+      timestamp: row.at,
+      payload: {
+        response_id: row.id,
+        model: row.model ?? "gpt-5",
+        ...(row.taskId ? { task_id: row.taskId } : {}),
+        usage: row.usage,
+      },
+    })).join("\n") + "\n");
+    fs.utimesSync(file, new Date(), new Date());
+  };
+  return { dir, env, writeCodex };
+}
+
+test("reconcileTask budget exposes inputOutput and withCacheRead token totals", () => {
+  const row = {
+    host: "claude" as const, id: "r1", model: "claude-opus-5-5", at: "2026-12-24T10:00:00Z",
+    usage: { input_tokens: 60, output_tokens: 40, cache_read_tokens: 500 },
+    attribution: { task: "t", stage: "dev", agent: "a" },
+  };
+  const link = { host: row.host, id: row.id, task: "t", stage: "dev", agent: "a" };
+  const res = reconcileTask("t", [row], [link], undefined, undefined, 100);
+  assert.equal(res.budget.state, "reached");
+  assert.equal(res.budget.advisory, true);
+  assert.equal(res.budget.enforced, false);
+  assert.equal(res.budget.cache_read_tokens, 500);
+  // Open log-based lists report complete coverage only via an explicit ledger;
+  // budgetTokens still reflects all logged input/output regardless.
+  assert.equal(res.budget.observedInputOutput, null);
+  assert.deepEqual(res.budget.budgetTokens, { inputOutput: 100, withCacheRead: 600 });
+
+  // A measured lower bound may already exhaust a limit even when cache writes are unknown.
+  const res2 = reconcileTask("t", [{ ...row, usage: { input_tokens: 30, output_tokens: 20, cache_read_tokens: 900 } }], [], undefined, undefined, 100);
+  assert.equal(res2.budget.state, "reached");
+  assert.equal(res2.budget.normalizedTotal, null);
+  assert.equal(res2.budget.observedLowerBound, 950);
+  assert.deepEqual(res2.budget.budgetTokens, { inputOutput: 50, withCacheRead: 950 });
+});
+
+test("task CLI budget stays advisory by default and exits 1 when --enforce-budget or env requests enforcement", async (t) => {
+  const { env, writeCodex } = makeEnv(t);
+  writeCodex([
+    { id: "r1", at: "2026-12-24T10:00:00Z", taskId: "job", usage: { input_tokens: 80, output_tokens: 30, cached_input_tokens: 50 } },
+  ]);
+
+  const advisory = await runCraftUsage(["task", "job"], { ...env, CRAFT_TASK_TOKEN_LIMIT: "100" });
+  assert.equal(advisory.exitCode, 0);
+  const advJson = JSON.parse(advisory.output);
+  assert.equal(advJson.enforced, false);
+  assert.equal(advJson.advisory, true);
+  assert.equal(advJson.budget.state, "reached");
+  assert.equal(advJson.budget.cache_read_tokens, 50);
+  assert.equal(advJson.budget.normalizedTotal, 110);
+  assert.equal(advJson.metering.uncached_input_tokens.value, 30);
+  const summary = JSON.parse((await runCraftUsage(['summary', '--json'], env)).output);
+  assert.equal(summary.metering.total_tokens.value, 110);
+  assert.equal(summary.by_model[0].metering.total_input_tokens.value, 80);
+  assert.equal(summary.estimate_state, 'known');
+  assert.equal(summary.estimated_usd_total, 0.00034375);
+  assert.equal(advJson.budget.enforced, false);
+  assert.deepEqual(advJson.budget.budgetTokens, { inputOutput: 110, withCacheRead: 160 });
+
+  const flagEnforced = await runCraftUsage(["task", "job", "--enforce-budget"], { ...env, CRAFT_TASK_TOKEN_LIMIT: "100" });
+  assert.equal(flagEnforced.exitCode, 1);
+  const flagged = JSON.parse(flagEnforced.output);
+  assert.equal(flagged.enforced, true);
+  assert.equal(flagged.budget.enforced, true);
+  assert.equal(flagged.budget.advisory, false);
+
+  const envEnforced = await runCraftUsage(["task", "job"], { ...env, CRAFT_TASK_TOKEN_LIMIT: "100", CRAFT_TASK_TOKEN_ENFORCE: "1" });
+  assert.equal(envEnforced.exitCode, 1);
+  assert.equal(JSON.parse(envEnforced.output).enforced, true);
+
+  // Enforce env values other than "1" do not turn on enforcement.
+  const envZero = await runCraftUsage(["task", "job"], { ...env, CRAFT_TASK_TOKEN_LIMIT: "100", CRAFT_TASK_TOKEN_ENFORCE: "0" });
+  assert.equal(envZero.exitCode, 0);
+  assert.equal(JSON.parse(envZero.output).enforced, false);
+
+  // Within budget + enforce flag => exitCode 0 and enforced: true (enforcement active, not triggered).
+  const within = await runCraftUsage(["task", "job", "--enforce-budget"], { ...env, CRAFT_TASK_TOKEN_LIMIT: "500" });
+  assert.equal(within.exitCode, 0);
+  const withinJson = JSON.parse(within.output);
+  assert.equal(withinJson.enforced, true);
+  assert.equal(withinJson.advisory, false);
+  assert.equal(withinJson.budget.state, "unknown"); // partial list
+
+  // Enforce flag without a limit: disabled, exit 0.
+  const noLimit = await runCraftUsage(["task", "job", "--enforce-budget"], env);
+  assert.equal(noLimit.exitCode, 0);
+  assert.equal(JSON.parse(noLimit.output).budget.state, "disabled");
+});
+
+test("enforcement also respects the delivery host counter without substituting partial logs", async (t) => {
+  const { dir, env } = makeEnv(t);
+  const file = path.join(dir, "links.json");
+  fs.writeFileSync(file, "[]");
+  const check = (used?: string, limit = "100") => runCraftUsage(["task", "job", "--enforce-budget", "--links", file],
+    { ...env, SC_TOKEN_LIMIT: limit, SC_TOKEN_USED: used });
+  assert.equal((await check("99")).exitCode, 0);
+  const reached = await check("100");
+  assert.equal(reached.exitCode, 1);
+  const { budget } = JSON.parse(reached.output);
+  assert.deepEqual(budget.delivery, { tokenLimit: 100, used: 100, state: "reached" });
+  assert.equal(budget.observedInputOutput, null);
+  assert.equal(budget.cache_read_tokens, null);
+  assert.deepEqual(budget.budgetTokens, { inputOutput: null, withCacheRead: null });
+  for (const used of [undefined, " ", "-1", "not-a-count"]) {
+    const result = await check(used);
+    assert.equal(result.exitCode, 1);
+    assert.deepEqual(JSON.parse(result.output).budget.delivery, { tokenLimit: 100, used: null, state: "unknown" });
+  }
+  assert.equal((await check("1", "0")).exitCode, 2);
+  assert.equal((await check("1", "nan")).exitCode, 2);
+  assert.equal((await runCraftUsage(["task", "job"], { ...env, SC_TOKEN_LIMIT: "100" })).exitCode, 0);
+  assert.equal((await runCraftUsage(["task", "job", "--links"], env)).exitCode, 2);
+  assert.equal((await runCraftUsage(["task", "job", "--links", "--enforce-budget"], env)).exitCode, 2);
+});
+
+test("period report buckets by local wall clock using getTimezoneOffset() sign (UTC+8 and UTC-5)", async (t) => {
+  const { env, writeCodex } = makeEnv(t);
+  writeCodex([
+    // 2026-12-27T16:30Z is 2026-12-28 00:30 (Monday of NEXT week) in UTC+8.
+    { id: "r1", at: "2026-12-27T16:30:00Z", usage: { input_tokens: 10 } },
+    // 2026-12-26T05:30Z is 2026-12-26 13:30 in UTC+8, 00:30 in UTC-5.
+    { id: "r2", at: "2026-12-26T05:30:00Z", usage: { input_tokens: 20 } },
+  ]);
+  const prevTz = process.env.TZ;
+  t.after(() => {
+    if (prevTz === undefined) delete process.env.TZ;
+    else process.env.TZ = prevTz;
+  });
+  process.env.TZ = "Asia/Shanghai";
+  const plus8Day = JSON.parse((await runCraftUsage(["report", "--period", "day", "--from", "2026-12-20", "--to", "2026-12-30"], env)).output);
+  assert.equal(plus8Day.tz_offset_minutes, -480);
+  assert.deepEqual(plus8Day.buckets.map((b: { bucket: string; requests: number }) => [b.bucket, b.requests]), [
+    ["2026-12-26", 1],
+    ["2026-12-28", 1],
+  ]);
+  const plus8Week = JSON.parse((await runCraftUsage(["report", "--period", "week", "--from", "2026-12-20", "--to", "2026-12-30"], env)).output);
+  assert.deepEqual(plus8Week.buckets.map((b: { bucket: string }) => b.bucket), ["2026-12-21", "2026-12-28"]);
+
+  process.env.TZ = "America/New_York";
+  const minus5Day = JSON.parse((await runCraftUsage(["report", "--period", "day", "--from", "2026-12-20", "--to", "2026-12-30"], env)).output);
+  assert.equal(minus5Day.tz_offset_minutes, 300);
+  assert.deepEqual(minus5Day.buckets.map((b: { bucket: string; requests: number }) => [b.bucket, b.requests]), [
+    ["2026-12-26", 1],
+    ["2026-12-27", 1],
+  ]);
+});
+
+test("summary report exposes pricing provenance and note, and custom pricing file is reflected", async (t) => {
+  const { dir, env, writeCodex } = makeEnv(t);
+  writeCodex([
+    { id: "r1", at: "2026-12-24T10:00:00Z", model: "claude-opus-5-5", usage: { input_tokens: 1000, output_tokens: 100 } },
+    { id: "r2", at: "2026-12-24T10:05:00Z", model: "gpt-5.1", usage: { input_tokens: 1000, output_tokens: 100 } },
+  ]);
+  const out = JSON.parse((await runCraftUsage(["summary", "--host", "codex", "--json"], env)).output);
+  assert.equal(out.pricing_source.source, "built-in");
+  assert.match(out.pricing_note, /reference list-price estimates/i);
+  assert.deepEqual(out.unpriced_models, ["gpt-5.1"]);
+
+  const customFile = path.join(dir, "my-pricing.json");
+  fs.writeFileSync(customFile, JSON.stringify({ "gpt-5.1": { input: 2, output: 8, effective_from: "2026-12-01" } }));
+  const customOut = JSON.parse((await runCraftUsage(["summary", "--host", "codex", "--json"], { ...env, CRAFT_PRICING_FILE: customFile })).output);
+  assert.equal(customOut.pricing_source.source, "custom-file");
+  assert.equal(customOut.pricing_source.effective_from, "2026-12-01");
+  assert.equal(customOut.estimated_usd_total, 0.0088);
+  assert.deepEqual(customOut.unpriced_models, []);
+});
+
+test("summary keeps an entirely unpriced window distinct from a known zero price", async (t) => {
+  const { dir, env, writeCodex } = makeEnv(t);
+  writeCodex([{ id: "r1", at: "2026-12-24T11:00:00Z", model: "gpt-5-codex", usage: { input_tokens: 15 } }]);
+  const json = JSON.parse((await runCraftUsage(["summary", "--json"], env)).output);
+  assert.equal(json.estimated_usd_total, null);
+  assert.deepEqual(json.unpriced_models, ["gpt-5-codex"]);
+  const html = path.join(dir, "report.html");
+  const text = await runCraftUsage(["summary", "--html", html], env);
+  assert.match(text.output, /est_usd=unpriced/);
+  assert.match(text.output, /in=15 out=n\/a cache_r=n\/a/);
+  assert.match(fs.readFileSync(html, "utf8"), /Est USD=unpriced/);
+  fs.writeFileSync(env.CRAFT_PRICING_FILE!, JSON.stringify({ "gpt-5-codex": { input: 0, output: 0 } }));
+  const free = JSON.parse((await runCraftUsage(["summary", "--json"], env)).output);
+  assert.equal(free.estimated_usd_total, 0);
+  assert.deepEqual(free.unpriced_models, []);
+});
+
+test("otel CLI exports OTLP JSON with filters and validates bounds", async (t) => {
+  const { env, writeCodex } = makeEnv(t);
+  writeCodex([
+    { id: "r1", at: "2026-12-24T10:00:00Z", model: "gpt-5", usage: { input_tokens: 120, output_tokens: 30 } },
+    { id: "r2", at: "2026-12-24T11:00:00Z", model: "gpt-5", usage: { input_tokens: 50, output_tokens: 10 } },
+  ]);
+  const res = await runCraftUsage(["otel", "--from", "2026-12-24T09:00:00Z", "--to", "2026-12-24T10:30:00Z", "--host", "codex", "--json"], env);
+  assert.equal(res.exitCode, 0);
+  const payload = JSON.parse(res.output);
+  const spans = payload.resourceSpans[0].scopeSpans[0].spans;
+  assert.equal(spans.length, 1);
+  assert.deepEqual(spans[0].attributes.find((a: { key: string }) => a.key === "gen_ai.response.id")?.value, { stringValue: "r1" });
+
+  const recent = await runCraftUsage(["otel", "--latest", "--days", "2"], env);
+  assert.equal(recent.exitCode, 0);
+  assert.equal(JSON.parse(recent.output).resourceSpans[0].scopeSpans[0].spans.length, 2);
+  assert.deepEqual(await runCraftUsage(["otel", "--days", "2"], env), recent);
+  const older = await runCraftUsage(["otel", "--latest", "--days", "1"], env);
+  assert.deepEqual(JSON.parse(older.output).resourceSpans[0].scopeSpans[0].spans, []);
+
+  assert.equal((await runCraftUsage(["otel", "--from", "not-a-date"], env)).exitCode, 2);
+  assert.equal((await runCraftUsage(["otel", "--to", "also-bad"], env)).exitCode, 2);
+  assert.equal((await runCraftUsage(["otel", "--from", "2026-12-25T00:00:00Z", "--to", "2026-12-24T00:00:00Z"], env)).exitCode, 2);
+
+  for (const bad of ["1", "2026-02-30", "2026-12-24T10:00:00", ""]) {
+    assert.equal((await runCraftUsage(["otel", "--from", bad], env)).exitCode, 2);
+  }
+  assert.equal((await runCraftUsage(["otel", "--from", "2026-12-24T08:00:00Z", "--to", "2026-12-24T16:00:00+08:00"], env)).exitCode, 2);
+});
+
+test("otel --input reads only normalized records and emits prompt content solely on opt-in", async (t) => {
+  const { dir, env, writeCodex } = makeEnv(t);
+  writeCodex([{ id: "local-only", at: "2026-12-24T11:00:00Z", usage: { input_tokens: 999 } }]);
+  const file = path.join(dir, "records.json");
+  const record = { host: "claude", id: "a", at: "2025-01-01T00:00:00Z", model: "test",
+    usage: { input_tokens: 0, cache_read_tokens: 3, output_tokens: null }, prompt: "private prompt", completion: "private answer" };
+  const rows = [record, { ...record, at: "2025-01-02T00:00:00Z" },
+    { host: "codex", id: "a", at: "2026-12-24T12:00:00Z", model: "other", usage: { output_tokens: 10 } }];
+  fs.writeFileSync(file, JSON.stringify(rows));
+  const read = async (...flags: string[]) => {
+    const result = await runCraftUsage(["otel", "--input", file, ...flags], env);
+    assert.equal(result.exitCode, 0, result.output);
+    assert.doesNotMatch(result.output, /local-only|private answer/);
+    return JSON.parse(result.output).resourceSpans[0].scopeSpans[0].spans;
+  };
+  const spans = await read();
+  assert.equal(spans.length, 2);
+  assert.doesNotMatch(JSON.stringify(spans), /private prompt|gen_ai.input.messages/);
+  assert.equal(spans[0].startTimeUnixNano, "1735689600000000000");
+  assert.doesNotMatch(JSON.stringify(spans[0]), /gen_ai.usage.output_tokens/);
+  assert.equal(spans[0].attributes.some((a: { key: string }) => a.key === "gen_ai.usage.input_tokens"), false);
+  assert.deepEqual(spans[0].attributes.find((a: { key: string }) => a.key === "craft.usage.raw.input_tokens").value, { intValue: "0" });
+  assert.deepEqual(spans[0].attributes.find((a: { key: string }) => a.key === "gen_ai.usage.cache_read.input_tokens").value, { intValue: "3" });
+  assert.deepEqual(await read("--days", "1"), [spans[1]]);
+  assert.deepEqual(await read("--host", "claude"), [spans[0]]);
+  assert.deepEqual(await read("--from", "2025-01-01T08:00:00+08:00", "--to", "2026-12-24T12:00:00Z"), [spans[0]]);
+  fs.writeFileSync(file, JSON.stringify({ records: rows }));
+  const included = await read("--include-prompt");
+  const attr = included[0].attributes.find((a: { key: string }) => a.key === "gen_ai.input.messages");
+  assert.deepEqual(JSON.parse(attr.value.stringValue), [{ role: "user", parts: [{ type: "text", content: "private prompt" }] }]);
+  assert.deepEqual(included[1], spans[1]);
+});
+
+test("otel rejects invalid input and conflicting sources without leaking contents or falling back", async (t) => {
+  const { dir, env } = makeEnv(t);
+  const file = path.join(dir, "records.json");
+  const reject = async (...flags: string[]) => {
+    const res = await runCraftUsage(["otel", ...flags], env);
+    assert.equal(res.exitCode, 2);
+    assert.doesNotMatch(res.output, /sensitive/);
+  };
+  await reject("--host");
+  await reject("--input");
+  await reject("--input", "--latest");
+  await reject("--input", file);
+  await reject("--input", dir);
+  const good = { host: "antigravity", model: "m", at: "2026-12-24T00:00:00Z", id: "sensitive", usage: { input_tokens: 1 } };
+  for (const invalid of ["{sensitive", "null", "{}", "[null]", JSON.stringify([good, { ...good, model: "other" }]),
+    JSON.stringify([good, { ...good, usage: { input_tokens: 2 } }])]) {
+    fs.writeFileSync(file, invalid);
+    await reject("--input", file);
+  }
+  for (const bad of [{ host: "other" }, { id: " " }, { model: null }, { at: 100 }, { at: "bad" }, { usage: [] }, { usage: null },
+    { usage: { output_tokens: -1 } }, { usage: { reasoning_tokens: 0.5 } }, { usage: { input_tokens: "4" } }, { prompt: {} }]) {
+    fs.writeFileSync(file, JSON.stringify([{ ...good, ...bad }]));
+    await reject("--input", file);
+  }
+  fs.writeFileSync(file, "[]");
+  await reject("--input", file, "--latest");
+  await reject("--latest", "--input", file);
+  await reject("--input", file, "--input", file);
+  await reject("--input", file, "trace");
+  await reject("--latest", "--include-prompt");
+  assert.match((await runCraftUsage(["otel", "--help"], env)).output, /--input.*--latest.*--include-prompt/);
+});

@@ -87,9 +87,9 @@ function fields(file: string, text: string, load: (name: string) => string) {
   return result;
 }
 
-export function compareContract(root: string, file: string, base: string, peers: string[], limit = 50) {
+export function compareContract(root: string, file: string, base: string, peers: string[], limit = 50,
+  repo = repositoryFiles(root, '', undefined, true)) {
   const unresolved = { status: 'unresolved', file };
-  const repo = repositoryFiles(root, '', undefined, true);
   const current = [...repo.files, ...repo.context_files].find(f => f.path === file);
   if (base.startsWith('-') || !/\.(?:proto|graphql|gql|sql|json)$/.test(file) || !Number.isInteger(limit) || limit < 1 || limit > 500) return unresolved;
   try {
@@ -135,7 +135,7 @@ export function compareContract(root: string, file: string, base: string, peers:
     const removed = new Set(changes.filter((item) => item.issue === 'removed')
       .map((item) => item.field));
     const consumers = peers.map(peer => {
-      const files = repositoryFiles(peer);
+      const files = peer === root ? repo : repositoryFiles(peer);
       const { result: named, unresolved: missing }
         = namedBindings(files.files, nested, after, removed, limit);
       const matches = [];

@@ -1,6 +1,36 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { LazyLspBroker } from "../lsp-broker.ts";
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
+
+test('LSP advertised methods and successful empty replies are distinct from omissions', async () => {
+  const spec = { language: 'typescript', command: 'in-memory', cwd: process.cwd() };
+  const target = { relPath: 'fake.ts', line: 1, symbolName: 'alpha', content: 'function alpha() {}' };
+  for (const enabled of [true, false]) {
+    const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), exitCode: 0 });
+    const broker = new LazyLspBroker({ spawn: () => child as unknown as ChildProcessWithoutNullStreams });
+    const calls: string[] = [];
+    child.stdin.on('data', chunk => {
+      const { id, method } = JSON.parse(chunk.toString().split('\r\n\r\n')[1]);
+      calls.push(method);
+      if (!id) return;
+      const result = method === 'initialize' ? { capabilities: { referencesProvider: enabled } } : null;
+      const body = JSON.stringify({ id, result });
+      child.stdout.write(`Content-Length: ${body.length}\r\n\r\n${body}`);
+    });
+    const result = await broker.querySymbol(spec, target);
+    assert.equal(result.status, enabled ? 'partial' : 'unsupported');
+    assert.equal(result.methods![0].queried, false);
+    assert.equal(calls.includes('textDocument/references'), enabled);
+    assert.equal(calls.includes('textDocument/implementation'), false);
+    assert.equal(broker.activeCount(), 0);
+  }
+  const broker = new LazyLspBroker({ transport: async () => ({ uri: 'memory:alpha', line: 2 }) });
+  assert.equal((await broker.querySymbol(spec, target, { methods: [] })).status, 'unsupported');
+  assert.equal((await broker.querySymbol(spec, target)).items[1].kind, 'reference');
+});
+import { LazyLspBroker, normalizeLspLocations } from "../lsp-broker.ts";
 
 test("LazyLspBroker releases each single-use session, and falls back to syntactic on timeout", async () => {
   let calls = 0;
@@ -42,4 +72,12 @@ test("LazyLspBroker releases each single-use session, and falls back to syntacti
   assert.equal(broker.activeCount(), 0);
 
   broker.dispose();
+});
+
+test("normalizeLspLocations tolerates drive-less file URLs on Windows without crashing", () => {
+  const cwd = process.platform === "win32" ? "D:\\repo" : "/repo";
+  const items = normalizeLspLocations([{ uri: "file:///OrderImpl.java", line: 12 }], "implementation", cwd, "utf-16");
+  assert.equal(items.length, 1);
+  assert.equal(items[0]!.uri, "file:///OrderImpl.java");
+  assert.ok(items[0]!.location.length > 0);
 });

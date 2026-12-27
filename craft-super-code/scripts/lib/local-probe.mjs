@@ -36,7 +36,7 @@ async function responseSummary(response, action, expected) {
 }
 
 // No URL, headers, socket override or executable is accepted from a report.
-export async function probe(action, opts, dockerSocket = '/var/run/docker.sock') {
+export async function probe(action, opts, dockerSocket = process.platform === 'win32' ? '\\\\.\\pipe\\docker_engine' : '/var/run/docker.sock') {
   const timeout = Number(opts['timeout-ms'] ?? 2000);
   requireInput(Number.isInteger(timeout) && timeout >= 100 && timeout <= 5000, 'Expected 100–5000 ms');
   let target;

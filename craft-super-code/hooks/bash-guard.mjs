@@ -337,6 +337,7 @@ function commandIndex(tokens) {
           scriptIdx++;
         }
       }
+      if (/^(?:craft-trust|trust-cli|craft-ctx)\.mjs$/u.test(baseName(tokens[scriptIdx])) || /(?:^|[\\/])craft-context[\\/]cli\.[jt]s$/iu.test(tokens[scriptIdx])) return scriptIdx;
       if (scriptIdx < tokens.length && /(?:^|[\\/])(?:craft-)?slim(?:\.mjs)?$/i.test(tokens[scriptIdx])) {
         const sep = tokens.indexOf("--", scriptIdx + 1);
         if (sep !== -1 && sep + 1 < tokens.length) {
@@ -715,6 +716,17 @@ function inspectSegment(segment, ctx) {
     }
   }
 
+  if (/^(?:craft-trust(?:\.mjs)?|trust-cli\.mjs)$/u.test(base) && ["trust", "approve-policy"].includes(tokens[index + 1])) {
+    return makeVerdict("deny", "信任仓库和批准策略编辑需要用户在终端亲自授权");
+  }
+  if (/^(?:craft-ctx(?:\.mjs)?|cli\.[jt]s)$/u.test(base)) {
+    const op = tokens[index + 1];
+    const args = tokens.slice(index + 2);
+    if ((['sync', 'restore', 'publish', 'curate'].includes(op) && args.includes('apply')) ||
+        (op === 'documents-git' && args.some(word => ['commit', 'push'].includes(word)))) {
+      verdicts.push(makeVerdict('ask', '请核对知识来源、写入目录、公开范围、提交或推送目标以及计划摘要后再确认执行'));
+    }
+  }
   if (base === "rm") verdicts.push(...checkRm(tokens, index + 1));
   else if (/^mkfs(\..*)?$/.test(base) || base === "mke2fs") {
     verdicts.push(makeVerdict("deny", `格式化文件系统（${base}）`));

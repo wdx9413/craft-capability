@@ -1,9 +1,8 @@
 /**
  * Shared helpers for the Super Code quality gates.
  *
- * Zero dependencies. Commands come from the project's own policy and are
- * executed through the platform shell; they are trusted project configuration,
- * not untrusted input.
+ * Zero dependencies. Commands come from the project's policy; callers that run
+ * automatically (Stop hooks) must verify quality-gate trust before execution.
  */
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";

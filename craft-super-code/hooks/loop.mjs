@@ -1,19 +1,9 @@
 #!/usr/bin/env node
-/**
- * Super Code loop-stop hook (Stop event).
- *
- * Each Stop advances the loop through scripts/loop.mjs tick(), which drives the
- * workflow graph via the craft_loop_tick MCP bridge and then updates the local
- * state.json projection. The graph is the state machine; state.json is a
- * read-only projection used for the prompt banner and terminal classification.
- *
- * Fails open: any error returns { continue: true }.
- */
-
+// The CLI and Stop hooks share the same bounded, evidence-backed state.
+import { wrapUntrustedBlock, wrapUntrustedDocument } from '../../shared/untrusted.mjs';
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { readState, tick } from "../scripts/loop.mjs";
-import { closeMcp } from "./loop-tick-bridge.mjs";
 
 function emit(payload) {
   try {
@@ -63,19 +53,9 @@ async function main() {
   }
   const next = result.state;
   const loopCli = path.join(path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."), "scripts", "loop.mjs");
-  const promise = next.completionPromise
-    ? `\n完成条件：${next.completionPromise}。达成后先运行 node "${loopCli}" done --root . 再结束。`
-    : `\n完成条件未声明；达到可观察的完成状态后运行 node "${loopCli}" done --root . 再结束。`;
-  emit({
-    decision: "block",
-    reason:
-      `[sc-loop iteration ${next.iteration}/${next.maxIterations}] ` +
-      `${next.prompt}${promise}`,
-  });
+  const data = wrapUntrustedDocument([wrapUntrustedBlock('loop prompt',
+    [next.prompt, next.completionPromise].filter(Boolean).join('\n'), { source: 'loop-state' })]);
+  emit({ decision: 'block', reason: `[sc-loop iteration ${next.iteration}/${next.maxIterations}]\n${data}\n达成后运行 node "${loopCli}" done --root . --evidence "<验证结果>" 或 --verify-cmd "<验证命令>"。` });
 }
 
-try {
-  await main();
-} finally {
-  await closeMcp();
-}
+await main();

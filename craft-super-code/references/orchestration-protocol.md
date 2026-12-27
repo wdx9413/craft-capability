@@ -1,10 +1,10 @@
 # 实现式任务图编排协议（sc-implement-graph / sc-orchestrate）
 
-本文件补齐原 `implement-spec` 式工作流中**脚本不负责、必须由宿主执行**的部分。`scripts/orchestrate.mjs` 只做确定性状态管理：校验图、发租约、记录状态、门禁依赖、渲染状态。它**不 spawn agent、不运行 git、不合并、不清理 worktree**。
+本文件补齐原 `implement-spec` 式工作流中**脚本不负责、必须由宿主执行**的部分。`scripts/orchestrate.mjs` 只做确定性状态管理：校验图、发租约、记录状态、门禁依赖、渲染状态。它**不启动代理、不写 Git、不合并、不清理 worktree**。
 
 ## 1. 计划格式
 
-`plan.json` 放在 `.tmp/craft/<effort>/orchestration/plan.json`：
+将人工确认的 `plan.json` 传给 `init --plan`。默认工作区是当前工作树私有运行目录下的 `orchestration/`，命令返回的 `workspace` 即下文的 `<ws>`。
 
 ```json
 {
@@ -60,7 +60,7 @@
 - `blockedBy` 必须无环；依赖只有在**目标与它的所有 verifier 都 done** 后才算满足。
 - `pathsAllowed` 一旦声明，worker 标 done 时必须提供 `--changed-files` 且全部落在范围内。
 - `maxConcurrency` 限制同时持有租约的任务数；`next --limit` 可临时收窄。
-- `baseBranch` 与 `integrationBranch` 只是被校验和展示，脚本不执行 git。
+- `baseBranch` 与 `integrationBranch` 只用于校验和展示。脚本只读查询 Git 变更，分支操作由宿主在授权范围内执行。
 
 ## 2. 状态机与命令
 
@@ -74,7 +74,7 @@ done    -> terminal
 
 ```bash
 node scripts/orchestrate.mjs validate --plan plan.json
-node scripts/orchestrate.mjs init --plan plan.json --workspace .tmp/craft/<effort>/orchestration
+node scripts/orchestrate.mjs init --plan plan.json --root .
 node scripts/orchestrate.mjs next --workspace <ws> [--limit N]
 node scripts/orchestrate.mjs claim --workspace <ws> --task T1 --owner worker-a --ttl-seconds 900
 node scripts/orchestrate.mjs heartbeat --workspace <ws> --task T1 --owner worker-a
@@ -87,14 +87,20 @@ node scripts/orchestrate.mjs render --workspace <ws>
 
 - `state.json` 带 `version`；`record/claim` 可传 `--expected-version` 拒绝基于旧版本的写入。
 - 状态写入使用锁文件 + 临时文件原子替换；租约过期后任务可被重新 claim。
-- `record --status done` 要求 handoff 文件真实存在；`--force` 只用于人工纠正，不用于绕过验收。
+- `init` 记录 `--root`（默认当前目录），按各任务的 `worktreePath` 确定核验目录。`record --status done` 省略 `--root` 时沿用该目录，拒绝换用无关目录。`--force` 不能代替有效租约和非空交接文件。
+
+### 宿主任务单
+
+用 `craft-orchestrate next --spawn-plan --root DIR [--workspace DIR] [--host codex|claude|antigravity]` 查看可领取任务。`--limit` 不能扩大计划并发上限。`items` 提供 `worktreePath`（默认当前根）、`pathsAllowed`、`acceptance`、可选 `acceptanceCommands`、依赖、`claimArgv`、`recordDoneArgv`。先核对路径及每个任务的权限范围；验收命令仅为计划数据，不自动执行。宿主按参数数组调用，替换交接和文件占位符，不拼接成 shell 命令。
+
+领取后以同一 `--owner` 提交结果，过期先重新领取。`record --status done` 需要非空交接文件。指定 `--root` 为该代理的独立工作树；存在工作区差异时，`--changed-files` 必须与 Git 暂存、未暂存及未跟踪文件匹配，重命名含原路径；已提交内容仍需宿主核对提交范围。验证器和合并者分开验收。
 
 ## 3. 宿主执行的 Git 协议（原 implement-spec 语义）
 
 脚本不执行以下动作；宿主/agent 必须按顺序做，并把证据写进 handoff：
 
-1. **创建集成分支。** 从 `baseBranch` 创建 `integrationBranch`。有 issue tracker 时，在第一次合并后开 draft PR。
-2. **每票一个 worktree/branch。** worker 在独立 worktree 中工作；开始前确认基于 `integrationBranch`，否则 reset 到它。
+1. **创建集成分支。** 从 `baseBranch` 创建 `integrationBranch`。涉及推送、PR、合并、清理等动作时须先核对用户授权。
+2. **每票一个 worktree/branch。** worker 在独立 worktree 中工作；开始前确认基于 `integrationBranch`，基线不符时停下核对，保留已有改动。
 3. **票内先 TDD。** worker 调用 `sc-tdd`，在确认的 seam 上红绿循环；只改 `pathsAllowed` 内文件。
 4. **汇报前合并集成分支最新提交。** worker 在自己分支上 merge `integrationBranch` 的最新 tip，解决冲突后再报 done。
 5. **merger 任务。** `type: merger` 的任务把已完成 worker 的分支合并回 `integrationBranch`；失败则记录 `failed` 并交回 planner。

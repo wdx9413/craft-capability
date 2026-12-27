@@ -52,7 +52,8 @@ export function combineLanguageAnalyses(analyses: readonly JsonObject[], diagnos
   const combinedDiagnostics = { languages: componentDiagnostics, degraded_languages: [...diagnostics], omitted_nodes: omittedNodes, omitted_edges: omittedEdges,
     unresolved_endpoint_edges: unresolvedEndpointEdges, unresolved_endpoint_edges_by_kind: unresolvedEndpointKinds,
     budget_omitted_edges: budgetOmittedEdges, budget_omitted_edges_by_kind: budgetOmittedKinds,
-    budget_limited: omittedNodes > 0 || budgetOmittedEdges > 0 || usable.some(item => (item.diagnostics as JsonObject | undefined)?.budget_limited === true) };
+    budget_limited: omittedNodes > 0 || budgetOmittedEdges > 0 || diagnostics.some(item => item.budget_limited === true)
+      || usable.some(item => (item.diagnostics as JsonObject | undefined)?.budget_limited === true) };
   const analyzerNames = [...new Set(usable.map(item => String(item.analyzer)))].sort();
   const versions = [...new Set(usable.map(item => String(item.analyzer_version)))].sort();
   return { format: "craft-static-analysis-v1", analyzer: analyzerNames.length === 1 ? analyzerNames[0]! : "multi-language-static",

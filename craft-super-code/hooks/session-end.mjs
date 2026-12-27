@@ -14,6 +14,7 @@ import { existsSync, readFileSync, writeSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import process from "node:process";
+import { findRuntimeStateFile } from "../scripts/lib/runtime-paths.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = resolve(HERE, "..");
@@ -53,9 +54,9 @@ async function main() {
   const root = resolve(input.cwd || process.cwd());
   const reason = String(input.reason || input.source || "unknown");
 
-  const index = readJson(resolve(root, ".super-code", "handoff-index.json"));
+  const index = readJson(findRuntimeStateFile(root, ["handoff-index.json"], [".super-code", "handoff-index.json"]));
   const handoffActive = Boolean(index && index.status === "active");
-  const rework = readJson(resolve(root, ".super-code", "rework", "state.json"));
+  const rework = readJson(findRuntimeStateFile(root, ["rework", "state.json"], [".super-code", "rework", "state.json"]));
   const reworkActive = Boolean(rework && rework.status && rework.status !== "resolved");
 
   const ledger = resolve(PLUGIN_ROOT, "scripts", "task-ledger.mjs");

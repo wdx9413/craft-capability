@@ -34,9 +34,9 @@ function load(root, taskId, fp) {
   const { task } = state;
   const items = task.acceptanceItems;
   requireInput(items.length && items.length === new Set(items).size, 'Plan needs distinct --acceptance items');
-  const file = path.join(getTaskDir(root, state.taskId), 'delivery.json');
+  const file = safePath(getTaskDir(root, state.taskId), 'delivery.json');
   const binding = hash([task.taskId, task.planHash, task.planVersion, fp.branch, fp.headSha, fp.scope, fp.digest]);
-  const existing = fs.existsSync(file) ? JSON.parse(fs.readFileSync(safePath(root, file), 'utf8')) : {};
+  const existing = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
   const data = existing.binding === binding ? existing : { binding };
   const read = kind => {
     const receipt = readTaskEvidence(root, kind, state);
@@ -96,7 +96,7 @@ function checkMap(root, fp, rows) {
       requireInput(Array.isArray(row[key]) && row[key].length, 'Missing ' + key);
       for (const name of row[key]) {
         const full = safePath(root, concise(name));
-        requireInput(path.relative(root, full) === name && !isInternalMetaPath(name), 'Expected repository path');
+        requireInput(path.relative(root, full).split(path.sep).join('/') === name && !isInternalMetaPath(name), 'Expected repository path');
         if (key === 'files') requireInput(fp.files.includes(name), 'Implementation outside diff');
         else requireInput(testPath.test(name) && fs.statSync(full).isFile(), 'Expected a test file');
       }

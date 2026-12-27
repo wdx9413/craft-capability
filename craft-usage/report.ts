@@ -20,6 +20,8 @@ import {
 import type { HostLogs } from "./transcripts.ts";
 import type { HostName, UnavailableReason, UsageRecord } from "./types.ts";
 
+import { summarizeMetering, type Metering } from './metering.ts';
+
 export const USAGE_REPORT_SCHEMA = "craft.usage-host.v1";
 
 export interface UsageReportInput {
@@ -48,6 +50,7 @@ export interface MissingMetric {
 
 export interface UsageReport {
   readonly schema: typeof USAGE_REPORT_SCHEMA;
+  readonly metering: Metering;
   readonly tz_offset_minutes: number;
   readonly chars_per_token: number;
   readonly coverage: Readonly<Record<"claude" | "codex", HostCoverage>> & { readonly antigravity?: HostCoverage };
@@ -88,8 +91,9 @@ function coverageOf(records: readonly UsageRecord[], tzOffsetMinutes: number): H
   let to = records[0].at;
   const days = new Set<string>();
   for (const record of records) {
-    if (record.at < from) from = record.at;
-    if (record.at > to) to = record.at;
+    const at = Date.parse(record.at);
+    if (at < Date.parse(from)) from = record.at;
+    if (at > Date.parse(to)) to = record.at;
     days.add(bucketKey(record.at, tzOffsetMinutes, "day"));
   }
   return { from, to, requests: records.length, days: days.size };
@@ -165,6 +169,7 @@ export function buildUsageReport(input: UsageReportInput): UsageReport {
 
   return {
     schema: USAGE_REPORT_SCHEMA,
+    metering: summarizeMetering(records),
     tz_offset_minutes: tz,
     chars_per_token: charsPerToken,
     coverage: {

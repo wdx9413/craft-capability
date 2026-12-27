@@ -3,7 +3,7 @@
  * test-rework.mjs — scripts/rework.mjs 的 fixture 测试。
  *
  * 用 node:test + node:assert/strict，在临时目录里跑状态机全流程，
- * verify 通过 --data '{"forced_exit":0}' 注入成功，不执行真实命令。
+ * verify 使用隔离的 Node 子进程，检查真实退出码。
  * 测试结束清理临时目录，不污染源目录。
  *
  * 用法：node --test scripts/test-rework.mjs
@@ -13,6 +13,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import { resolveRuntimeStatePath } from "./lib/runtime-paths.mjs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -37,11 +38,24 @@ function run(args) {
 }
 
 function stateOf(dir) {
-  const p = path.join(dir, ".super-code", "rework", "state.json");
+  const p = resolveRuntimeStatePath(dir, "rework", "state.json");
   return fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, "utf8")) : null;
 }
 
 const START = ["start", "--reason", "质量门失败", "--command", "exit 1", "--exit-code", "1"];
+
+test('retired or unrecognized rework state cannot supply completion evidence', t => {
+  const dir = makeRoot();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(dir, '.super-code/rework'), { recursive: true });
+  const state = path.join(dir, '.super-code/rework/state.json');
+  const fake = JSON.stringify({ schema: 'unknown', status: 'verified_pending_evidence' });
+  fs.writeFileSync(state, fake);
+  const result = run(['resolve', '--root', dir, '--verified', '--evidence', 'placeholder', '--json']);
+  assert.notEqual(result.code, 0);
+  assert.equal(stateOf(dir), null);
+  assert.equal(fs.readFileSync(state, 'utf8'), fake);
+});
 
 test("start 写入 active 状态并含完整字段", () => {
   const dir = makeRoot();
@@ -106,7 +120,10 @@ test("verify 失败时 attempts++ 且退出 1", () => {
   const dir = makeRoot();
   try {
     run([...START, "--root", dir, "--gate", "quality"]);
-    const result = run(["verify", "--root", dir, "--data", '{"forced_exit":3}']);
+    const forged = run(['verify', '--root', dir, '--data', '{"forced_exit":0}']);
+    assert.equal(forged.code, 2);
+    assert.equal(stateOf(dir).status, 'active');
+    const result = run(['verify', '--root', dir, '--command', 'node -e "process.exit(3)"']);
     assert.equal(result.code, 1);
     const state = stateOf(dir);
     assert.equal(state.status, "verify_failed");
@@ -117,11 +134,11 @@ test("verify 失败时 attempts++ 且退出 1", () => {
   }
 });
 
-test("start→verify(forced)→resolve 全流程，resolve 后归档且状态清空", () => {
+test("start→verify→resolve 全流程，resolve 后归档且状态清空", () => {
   const dir = makeRoot();
   try {
     assert.equal(run([...START, "--root", dir, "--gate", "quality"]).code, 0);
-    const verified = run(["verify", "--root", dir, "--data", '{"forced_exit":0,"at":"t2"}']);
+    const verified = run(["verify", "--root", dir, "--command", "node --version", "--data", '{"at":"t2"}']);
     assert.equal(verified.code, 0, verified.stderr);
     assert.equal(verified.json.status, "verified_pending_evidence");
     assert.equal(stateOf(dir).status, "verified_pending_evidence");
@@ -131,7 +148,7 @@ test("start→verify(forced)→resolve 全流程，resolve 后归档且状态清
     assert.equal(resolved.json.status, "resolved");
     assert.equal(stateOf(dir), null);
 
-    const archive = path.join(dir, ".super-code", "rework", "archive");
+    const archive = resolveRuntimeStatePath(dir, "rework", "archive");
     const files = fs.readdirSync(archive).filter((f) => f.endsWith(".json"));
     assert.equal(files.length, 1);
     const archived = JSON.parse(fs.readFileSync(path.join(archive, files[0]), "utf8"));
@@ -150,7 +167,7 @@ test("resolve 无 evidence 时拒绝，状态不变", () => {
   const dir = makeRoot();
   try {
     run([...START, "--root", dir, "--gate", "quality"]);
-    run(["verify", "--root", dir, "--data", '{"forced_exit":0}']);
+    run(["verify", "--root", dir, "--command", "node --version"]);
     const rejected = run(["resolve", "--root", dir, "--verified", "--evidence", "   "]);
     assert.equal(rejected.code, 1);
     assert.equal(stateOf(dir).status, "verified_pending_evidence");

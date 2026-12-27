@@ -7,6 +7,7 @@
  */
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import { randomInt } from 'node:crypto';
 import path from "node:path";
 
 const GLOBAL_BUILD_RE = /(?:^|\/)(?:pom\.xml|package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|go\.mod|go\.sum|pyproject\.toml|pytest\.ini|setup\.py|setup\.cfg|build\.gradle(?:\.kts)?|settings\.gradle(?:\.kts)?|tsconfig(?:\.[^/]+)?\.json|(?:vitest|jest)\.config\.[^/]+)$/iu;
@@ -18,23 +19,17 @@ const DOC_OR_CONFIG_RE = /\.(?:md|txt|rst|json|ya?ml|toml|ini|svg|png|jpg|css|sc
 function gitLines(repoRoot, args) {
   const res = spawnSync("git", args, { cwd: repoRoot, encoding: "utf8", timeout: 8_000, windowsHide: true });
   if (res.status !== 0) return null;
-  return String(res.stdout || "").split(/\r?\n/u).map((l) => l.trim()).filter(Boolean);
+  return res.stdout.split("\0").filter(Boolean);
 }
 
 /** Collect staged, unstaged, untracked, and optional base-diff changed repo-relative paths. */
 export function collectChangedFiles(repoRoot, baseRef = "HEAD") {
-  const status = gitLines(repoRoot, ["status", "--porcelain", "-uall"]);
+  const status = gitLines(repoRoot, ["status", "--porcelain", "--no-renames", "-z", "-uall"]);
   if (status === null) return null;
-  const files = new Set();
-  for (const line of status) {
-    const raw = line.slice(3).trim();
-    const renamed = raw.includes(" -> ") ? raw.split(" -> ").pop() : raw;
-    const clean = renamed.replace(/^"|"$/gu, "").replace(/\\/gu, "/");
-    if (clean) files.add(clean);
-  }
+  const files = new Set(status.map((line) => line.slice(3)));
   if (baseRef && baseRef !== "HEAD") {
-    const diffFiles = gitLines(repoRoot, ["diff", "--name-only", baseRef]);
-    for (const f of diffFiles || []) files.add(f.replace(/\\/gu, "/"));
+    const diffFiles = gitLines(repoRoot, ["diff", "--name-only", "-z", "--end-of-options", baseRef, "--"]);
+    for (const file of diffFiles || []) files.add(file);
   }
   return [...files];
 }
@@ -49,7 +44,7 @@ function walkFiles(dir, relBase, matcher, out, limit = 600) {
     const full = path.join(dir, entry.name);
     const rel = relBase ? `${relBase}/${entry.name}` : entry.name;
     if (entry.isDirectory()) walkFiles(full, rel, matcher, out, limit);
-    else if (matcher(rel)) out.push(rel);
+    else if (entry.isFile() && matcher(rel)) out.push(rel);
   }
 }
 
@@ -60,32 +55,57 @@ function findTestFiles(repoRoot, extRe) {
 }
 
 function stemOf(file) {
-  return path.basename(file).replace(/\.(?:test|spec)?\.[cm]?[jt]sx?$|\.(?:java|kt|go|py)$/u, "");
+  return path.basename(file).replace(/(?:\.(?:test|spec))?\.[cm]?[jt]sx?$|\.(?:java|kt|go|py)$/u, "");
 }
 
-function matchTestsByNameAndRef(repoRoot, prodFiles, allTestFiles, refLimit = 120) {
-  const stems = [...new Set(prodFiles.map(stemOf).filter((s) => s.length >= 3))];
-  const matched = new Set();
-  const stemPatterns = stems.map((s) => ({
-    stem: s,
-    nameRe: new RegExp(`(?:^|[_/-])${s.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}(?:Tests?|IT|Spec)?(?:\\.|_|$)`, "iu"),
-    refRe: new RegExp(`\\b${s.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}\\b`, "u"),
-  }));
-  for (const tf of allTestFiles) {
-    if (stemPatterns.some((p) => p.nameRe.test(tf))) matched.add(tf);
-  }
-  if (stemPatterns.length > 0 && allTestFiles.length > 0) {
-    let scanned = 0;
-    for (const tf of allTestFiles) {
-      if (matched.has(tf) || scanned >= refLimit) continue;
-      scanned += 1;
+// Only plain relative filenames can become shell arguments. Otherwise keep the approved full command.
+function unsafeTarget(file) {
+  return !/^[\p{L}\p{N}_.@+][\p{L}\p{N}_.@+/-]*$/u.test(file) || file.split("/").includes("..");
+}
+
+function selectTests(root, files, ext, { selection, history = [], sample = 0 }) {
+  const tests = findTestFiles(root, ext);
+  const sources = files.filter(f => !TEST_FILE_RE.test(f));
+  const unmatched = new Set(sources);
+  const patterns = sources.map(file => {
+    const stem = stemOf(file).replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+    return { file, name: new RegExp(`(?:^|[_/-])${stem}(?:Tests?|IT|Spec)?(?:\\.|_|$)`, 'iu'),
+      ref: new RegExp(`\\b${stem}\\b`, 'u') };
+  });
+  const selected = new Set(files.filter(f => TEST_FILE_RE.test(f)));
+  for (const test of selected) selection.selected.push({ test, reason: 'changed' });
+  // Observations rank candidates only. Never replay commands or paths from an old receipt.
+  const workers = Array.isArray(history) ? history.flatMap(group => group?.truncated || !Array.isArray(group?.workers) ? [] : group.workers) : [];
+  if (tests.length > 120) selection.risks.push('bounded_scan');
+  for (const [index, test] of tests.entries()) {
+    let text = '';
+    if (index < 120 && sources.length) {
       try {
-        const text = fs.readFileSync(path.join(repoRoot, tf), "utf8");
-        if (stemPatterns.some((p) => p.refRe.test(text))) matched.add(tf);
-      } catch { /* ignore unreadable test */ }
+        const file = path.join(root, test);
+        if (fs.statSync(file).size > 262144) selection.risks.push('oversized_test');
+        else text = fs.readFileSync(file, 'utf8');
+      } catch { selection.risks.push('unreadable_test'); }
+    }
+    const imports = new Set([...text.matchAll(/\b(?:from\s*|(?:require|import)\s*\(?\s*)['"](\.[^'"]+)['"]/gu)]
+      .map(m => path.posix.join(path.posix.dirname(test), m[1])));
+    for (const { file, name, ref } of patterns) {
+      const reason = workers.some(w => w?.test === test && Array.isArray(w.files) && w.files.includes(file)) ? 'observed'
+        : imports.has(file) || imports.has(file.replace(/\.[cm]?[jt]sx?$/u, '')) ? 'dependency'
+        : ref.test(text) ? 'reference' : name.test(test) ? 'name' : null;
+      if (!reason) continue;
+      unmatched.delete(file);
+      selected.add(test);
+      selection.selected.push({ test, file, reason });
     }
   }
-  return [...matched];
+  selection.unmapped.push(...unmatched);
+  const others = tests.filter(test => !selected.has(test) && !unsafeTarget(test));
+  for (let i = 0; i < sample && others.length; i++) {
+    const [test] = others.splice(randomInt(others.length), 1);
+    selection.selected.push({ test, reason: 'sample' });
+    selected.add(test);
+  }
+  return [...selected];
 }
 
 function findMavenModules(repoRoot, files) {
@@ -138,11 +158,8 @@ function resolveForStack(repoRoot, stack, originalCmd, changedFiles, options) {
   const mavenDisableJacoco = options.mavenDisableJacocoCheck !== false;
   if (stack === "maven" || stack === "gradle") {
     const jvmFiles = changedFiles.filter((f) => /\.(?:java|kt)$/u.test(f));
-    const directTests = jvmFiles.filter((f) => TEST_FILE_RE.test(f));
-    const prodFiles = jvmFiles.filter((f) => !TEST_FILE_RE.test(f));
-    const allTests = findTestFiles(repoRoot, /\.(?:java|kt)$/u);
-    const mapped = new Set([...directTests, ...matchTestsByNameAndRef(repoRoot, prodFiles, allTests)]);
-    const classNames = [...mapped].map((f) => path.basename(f).replace(/\.(?:java|kt)$/u, ""));
+    const mapped = selectTests(repoRoot, jvmFiles, /\.(?:java|kt)$/u, options);
+    const classNames = mapped.map((f) => path.basename(f).replace(/\.(?:java|kt)$/u, ""));
     if (stack === "maven") {
       const modules = findMavenModules(repoRoot, jvmFiles.length ? jvmFiles : changedFiles);
       const plFlag = modules.length > 0 ? ` -pl ${modules.join(",")} -am` : "";
@@ -186,7 +203,9 @@ function resolveForStack(repoRoot, stack, originalCmd, changedFiles, options) {
       return fs.existsSync(abs) && fs.readdirSync(abs).some((n) => n.endsWith("_test.go"));
     });
     const pkgArgs = (testableDirs.length ? testableDirs : dirs).map((d) => (d === "." ? "." : `./${d}`));
+    options.selection.unmapped.push(...goFiles.filter(f => !testableDirs.includes(path.dirname(f))));
     if (testableDirs.length > 0) {
+      for (const test of pkgArgs) options.selection.selected.push({ test, reason: 'package' });
       return { command: `go test ${pkgArgs.join(" ")}`, note: `incremental(${pkgArgs.length} Go pkg)`, matchedTests: pkgArgs };
     }
     if (pkgArgs.length > 0) {
@@ -202,10 +221,8 @@ function resolveForStack(repoRoot, stack, originalCmd, changedFiles, options) {
 
   if (stack === "python") {
     const pyFiles = changedFiles.filter((f) => f.endsWith(".py"));
-    const directTests = pyFiles.filter((f) => TEST_FILE_RE.test(f));
     const prodFiles = pyFiles.filter((f) => !TEST_FILE_RE.test(f));
-    const allTests = findTestFiles(repoRoot, /\.py$/u);
-    const matched = [...new Set([...directTests, ...matchTestsByNameAndRef(repoRoot, prodFiles, allTests)])];
+    const matched = selectTests(repoRoot, pyFiles, /\.py$/u, options);
     if (matched.length > 0) {
       return { command: `pytest -q ${matched.join(" ")}`, note: `incremental(${matched.length} test file${matched.length === 1 ? "" : "s"})`, matchedTests: matched };
     }
@@ -224,21 +241,21 @@ function resolveForStack(repoRoot, stack, originalCmd, changedFiles, options) {
     const runner = detectNodeRunner(repoRoot, originalCmd);
     if (!runner) return null;
     const jsFiles = changedFiles.filter((f) => /\.[cm]?[jt]sx?$/u.test(f));
-    const directTests = jsFiles.filter((f) => TEST_FILE_RE.test(f));
     const prodFiles = jsFiles.filter((f) => !TEST_FILE_RE.test(f));
-    const allTests = findTestFiles(repoRoot, /\.[cm]?[jt]sx?$/u);
-    const matched = [...new Set([...directTests, ...matchTestsByNameAndRef(repoRoot, prodFiles, allTests)])];
+    const matched = selectTests(repoRoot, jsFiles, /\.[cm]?[jt]sx?$/u, options);
+    const syntax = prodFiles.filter(f => options.selection.unmapped.includes(f) && /\.[cm]?js$/u.test(f))
+      .map(f => `node --check ${f}`);
     if (matched.length > 0) {
       const cmd = runner === "vitest"
         ? `npx vitest run ${matched.join(" ")}`
         : runner === "jest"
           ? `npx jest ${matched.join(" ")}`
           : `node --test ${matched.join(" ")}`;
-      return { command: cmd, note: `incremental(${matched.length} test file${matched.length === 1 ? "" : "s"})`, matchedTests: matched };
+      return { commands: [...syntax, cmd], note: `incremental(${matched.length} test file${matched.length === 1 ? "" : "s"})`, matchedTests: matched };
     }
     if (prodFiles.some((f) => /\.tsx?$/u.test(f)) && fs.existsSync(path.join(repoRoot, "tsconfig.json"))) {
       return {
-        command: "npx tsc --noEmit",
+        commands: [...syntax, "npx tsc --noEmit"],
         note: "incremental: no mapped tests (ran tsc --noEmit; add test or pass --cmd/--full)",
         matchedTests: [],
         noMappedTests: true,
@@ -246,7 +263,7 @@ function resolveForStack(repoRoot, stack, originalCmd, changedFiles, options) {
     }
     if (jsFiles.length === 0) return null;
     return {
-      command: `node --check ${prodFiles.filter((f) => /\.[cm]?js$/u.test(f)).join(" ") || originalCmd}`,
+      commands: syntax,
       note: "incremental: no mapped tests (ran syntax check; add test or pass --cmd/--full)",
       matchedTests: [],
       noMappedTests: true,
@@ -272,6 +289,7 @@ export function refineCommandsIncrementally(repoRoot, commands, options = {}) {
   if (!changedFiles || changedFiles.length === 0) {
     return { commands, incremental: false, notes: [], reason: "no_changes" };
   }
+  if (changedFiles.some(unsafeTarget)) return { commands, incremental: false, notes: ["full_suite(unsafe target path)"], reason: "unsafe_target" };
   const globalTrigger = changedFiles.find((f) => GLOBAL_BUILD_RE.test(f));
   if (globalTrigger) {
     return { commands, incremental: false, notes: [`full_suite(${globalTrigger} changed)`], reason: "global_config_changed" };
@@ -280,22 +298,33 @@ export function refineCommandsIncrementally(repoRoot, commands, options = {}) {
   const refined = [];
   const notes = [];
   let anyIncremental = false;
+  let noMappedTests = false;
+  const selection = { selected: [], unmapped: [], risks: ['indirect_or_dynamic_dependencies'],
+    expand: 'Use --full for shared code, incomplete mapping or a failing sample; --sample N checks omitted tests.' };
   for (const cmd of commands) {
     const stack = isStandardFullTestCmd(cmd);
     if (!stack) {
       refined.push(cmd);
       continue;
     }
-    const plan = resolveForStack(repoRoot, stack, cmd, changedFiles, options);
-    if (plan) {
-      refined.push(plan.command);
-      if (plan.note) notes.push(plan.note);
-      anyIncremental = true;
-    } else {
+    const plan = resolveForStack(repoRoot, stack, cmd, changedFiles, { ...options, selection });
+    if (plan?.matchedTests.some(unsafeTarget)) return { commands, incremental: false, notes: ['full_suite(unsafe test path)'], reason: 'unsafe_target' };
+    if (!plan) {
       refined.push(cmd);
+      continue;
     }
+    refined.push(...(plan.commands ?? [plan.command]));
+    noMappedTests ||= Boolean(plan.noMappedTests);
+    notes.push(plan.note);
+    anyIncremental = true;
   }
-  return { commands: refined, incremental: anyIncremental, notes, reason: anyIncremental ? "incremental" : "fallback_full" };
+  if (!anyIncremental) return { commands, incremental: false, notes, reason: 'fallback_full' };
+  const reasons = [...new Set(selection.selected.map(row => row.reason))];
+  if (selection.unmapped.length) selection.risks.push('unmapped_sources');
+  notes.push(`selection=${reasons.join(',') || 'none'}; risks=${selection.risks.join(',')}; ${selection.expand}`);
+  return { commands: refined, incremental: true, notes, reason: 'incremental', selection,
+    noMappedTests: noMappedTests || selection.unmapped.length > 0 };
+
 }
 
 const SUPPRESS_RE = /(?:@ts-ignore|@ts-expect-error|eslint-disable|#\s*noqa\b|#\s*type:\s*ignore|@SuppressWarnings\s*\(\s*"all"\s*\))/u;
@@ -306,7 +335,7 @@ const FUNC_DECL_RE = /^\s*(?:export\s+)?(?:async\s+)?(?:function\s+\w+|(?:public
 export function scanDiffSimplicity(repoRoot, baseRef = "HEAD", diffTextOverride = null) {
   let diffText = diffTextOverride;
   if (diffText === null) {
-    const res = spawnSync("git", ["diff", "--unified=0", baseRef || "HEAD"], {
+    const res = spawnSync("git", ["diff", "--unified=0", "--end-of-options", baseRef || "HEAD", "--"], {
       cwd: repoRoot,
       encoding: "utf8",
       timeout: 8_000,

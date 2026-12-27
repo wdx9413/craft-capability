@@ -12,6 +12,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { resolveRuntimeStatePath } from "./lib/runtime-paths.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -36,8 +37,8 @@ function run(args) {
   return { code: result.status, json, stdout: result.stdout, stderr: result.stderr };
 }
 
-function ledgerLines(dir, rel = path.join(".super-code", "ledger.tsv")) {
-  const p = path.join(dir, rel);
+function ledgerLines(dir, rel = "ledger.tsv") {
+  const p = path.isAbsolute(rel) ? rel : (rel.startsWith("custom") ? path.resolve(dir, rel) : resolveRuntimeStatePath(dir, rel));
   return fs.existsSync(p) ? fs.readFileSync(p, "utf8").split(/\r?\n/).filter(Boolean) : [];
 }
 
@@ -110,7 +111,7 @@ test("--file 在 root 内可指定其他路径", () => {
   try {
     const result = run([...ADD, "--root", dir, "--file", "custom/ledger.tsv", "--json"]);
     assert.equal(result.code, 0, result.stderr);
-    assert.equal(ledgerLines(dir, path.join("custom", "ledger.tsv")).length, 1);
+    assert.equal(ledgerLines(dir, "custom/ledger.tsv").length, 1);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

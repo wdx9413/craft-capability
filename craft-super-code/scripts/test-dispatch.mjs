@@ -11,6 +11,7 @@ import { sessionHealth } from './lib/session-health.mjs';
 import { writeTaskState } from './lib/task-state.mjs';
 import { handleContextMonitor } from '../hooks/context-monitor.mjs';
 import { dispatch, objective, promptAnalysis } from './lib/dispatch.mjs';
+import { isolatedState } from './fixtures/isolated-state.mjs';
 
 function workspace(t) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dispatch-')));
@@ -119,8 +120,8 @@ test('bounded prompt looks up approved task facts and applies no repository comm
 test('delivery runs selected local analyses, records observations and leaves tests to the mapped gate', (t) => {
   const root = workspace(t);
   const env = { PATH: process.env.PATH,
-    HOME: root,
-    CRAFT_TRACE_DIR: path.join(root, '.craft/tmp/events'),
+    ...isolatedState,
+    CRAFT_TRACE_DIR: path.join(isolatedState.CRAFT_DATA_DIR, 'events'),
     SC_TASK_ID: task.taskId,
     CODEX_THREAD_ID: 'probe' };
   const git = (...args) => execFileSync('git', args, { cwd: root, env });
@@ -201,6 +202,6 @@ test('Claude failure and redaction traces keep non-blocking failures distinct fr
     fs.readFileSync(path.join(root, file), 'utf8').trim().split('\n').map(JSON.parse));
   assert.deepEqual(traces.map((row) => row.metrics.decision), ['allow', 'redacted']);
   const help = execFileSync(process.execPath, [path.join(import.meta.dirname, 'craft-delivery.mjs'), '--help'],
-    { cwd: root, env: { ...env, PATH: process.env.PATH }, encoding: 'utf8' });
+    { cwd: root, env: { ...isolatedState, ...env, PATH: process.env.PATH }, encoding: 'utf8' });
   assert.match(help, /session/u);
 });

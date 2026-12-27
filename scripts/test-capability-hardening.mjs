@@ -20,6 +20,10 @@ import { runCraftCbAsync } from "../craft-codebase/cli.ts";
 import { LazyLspBroker } from "../craft-codebase/lsp-broker.ts";
 import { CraftContextStore } from "../craft-context/context-cli-store.ts";
 
+import { isolatedState } from '../craft-super-code/scripts/fixtures/isolated-state.mjs';
+import { recordTrust } from '../shared/trust.mjs';
+import { getCustomRulesStatus } from '../craft-datasec/custom-rules.ts';
+
 const CAP_ROOT = path.resolve(import.meta.dirname, "..");
 const CLASSIFY_BIN = path.resolve(import.meta.dirname, "../craft-super-code/scripts/classify.mjs");
 const BASH_GUARD_BIN = path.resolve(import.meta.dirname, "../craft-super-code/hooks/bash-guard.mjs");
@@ -167,11 +171,17 @@ test("bash-guard unwraps craft-slim wrappers and craft-slim defers to custom dat
 
   fs.mkdirSync(path.join(root, ".craft"), { recursive: true });
   fs.writeFileSync(path.join(root, ".craft", "datasec-rules.local.md"), "---\nname: custom_emp\npattern: EMP-[0-9]{6}\n---\n");
-  const deferred = decideSlimHook({
+  const decide = () => decideSlimHook({
     cwd: root,
     tool_input: { command: "git log --grep EMP-123456" },
-  }, { env: {} });
-  assert.deepEqual(deferred, {});
+  }, { env: isolatedState });
+  assert.match(decide().hookSpecificOutput.updatedInput.command, /--no-save/);
+  const options = { dataDir: isolatedState.CRAFT_DATA_DIR };
+  const status = getCustomRulesStatus(root, options);
+  assert.equal(status.state, 'untrusted');
+  recordTrust('datasec-custom-rules', root, status.digest, options);
+  assert.equal(getCustomRulesStatus(root, options).count, 1);
+  assert.deepEqual(decide(), {});
 });
 
 test("craft-datasec doctor succeeds under default rules and Antigravity Stop preserves TokenVault", (t) => {
@@ -316,10 +326,14 @@ test("craft-codebase parses multiline signatures, Java package/interface methods
       return [];
     },
   });
-  const res = await runCraftCbAsync(["impact", "run", "--root", root, "--lsp", "--json"], root, broker);
+  const query = () => runCraftCbAsync(['impact', 'run', '--root', root, '--lsp', '--json'], root, broker);
+  assert.equal(JSON.parse((await query()).output).lsp.status, 'untrusted_config');
+  assert.deepEqual(queries, []);
+  recordTrust('lsp', root, idx.lspConfigStatus.digest);
+  const res = await query();
   assert.equal(res.exitCode, 0);
   assert.equal(queries.length, 2);
-  assert.match(JSON.parse(res.output).lsp, /\[lsp:typescript\] 2 semantic/);
+  assert.match(JSON.parse(res.output).lsp.note, /\[lsp:typescript\] 2 semantic/);
 });
 
 test("craft-context search suppresses unrelated repo-scope noise on mismatched queries", (t) => {

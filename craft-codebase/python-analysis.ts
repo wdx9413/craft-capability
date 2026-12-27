@@ -43,10 +43,9 @@ function pythonCommand(options: { pythonPath?: string; execute?: Execute }): str
   return options.pythonPath ?? (options.execute ? defaultPythonCommand() : resolvePythonExecutable());
 }
 
-export function resolvePythonAnalyzerPath(cwd = process.cwd(), fileExists: (path: string) => boolean = existsSync,
+export function resolvePythonAnalyzerPath(_cwd = process.cwd(), fileExists: (path: string) => boolean = existsSync,
   moduleUrl: string | null = import.meta.url): string | undefined {
-  const entry = process.argv[1] ?? "";
-  // A non-file module URL has no filesystem location; that must not be a crash.
+  // A missing package resource must never fall back to scripts in the target repository.
   const moduleRoot = ((): string | null => {
     if (!moduleUrl) return null;
     try { return dirname(fileURLToPath(moduleUrl)); } catch { return null; }
@@ -54,12 +53,8 @@ export function resolvePythonAnalyzerPath(cwd = process.cwd(), fileExists: (path
   const moduleAnalyzer = moduleRoot ? [join(moduleRoot, "analyzers", "analyze-python.py"),
     // Published packages keep analyzer resources beside dist/, while source
     // workspaces keep them under capability/craft-codebase/analyzers.
-    join(moduleRoot, "..", "analyzers", "analyze-python.py"),
-    join(moduleRoot, "..", "..", "..", "capability", "craft-codebase", "analyzers", "analyze-python.py")] : [];
-  const candidates = [...moduleAnalyzer, join(dirname(entry), "..", "..", "scripts", "codebase", "analyze-python.py"),
-    join(cwd, "scripts", "codebase", "analyze-python.py"),
-    join(cwd, "capability", "craft-codebase", "analyzers", "analyze-python.py")];
-  return candidates.find(fileExists);
+    join(moduleRoot, "..", "analyzers", "analyze-python.py")] : [];
+  return moduleAnalyzer.find(fileExists);
 }
 
 function execute(command: string, args: string[], input: string): string {
@@ -94,6 +89,7 @@ export function analyzePythonCheckpoint(files: readonly RepositoryFile[], option
     return { analysis };
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOBUFS") return { diagnostic: { language: "python", status: "partial", reason: "output_budget_exceeded", budget_limited: true } };
     if (code === "ENOENT") {
       const analysis = analyzePythonFallback(files);
       analysis.file_units = (analysis.file_units as PythonFileUnit[]).map(unit => ({ ...unit, unit_digest: pythonFileUnitDigest(unit) }));

@@ -13,6 +13,9 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
+import { resolveRuntimeTmpDir } from './lib/runtime-paths.mjs';
+import './fixtures/isolated-state.mjs';
+
 const here = path.dirname(fileURLToPath(import.meta.url));
 const script = path.join(here, 'classify.mjs');
 const roots = [];
@@ -289,14 +292,14 @@ test('plan gate persists task-gate.json with approval state for manual and defau
   const root = makeRoot();
   const rWait = run(['--root', root, '--mode', 'manual', '--gate', 'plan', '--files', 'a.ts', '--json']);
   assert.equal(rWait.code, 1);
-  const gWait = JSON.parse(fs.readFileSync(path.join(root, '.craft', 'tmp', 'task-gate.json'), 'utf8'));
+  const gWait = JSON.parse(fs.readFileSync(path.join(resolveRuntimeTmpDir(root), 'task-gate.json'), 'utf8'));
   assert.equal(gWait.approved, false);
   assert.equal(gWait.action, 'WAIT_PLAN');
 
   const rApproved = run(['--root', root, '--mode', 'manual', '--gate', 'plan', '--approve-plan', '--files', 'a.ts', '--json']);
   assert.equal(rApproved.code, 0);
   assert.equal(JSON.parse(rApproved.stdout).action, 'IMPLEMENT');
-  const gApproved = JSON.parse(fs.readFileSync(path.join(root, '.craft', 'tmp', 'task-gate.json'), 'utf8'));
+  const gApproved = JSON.parse(fs.readFileSync(path.join(resolveRuntimeTmpDir(root), 'task-gate.json'), 'utf8'));
   assert.equal(gApproved.approved, true);
 
   const waitForAuto = run(['--root', root, '--mode', 'auto', '--gate', 'plan', '--json']);
@@ -304,7 +307,7 @@ test('plan gate persists task-gate.json with approval state for manual and defau
   assert.equal(JSON.parse(waitForAuto.stdout).action, 'WAIT_PLAN');
   const rAuto = run(['--root', root, '--mode', 'auto', '--gate', 'plan', '--approve-plan', '--json']);
   assert.equal(rAuto.code, 0);
-  const gAuto = JSON.parse(fs.readFileSync(path.join(root, '.craft', 'tmp', 'task-gate.json'), 'utf8'));
+  const gAuto = JSON.parse(fs.readFileSync(path.join(resolveRuntimeTmpDir(root), 'task-gate.json'), 'utf8'));
   assert.equal(gAuto.approved, true);
 
   // Default auto mode approves fresh plan directly
@@ -314,9 +317,12 @@ test('plan gate persists task-gate.json with approval state for manual and defau
   assert.equal(JSON.parse(freshAuto.stdout).mode, 'auto');
   assert.equal(JSON.parse(freshAuto.stdout).action, 'IMPLEMENT');
 
-  // Non-writable .craft cannot persist authorization
+  assert.equal(fs.existsSync(path.join(autoRoot, '.craft')), false);
+  // A blocked runtime slot cannot persist authorization, even when the repo is writable.
   const blockedRoot = makeRoot();
-  fs.writeFileSync(path.join(blockedRoot, '.craft'), 'not-a-dir', 'utf8');
+  const slot = resolveRuntimeTmpDir(blockedRoot);
+  fs.mkdirSync(path.dirname(slot), { recursive: true });
+  fs.writeFileSync(slot, 'not-a-dir', 'utf8');
   const rFallback = run(['--root', blockedRoot, '--mode', 'auto', '--gate', 'plan', '--json']);
   assert.equal(rFallback.code, 1);
   assert.equal(JSON.parse(rFallback.stdout).action, "BLOCKED");
@@ -351,7 +357,7 @@ test('replanning keeps constraints and explicit vetoes, drift reopens approval',
   const gate = (...args) => JSON.parse(run(['--root', root, '--json', '--gate', 'plan', '--task-id', 'drift', ...args]).stdout);
   gate('--approve-plan', '--plan-summary', 'original', '--acceptance', 'one,two', '--constraint', 'local', '--reject', 'publish');
   assert.equal(gate('--approve-plan').objectiveChanged, false);
-  const state = () => JSON.parse(fs.readFileSync(path.join(root, '.craft/tmp/tasks/drift/state.json'), 'utf8'));
+  const state = () => JSON.parse(fs.readFileSync(path.join(resolveRuntimeTmpDir(root), 'tasks/drift/state.json'), 'utf8'));
   assert.deepEqual(state().constraints, ['local', 'REJECT publish']);
   assert.deepEqual(state().acceptanceItems, ['one', 'two']);
   assert.deepEqual(gate('--acceptance', 'one').droppedAcceptance, ['two']);
@@ -360,7 +366,7 @@ test('replanning keeps constraints and explicit vetoes, drift reopens approval',
   assert.equal(state().originalObjective, 'original');
   const legacy = state();
   delete legacy.constraints;
-  fs.writeFileSync(path.join(root, '.craft/tmp/tasks/drift/state.json'), JSON.stringify(legacy));
+  fs.writeFileSync(path.join(resolveRuntimeTmpDir(root), 'tasks/drift/state.json'), JSON.stringify(legacy));
   gate('--constraint', 'new');
   assert.deepEqual(state().constraints, ['new']);
 });
@@ -452,7 +458,7 @@ test('a partial implementation scope reduction needs explicit approval', () => {
   const gate = (...args) => JSON.parse(run(['--root', root, '--task-id', 'reduce', '--json',
     '--gate', 'plan', '--mode', 'auto', ...args]).stdout);
   assert.equal(gate('--files', 'a.js,b.js').action, 'IMPLEMENT');
-  const file = path.join(root, '.craft/tmp/tasks/reduce/state.json');
+  const file = path.join(resolveRuntimeTmpDir(root), 'tasks/reduce/state.json');
   const data = JSON.parse(fs.readFileSync(file, 'utf8'));
   delete data.thresholds;
   fs.writeFileSync(file, JSON.stringify(data));

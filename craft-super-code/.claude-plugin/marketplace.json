@@ -3,12 +3,14 @@
   "owner": {
     "name": "Super Code"
   },
-  "description": "Super Code pack — lightweight, guarded tiered development flow for software tasks, from classify through retro and learn.",
+  "description": "Auto mode by default with explicit manual gate option, pre-plan craft-clarify, risk-based checks, 4-language log-dehydrating verification (craft-verify), 3-strike circuit breaker, isolated cross-model review (craft-review), and optional safety hooks.",
   "plugins": [
     {
       "name": "craft-super-code",
       "source": "./",
-      "description": "Super Code pack — lightweight, guarded tiered development flow: classify, grill, model, spec, tickets, tdd, review, retro, learn."
+      "description": "Auto mode by default with explicit manual gate option, pre-plan craft-clarify, risk-based checks, 4-language log-dehydrating verification (craft-verify), 3-strike circuit breaker, isolated cross-model review (craft-review), and optional safety hooks.",
+      "version": "0.46.1"
     }
-  ]
+  ],
+  "version": "0.46.1"
 }

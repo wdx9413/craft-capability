@@ -103,7 +103,10 @@ function main() {
     record('valid plan has no errors', validJson.errors.length === 0, JSON.stringify(validJson.errors));
 
     const ws = path.join(dir, 'ws');
-    const init = run(['init', '--plan', planPath, '--workspace', ws]);
+    const repo = path.join(tmp, 'repo with spaces');
+    fs.mkdirSync(repo);
+    execFileSync('git', ['init', '-q', repo]);
+    const init = run(['init', '--plan', planPath, '--workspace', ws, '--root', repo]);
     record('init succeeds', init.code === 0, init.stderr);
     record('init writes plan and state', fs.existsSync(path.join(ws, 'plan.json')) && fs.existsSync(path.join(ws, 'state.json')));
     record('init creates handoffs dir', fs.existsSync(path.join(ws, 'handoffs')));
@@ -115,6 +118,14 @@ function main() {
     record('next respects maxConcurrency', next1.runnable.length <= 2);
     record('next excludes dependents before deps', !next1.runnable.some((t) => ['T3', 'T4', 'T5'].includes(t.id)));
 
+    const spawned = run(['next', '--spawn-plan', '--host', 'codex', '--workspace', ws, '--limit', '99']);
+    const dispatch = JSON.parse(spawned.stdout);
+    record('spawn plan caps host concurrency', dispatch.count === 2 && dispatch.host === 'codex');
+    const [work] = dispatch.items;
+    record('spawn plan preserves structured paths, scope and acceptance', work.worktreePath === repo && work.pathsAllowed[0] === 'src/refund/**' && work.acceptance[0] === '测试通过' && work.recordDoneArgv.includes(repo) && work.prompt.includes('<untrusted-data'));
+    record('direct spawn-plan alias', JSON.parse(run(['--spawn-plan', '--workspace', ws, '--limit', '1']).stdout).count === 1);
+    record('invalid host rejected', run(['spawn-plan', '--host', 'unknown', '--workspace', ws]).code === 2);
+
     // Claim / lease lifecycle.
     const claimT1 = run(['claim', '--workspace', ws, '--task', 'T1', '--owner', 'worker-a', '--ttl-seconds', '60']);
     record('claim leases a runnable task', claimT1.code === 0, claimT1.stderr);
@@ -125,6 +136,8 @@ function main() {
     const nextAfterClaim = JSON.parse(run(['next', '--workspace', ws]).stdout);
     record('next excludes a leased task', !nextAfterClaim.runnable.some((t) => t.id === 'T1'), JSON.stringify(nextAfterClaim.runnable));
 
+    const oldVersion = run(['claim', '--workspace', ws, '--task', 'T2', '--owner', 'worker-b', '--expected-version', '1']);
+    record('claim refuses stale state version', oldVersion.code === 1 && oldVersion.stderr.includes('expected 1'));
     const heartbeat = run(['heartbeat', '--workspace', ws, '--task', 'T1', '--owner', 'worker-a', '--ttl-seconds', '120']);
     record('heartbeat renews the lease', heartbeat.code === 0 && JSON.parse(heartbeat.stdout).lease, heartbeat.stderr);
     const release = run(['release', '--workspace', ws, '--task', 'T1', '--owner', 'worker-a']);
@@ -144,7 +157,34 @@ function main() {
     const outside = run(['record', '--workspace', ws, '--task', 'T1', '--status', 'done', '--owner', 'worker-a', '--handoff', handoffT1, '--changed-files', 'src/other/x.ts']);
     record('done with a file outside pathsAllowed is refused', outside.code === 1, `exit ${outside.code}`);
 
-    const doneT1 = run(['record', '--workspace', ws, '--task', 'T1', '--status', 'done', '--owner', 'worker-a', '--handoff', handoffT1, '--changed-files', 'src/refund/refund.ts']);
+    const finish = ['record', '--workspace', ws, '--root', repo, '--task', 'T1', '--status', 'done', '--handoff', handoffT1];
+    fs.mkdirSync(path.join(repo, 'src/refund'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'src/refund/refund.ts'), 'export const refund = true;');
+    record('a missing lease owner cannot settle work', run([...finish, '--changed-files', 'src/refund/refund.ts']).code === 1);
+    fs.writeFileSync(handoffT1, '');
+    record('a zero-byte handoff cannot settle work', run([...finish, '--owner', 'worker-a', '--changed-files', 'src/refund/refund.ts']).code === 1);
+    writeHandoff(ws, 'T1');
+    const report = files => run([...finish, '--owner', 'worker-a', '--changed-files', files]);
+    record('fabricated change refused', report('src/refund/fake.ts').code === 1);
+    for (const file of ['../outside', 'src/refund/../x', 'src/refund//x', '/absolute', 'D:/absolute']) {
+      record('relative path is checked for ' + file, report(file).stderr.includes('repository-relative'));
+    }
+    const gitDir = path.join(repo, '.git');
+    const savedGitDir = path.join(tmp, 'saved-git');
+    fs.renameSync(gitDir, savedGitDir);
+    fs.writeFileSync(gitDir, 'invalid fixture');
+    record('an invalid Git worktree is never treated as a non-Git directory', report('src/refund/refund.ts').stderr.includes('Unable to verify Git changes'));
+    fs.unlinkSync(gitDir);
+    fs.renameSync(savedGitDir, gitDir);
+    const fromWorkspace = ['record', '--workspace', ws, '--task', 'T1', '--status', 'done', '--handoff', handoffT1,
+      '--owner', 'worker-a', '--changed-files', 'src/refund/fake.ts'];
+    record('omitting root still verifies the initialized worktree', run(fromWorkspace).code === 1);
+    record('cannot substitute a non-repository at settlement', run([...fromWorkspace, '--root', dir]).code === 1);
+    record('force cannot bypass the worker lease', run(['record', '--workspace', ws, '--task', 'T3', '--status', 'done', '--force', '--handoff', handoffT1]).code === 1);
+    fs.writeFileSync(path.join(repo, 'other.ts'), 'outside scope');
+    record('omitted out-of-scope change refused', report('src/refund/refund.ts').code === 1);
+    fs.unlinkSync(path.join(repo, 'other.ts'));
+    const doneT1 = report('src/refund/refund.ts');
     record('done with allowed files succeeds', doneT1.code === 0, doneT1.stderr);
 
     // Verifier gate: T4 depends on T1 but must wait for T3.
@@ -158,13 +198,15 @@ function main() {
     const handoffT3 = writeHandoff(ws, 'T3');
     const claimT3 = run(['claim', '--workspace', ws, '--task', 'T3', '--owner', 'verifier-a']);
     record('verifier can be claimed', claimT3.code === 0, claimT3.stderr);
+    const verifierPath = run(['record', '--workspace', ws, '--task', 'T3', '--status', 'done', '--owner', 'verifier-a', '--handoff', handoffT3, '--changed-files', 'missing.ts']);
+    record('verifier cannot declare a nonexistent edit either', verifierPath.code === 1);
     const doneT3 = run(['record', '--workspace', ws, '--task', 'T3', '--status', 'done', '--owner', 'verifier-a', '--handoff', handoffT3]);
     record('verifier can be marked done', doneT3.code === 0, doneT3.stderr);
     const nextAfterT3 = JSON.parse(run(['next', '--workspace', ws]).stdout);
     record('dependent becomes runnable after verifier done', nextAfterT3.runnable.some((t) => t.id === 'T4'), JSON.stringify(nextAfterT3.runnable));
 
     // Transition guard: done is terminal.
-    const reopen = run(['record', '--workspace', ws, '--task', 'T1', '--status', 'running', '--force']);
+    const reopen = run(['record', '--workspace', ws, '--task', 'T1', '--status', 'running', '--owner', 'worker-a', '--force']);
     record('done task cannot be reopened', reopen.code === 1, `exit ${reopen.code}`);
 
     // Failed -> running retry.
@@ -182,6 +224,112 @@ function main() {
     // Unknown task.
     record('record unknown task refused', run(['record', '--workspace', ws, '--task', 'NOPE', '--status', 'failed']).code === 2);
 
+    // The worktree can already be clean when a host agent returns a committed result.
+    const committed = path.join(tmp, 'committed');
+    fs.mkdirSync(committed);
+    const gitAt = (...args) => execFileSync('git', ['-C', committed, '-c', 'user.name=fixture', '-c', 'user.email=fixture@local', '-c', 'commit.gpgSign=false', ...args], { encoding: 'utf8' }).trim();
+    gitAt('init', '-q');
+    gitAt('commit', '--allow-empty', '-qm', 'fixture');
+    const base = gitAt('rev-parse', 'HEAD');
+    const committedWs = path.join(tmp, 'committed-state');
+    run(['init', '--root', committed, '--plan', planPath, '--workspace', committedWs]);
+    const job = ['--workspace', committedWs, '--task', 'T1', '--owner', 'editor'];
+    const claimCommit = JSON.parse(run(['claim', ...job]).stdout);
+    record('claim pins the commit before execution', claimCommit.baseline?.head === base);
+    fs.mkdirSync(path.join(committed, 'src/refund'), { recursive: true });
+    fs.writeFileSync(path.join(committed, 'src/refund/done.ts'), 'export const ok = true;');
+    gitAt('add', 'src/refund/done.ts');
+    gitAt('commit', '-qm', 'work');
+    const close = ['record', ...job, '--status', 'done', '--handoff', writeHandoff(committedWs, 'T1'), '--changed-files'];
+    record('a clean checkout cannot mask fabricated committed work', run([...close, 'src/refund/fake.ts']).code === 1);
+    const accepted = run([...close, 'src/refund/done.ts']);
+    const proof = JSON.parse(accepted.stdout || '{}').evidence;
+    record('return an independently inspectable commit range and handoff hash', accepted.code === 0 && proof?.base === base &&
+      proof.head === gitAt('rev-parse', 'HEAD') && proof.kind === 'committed' && proof.handoffDigest.length === 64 && proof.acceptance === 'unverified');
+    const otherJob = ['--workspace', committedWs, '--task', 'T2', '--owner', 'editor2'];
+    run(['claim', ...otherJob]);
+    fs.writeFileSync(path.join(committed, 'foreign.ts'), 'wrong scope');
+    gitAt('add', 'foreign.ts');
+    gitAt('commit', '-qm', 'foreign');
+    record('an undeclared committed file outside the assigned paths is rejected', run(['record', ...otherJob, '--status', 'done', '--handoff', writeHandoff(committedWs, 'T2'), '--changed-files', 'src/ui/main.ts']).code === 1);
+
+    gitAt('revert', '--no-edit', 'HEAD');
+    record('a later revert cannot conceal out-of-scope history', run(['record', ...otherJob, '--status', 'done', '--handoff', writeHandoff(committedWs, 'T2'), '--changed-files', 'src/ui/main.ts']).stderr.includes('foreign.ts'));
+    const mixWs = path.join(tmp, 'mixed-state');
+    run(['init', '--root', committed, '--plan', planPath, '--workspace', mixWs]);
+    const mix = ['--workspace', mixWs, '--task', 'T1', '--owner', 'editor'];
+    const pinned = JSON.parse(run(['claim', ...mix]).stdout).baseline;
+    const finishMix = workspace => run(['record', '--workspace', workspace, '--task', 'T1', '--owner', 'editor', '--status', 'done',
+      '--handoff', writeHandoff(workspace, 'T1'), '--changed-files', 'src/refund/first.ts,src/refund/second.ts']);
+    gitAt('switch', '-qc', 'unrelated');
+    record('switching branch requires a new assignment', finishMix(mixWs).code === 1);
+    gitAt('switch', '-q', pinned.branch);
+    gitAt('commit', '--amend', '-qm', 'rewritten history');
+    record('rewritten history is rejected', finishMix(mixWs).stderr.includes('Commit history changed'));
+    gitAt('switch', '-q', 'unrelated');
+    const nextWs = path.join(tmp, 'mixed-scope');
+    run(['init', '--root', committed, '--plan', planPath, '--workspace', nextWs]);
+    run(['claim', '--workspace', nextWs, '--task', 'T1', '--owner', 'editor']);
+    fs.writeFileSync(path.join(committed, 'src/refund/first.ts'), 'first');
+    gitAt('add', 'src/refund/first.ts');
+    gitAt('commit', '-qm', 'first part');
+    fs.writeFileSync(path.join(committed, 'src/refund/second.ts'), 'second');
+    const mixed = finishMix(nextWs);
+    record('mixed pending and committed paths are both required', mixed.code === 0 && JSON.parse(mixed.stdout).evidence.kind === 'mixed', mixed.stderr);
+
+    // A rename must declare both endpoints, including the removed path.
+    const moved = path.join(tmp, 'renamed');
+    const renameWs = path.join(tmp, 'rename-state');
+    fs.mkdirSync(moved);
+    const git = (...args) => execFileSync('git', ['-C', moved, ...args], { stdio: 'pipe' });
+    git('init', '-q');
+    fs.writeFileSync(path.join(moved, 'old.ts'), 'export const old = 42;');
+    git('add', 'old.ts');
+    git('-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgSign=false', 'commit', '-qm', 'fixture');
+    git('mv', 'old.ts', 'new.ts');
+    const renamePlan = writePlan(path.join(tmp, 'rename-plan'), { goal: 'rename', integrationBranch: 'feature/edit',
+      tasks: [{ id: 'A', type: 'worker', scopedGoal: 'rename file', acceptance: ['paths match'] }] });
+    record('initialize uncapped task graph', run(['init', '--plan', renamePlan, '--root', moved, '--workspace', renameWs]).code === 0);
+    const planned = JSON.parse(run(['spawn-plan', '--workspace', renameWs]).stdout);
+    record('optional dependencies default to an empty list', planned.items[0].blockedBy.length === 0);
+    const claim = ['--workspace', renameWs, '--task', 'A', '--owner', 'editor'];
+    record('worker claims rename', run(['claim', ...claim]).code === 0);
+    const rename = ['record', ...claim, '--status', 'done', '--handoff', writeHandoff(renameWs, 'A'), '--changed-files'];
+    record('renamed source must be declared', run([...rename, 'new.ts']).code === 1);
+    record('matching rename succeeds', run([...rename, 'old.ts,new.ts']).code === 0);
+
+    const subfolder = path.join(committed, 'src');
+    const subWs = path.join(tmp, 'sub-scope');
+    run(['init', '--root', subfolder, '--plan', planPath, '--workspace', subWs]);
+    const subClaim = ['claim', '--workspace', subWs, '--task', 'T1', '--owner', 'worker'];
+    record('a subdirectory cannot impersonate an entire task worktree', run(subClaim).code === 1);
+    gitAt('switch', '-q', '--detach');
+    record('detached subdirectories are refused as well', run(subClaim).code === 1);
+    const initial = path.join(tmp, 'initial-repository');
+    const initialWs = path.join(tmp, 'initial-work');
+    const fresh = (...args) => execFileSync('git', ['-C', initial, '-c', 'user.name=fixture', '-c', 'user.email=test-local', '-c', 'commit.gpgSign=false', ...args]);
+    fs.mkdirSync(initial);
+    fresh('init', '-q');
+    run(['init', '--root', initial, '--plan', renamePlan, '--workspace', initialWs]);
+    const initialJob = ['--workspace', initialWs, '--task', 'A', '--owner', 'worker'];
+    run(['claim', ...initialJob]);
+    fs.writeFileSync(path.join(initial, 'first.ts'), 'first');
+    fresh('add', 'first.ts');
+    fresh('commit', '-qm', 'root commit');
+    const initialResult = run(['record', ...initialJob, '--status', 'done', '--handoff', writeHandoff(initialWs, 'A'), '--changed-files', 'first.ts']);
+    record('a first commit has an explicit null starting point', initialResult.code === 0 && JSON.parse(initialResult.stdout).evidence.base === null, initialResult.stderr);
+
+    const plain = path.join(tmp, 'non-git');
+    const plainWs = path.join(tmp, 'plain-state');
+    fs.mkdirSync(plain);
+    run(['init', '--root', plain, '--plan', renamePlan, '--workspace', plainWs]);
+    const plainJob = ['--workspace', plainWs, '--task', 'A', '--owner', 'operator'];
+    run(['claim', ...plainJob]);
+    const plainResult = run(['record', ...plainJob, '--status', 'done', '--handoff', writeHandoff(plainWs, 'A'), '--changed-files', 'declared.js']);
+    const plainEvidence = JSON.parse(plainResult.stdout || '{}').evidence;
+    record('non-Git tasks are declarations without independent acceptance', plainEvidence?.kind === 'declared' &&
+      plainEvidence.changedFiles[0] === 'declared.js' && plainEvidence.acceptance === 'unverified', plainResult.stderr);
+
     // Render sanitizes ids.
     const renderPlan = writePlan(path.join(tmp, 'render'), {
       schema: 2,
@@ -195,6 +343,19 @@ function main() {
     record('render emits mermaid', render.stdout.includes('flowchart TD'), render.stdout);
     record('render sanitizes unsafe ids', !render.stdout.includes('T1 weird"id') && render.stdout.includes("weird'id"), render.stdout);
 
+    const leaseArgs = ['--workspace', renderWs, '--task', 'T1 weird"id', '--owner', 'worker'];
+    record('record running uses the normal claim gate', run(['record', ...leaseArgs, '--status', 'running']).code === 0);
+    const leaseState = path.join(renderWs, 'state.json');
+    const expired = JSON.parse(fs.readFileSync(leaseState, 'utf8'));
+    expired.tasks['T1 weird"id'].lease.expires_at = new Date(0).toISOString();
+    fs.writeFileSync(leaseState, JSON.stringify(expired));
+    record('heartbeat cannot revive an expired lease', run(['heartbeat', ...leaseArgs]).code === 1);
+    record('expired lease can be reclaimed', run(['claim', ...leaseArgs]).code === 0);
+
+    for (const patch of [{ worktreePath: '' }, { acceptanceCommands: ['  '] }, { id: '../escape' }, { id: 'constructor' }, { id: 'a'.repeat(129) }]) {
+      const invalid = writePlan(path.join(tmp, 'bad-task'), { ...goodPlan, tasks: [{ ...goodPlan.tasks[0], ...patch }] });
+      record('bad task field is rejected: ' + Object.keys(patch)[0], run(['validate', '--plan', invalid]).code === 1);
+    }
     // Invalid plans.
     const dupPath = writePlan(path.join(tmp, 'dup'), {
       goal: 'x',

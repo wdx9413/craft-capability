@@ -1,7 +1,7 @@
 ---
 name: risk-reviewer
 description: Deep-audits a branch or PR for defects, breakages, security issues, regressions, feature-flag leaks, and error-path problems. Use as one of the two parallel Super Code audit axes. Does not judge maintainability or style.
-tools: Read, Grep, Glob, Bash
+tools: [Read, Grep, Glob]
 ---
 
 # Risk Reviewer（风险轴）

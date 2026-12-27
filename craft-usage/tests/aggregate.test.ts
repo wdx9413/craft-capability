@@ -47,6 +47,13 @@ test("dedupeClaude keeps attribution that appears on a later duplicate block", (
   assert.equal(records[0].at, "2026-12-06T10:00:00Z");
 });
 
+test("dedupeClaude keeps a legacy plugin name when no craft bucket applies", () => {
+  const records = dedupeClaude([
+    claudeBlock({ id: "legacy", at: "2026-12-06T10:00:00Z", plugin: "other-plugin", craftBuckets: [] }),
+  ]);
+  assert.deepEqual(records[0]?.plugins, ["other-plugin"]);
+});
+
 test("dedupeClaude carries per-response craftBuckets into plugins", () => {
   const records = dedupeClaude([
     claudeBlock({ id: "cb", at: "2026-12-06T10:00:00Z", craftBuckets: ["craft-codebase"] }),
@@ -116,6 +123,8 @@ test("dedupeClaude collapses repeated usage blocks to the earliest timestamp", (
     claudeBlock({ id: "r1", at: "2026-12-06T10:05:00Z" }),
     claudeBlock({ id: "r1", at: "2026-12-06T10:00:00Z" }),
     claudeBlock({ id: "r1", at: "2026-12-06T10:03:00Z" }),
+    // A lexically earlier timestamp can be a later instant.
+    claudeBlock({ id: "r1", at: "2026-12-06T05:01:00-05:00" }),
     claudeBlock({ id: "r2", at: "2026-12-06T11:00:00Z", plugin: "craft-context" }),
   ];
   const records = dedupeClaude(blocks);
@@ -142,6 +151,20 @@ test("dedupeCodex keeps the first row per response_id", () => {
   assert.equal(records[1].plugin, "craft-context");
 });
 
+test("attributionFor requires one consistent attribution across duplicate blocks", () => {
+  const attribution = { task: "t", stage: "dev", agent: "a" };
+  const consistent = dedupeClaude([
+    claudeBlock({ id: "r", at: "2026-12-06T10:00:00Z", attribution }),
+    claudeBlock({ id: "r", at: "2026-12-06T10:01:00Z", attribution }),
+  ]);
+  assert.deepEqual(consistent[0]?.attribution, attribution);
+  const conflicting = dedupeClaude([
+    claudeBlock({ id: "r", at: "2026-12-06T10:00:00Z", attribution }),
+    claudeBlock({ id: "r", at: "2026-12-06T10:01:00Z", attribution: { ...attribution, stage: "rework" } }),
+  ]);
+  assert.equal(conflicting[0]?.attribution, undefined);
+});
+
 test("dedupeCodex on empty input yields empty output", () => {
   assert.deepEqual(dedupeCodex([]), []);
 });
@@ -161,6 +184,20 @@ test("addUsage accumulates present metrics and leaves unknown ones null", () => 
 
 test("emptyTotals and METRIC_KEYS expose the five dimensions", () => {
   assert.deepEqual(Object.keys(emptyTotals()), [...METRIC_KEYS]);
+});
+
+test("bucketKey truth table fixes the JS getTimezoneOffset() sign convention", () => {
+  // UTC+8 => -480, UTC-5 => +300 (Date#getTimezoneOffset() = minutes WEST of UTC).
+  // 2026-12-26T16:30:00Z is 2026-12-27 00:30 in UTC+8 and 11:30 in UTC-5.
+  assert.equal(bucketKey("2026-12-26T16:30:00Z", -480, "day"), "2026-12-27");
+  assert.equal(bucketKey("2026-12-26T16:30:00Z", -480, "hour"), "2026-12-27T00");
+  assert.equal(bucketKey("2026-12-26T16:30:00Z", 300, "day"), "2026-12-26");
+  assert.equal(bucketKey("2026-12-26T16:30:00Z", 300, "hour"), "2026-12-26T11");
+  // 2026-12-26T05:30:00Z is 13:30 in UTC+8 and 00:30 in UTC-5.
+  assert.equal(bucketKey("2026-12-26T05:30:00Z", -480, "day"), "2026-12-26");
+  assert.equal(bucketKey("2026-12-26T05:30:00Z", -480, "hour"), "2026-12-26T13");
+  assert.equal(bucketKey("2026-12-26T05:30:00Z", 300, "day"), "2026-12-26");
+  assert.equal(bucketKey("2026-12-26T05:30:00Z", 300, "hour"), "2026-12-26T00");
 });
 
 test("bucketKey buckets by local wall clock, not raw UTC", () => {

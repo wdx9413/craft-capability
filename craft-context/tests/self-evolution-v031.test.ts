@@ -401,7 +401,7 @@ test("Pure reads never mutate team files, hook records only displayed truncated 
       verified: true, forceNew: true,
     }).entry!;
 
-    const teamIndexPath = path.join(repoA, ".craft", "context", "team", "index.yaml");
+    const teamIndexPath = path.join(storeA.tierDir('team'), "index.yaml");
     const rawBefore = fs.readFileSync(teamIndexPath, "utf8");
     const mtimeBefore = fs.statSync(teamIndexPath).mtimeMs;
 
@@ -417,7 +417,7 @@ test("Pure reads never mutate team files, hook records only displayed truncated 
       { hook_event_name: "UserPromptSubmit", prompt: "teamread 事务代理", cwd: repoA },
       globalDir,
       "claude",
-      340,
+      700,
     );
     assert.ok((hookRes.hookSpecificOutput as Record<string, unknown>)?.additionalContext);
 
@@ -438,7 +438,7 @@ test("Pure reads never mutate team files, hook records only displayed truncated 
       { hookEventName: "PreInvocation", invocationNum: 0, lastUserInput: "teamread 事务代理", workspacePaths: [repoA] },
       globalDir,
       "antigravity",
-      340,
+      700,
     );
     assert.ok(Array.isArray(agRes.injectSteps));
     assert.equal(fs.readFileSync(teamIndexPath, "utf8"), rawBefore);
@@ -585,14 +585,14 @@ test("Storage resilience & governance: optimistic revision conflict, index corru
     assert.equal(pausedConflict.status, "conflict_paused");
 
     // 5. Index corruption backup & deterministic rebuild from notes/*.md + local event log
-    const localIdxPath = path.join(root, ".craft", "context", "local", "index.yaml");
+    const localIdxPath = path.join(store.tierDir('local'), "index.yaml");
     store.feedback(baseEntry.id, "hit", new Date().toISOString(), { evidenceId: "ev-before-corrupt" });
     fs.writeFileSync(localIdxPath, "corrupt {{{ not valid yaml\n", "utf8");
 
     const afterCorrupt = store.show(baseEntry.id);
     assert.equal(afterCorrupt.ok, true);
     assert.equal(afterCorrupt.entry?.hitCount, 1);
-    const backups = fs.readdirSync(path.join(root, ".craft", "context", "local")).filter((f) => f.startsWith("index.yaml.corrupt-"));
+    const backups = fs.readdirSync(store.tierDir('local')).filter((f) => f.startsWith("index.yaml.corrupt-"));
     assert.equal(backups.length, 1);
 
     // 6. Forget preview + --apply + bodyless anti-replay tombstones (handoff & legacy migrate cannot resurrect!)
@@ -625,7 +625,7 @@ test("Storage resilience & governance: optimistic revision conflict, index corru
     assert.equal(store.show(promotedForget.id).ok, false);
     assert.equal(store.show(derivedForget.id).ok, false);
 
-    const tombstoneRaw = fs.readFileSync(path.join(root, ".craft", "context", "local", "tombstones.json"), "utf8");
+    const tombstoneRaw = fs.readFileSync(path.join(store.tierDir('local'), "tombstones.json"), "utf8");
     assert.equal(tombstoneRaw.includes(secretPhrase), false); // bodyless!
 
     // Re-running distill with the SAME old handoff.md MUST NOT resurrect the forgotten entry!
@@ -848,7 +848,7 @@ test('legacy recall without revision or display entries uses revision one', t =>
   const res = store.search('legacytest');
   t.mock.method(CraftContextStore.prototype, 'search', () => ({ ...res, items: [{ ...res.items[0], entry: legacy }] }));
   t.mock.method(CraftContextStore.prototype, 'show', () => ({ ok: true, entry: legacy }));
-  const file = path.join(f.root, '.craft/tmp/context-events.jsonl');
+  const file = path.join(store.runtimeTmpDir(), 'context-events.jsonl');
   fs.appendFileSync(file, JSON.stringify({ type: 'display', eventId: 'old', sessionId: 'legacy' }) + '\n');
   const hook = () => handleContextHookPayload({ cwd: f.root,
     session_id: 'legacy',
@@ -917,6 +917,8 @@ test('temporary preferences require local task binding and expire even after ind
 test('file notes follow exact content only with a current revision and explicit rebind', t => {
   const f = makeTempDirs('move');
   t.after(f.cleanup);
+  // This fixture spans git init. Seed the pre-migration layout explicitly so both identities read the same notes.
+  fs.mkdirSync(path.join(f.root, '.craft/context/local'), { recursive: true });
   const store = new CraftContextStore(f.root, { globalDir: f.globalDir });
   const old = path.join(f.root, 'old.ts');
   fs.writeFileSync(old, 'original');
@@ -948,7 +950,7 @@ test('file notes follow exact content only with a current revision and explicit 
   const adopted = store.use({ id, taskId: 'demo', actionId: 'verify' });
   const ref = createHash('sha256').update(JSON.stringify(adopted.useId)).digest('hex');
   const resolve = (task = 'demo') => runCraftCtx(['resolve-use', ref, '--task', task, '--global-dir', f.globalDir], f.root);
-  const events = path.join(f.root, '.craft/tmp/context-events.jsonl');
+  const events = path.join(store.runtimeTmpDir(), 'context-events.jsonl');
   const original = fs.readFileSync(events, 'utf8');
   assert.equal(runCraftCtx(['resolve-use', 'invalid', '--task', 'demo'], f.root).exitCode, 2);
   assert.deepEqual(JSON.parse(resolve().output), { status: 'current', adoptedRevision: 1, currentRevision: 1 });

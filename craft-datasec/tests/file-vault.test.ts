@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
-import { TokenVault } from "../vault.ts";
+import { listSessionMappings, TokenVault } from "../vault.ts";
 
 const secret = "synthetic-sensitive-fixture";
 const T = (name: string, hex: string) => `[${"CRAFT"}_${"DATASEC"}_${name}_${hex}]`;
@@ -59,6 +59,15 @@ test("host boundaries and session-end cleanup keep unrelated mappings isolated",
     assert.throws(() => TokenVault.removeSession(root, ""), /Missing session/u);
     assert.throws(() => TokenVault.removeSession(root, "session", "invalid" as "codex"), /Invalid vault Host/u);
     assert.throws(() => new TokenVault(root, "session", "invalid" as "codex"), /Invalid vault Host/u);
+    const hash = createHash("sha256").update("same-session").digest("hex");
+    for (const badHost of ["../escape", "..\\..\\escape", "", "CLAUDE", undefined as unknown as string]) {
+      if (badHost === undefined) continue;
+      assert.throws(() => TokenVault.allowDigest(root, badHost as "codex", hash, "phone", "a".repeat(32)), /Invalid vault Host/u);
+      assert.throws(() => listSessionMappings(root, badHost as "codex", hash), /Invalid vault Host/u);
+    }
+    // Invalid session hashes are also rejected before touching disk.
+    assert.throws(() => listSessionMappings(root, "claude", "../bad"), /Invalid session hash/u);
+    assert.throws(() => TokenVault.allowDigest(root, "claude", "../bad", "phone", "a".repeat(32)), /Invalid session hash/u);
   } finally { rmSync(root, { recursive: true, force: true }); }
   TokenVault.removeSession(root, "missing", "codex");
 });

@@ -1,4 +1,6 @@
 import type { CodexUsageBlock, ClaudeUsageBlock } from "./transcripts.ts";
+import { requestMetadata } from './request-metadata.ts';
+import type { RequestMetadata } from './types.ts';
 import type {
   ContextCostEvent,
   HostName,
@@ -74,7 +76,7 @@ export function dedupeClaude(blocks: readonly ClaudeUsageBlock[]): UsageRecord[]
   const records: UsageRecord[] = [];
   for (const [id, group] of groups) {
     let first = group[0];
-    for (const block of group) if (block.at < first.at) first = block;
+    for (const block of group) if (Date.parse(block.at) < Date.parse(first.at)) first = block;
     // Attribution can sit on any block of the same response (usually all of
     // them); keep the first non-empty value instead of only the earliest one.
     const plugin = group.find((block) => block.plugin)?.plugin;
@@ -101,11 +103,19 @@ export function dedupeClaude(blocks: readonly ClaudeUsageBlock[]): UsageRecord[]
   return records;
 }
 
-/** De-duplicate Codex per-response rows by `response_id`. */
-function attributionFor(group: readonly Pick<UsageRecord, 'attribution'>[]) {
-  const identities = new Set(group.map(block => JSON.stringify(block.attribution)).filter(Boolean));
-  if (identities.size !== 1) return {};
-  return { attribution: group.find(block => block.attribution)!.attribution };
+/** Preserve explicit metadata from repeated content blocks, dropping disputed fields. */
+function attributionFor(group: readonly RequestMetadata[]): RequestMetadata {
+  const fields = new Map<string, Set<string>>();
+  for (const block of group) {
+    for (const [key, value] of Object.entries(requestMetadata({ ...block }))) {
+      const values = fields.get(key) ?? new Set<string>();
+      values.add(JSON.stringify(value));
+      fields.set(key, values);
+    }
+  }
+  const result: Record<string, unknown> = {};
+  for (const [key, values] of fields) if (values.size === 1) result[key] = JSON.parse([...values][0]);
+  return requestMetadata(result);
 }
 
 export function dedupeCodex(blocks: readonly CodexUsageBlock[]): UsageRecord[] {
@@ -147,8 +157,10 @@ export function dedupeCodex(blocks: readonly CodexUsageBlock[]): UsageRecord[] {
 /**
  * Compute the local bucket key for an instant.
  *
- * Timestamps are UTC; subtracting the local offset shifts them onto the local
- * wall clock before slicing, so a 23:30Z instant lands on the next local day.
+ * `tzOffsetMinutes` follows JavaScript `Date#getTimezoneOffset()`: minutes
+ * WEST of UTC, so UTC+8 is `-480` and UTC-5 is `+300`. Timestamps are UTC;
+ * subtracting the offset shifts them onto the local wall clock before slicing,
+ * so `2026-12-26T16:30:00Z` at UTC+8 (`-480`) lands on `2026-12-27T00`.
  */
 export function bucketKey(iso: string, tzOffsetMinutes: number, granularity: "day" | "hour"): string {
   const local = new Date(Date.parse(iso) - tzOffsetMinutes * 60_000).toISOString();

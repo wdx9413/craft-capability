@@ -4,8 +4,7 @@
  *
  * 交接清单只描述"此刻到哪了"，不替代需求说明。生成的 Markdown 带固定 frontmatter
  * 与六个固定节，外加自动采集的工作区上下文快照；未提供的正文内容写占位符，
- * 绝不编造。索引位于 .super-code/handoff-index.json，供 context-guard 与
- * SessionStart 续作指令读取。所有写入仅落在 --root 下的 .tmp/craft/ 与 .super-code/。
+ * 绝不编造。活动索引与归档在工作树私有状态目录下，兼容读取旧仓库索引。
  *
  * Usage:
  *   node scripts/handoff.mjs generate --root DIR [--reason context-threshold|compact|manual|handover]
@@ -19,8 +18,9 @@
  * 1 = 检查失败或拒绝, 2 = 用法/IO 错误。
  */
 
-import { safePath } from './lib/tool-cli.mjs';
-import { findRuntimeFile } from './lib/runtime-paths.mjs';
+import { atomic } from './lib/worktree-snapshot.mjs';
+import { findRuntimeFile, resolveRuntimeStatePath } from './lib/runtime-paths.mjs';
+import { readLoopState } from './craft-loop.mjs';
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -30,10 +30,10 @@ import { validBrief } from './lib/task-brief.mjs';
 const SCHEMA = "super-code.handoff.v1";
 const DEFAULT_REASON = "manual";
 export const VALID_REASONS = ['context-threshold', 'compact', 'manual', 'handover'];
-const DEFAULT_OUTPUT = path.join('.tmp', 'craft', 'super-code-handoff', 'handoff.md');
-const HANDOFF_DIR = path.join('.tmp', 'craft', 'super-code-handoff');
-const ARCHIVE_DIR = path.join(HANDOFF_DIR, "archive");
-const INDEX_PATH = path.join(".super-code", "handoff-index.json");
+const LEGACY_INDEX_PATH = path.join(".super-code", "handoff-index.json");
+function defaultOutputPath(root) { return resolveRuntimeStatePath(root, "handoff", "handoff.md"); }
+function indexFilePathFor(root) { return resolveRuntimeStatePath(root, "handoff-index.json"); }
+function archiveDirFor(root) { return resolveRuntimeStatePath(root, "handoff", "archive"); }
 const FRESHNESS_MS = 24 * 60 * 60 * 1000; // 24 小时
 const PLACEHOLDER = "- (待补充)";
 const SECTION_KEYS = ["goal", "done", "next", "decided", "open", "watch_out"];
@@ -62,8 +62,8 @@ Usage:
   node scripts/handoff.mjs --help
 
 REASON: context-threshold | compact | manual | handover（默认 manual）
-默认输出: <root>/.tmp/craft/super-code-handoff/handoff.md
-索引:     <root>/.super-code/handoff-index.json
+默认输出: <CRAFT_DATA_DIR>/projects/<slug>/worktrees/<wt>/tmp/handoff/handoff.md
+索引:     <CRAFT_DATA_DIR>/projects/<slug>/worktrees/<wt>/tmp/handoff-index.json
 
 Exit codes: 0 成功/pass, 1 检查失败或拒绝, 2 用法/IO 错误。`;
 }
@@ -148,10 +148,8 @@ function readJsonFile(filePath) {
 }
 
 function writeJsonFile(filePath, value) {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const temp = `${filePath}.${process.pid}.tmp`;
-  fs.writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, "utf8");
-  fs.renameSync(temp, filePath);
+  fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
+  atomic(filePath, `${JSON.stringify(value, null, 2)}\n`);
 }
 
 /** 在 root 下运行 git 子命令；失败或不可用时返回 null（调用方写 unavailable）。 */
@@ -206,7 +204,7 @@ export function collectSnapshot(root) {
     uncommitted = dirtyLines.length === 0 ? "(clean)" : dirtyLines.join("\n");
   }
 
-  const loopState = readJsonFile(path.join(root, ".super-code", "loop", "state.json"));
+  const loopState = readLoopState(root);
   const loop = loopState
     ? {
         status: loopState.status ?? "unavailable",
@@ -345,33 +343,59 @@ export function validateContent(content) {
   return { ok: errors.length === 0, errors };
 }
 
-function handoffLocation(root, target) {
-  return isWithin(target, path.join(root, '.tmp', 'craft')) || isWithin(target, path.join(root, '.super-code'));
+function safeInside(baseDir, target) {
+  const base = path.resolve(baseDir);
+  const abs = path.resolve(target);
+  if (!isWithin(abs, base)) return null;
+  const rel = path.relative(base, abs);
+  let cursor = base;
+  for (const part of rel.split(path.sep).filter(Boolean)) {
+    cursor = path.join(cursor, part);
+    if (fs.lstatSync(cursor, { throwIfNoEntry: false })?.isSymbolicLink()) return null;
+  }
+  return abs;
+}
+
+function resolveHandoffTarget(root, target) {
+  const inside = safeInside(resolveRuntimeStatePath(root), target);
+  if (inside) return inside;
+  if (!safeInside(root, target)) return null;
+  return safeInside(path.join(root, '.tmp', 'craft'), target) || safeInside(path.join(root, '.super-code'), target);
 }
 
 function indexFilePath(index, root) {
-  const target = path.resolve(root, index?.path || DEFAULT_OUTPUT);
-  return handoffLocation(root, target) ? safePath(root, target) : null;
+  const raw = index?.path;
+  const target = raw ? (path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(root, raw)) : defaultOutputPath(root);
+  return resolveHandoffTarget(root, target);
 }
 
 function readIndex(root) {
-  return readJsonFile(path.join(root, ...INDEX_PATH.split("/")));
+  const primary = indexFilePathFor(root);
+  const file = fs.lstatSync(primary, { throwIfNoEntry: false }) ? primary : safeInside(root, path.join(root, LEGACY_INDEX_PATH));
+  const stat = file && fs.lstatSync(file, { throwIfNoEntry: false });
+  return stat?.isFile() && stat.size <= 64 * 1024 ? readJsonFile(file) : null;
 }
 
 function writeIndex(root, entry) {
-  writeJsonFile(path.join(root, ...INDEX_PATH.split("/")), entry);
+  writeJsonFile(indexFilePathFor(root), entry);
 }
 
-/** 读取活动交接文档；无有效交接返回 null。 */
-export function readActiveHandoff(root) {
+/** Older bootstrap pointers may have headings without structured frontmatter. */
+export function readIndexedHandoff(root) {
   const index = readIndex(root);
-  if (!index || index.status !== "active") return null;
+  if (index?.status !== 'active' || typeof index.path !== 'string' || !index.path) return null;
   const filePath = indexFilePath(index, root);
-  if (!filePath || !fs.existsSync(filePath)) return null;
-  const content = fs.readFileSync(filePath, "utf8");
-  const frontmatter = parseFrontmatter(content);
-  if (!frontmatter || frontmatter.status !== "active") return null;
-  return { filePath, content, frontmatter, index };
+  const stat = filePath && fs.lstatSync(filePath, { throwIfNoEntry: false });
+  if (!stat?.isFile() || stat.size > 512 * 1024) return null;
+  return { filePath, content: fs.readFileSync(filePath, 'utf8'), index };
+}
+
+export function readActiveHandoff(root) {
+  const active = readIndexedHandoff(root);
+  if (!active) return null;
+  const frontmatter = parseFrontmatter(active.content);
+  if (frontmatter?.status !== 'active') return null;
+  return { ...active, frontmatter };
 }
 
 function isFresh(generatedAt, nowMs = Date.now()) {
@@ -411,10 +435,10 @@ function cmdGenerate(args) {
   }
   const outputPath = args.output
     ? path.resolve(args.output)
-    : path.join(root, ...DEFAULT_OUTPUT.split("/"));
-  // 写操作仅允许落在 --root 下的工作区。
-  if (!handoffLocation(root, outputPath)) {
-    console.error('handoff: --output 必须位于 <root>/.tmp/craft/ 或 <root>/.super-code/ 下');
+    : defaultOutputPath(root);
+  // 写操作仅允许落在运行时状态目录（~/.craft_data/...）或显式兼容的旧元数据目录。
+  if (!resolveHandoffTarget(root, outputPath)) {
+    console.error('handoff: --output 必须位于 craft 运行时状态目录（~/.craft_data）或 <root>/.tmp/craft|.super-code 元数据目录下');
     return 2;
   }
 
@@ -427,13 +451,12 @@ function cmdGenerate(args) {
     return 2;
   }
 
-  safePath(root, outputPath);
-  fs.mkdirSync(path.dirname(outputPath), { recursive: true });
-  fs.writeFileSync(outputPath, content, "utf8");
-
+  fs.mkdirSync(path.dirname(outputPath), { recursive: true, mode: 0o700 });
+  atomic(outputPath, content);
+  const insideRoot = isWithin(outputPath, path.resolve(root));
   writeIndex(root, {
     schema: SCHEMA,
-    path: path.relative(root, outputPath).split(path.sep).join("/"),
+    path: insideRoot ? path.relative(root, outputPath).split(path.sep).join("/") : outputPath,
     status: "active",
     generated_at: generatedAt,
     reason: args.reason,
@@ -544,17 +567,19 @@ function cmdClear(args) {
   }
   const generatedAt = active.frontmatter.generated_at || new Date().toISOString();
   const safeStamp = generatedAt.replace(/[^A-Za-z0-9._-]/g, "-");
-  const archivePath = path.join(root, ...ARCHIVE_DIR.split("/"), `${safeStamp}.md`);
-  fs.mkdirSync(path.dirname(archivePath), { recursive: true });
-  fs.writeFileSync(archivePath, active.content, "utf8");
-  fs.rmSync(path.join(root, ...INDEX_PATH.split("/")), { force: true });
-
-  // 归档后校验：索引必须已清除，归档文件必须存在。
-  if (fs.existsSync(path.join(root, ...INDEX_PATH.split("/")))) {
+  const archivePath = path.join(archiveDirFor(root), `${safeStamp}.md`);
+  fs.mkdirSync(path.dirname(archivePath), { recursive: true, mode: 0o700 });
+  atomic(archivePath, active.content);
+  if (fs.readFileSync(archivePath, 'utf8') !== active.content) throw new Error('Archive readback failed');
+  // A runtime marker shadows the read-only legacy index so it cannot reappear after clear.
+  if (fs.existsSync(path.join(root, LEGACY_INDEX_PATH))) writeIndex(root, { status: 'archived', generated_at: generatedAt });
+  else fs.rmSync(indexFilePathFor(root), { force: true });
+  if (readActiveHandoff(root)) {
     console.error("handoff: 清除索引失败");
     return 2;
   }
-  const relative = path.relative(root, archivePath).split(path.sep).join("/");
+  const insideRoot = isWithin(archivePath, path.resolve(root));
+  const relative = insideRoot ? path.relative(root, archivePath).split(path.sep).join("/") : archivePath;
   if (args.json) {
     emit({ ok: true, archived: relative }, true);
   } else {

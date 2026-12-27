@@ -47,6 +47,33 @@ function logs(overrides?: {
   return { claude, codex, unavailable: overrides?.unavailable ?? [] };
 }
 
+test("buildUsageReport crosses local day and hour boundaries at UTC+8 and UTC-5", () => {
+  const records = [
+    claudeBlock({ id: "c1", at: "2026-12-26T16:30:00Z" }),
+    claudeBlock({ id: "c2", at: "2026-12-26T05:30:00Z" }),
+  ];
+  const logsWith = (usage: readonly ClaudeUsageBlock[]) => logs({ claudeUsage: usage, codexUsage: [] });
+  const utcPlus8 = buildUsageReport({ logs: logsWith(records), tzOffsetMinutes: -480 });
+  assert.deepEqual(utcPlus8.overview.daily.map((row) => [row.bucket, row.requests]), [
+    ["2026-12-27", 1],
+    ["2026-12-26", 1],
+  ]);
+  assert.deepEqual(utcPlus8.overview.hourly.map((row) => row.bucket), ["2026-12-27T00", "2026-12-26T13"]);
+  assert.equal(utcPlus8.coverage.claude.days, 2);
+
+  const utcMinus5 = buildUsageReport({ logs: logsWith(records), tzOffsetMinutes: 300 });
+  assert.deepEqual(utcMinus5.overview.daily.map((row) => row.bucket), ["2026-12-26"]);
+  assert.deepEqual(utcMinus5.overview.hourly.map((row) => row.bucket), ["2026-12-26T11", "2026-12-26T00"]);
+  assert.equal(utcMinus5.coverage.claude.days, 1);
+
+  const mixed = buildUsageReport({ logs: logsWith([records[0],
+    claudeBlock({ id: "early", at: "2026-12-26T17:30:00+12:00" }),
+    claudeBlock({ id: "late", at: "2026-12-26T12:30:00-05:00" }),
+  ]), tzOffsetMinutes: 0 });
+  assert.equal(mixed.coverage.claude.from, "2026-12-26T17:30:00+12:00");
+  assert.equal(mixed.coverage.claude.to, "2026-12-26T12:30:00-05:00");
+});
+
 test("recordsFromLogs merges both hosts with craft attribution", () => {
   const records = recordsFromLogs(
     logs({
@@ -282,6 +309,21 @@ test("buildUsageReport honours explicit bounds and Codex tool-result hoisting", 
   assert.equal(report.coverage.codex.days, 1);
 });
 
+test('cross-host totals include cache and reasoning exactly once and expose missing measurements', () => {
+  const at = '2026-12-06T10:00:00Z';
+  const shared = { output_tokens: 20, cache_read_tokens: 50, cache_write_tokens: 10, reasoning_tokens: 4 };
+  const report = buildUsageReport({ tzOffsetMinutes: 0, logs: logs({
+    claudeUsage: [claudeBlock({ at, id: 'a', usage: { ...shared, input_tokens: 40 } })],
+    codexUsage: [codexBlock({ at, id: 'b', usage: { ...shared, input_tokens: 100 } })],
+  }) });
+  assert.equal(report.overview.daily[0].tokens.input_tokens, 140);
+  assert.deepEqual(report.metering.total_tokens, { state: 'known', value: 240, observed: 240, known: 2, unknown: 0 });
+  assert.equal(report.metering.total_input_tokens.value, 200);
+  assert.equal(report.metering.uncached_input_tokens.value, 80);
+  assert.equal(report.metering.visible_output_tokens.value, 32);
+  assert.equal(report.metering.reasoning_tokens.value, 8);
+});
+
 test("buildUsageReport keeps empty-token rows distinct", () => {
   const report = buildUsageReport({
     logs: logs({
@@ -299,6 +341,8 @@ test("buildUsageReport keeps empty-token rows distinct", () => {
     charsPerToken: 10,
   });
   assert.equal(report.instructions.daily.length, 2);
+  assert.deepEqual(report.metering.total_input_tokens, { state: 'partial', known: 1, unknown: 1, observed: 4, value: null });
+  assert.equal(report.metering.total_output_tokens.state, 'unknown');
   assert.deepEqual(report.overview.daily[0].tokens, {
     input_tokens: 4,
     output_tokens: null,

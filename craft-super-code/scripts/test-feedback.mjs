@@ -3,10 +3,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { writeTaskState } from './lib/task-state.mjs';
+import { getTaskDir, writeTaskState } from './lib/task-state.mjs';
 import { recordAcceptance, recordAttempt } from './lib/outcomes.mjs';
 import { steer } from './lib/steering.mjs';
 import { summarize } from '../../craft-usage/selection.mjs';
+import './fixtures/isolated-state.mjs';
 
 test('cost per accepted task charges failures and withholds incomplete and shared requests', () => {
   const sample = (id, ok) => ({
@@ -67,8 +68,7 @@ test('scoped feedback promotes, suspends and drops obsolete acceptance evidence'
   assert.equal(current().proposals[0].reason, 'qa_regression');
   assess('second', 'pass');
   assert.equal(current().lessons[0].action, 'suspend');
-  const folder = path.join(root, '.craft/tmp/tasks/second');
-  const state = path.join(folder, 'state.json');
+  const state = path.join(getTaskDir(root, 'second'), 'state.json');
   const raw = fs.readFileSync(state);
   for (const field of [{ approved: false }, { approvedPlanHash: '' }, { taskId: 'other' },
     { mode: 'different' }, { scopeFiles: ['other'] }]) {

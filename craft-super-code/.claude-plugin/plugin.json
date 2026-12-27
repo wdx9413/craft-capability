@@ -1,7 +1,7 @@
 {
   "name": "craft-super-code",
-  "version": "0.27.0",
-  "description": "Lightweight, guarded tiered development flow: classify, grill, model, requirements, planning, tdd, review, audit, loop, orchestrate, autopilot, retro, learn.",
+  "version": "0.46.1",
+  "description": "Auto mode by default with explicit manual gate option, pre-plan craft-clarify, risk-based checks, 4-language log-dehydrating verification (craft-verify), 3-strike circuit breaker, isolated cross-model review (craft-review), and optional safety hooks.",
   "author": {
     "name": "Super Code team"
   },

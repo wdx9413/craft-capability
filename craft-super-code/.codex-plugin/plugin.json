@@ -1,7 +1,7 @@
 {
   "name": "craft-super-code",
-  "version": "0.27.0",
-  "description": "Lightweight, guarded tiered development flow: classify, grill, model, requirements, planning, tdd, review, audit, loop, orchestrate, retro, learn.",
+  "version": "0.46.1",
+  "description": "Auto mode by default with explicit manual gate option, pre-plan craft-clarify, risk-based checks, 4-language log-dehydrating verification (craft-verify), 3-strike circuit breaker, isolated cross-model review (craft-review), and optional safety hooks.",
   "keywords": [
     "development-workflow",
     "outcome-driven",
@@ -14,18 +14,17 @@
   ],
   "interface": {
     "displayName": "Super Code",
-    "shortDescription": "Lightweight, tiered development flow with explicit human gates.",
-    "longDescription": "Super Code routes a software task through classify, grill, model, requirements, planning, TDD, review, retro, and learn stages, scaling the ceremony to task size (L0-L3).",
-    "developerName": "Super Code team",
+    "shortDescription": "默认自动完成，需要时可指定手动确认；前置需求澄清与风险驱动验证。",
+    "longDescription": "内置前置需求澄清与方案发散（craft-clarify），用确定性脚本封装构建/测试日志脱水、反作弊门禁、三振熔断器、高风险改动的独立审查与高危命令防护。",
+    "developerName": "wdx9413",
     "category": "Coding",
-    "capabilities": [
-      "Interactive",
-      "Read",
-      "Write"
-    ],
     "defaultPrompt": [
-      "Classify this task and tell me which Super Code stage to start with",
-      "Route this feature through the Super Code workflow"
+      "先按 craft-clarify 自查需求歧义，无歧义时用默认自动模式实施并验证。"
+    ],
+    "capabilities": [
+      "Pre-plan craft-clarify",
+      "Auto-by-default & risk-based checks",
+      "Dehydrated verify & independent review"
     ]
   },
   "commands": [

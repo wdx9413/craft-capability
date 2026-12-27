@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import {register,registry} from "./lib/continuity.mjs";
+import {register,registry,canon,sameWorktree} from "./lib/continuity.mjs";
 import {resolveBranchDecision} from "./lib/git-topology.mjs";
 import path from "node:path";
 import fs from "node:fs";
@@ -12,7 +12,7 @@ runTool("git", ["base","branch","type","files","limit","out","scope","expected-d
   const [cmd, target] = args;
   const usage = "craft-git worktree <slug> | stage --files a,b (--preview or --expected-digest HASH) | merge-preview <target> | evidence | history <file[:start-end]>";
   if (opts.help) return { text: usage };
-  requireInput(git("rev-parse","--show-toplevel") === root, "run at repository root");
+  requireInput(canon(git("rev-parse","--show-toplevel")) === canon(root), "run at repository root");
   if (cmd === "worktree") {
     const type = opts.type ?? "feat";
     requireInput(["feat","fix"].includes(type) && target && /^[a-z0-9][a-z0-9-]*$/i.test(target), "invalid type or slug");
@@ -25,7 +25,8 @@ runTool("git", ["base","branch","type","files","limit","out","scope","expected-d
     const existing = git("worktree","list","--porcelain","-z").split("\0\0").find(r => r.split("\0").includes("branch refs/heads/" + branch));
     const base = resolveRef(opts.base ?? "HEAD");
     if (existing) {
-      requireInput(existing.split("\0")[0] === "worktree " + dir && !existing.includes("\0locked"), "branch occupied");
+      const listed = existing.split("\0")[0].slice("worktree ".length);
+      requireInput(!existing.includes("\0locked") && sameWorktree(listed, dir), "branch occupied");
       requireInput(!git("-C",dir,"status","--porcelain") && git("merge-base",base,branch) === base, "worktree dirty or base mismatch");
     } else git("worktree","add","-b",branch,dir,base);
     const task=register(root,{branch,worktreePath:dir,topic:target,owner:process.env.SC_SESSION_ID});
@@ -36,7 +37,7 @@ runTool("git", ["base","branch","type","files","limit","out","scope","expected-d
     const files = [...new Set(opts.files.split(","))];
     for (const file of files) {
       const full = safePath(root, file);
-      requireInput(path.relative(root,full) === file && !/[\r\n]/.test(file), "non-canonical path");
+      requireInput(path.relative(root,full).split(path.sep).join('/') === file && !/[\r\n]/.test(file), "non-canonical path");
       requireInput(!/(^|\/)\.env|\.(pem|key|p12|pfx)$|(^|\/)id_(rsa|ed25519)/i.test(file), "sensitive path");
       requireInput(opts["allow-lockfile"] || !/(?:lock\.(?:json|yaml)|\.lock|go\.sum)$/i.test(file), "lockfile requires authorization");
       const stat = fs.statSync(full, {throwIfNoEntry:false});

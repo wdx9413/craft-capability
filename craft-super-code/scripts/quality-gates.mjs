@@ -1,184 +1,89 @@
 #!/usr/bin/env node
-/**
- * quality-gates.mjs — execute the project's declared fast/full/docs checks.
- *
- * This closes the biggest gap in the pack: `policy.checks` used to be prose
- * that only an agent might run. This script runs the exact commands the
- * project declared and records a machine-readable report.
- *
- * Usage:
- *   node scripts/quality-gates.mjs [--root DIR] [--policy FILE]
- *                                   [--mode fast|full|docs|all]
- *                                   [--timeout MS] [--report FILE]
- *                                   [--check] [--json] [--help]
- *
- * Exit codes: 0 all selected commands passed, 1 any command failed,
- * 2 usage/IO/policy error.
- */
+/** Standalone policy runner also vendored by install-quality-ci. Stop passes its verified snapshot. */
 import fs from "node:fs";
 import path from "node:path";
-import { isPlaceholder, nowIso, readJson, readPolicy, runShell, writeJson } from "./lib/quality.mjs";
+import { parseArgs } from "node:util";
+import { fileURLToPath } from "node:url";
+import { isPlaceholder, nowIso, readJson, runShell, writeJson } from "./lib/quality.mjs";
 
-class UsageError extends Error {}
-
-function usage() {
-  return `quality-gates.mjs — run policy.checks.fast/full/docs
-
-Usage:
-  node scripts/quality-gates.mjs [options]
-
-Options:
-  --root DIR      Project root (default: current directory)
-  --policy FILE   Policy file (default: <root>/.super-code/policy.json)
-  --mode MODE     fast | full | docs | all (default: all)
-  --timeout MS    Per-command timeout (default: 120000)
-  --report FILE   Write the JSON report to FILE
-  --check         Explicit CI mode (same exit semantics; no prompt)
-  --json          Print the JSON report
-  --help          Show this help
-
-The commands are trusted project configuration from .super-code/policy.json.
-Missing commands and "# TODO" placeholders are reported as skipped, not run.
-
+const MODES = ["fast", "full", "docs"];
+const USAGE = `quality-gates.mjs — run policy.checks.fast/full/docs
+Usage: node scripts/quality-gates.mjs [--root DIR] [--policy FILE] [--mode fast|full|docs|all]
+       [--timeout MS] [--report FILE] [--check] [--json] [--help]
+--check explicitly runs the selected commands in manual/CI mode after review.
 Exit codes: 0 pass, 1 failure, 2 usage/IO/policy error.`;
-}
 
-function parseArgs(argv) {
-  const args = {
-    root: process.cwd(),
-    policy: null,
-    mode: "all",
-    timeout: 120000,
-    report: null,
-    check: false,
-    json: false,
-    help: false,
-  };
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
-    switch (arg) {
-      case "--root": args.root = argv[++i]; if (!args.root) throw new UsageError("--root requires a value"); break;
-      case "--policy": args.policy = argv[++i]; if (!args.policy) throw new UsageError("--policy requires a value"); break;
-      case "--mode": {
-        args.mode = argv[++i];
-        if (!["fast", "full", "docs", "all"].includes(args.mode)) throw new UsageError("--mode must be fast|full|docs|all");
-        break;
-      }
-      case "--timeout": {
-        const value = Number(argv[++i]);
-        if (!Number.isInteger(value) || value < 1000) throw new UsageError("--timeout must be an integer >= 1000");
-        args.timeout = value;
-        break;
-      }
-      case "--report": args.report = argv[++i]; if (!args.report) throw new UsageError("--report requires a value"); break;
-      case "--check": args.check = true; break;
-      case "--json": args.json = true; break;
-      case "--help": case "-h": args.help = true; break;
-      default:
-        if (arg.startsWith("-")) throw new UsageError(`unknown option: ${arg}`);
-        throw new UsageError(`unexpected argument: ${arg}`);
+export function selectChecks(checks, mode) {
+  if (mode !== "all" && !MODES.includes(mode)) throw new Error("--mode must be fast|full|docs|all");
+  const commands = [];
+  const skipped = [];
+  for (const key of mode === "all" ? MODES : [mode]) {
+    const list = Array.isArray(checks[key]) ? checks[key] : [];
+    for (const [index, command] of list.entries()) {
+      if (isPlaceholder(command)) skipped.push({ mode: key, index, command: String(command ?? "") });
+      else commands.push({ id: `${key}:${index}`, mode: key, command });
     }
   }
-  return args;
+  return { commands, skipped };
 }
 
-function selectedModes(mode) {
-  return mode === "all" ? ["fast", "full", "docs"] : [mode];
+/** Only execute the already selected entries. Never re-read repository policy after approval. */
+export function runQualityChecks({ root, mode, timeout, report, deadline = Infinity }, { commands, skipped }) {
+  const results = commands.map((entry) => {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new Error("quality gate timed out");
+    return { ...entry, ...runShell(entry.command, { cwd: root, timeout: Math.min(timeout, remaining) }) };
+  });
+  const failed = results.filter((entry) => entry.exit_code !== 0).length;
+  const result = {
+    schema: "super-code.quality.v1", root, mode, generated_at: nowIso(), ok: failed === 0,
+    summary: { total: results.length, passed: results.length - failed, failed, skipped: skipped.length },
+    commands: results, skipped,
+  };
+  if (report) writeJson(path.resolve(report), result);
+  return result;
+}
+
+export function formatQualityReport(report) {
+  const lines = [`quality-gates: root=${report.root} mode=${report.mode}`];
+  for (const entry of report.commands) {
+    const status = entry.exit_code === 0 ? "PASS" : "FAIL";
+    lines.push(`${status} ${entry.id} (${entry.duration_ms}ms) ${entry.command}`);
+    if (entry.exit_code !== 0) {
+      const combined = [entry.stdout, entry.stderr, entry.error].filter(Boolean).join("\n").trim();
+      if (combined) lines.push(...combined.split(/\r?\n/u).slice(-12));
+    }
+  }
+  for (const entry of report.skipped) lines.push(`SKIP ${entry.mode}:${entry.index} ${entry.command || "(empty)"}`);
+  const { passed, total, failed, skipped } = report.summary;
+  lines.push(`Summary: ${passed}/${total} passed, ${failed} failed, ${skipped} skipped — ${report.ok ? "PASS" : "FAIL"}`);
+  return lines.join("\n");
 }
 
 function main() {
-  let options;
-  try {
-    options = parseArgs(process.argv.slice(2));
-  } catch (err) {
-    if (err instanceof UsageError) {
-      console.error(`quality-gates: ${err.message}\n`);
-      console.error(usage());
-      process.exit(2);
-    }
-    throw err;
-  }
-  if (options.help) {
-    console.log(usage());
-    return;
-  }
-
-  const root = path.resolve(options.root);
-  if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
-    console.error(`quality-gates: project root not found: ${root}`);
-    process.exit(2);
-  }
-  const policyPath = options.policy ? path.resolve(options.policy) : path.join(root, ".super-code", "policy.json");
-  const policy = fs.existsSync(policyPath) ? readJson(policyPath) : readPolicy(root);
-  if (!policy || !policy.checks) {
-    console.error(`quality-gates: no checks found in ${policyPath}`);
-    console.error('Run: node scripts/init-policy.mjs --dir . --detect');
-    process.exit(2);
-  }
-
-  const commands = [];
-  const skipped = [];
-  for (const mode of selectedModes(options.mode)) {
-    const list = Array.isArray(policy.checks[mode]) ? policy.checks[mode] : [];
-    for (const [index, command] of list.entries()) {
-      if (isPlaceholder(command)) {
-        skipped.push({ mode, index, command: String(command ?? "") });
-        continue;
-      }
-      commands.push({ id: `${mode}:${index}`, mode, command });
-    }
-  }
-
-  const results = [];
-  for (const entry of commands) {
-    const result = runShell(entry.command, { cwd: root, timeout: options.timeout });
-    results.push({ ...entry, ...result });
-  }
-
-  const failed = results.filter((entry) => entry.exit_code !== 0);
-  const report = {
-    schema: "super-code.quality.v1",
-    root,
-    mode: options.mode,
-    generated_at: nowIso(),
-    ok: failed.length === 0,
-    summary: {
-      total: results.length,
-      passed: results.length - failed.length,
-      failed: failed.length,
-      skipped: skipped.length,
-    },
-    commands: results,
-    skipped,
-  };
-
-  if (options.report) {
-    const reportPath = path.resolve(options.report);
-    writeJson(reportPath, report);
-  }
-
-  if (options.json) {
-    console.log(JSON.stringify(report, null, 2));
-  } else {
-    console.log(`quality-gates: root=${root} mode=${options.mode}`);
-    for (const entry of results) {
-      const status = entry.exit_code === 0 ? "PASS" : "FAIL";
-      console.log(`${status} ${entry.id} (${entry.duration_ms}ms) ${entry.command}`);
-      if (entry.exit_code !== 0) {
-        const combined = [entry.stdout, entry.stderr].filter(Boolean).join("\n").trim();
-        if (combined) console.log(combined.split(/\r?\n/).slice(-12).map((line) => `  ${line}`).join("\n"));
-      }
-    }
-    for (const entry of skipped) console.log(`SKIP ${entry.mode}:${entry.index} ${entry.command || "(empty)"}`);
-    console.log(`\nSummary: ${report.summary.passed}/${report.summary.total} passed, ${report.summary.failed} failed, ${report.summary.skipped} skipped — ${report.ok ? "PASS" : "FAIL"}`);
-  }
-
+  const string = Object.freeze({ type: "string" });
+  const { values } = parseArgs({ options: {
+    root: string, policy: string, mode: string, timeout: string, report: string,
+    check: { type: "boolean" }, json: { type: "boolean" }, help: { type: "boolean", short: "h" },
+  } });
+  if (values.help) return console.log(USAGE);
+  const root = path.resolve(values.root ?? process.cwd());
+  const mode = values.mode ?? "all";
+  const timeout = Number(values.timeout ?? 120000);
+  if (!Number.isSafeInteger(timeout) || timeout < 1000) throw new Error("--timeout must be an integer >= 1000");
+  if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) throw new Error("project root not found");
+  const policy = readJson(values.policy ?? path.join(root, ".super-code", "policy.json"));
+  if (!policy?.checks) throw new Error("no checks found in policy\nRun: node scripts/init-policy.mjs --dir . --detect");
+  const selected = selectChecks(policy.checks, mode);
+  if (!values.check && selected.commands.length) throw new Error("untrusted_configuration: review policy.checks and pass --check for a manual or CI run");
+  const report = runQualityChecks({ root, mode, timeout, report: values.report }, selected);
+  console.log(values.json ? JSON.stringify(report, null, 2) : formatQualityReport(report));
   process.exitCode = report.ok ? 0 : 1;
 }
 
-try {
-  main();
-} catch (err) {
-  console.error(`quality-gates: unexpected error: ${err && err.stack ? err.stack : err}`);
-  process.exit(2);
+if (path.basename(process.argv[1] || "") === "quality-gates.mjs" && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try { main(); } catch (error) {
+    console.error(`quality-gates: ${error.message}\n${USAGE}`);
+    process.exitCode = 2;
+  }
 }

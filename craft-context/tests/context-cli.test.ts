@@ -127,7 +127,7 @@ test("craft-ctx enforces 4 redlines, datasec redaction, Top-2 Upsert dedup, weig
     assert.equal(armNote.body.includes(providerKey), false);
     assert.match(armNote.body, /REDACTED_PROVIDER_KEY/u);
     assert.equal(armNote.body.includes("13812345678"), false);
-    assert.equal(fs.existsSync(path.join(root, ".craft", "tmp", "ctx-session.json")), true);
+    assert.equal(fs.existsSync(path.join(store.runtimeTmpDir(), "ctx-session.json")), true);
 
     // Feedback: 1st fail keeps active; 2nd consecutive fail auto-demotes to stale & stops injection
     const fb1 = store.feedback(superseded.entry!.id, "fail");
@@ -452,7 +452,7 @@ test("craft-ctx fixes same-repo false-positive dedup, supports --from-verify/--i
 
     // Feedback from verify-last.json: missing -> skipped, malformed -> error, missing ok -> error, ok=true -> hit with --ids attribution
     assert.match(runCraftCtx(["feedback", "--from-verify", "--root", root, "--global-dir", globalDir]).output, /no verify-last/);
-    const tmpDir = path.join(root, ".craft", "tmp");
+    const tmpDir = store.runtimeTmpDir();
     fs.mkdirSync(tmpDir, { recursive: true });
     fs.writeFileSync(path.join(tmpDir, "verify-last.json"), "{bad", "utf8");
     assert.equal(runCraftCtx(["feedback", "--from-verify", "--root", root, "--global-dir", globalDir]).exitCode, 1);
@@ -715,9 +715,9 @@ test("craft-ctx fixes same-repo false-positive dedup, supports --from-verify/--i
       }
 
       // Distill candidates from verify drafts + active handoff ## Decisions (deduplicated)
-      fs.mkdirSync(path.join(root, ".craft", "tmp"), { recursive: true });
+      fs.mkdirSync(store.runtimeTmpDir(), { recursive: true });
       fs.writeFileSync(
-        path.join(root, ".craft", "tmp", "ctx-drafts.jsonl"),
+        path.join(store.runtimeTmpDir(), "ctx-drafts.jsonl"),
         `${JSON.stringify({ at: "2026-12-17", command: "mvn test", file: "App.java", errorType: "NPE", headline: "Null check missing on user.id", strikes: 1 })}\n`
         + `${JSON.stringify({ at: "2026-12-17", command: "", file: "App.java", errorType: "NPE", headline: "Null check missing on user.id", strikes: 1 })}\n`
         + `${JSON.stringify({ at: "2026-12-17", command: "", file: "B.java", errorType: "TIMEOUT", headline: "Timeout on db connect", strikes: 1 })}\n`,

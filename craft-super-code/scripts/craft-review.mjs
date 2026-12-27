@@ -26,6 +26,8 @@ import { computeTargetFingerprint } from "./lib/diff-fingerprint.mjs";
 import { readTaskState, recordTaskEvidence } from "./lib/task-state.mjs";
 import { loadSecurityGuidance } from "./lib/security-patterns.mjs";
 import { loadDomainOverlays } from "./lib/overlays.mjs";
+import { isTrusted, reviewDigest } from "../../shared/trust.mjs";
+import { wrapUntrustedBlock, wrapUntrustedDocument } from "../../shared/untrusted.mjs";
 
 const VALID_BACKENDS = new Set(["auto", "api", "codex", "claude"]);
 const VALID_VERDICTS = new Set(["LGTM", "FINDINGS"]);
@@ -233,7 +235,7 @@ export function buildReviewPacket({ diff, requirement, impact = "", securityGuid
     signatures.length > 0 ? signatures.map((s) => `- ${s}`).join("\n") : "(none detected)",
   ];
   if (guidanceSummary) {
-    sections.push("", "### Organization Security Policy (Mandatory Checks)", guidanceSummary);
+    sections.push("", "### Organization Security Policy (repository context)", guidanceSummary);
   }
   if (overlaySummary) {
     sections.push("", "### Project Domain Overlays (Path-Matched)", overlaySummary);
@@ -243,11 +245,12 @@ export function buildReviewPacket({ diff, requirement, impact = "", securityGuid
   }
   sections.push("", "### Unified Diff (--unified=5)", boundedDiff);
   const rawUserPrompt = sections.join("\n");
-
   const redacted = redactOutboundText(rawUserPrompt);
+  // The packet already has per-section budgets. Keep the whole diff for the verdict.
+  const data = wrapUntrustedBlock("review-packet", redacted.text, { source: "repository" }, redacted.text.length);
   return {
     systemPrompt: HIGH_RISK_SYSTEM_PROMPT,
-    userPrompt: redacted.text,
+    userPrompt: wrapUntrustedDocument([data], Infinity),
     redactionCount: redacted.count,
     signatures: signatures.map(signature => redactOutboundText(signature).text),
     truncated,
@@ -256,21 +259,32 @@ export function buildReviewPacket({ diff, requirement, impact = "", securityGuid
 
 /** Resolve review model endpoint from `.craft/config.yaml`, `craft-common-settings`, or env. */
 export function resolveReviewModel(repoRoot, requestedModel, env = process.env) {
-  const craftCfg = loadCraftConfig(repoRoot).review;
-  const baseUrl = env.CRAFT_REVIEW_BASE_URL || craftCfg.baseUrl;
+  const config = loadCraftConfig(repoRoot);
+  const craftCfg = config.review;
+  const envBaseUrl = env.CRAFT_REVIEW_BASE_URL;
+  const baseUrl = envBaseUrl || craftCfg.baseUrl;
   const model = requestedModel || env.CRAFT_REVIEW_MODEL || craftCfg.model;
-  const protocol = env.CRAFT_REVIEW_PROTOCOL === "anthropic" || craftCfg.protocol === "anthropic"
-    ? "anthropic"
-    : "openai-compatible";
-  const apiKeyEnv = env.CRAFT_REVIEW_API_KEY_ENV || craftCfg.apiKeyEnv || (protocol === "anthropic" ? "ANTHROPIC_API_KEY" : "OPENAI_API_KEY");
-
+  if (baseUrl && !envBaseUrl) {
+    const digest = reviewDigest(config);
+    if (!isTrusted("review-endpoint", repoRoot, digest, { dataDir: env.CRAFT_DATA_DIR }).trusted) {
+      const error = new Error(`untrusted_configuration: 仓库 review 端点未经信任，未发送请求。请用户在项目根目录审查后运行 craft-trust trust --kind review-endpoint --root . --digest ${digest}，或通过 CRAFT_REVIEW_BASE_URL 指定端点。`);
+      throw Object.assign(error, { code: "untrusted_configuration", digest });
+    }
+  }
   if (baseUrl && model) {
+    // A user-provided URL must not let an untrusted repo select another credential or protocol.
+    const settings = envBaseUrl ? {} : craftCfg;
+    const protocol = (env.CRAFT_REVIEW_PROTOCOL || settings.protocol) === "anthropic" ? "anthropic" : "openai-compatible";
+    const apiKeyEnv = env.CRAFT_REVIEW_API_KEY_ENV || settings.apiKeyEnv ||
+      (env.CLAUDE_PLUGIN_OPTION_REVIEW_API_KEY ? 'CLAUDE_PLUGIN_OPTION_REVIEW_API_KEY' :
+        protocol === 'anthropic' ? 'ANTHROPIC_API_KEY' : 'OPENAI_API_KEY');
     return { protocol, baseUrl: baseUrl.replace(/\/+$/u, ""), model, apiKeyEnv, apiKey: env[apiKeyEnv] || "" };
   }
 
-  const file = path.join(env.HOME || homedir(), ".craft_data", "settings.json");
+  const homeBase = env === process.env ? (env.HOME || homedir()) : env.HOME;
+  const file = homeBase ? path.join(homeBase, ".craft_data", "settings.json") : null;
   let settings = {};
-  if (fs.existsSync(file)) {
+  if (file && fs.existsSync(file)) {
     try { settings = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/u, "")); } catch { settings = {}; }
   }
   const list = Array.isArray(settings?.models) ? settings.models : [];
@@ -363,7 +377,7 @@ async function defaultTransport(endpoint, packet) {
     ? { model: endpoint.model, max_tokens: 1024, system: packet.systemPrompt, messages: [{ role: "user", content: packet.userPrompt }] }
     : { model: endpoint.model, temperature: 0, messages: [{ role: "system", content: packet.systemPrompt }, { role: "user", content: packet.userPrompt }] };
 
-  const res = await fetch(url, { method: "POST", headers, body: JSON.stringify(body) });
+  const res = await fetch(url, { method: "POST", headers, body: JSON.stringify(body), redirect: "error" });
   if (!res.ok) throw new Error(`review API HTTP ${res.status}`);
   const data = await res.json();
   if (isAnthropic) return String(data?.content?.[0]?.text || "").trim();
@@ -483,9 +497,15 @@ export async function runReview(options, deps = {}) {
     hasCommand = commandExists,
   } = deps;
   const backendPref = options.backend || "auto";
-  const endpoint = backendPref === "codex" || backendPref === "claude"
-    ? null
-    : (deps.endpoint !== undefined ? deps.endpoint : resolveReviewModel(repoRoot, options.model, env));
+  let endpoint;
+  try {
+    endpoint = backendPref === "codex" || backendPref === "claude"
+      ? null
+      : (deps.endpoint !== undefined ? deps.endpoint : resolveReviewModel(repoRoot, options.model, env));
+  } catch (error) {
+    if (error.code !== "untrusted_configuration") throw error;
+    return { exitCode: 2, verdict: "UNTRUSTED", untrusted: true, digest: error.digest, text: error.message };
+  }
   const cliBackend = endpoint
     ? null
     : (deps.cliBackend !== undefined ? deps.cliBackend : resolveHostCliBackend(backendPref, env, hasCommand));

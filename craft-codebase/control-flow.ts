@@ -10,6 +10,13 @@ type FlowBlock = JsonObject & { readonly id: string; readonly kind: string; read
 type FlowEdge = JsonObject & { readonly from_block_id: string; readonly to_block_id: string; readonly kind: string };
 const MAX_BLOCKS = 500;
 const MAX_EDGES = 800;
+export const CONTROL_FLOW_BUDGET_ERROR = /budget/iu;
+
+/** Structured partial result for callers that do not want a budget exception to abort their response. */
+export function controlFlowBudgetResult(reason: string): JsonObject {
+  return { status: "partial", reason: "budget_exceeded", detail: reason, blocks: [], edges: [],
+    partial_reasons: [reason], source_content_included: false, control_flow_only: true, max_blocks: MAX_BLOCKS, max_edges: MAX_EDGES };
+}
 
 function isFunctionLike(node: ts.Node): node is ts.FunctionLikeDeclaration {
   return getTypeScript().isFunctionDeclaration(node) || getTypeScript().isMethodDeclaration(node) || getTypeScript().isConstructorDeclaration(node)

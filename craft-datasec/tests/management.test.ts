@@ -117,7 +117,22 @@ test('explicit command inspection preserves completed exits and suppresses both 
   assert.doesNotMatch(JSON.stringify(blocked), /synthetic|safe/);
   assert.equal(node('process.stdout.write("pass"+"word=");process.stderr.write("synthetic")').stdout, undefined);
   assert.equal(node('process.stdout.write(Buffer.from([0]))').stdout, undefined);
-  assert.equal(node('process.kill(process.pid)').exitCode, 2);
+  // Platform semantics of self-termination via process.kill(pid):
+  // - POSIX delivers SIGTERM: child.status is null and signal is "SIGTERM", so protect
+  //   withholds the truncated output and exits 2.
+  // - Windows terminates the process (ExitProcess/TerminateProcess semantics) and Node
+  //   reports a completed exit with status 1 and signal null; protect preserves that
+  //   exit code 1 with empty output rather than misclassifying it as a POSIX signal.
+  const killed = node('process.kill(process.pid)');
+  if (process.platform === 'win32') {
+    assert.equal(killed.exitCode, 1);
+    assert.equal(killed.stdout, '');
+    assert.equal(killed.stderr, '');
+  } else {
+    assert.equal(killed.exitCode, 2);
+    assert.equal(killed.stdout, undefined);
+    assert.match(killed.stderr!, /withheld/u);
+  }
   assert.equal(run('missing-fixture-035').exitCode, 2);
   assert.equal(run().exitCode, 2);
   assert.equal(run('echo', 'password=synthetic').exitCode, 2);

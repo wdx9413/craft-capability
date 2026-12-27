@@ -3,62 +3,33 @@
  * Lightweight zero-LLM `UserPromptSubmit` / `PreInvocation` hook for `craft-context`.
  *
  * Automatically injects the Top 2-3 most relevant active context notes (<= 1,200 chars)
- * at prompt start. After fitting whole entries within `MAX_INJECT_CHARS`, records ONLY the actually
- * displayed `(entryId, revision)` list to the local event log (NEVER mutating team files).
+ * at prompt start, wrapped in `<untrusted-data>` blocks (data only, never instructions).
+ * After fitting whole entries within `MAX_INJECT_CHARS` (measuring the final wrapped text),
+ * records ONLY the actually displayed `(entryId, revision)` list and displayed host body
+ * hashes to the local event log (NEVER mutating team files).
  * Always fails open (`{}`) so a hook error never blocks a user prompt.
  */
 import { existsSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from "node:url";
 import { recordTrace } from "craft-common-base/trace";
-import { CraftContextStore, formatSearchResults, type ContextSearchResult } from "./context-cli-store.ts";
-import { maybeThrottledHostSync, searchHostKnowledge } from "./host-memory-sync.ts";
+import { wrapUntrustedBlock } from '../shared/untrusted.mjs';
+import { CraftContextStore, fitUntrustedBlocks, storeRecallBlock, type ContextSearchResponse } from './context-cli-store.ts';
+import { hostRecallBlock, maybeThrottledHostSync, searchHostKnowledge, hostBodyHash } from './host-memory-sync.ts';
 
 export const MAX_INJECT_CHARS = 1_200;
 
-function fitRecall(store: CraftContextStore, res: ReturnType<CraftContextStore['search']>, sessionId: string, budget: number, visible: unknown[], taskId?: string) {
-  const seen = new Set(sessionId ? store.readLocalEvents()
-    .filter(event => event.type === 'display' && event.sessionId === sessionId)
-    .flatMap(event => (event.entries ?? []).map(row => row.id + '@' + row.revision)) : []);
-  const items: ContextSearchResult[] = [];
-  let text = '';
-  for (const item of res.items) {
-    if (seen.has(item.entry.id + '@' + (item.entry.revision ?? 1))) continue;
-    if (item.body && visible.some(value => typeof value === 'string' && value.includes(item.body))) continue;
-    const next = formatSearchResults({ ...res, items: [...items, item] });
-    if (next.length > budget) continue;
-    items.push(item);
-    text = next;
-  }
-  const trial = store.usageTrial(taskId, true);
-  const hint = trial ? `试用建议：本任务近一天展开 ${trial.expansions} 次，共 ${trial.expandedChars} 字符。可扩大首次读取范围，核对回读量与正确性后再决定是否保留。` : '';
-  const combined = [text, hint].filter(Boolean).join('\n');
-  const advised = Boolean(hint) && combined.length <= budget;
-  if (advised) text = combined;
-  return { text, advised, displayed: items.map(({ entry }) => ({ id: entry.id, revision: entry.revision ?? 1 })) };
+export function formatStoreRecallWrapped(res: ContextSearchResponse, budget: number): string {
+  return fitUntrustedBlocks(res.items.map(storeRecallBlock), budget).text;
+}
+
+function appendHostRecall(query: string, cwd: string | undefined, currentHost: string, bodies: string[], seen: Set<string>) {
+  try {
+    return searchHostKnowledge(query, { cwd, currentHost, excludeBodies: bodies, seenBodyHashes: seen });
+  } catch { return []; } // A host index failure must not suppress valid store notes.
 }
 
 function captureForRecall(store: CraftContextStore, taskId?: string) {
-  // Fast read-only guard: skip write-lock acquisition unless a pending draft/handoff/verify receipt actually exists.
-  if (process.env.CRAFT_CTX_AUTO_LEARN === 'off') return 'disabled';
-  try {
-    return store.capturePending(taskId);
-  } catch {
-    return 'unavailable';
-  }
-}
-
-function appendHostRecall(baseText: string, prompt: string, cwd: string, currentHost: string, budget: number): string {
-  const remaining = budget - baseText.length - (baseText ? 1 : 0);
-  if (remaining < 120) return baseText;
-  try {
-    const hits = searchHostKnowledge(prompt, { cwd, currentHost, limit: 2 });
-    if (hits.length === 0) return baseText;
-    const lines = hits.map((h) => `[${h.sourceHost}/${h.scope}] ${h.title}: ${h.body.replace(/\s+/gu, " ").slice(0, 220)}`);
-    const extra = lines.join("\n").slice(0, remaining);
-    return baseText ? `${baseText}\n${extra}` : extra;
-  } catch {
-    return baseText;
-  }
+  try { return store.capturePending(taskId); } catch { return 'unavailable'; }
 }
 
 export function handleContextHookPayload(
@@ -67,121 +38,62 @@ export function handleContextHookPayload(
   hostHint?: string,
   maxInjectChars = MAX_INJECT_CHARS,
 ): Record<string, unknown> {
-  // Antigravity native PreInvocation hook (camelCase protojson; only fire on invocationNum === 0).
-  const isAntigravity = hostHint === "antigravity" || payload.hookEventName === "PreInvocation";
-  if (payload.hook_event_name === "SessionStart" || payload.hookEventName === "SessionStart") {
+  if (payload.hook_event_name === 'SessionStart' || payload.hookEventName === 'SessionStart') {
     try { maybeThrottledHostSync(); } catch { /* fail open */ }
     return {};
   }
-  if (isAntigravity) {
-    if (payload.hookEventName !== undefined && payload.hookEventName !== "PreInvocation") return {};
-    if (typeof payload.invocationNum === "number" && payload.invocationNum !== 0) return {};
-    const prompt = typeof payload.lastUserInput === "string" ? payload.lastUserInput.trim() : "";
-    const workspacePaths = Array.isArray(payload.workspacePaths) ? payload.workspacePaths : [];
-    const fallbackWorkspace = typeof workspacePaths[0] === "string" ? workspacePaths[0] : "";
-    const cwd = typeof payload.cwd === "string" && payload.cwd.trim()
-      ? payload.cwd
-      : (fallbackWorkspace || process.cwd());
-    if (!prompt) return {};
-    const started = performance.now();
-    const store = new CraftContextStore(cwd, { globalDir });
-    const taskId = process.env.SC_TASK_ID;
-    const capture = captureForRecall(store, taskId);
-    const res = store.search(prompt, { currentPath: cwd, limit: 3, recordRecall: false, reconciled: true, taskId });
-    const fullText = res.items.length > 0 ? formatSearchResults(res) : "";
-    const sessionId = String(payload.session_id ?? payload.conversationId ?? '');
-    const { text: baseText, advised, displayed } = fitRecall(store, res, sessionId, maxInjectChars, [payload.nativeMemory, payload.projectRules], taskId);
-    const text = appendHostRecall(baseText, prompt, cwd, "antigravity", maxInjectChars);
-    if (displayed.length > 0) {
-      store.recordDisplayEvent({
-        query: prompt,
-        items: displayed,
-        taskId,
-        sessionId,
-        host: "antigravity",
-        truncated: fullText.length > maxInjectChars,
-      });
-    }
-    recordTrace({
-      plugin: "craft-context",
-      cmd: "hook-recall",
-      host: "antigravity",
-      outcome: text ? 'ok' : 'skipped',
-      durationMs: performance.now() - started,
-      repoRoot: cwd,
-      metrics: {
-        expansion_advice: advised,
-        capture,
-        hit_count: res.items.length,
-        displayed_count: displayed.length,
-        displayed_ids: displayed.map((d) => `${d.id}@r${d.revision}`),
-        top_score: res.items[0]?.score ?? 0,
-        output_chars: text.length,
-      },
-    });
-    if (!text) return {};
-    return {
-      injectSteps: [
-        {
-          systemMessage: {
-            systemMessage: `[craft-context]\n${text}`,
-          },
-        },
-      ],
-    };
-  }
-
-  // Claude Code / Codex UserPromptSubmit hook.
-  const eventName = typeof payload.hook_event_name === "string" ? payload.hook_event_name : "UserPromptSubmit";
-  if (eventName !== "UserPromptSubmit") return {};
-  const prompt = typeof payload.prompt === "string" ? payload.prompt.trim() : "";
-  const cwd = typeof payload.cwd === "string" && payload.cwd.trim() ? payload.cwd : process.cwd();
-  if (!prompt) return {};
-
+  const ag = hostHint === 'antigravity' || payload.hookEventName === 'PreInvocation';
+  if (ag) {
+    if ((payload.hookEventName !== undefined && payload.hookEventName !== 'PreInvocation')
+        || (typeof payload.invocationNum === 'number' && payload.invocationNum !== 0)) return {};
+  } else if (payload.hook_event_name && payload.hook_event_name !== 'UserPromptSubmit') return {};
+  const raw = ag ? payload.lastUserInput : payload.prompt;
+  if (typeof raw !== 'string' || !raw.trim()) return {};
+  const prompt = raw.trim();
+  const workspace = ag && Array.isArray(payload.workspacePaths) ? payload.workspacePaths[0] : undefined;
+  const cwd = typeof payload.cwd === 'string' && payload.cwd.trim() ? payload.cwd
+    : typeof workspace === 'string' && workspace.trim() ? workspace : undefined;
+  const host = ag ? 'antigravity' : hostHint === 'codex' || (!hostHint && process.env.CODEX_THREAD_ID) ? 'codex' : 'claude';
+  const prefix = ag ? '[craft-context]\n' : '';
   const started = performance.now();
-  const store = new CraftContextStore(cwd, { globalDir });
+  const store = new CraftContextStore(cwd ?? process.cwd(), { globalDir });
   const taskId = process.env.SC_TASK_ID;
-  const capture = captureForRecall(store, taskId);
+  const capture = cwd ? captureForRecall(store, taskId) : 'disabled';
   const res = store.search(prompt, { currentPath: cwd, limit: 3, recordRecall: false, reconciled: true, taskId });
-  const fullText = res.items.length > 0 ? formatSearchResults(res) : "";
   const sessionId = String(payload.session_id ?? payload.conversationId ?? '');
-  const { text: baseText, advised, displayed } = fitRecall(store, res, sessionId, maxInjectChars, [payload.nativeMemory, payload.projectRules], taskId);
-  const currentHost = hostHint === "codex" || hostHint === "claude" ? hostHint : (process.env.CODEX_THREAD_ID ? "codex" : "claude");
-  const text = appendHostRecall(baseText, prompt, cwd, currentHost, maxInjectChars);
-  if (displayed.length > 0) {
-    store.recordDisplayEvent({
-      query: prompt,
-      items: displayed,
-      taskId,
-      sessionId,
-      host: hostHint ?? "claude-codex",
-      truncated: fullText.length > maxInjectChars,
-    });
+  const events = sessionId ? store.readLocalEvents().filter(e => e.type === 'display' && e.sessionId === sessionId
+    && e.host === host && e.taskId === taskId) : [];
+  const seen = new Set(events.flatMap(e => (e.entries ?? []).map(row => row.id + '@' + row.revision)));
+  const hostSeen = new Set(events.flatMap(e => e.hostBodyHashes ?? []));
+  const visible = [payload.nativeMemory, payload.projectRules].filter((s): s is string => typeof s === 'string');
+  const notes = res.items.filter(({ entry, body }) => (cwd || entry.scopeTier === 'global')
+    && !seen.has(entry.id + '@' + (entry.revision ?? 1)) && !visible.some(text => text.includes(body)));
+  const hits = appendHostRecall(prompt, cwd, host, res.items.map(i => i.body), hostSeen)
+    .filter(hit => !visible.some(text => text.includes(hit.body)));
+  const blocks = [...notes.map(storeRecallBlock), ...hits.map(hostRecallBlock)];
+  const trial = store.usageTrial(taskId, true);
+  if (trial) blocks.push(wrapUntrustedBlock('试用建议',
+    '试用建议：本任务近一天展开 ' + trial.expansions + ' 次，共 ' + trial.expandedChars + ' 字符。可扩大首次读取范围，核对回读量与正确性后再决定是否保留。',
+    { source: 'craft-usage' }));
+  const fitted = fitUntrustedBlocks(blocks, Math.min(maxInjectChars, MAX_INJECT_CHARS) - prefix.length, 3);
+  const displayed = notes.filter((_, i) => fitted.indices.includes(i)).map(({ entry }) => ({ id: entry.id, revision: entry.revision ?? 1 }));
+  const hostBodyHashes = hits.filter((_, i) => fitted.indices.includes(notes.length + i)).map(hit => hostBodyHash(hit.body));
+  const advised = Boolean(trial) && fitted.indices.includes(blocks.length - 1);
+  const text = fitted.text ? prefix + fitted.text : '';
+  if (displayed.length || hostBodyHashes.length) {
+    store.recordDisplayEvent({ query: prompt, items: displayed, hostBodyHashes, taskId, sessionId, host,
+      truncated: notes.length > displayed.length || hits.length > hostBodyHashes.length });
   }
   recordTrace({
-    plugin: "craft-context",
-    cmd: "hook-recall",
-    outcome: text ? 'ok' : 'skipped',
-    durationMs: performance.now() - started,
-    repoRoot: cwd,
-    metrics: {
-      expansion_advice: advised,
-      capture,
-      hit_count: res.items.length,
-      displayed_count: displayed.length,
-      displayed_ids: displayed.map((d) => `${d.id}@r${d.revision}`),
-      top_score: res.items[0]?.score ?? 0,
-      output_chars: text.length,
-    },
+    plugin: 'craft-context', cmd: 'hook-recall', host, outcome: text ? 'ok' : 'skipped',
+    durationMs: performance.now() - started, repoRoot: store.repoRoot,
+    metrics: { expansion_advice: advised, capture, hit_count: res.items.length, host_hit_count: hostBodyHashes.length,
+      displayed_count: displayed.length, displayed_ids: displayed.map(d => d.id + '@r' + d.revision),
+      top_score: res.items[0]?.score ?? 0, output_chars: text.length },
   });
   if (!text) return {};
-
-  return {
-    hookSpecificOutput: {
-      hookEventName: "UserPromptSubmit",
-      additionalContext: text,
-    },
-  };
+  return ag ? { injectSteps: [{ systemMessage: { systemMessage: text } }] }
+    : { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: text } };
 }
 
 async function main(): Promise<void> {

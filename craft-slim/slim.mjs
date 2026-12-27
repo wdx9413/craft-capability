@@ -4,10 +4,17 @@
  *
  * Only shrinks brand-new noisy stdout/stderr BEFORE it enters model context.
  * Never mutates historical turns, preserving 96%+ prompt cache hit rates.
- * Full raw output is saved losslessly under `.craft/tmp/slim/` when compressed.
+ * Raw output is saved losslessly (when saving is enabled and no sensitive
+ * content was found) under `resolveProjectAnchor(root).worktreeTmpDir/slim`
+ * (`~/.craft_data/projects/<slug>/worktrees/<wtHash>/tmp/slim/`, or the
+ * ephemeral slot `~/.craft_data/runtime/ephemeral/<hash>/tmp/slim/`).
+ * Never writes `.craft/` inside the repository or worktree.
  */
-import { inspectStructured, opaqueAttachments } from '../craft-datasec/structured.ts';
+import { containsRedaction, inspectStructured, opaqueAttachments } from '../craft-datasec/structured.ts';
+import { collectEvidence, renderEvidence, resolveStrategy, positiveLimit } from './strategy.ts';
 import { EXTENDED_RULES, MAX_SCAN_CHARS, Sanitizer } from '../craft-datasec/rules.ts';
+import { resolveActiveRules } from '../craft-datasec/custom-rules.ts';
+import { isSensitiveCommand } from './hook.mjs';
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -23,20 +30,58 @@ const DEFAULT_MAX_RAW_FILES = 50;
 const DEFAULT_MAX_RAW_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 const DEFAULT_SLIM_MAX_TOTAL_BYTES = 20 * 1024 * 1024;
-const VALID_KINDS = new Set(["auto", "diff", "status", "grep", "list", "json", "log"]);
-const FATAL_ERROR_RE = /失败|超时|权限不足|异常|错误|拒绝|退出码[：: =]*[1-9]\d*|error|fail|exception|panic|assert|fatal|traceback|✖|✘|\bERR\b|\b(?:timeout|timed out|segmentation fault|out of memory|killed|permission denied|not ok|exit(?: code| status)?[=: ]+[1-9]\d*)\b/iu;
+const VALID_KINDS = new Set(["auto", "diff", "status", "grep", "list", "json", "ndjson", "log"]);
+const FATAL_ERROR_RE = /失败|超时|权限不足|异常|错误|拒绝|崩溃|段错误|内存不足|レベル|エラー|失敗|오류|실패|退出码[：: =]*-?[1-9]\d*|[✖✗✕✘❌]|error|fail|exception|panic|assert|fatal|traceback|\b(?:ERR\b|ERR_[A-Z0-9_]+|FATAL|SEVERE|CRITICAL|CRIT|EMERG|PANIC|AssertionError|RuntimeError|NullPointerException|TypeError|ReferenceError|SyntaxError|TimeoutError|OutOfMemoryError|Segmentation fault|core dumped|FAILED|FAILURE|Error:|Exception)\b|\b(?:timeout|timed out|segmentation fault|out of memory|killed|permission denied|not ok|exit(?:ed)?(?:[ _-]+(?:with )?(?:code|status))?[=: ]+-?[1-9]\d*)\b/iu;
+const STACK_FRAME_RE = /^\s*(?:at\s+|File "|Caused by:)/u;
 
-function isFailureLine(line) {
+function isPassTestLine(line) {
+  const s = String(line).trimStart();
   // Node's spec reporter includes the test name even when a negative case passes.
-  return !/^✔ .+ \(\d+(?:\.\d+)?ms\)$/u.test(line) && FATAL_ERROR_RE.test(line);
+  if (/^✔ .+ \(\d+(?:\.\d+)?ms\)$/u.test(s)) return true;
+  // ✓ / √ (Vitest, Mocha, Jest verbose) and PASS (Jest) mark passes even when the test name mentions Error.
+  if (/^(?:✓|√|PASS\s)\s*/u.test(s)) return true;
+  return false;
+}
+
+export function isFailureLine(line) {
+  return !isPassTestLine(line) && FATAL_ERROR_RE.test(line);
 }
 
 const WARN_RE = /\bwarn(?:ing)?\b|deprecated|⚠/iu;
 const SLIM_LOG_FILE_RE = /^\d+-(?:[a-f0-9]{24}-)?[a-f0-9]{8}\.log$/u;
+const SCOPED_SLIM_LOG_RE = /^\d+-([a-f0-9]{12})[a-f0-9]{12}-[a-f0-9]{8}\.log$/u;
+const GREP_SHORT_LINE_MAX = 160;
+const GREP_CONTEXT_WINDOW = 120;
+const NDJSON_LONG_LINE_CHARS = 4096;
+const INCOMPLETE_RECORD = '[REDACTED] [truncated or invalid JSON]';
+const MAX_ERROR_FIELD_CHARS = 600;
+const MAX_ERROR_DEPTH = 5;
+const ERROR_VALUE_KEYS = new Set([
+  "error", "message", "msg", "err", "exception", "stack", "trace", "reason",
+  "detail", "cause", "code", "status", "statuscode", "status_code", "httpstatus", "http_status",
+  "exitcode", "exit_code", "exitstatus", "exit_status", "stacktrace", "traceback", "type", "name",
+  "level", "severity", "failed", "fatal", "iserror", "is_error", "success", "ok",
+]);
+const NESTED_ERROR_KEYS = new Set(["error", "err", "exception", "cause", "errors", "failures"]);
 
-/** Prune `.craft/tmp/slim/*.log` so lossless raw logs never grow unbounded on disk. */
 export function stripAnsi(text) {
   return String(text ?? "").replace(/\x1b\[[0-9;]*[A-Za-z]/gu, "");
+}
+
+function isNdjson(text) {
+  const nonEmpty = String(text).split(/\r?\n/u).map((line) => line.trim()).filter(Boolean);
+  if (nonEmpty.length === 0) return false;
+  let invalid = 0;
+  for (const line of nonEmpty) {
+    if (/^[{[]/u.test(line)) {
+      try {
+        JSON.parse(line);
+        continue;
+      } catch { /* Count incomplete records below. */ }
+    }
+    if (++invalid * 5 > nonEmpty.length) return false;
+  }
+  return true;
 }
 
 export function detectKind(hint, text) {
@@ -49,9 +94,10 @@ export function detectKind(hint, text) {
       JSON.parse(trimmed);
       return "json";
     } catch {
-      // not valid JSON
+      // not valid single-document JSON; NDJSON is checked below
     }
   }
+  if (isNdjson(trimmed)) return "ndjson";
   const nonEmpty = trimmed.split(/\r?\n/u).filter(Boolean);
   const sample = nonEmpty.slice(0, 40);
   const grepHits = sample.filter((l) => /^[^\s:]+:\d+:/u.test(l)).length;
@@ -190,7 +236,53 @@ function compressStatus(lines, maxLines) {
   return [...head, `... (${nonEmpty.length} total; dirs: ${summary})`].join("\n");
 }
 
-function compressGrep(lines, maxLines) {
+function inferGrepPattern(options = {}) {
+  const env = options.env ?? process.env;
+  const explicit = options.pattern ?? env.CRAFT_SLIM_GREP_PATTERN ?? process.env.CRAFT_SLIM_GREP_PATTERN;
+  if (typeof explicit === "string" && explicit.length > 0) return explicit;
+  const cmd = Array.isArray(options.command) ? options.command.map(String) : [];
+  if (cmd.length === 0) return null;
+  const tool = path.basename(cmd[0]).replace(/\.exe$/iu, "").toLowerCase();
+  if (!["rg", "grep", "ag"].includes(tool)) return null;
+  const valueFlags = new Set([
+    "-e", "--regexp", "-f", "--file", "-g", "--glob", "-t", "--type", "-T", "--type-not",
+    "-m", "--max-count", "-A", "--after-context", "-B", "--before-context", "-C", "--context",
+    "-d", "--max-depth", "--include", "--exclude", "--exclude-dir", "--color",
+  ]);
+  for (let i = 1; i < cmd.length; i += 1) {
+    const arg = cmd[i];
+    if (arg === "--") return i + 1 < cmd.length ? cmd[i + 1] : null;
+    if (arg.startsWith("--regexp=")) return arg.slice("--regexp=".length);
+    if (arg.startsWith("-") && arg.length > 1) {
+      if (arg === "-e" || arg === "--regexp") return i + 1 < cmd.length ? cmd[i + 1] : null;
+      if (arg.startsWith("-e") && arg.length > 2) return arg.slice(2);
+      if (valueFlags.has(arg)) { i += 1; continue; }
+      continue;
+    }
+    return arg;
+  }
+  return null;
+}
+
+function formatGrepContent(content, pattern) {
+  const text = content.trim();
+  if (text.length <= GREP_SHORT_LINE_MAX) return text;
+  if (pattern) {
+    let idx = text.indexOf(pattern);
+    if (idx < 0) idx = text.toLowerCase().indexOf(pattern.toLowerCase());
+    if (idx >= 0) {
+      const patternLen = Math.min(pattern.length, GREP_CONTEXT_WINDOW);
+      const before = Math.floor((GREP_CONTEXT_WINDOW - patternLen) / 2);
+      const start = Math.max(0, Math.min(text.length - GREP_CONTEXT_WINDOW, idx - before));
+      const end = Math.min(text.length, start + GREP_CONTEXT_WINDOW);
+      return `${start > 0 ? "..." : ""}${text.slice(start, end)}${end < text.length ? "..." : ""}`;
+    }
+  }
+  return `${text.slice(0, 60)}...${text.slice(-60)}`;
+}
+
+function compressGrep(lines, maxLines, options = {}) {
+  const pattern = inferGrepPattern(options);
   const byFile = new Map();
   const extra = [];
   for (const line of lines) {
@@ -200,7 +292,7 @@ function compressGrep(lines, maxLines) {
       continue;
     }
     const list = byFile.get(m[1]) ?? [];
-    list.push(`${m[2]}:${m[3].trim().slice(0, 120)}`);
+    list.push(`${m[2]}:${formatGrepContent(m[3], pattern)}`);
     byFile.set(m[1], list);
   }
   const out = [];
@@ -225,49 +317,114 @@ function compressList(lines, maxLines) {
   return [...head, `... (${nonEmpty.length} paths; dirs: ${summary})`].join("\n");
 }
 
-function findArrayOutliers(arr) {
-  if (arr.length <= 4) return [];
+function truncateErrorString(value) {
+  return value.length > MAX_ERROR_FIELD_CHARS ? `${value.slice(0, MAX_ERROR_FIELD_CHARS)}…` : value;
+}
+
+function hasErrorBearingKey(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value)
+    && Object.keys(value).some((key) => ERROR_VALUE_KEYS.has(key.toLowerCase()) || NESTED_ERROR_KEYS.has(key.toLowerCase()));
+}
+
+function isErrorItem(item, depth = 0) {
+  if (typeof item === "string") return isFailureLine(item);
+  if (!item || typeof item !== "object" || depth > 24) return false;
+  if (Array.isArray(item)) return item.some((entry) => isErrorItem(entry, depth + 1));
+  for (const [key, value] of Object.entries(item)) {
+    const lower = key.toLowerCase();
+    if (["error", "errors", "err", "exception", "stack", "stacktrace", "traceback"].includes(lower)) {
+      if (value !== null && value !== undefined && value !== "" && value !== false
+          && !(Array.isArray(value) && value.length === 0)) return true;
+    }
+    if (["status", "statuscode", "httpstatus", "http_status", "status_code"].includes(lower)) {
+      const numeric = Number(value);
+      if ((Number.isFinite(numeric) && numeric >= 400 && numeric < 600)
+          || /^(?:fail|error|fatal|exception)/iu.test(String(value))) return true;
+    }
+    if ((lower === "ok" || lower === "success") && value === false) return true;
+    if (/^exit_?(?:code|status)$/u.test(lower) && /^-?[1-9]\d*$/u.test(String(value))) return true;
+    if (["failed", "fatal", "iserror", "is_error"].includes(lower)) {
+      if (value === true || (typeof value === "string" && value.length > 0 && value !== "false")
+          || (typeof value === "number" && value !== 0)) return true;
+    }
+    if (lower === "level" || lower === "severity") {
+      if (/^(?:error|err|fatal|critical|crit|emerg|panic|severe)$/iu.test(String(value))) return true;
+    }
+    if (lower === "code" && typeof value === "string" && /(?:err|fail|exception)/iu.test(value)) return true;
+    if (isErrorItem(value, depth + 1)) return true;
+  }
+  return false;
+}
+
+/**
+ * Summarize an error/failure record while preserving its diagnostic fields.
+ * Error-bearing strings stay intact up to 600 chars; nested error objects recurse down to depth 5.
+ */
+export function summarizeErrorRecord(val, depth = 0, errorOnly = false) {
+  if (val === null || val === undefined) return val;
+  if (typeof val === "string") return truncateErrorString(val);
+  if (typeof val !== "object") return val;
+  // At the depth limit keep the checked subtree intact instead of losing its diagnostics.
+  if (depth >= MAX_ERROR_DEPTH) return val;
+  if (Array.isArray(val)) return val.map(item => summarizeErrorRecord(item, depth + 1, errorOnly));
+  const keys = Object.keys(val);
+  const priority = [];
+  const other = [];
+  for (const key of keys) {
+    const lower = key.toLowerCase();
+    if (ERROR_VALUE_KEYS.has(lower) || NESTED_ERROR_KEYS.has(lower) || isErrorItem(val[key])) priority.push(key);
+    else other.push(key);
+  }
+  const keep = errorOnly && priority.length ? [] : other.slice(0, Math.max(0, 24 - priority.length));
+  const out = Object.fromEntries([
+    ...priority.map(key => [key, summarizeErrorRecord(val[key], depth + 1, errorOnly)]),
+    ...keep.map(key => [key, summarizeJsonValue(val[key], 1)]),
+  ]);
+  if (other.length > keep.length) out.__omittedKeys = other.length - keep.length;
+  return out;
+}
+
+function findArrayOutliers(arr, maxOutliers = 8) {
+  if (!Array.isArray(arr) || arr.length <= 4) return [];
+  const cap = Math.max(1, Number(maxOutliers) || 8);
   const outliers = [];
   const middle = arr.slice(2, -1);
+  const seen = new Set();
 
-  // 1) Keep error/failure-shaped objects hidden in the middle of large JSON arrays
-  const errorIndices = new Set();
-  for (let i = 0; i < middle.length && outliers.length < 3; i += 1) {
+  // The sample cap only applies to optional outliers. Errors must all fit, or we fall back.
+  for (let i = 0; i < middle.length; i += 1) {
     const item = middle[i];
-    if (item && typeof item === "object") {
-      const flat = JSON.stringify(item);
-      if (/"(?:error|err|exception|failed|fatal)"|"(?:status|statusCode|code)"\s*:\s*(?:[45]\d\d|"fail|"err)/iu.test(flat)) {
-        outliers.push({ index: i + 2, reason: "error_item", value: summarizeJsonValue(item, 2) });
-        errorIndices.add(i);
-      }
+    if (isErrorItem(item)) {
+      outliers.push({ index: i + 2, reason: "error_item", kind: "error", item });
+      seen.add(i);
     }
   }
 
   // 2) Keep statistical numeric outliers (> 2 sigma) when array contains numbers
   const numeric = middle.map((v, idx) => ({ v, idx })).filter((x) => typeof x.v === "number" && Number.isFinite(x.v));
-  if (numeric.length >= 6 && outliers.length < 3) {
+  if (numeric.length >= 6 && outliers.length < cap) {
     const mean = numeric.reduce((s, x) => s + x.v, 0) / numeric.length;
     const variance = numeric.reduce((s, x) => s + (x.v - mean) ** 2, 0) / numeric.length;
     const sigma = Math.sqrt(variance);
     if (sigma > 0) {
       for (const x of numeric) {
-        if (Math.abs(x.v - mean) > 2 * sigma && outliers.length < 3) {
-          outliers.push({ index: x.idx + 2, reason: "statistical_outlier", value: x.v });
+        if (Math.abs(x.v - mean) > 2 * sigma && outliers.length < cap) {
+          outliers.push({ index: x.idx + 2, reason: "statistical_outlier", kind: "numeric", item: x.v });
         }
       }
     }
   }
 
   // 3) Keep schema-divergent object items (extra unexpected keys vs first element)
-  if (outliers.length < 3 && arr[0] && typeof arr[0] === "object" && !Array.isArray(arr[0])) {
+  if (outliers.length < cap && arr[0] && typeof arr[0] === "object" && !Array.isArray(arr[0])) {
     const baseKeys = new Set(Object.keys(arr[0]));
-    for (let i = 0; i < middle.length && outliers.length < 3; i += 1) {
-      if (errorIndices.has(i)) continue;
+    for (let i = 0; i < middle.length && outliers.length < cap; i += 1) {
+      if (seen.has(i)) continue;
       const item = middle[i];
       if (item && typeof item === "object" && !Array.isArray(item)) {
         const extraKeys = Object.keys(item).filter((k) => !baseKeys.has(k));
         if (extraKeys.length > 0) {
-          outliers.push({ index: i + 2, reason: `extra_keys:${extraKeys.slice(0, 3).join(",")}`, value: summarizeJsonValue(item, 2) });
+          outliers.push({ index: i + 2, reason: `extra_keys:${extraKeys.slice(0, 3).join(",")}`, kind: "schema", item });
         }
       }
     }
@@ -275,41 +432,319 @@ function findArrayOutliers(arr) {
   return outliers;
 }
 
-function summarizeJsonValue(val, depth = 0) {
-  if (val === null || typeof val !== "object") {
-    const s = String(val);
-    return s.length > 120 ? `${s.slice(0, 117)}...` : val;
+function formatOutlier(outlier, level = 0) {
+  if (outlier.kind === "numeric") {
+    return { index: outlier.index, reason: outlier.reason, value: outlier.item };
   }
-  if (depth >= 2) return Array.isArray(val) ? `[Array(${val.length})]` : `{Object(${Object.keys(val).length} keys)}`;
+  if (outlier.kind === "error" || isErrorItem(outlier.item) || hasErrorBearingKey(outlier.item)) {
+    return {
+      index: outlier.index,
+      reason: outlier.reason,
+      value: summarizeErrorRecord(outlier.item, 0, level >= 2),
+    };
+  }
+  return { index: outlier.index, reason: outlier.reason, value: summarizeJsonValue(outlier.item, 2) };
+}
+
+function summarizeJsonValue(val, depth = 0, maxOutliers = 8) {
+  if (val === null || typeof val !== "object") {
+    if (typeof val === "string" && isFailureLine(val)) return truncateErrorString(val);
+    if (typeof val === "string") return val.length > 120 ? `${val.slice(0, 117)}...` : val;
+    return val;
+  }
+  // Never collapse an object that carries error-bearing keys to `{Object(N keys)}`.
+  if (!Array.isArray(val) && (hasErrorBearingKey(val) || isErrorItem(val))) {
+    return summarizeErrorRecord(val, depth);
+  }
+  if (depth >= 4) return Array.isArray(val) ? `[Array(${val.length})]` : `{Object(${Object.keys(val).length} keys)}`;
   if (Array.isArray(val)) {
-    if (val.length <= 4) return val.map((item) => summarizeJsonValue(item, depth + 1));
-    const outliers = depth === 0 ? findArrayOutliers(val) : [];
+    if (val.length <= 4) return val.map((item) => summarizeJsonValue(item, depth + 1, maxOutliers));
+    const outliers = findArrayOutliers(val, maxOutliers);
     return {
       __arrayLength: val.length,
-      first: val.slice(0, 2).map((item) => summarizeJsonValue(item, depth + 1)),
-      ...(outliers.length > 0 ? { outliers } : {}),
-      last: summarizeJsonValue(val[val.length - 1], depth + 1),
+      first: val.slice(0, 2).map((item) => summarizeJsonValue(item, depth + 1, maxOutliers)),
+      ...(outliers.length > 0 ? { outliers: outliers.map((outlier) => formatOutlier(outlier, 0)) } : {}),
+      last: summarizeJsonValue(val[val.length - 1], depth + 1, maxOutliers),
     };
   }
   const keys = Object.keys(val);
   const out = {};
   for (const key of keys.slice(0, 20)) {
-    out[key] = summarizeJsonValue(val[key], depth + 1);
+    out[key] = summarizeJsonValue(val[key], depth + 1, maxOutliers);
   }
   if (keys.length > 20) out.__omittedKeys = keys.length - 20;
   return out;
 }
 
-function compressJson(text, maxLines) {
+function stringifySummaryObject(summary) {
+  const entries = Object.entries(summary);
+  const lines = ["{"];
+  entries.forEach(([key, value], index) => {
+    const comma = index < entries.length - 1 ? "," : "";
+    if (Array.isArray(value) && value.some((item) => item !== null && typeof item === "object")) {
+      lines.push(`  ${JSON.stringify(key)}: [`);
+      value.forEach((item, itemIndex) => {
+        lines.push(`    ${JSON.stringify(item)}${itemIndex < value.length - 1 ? "," : ""}`);
+      });
+      lines.push(`  ]${comma}`);
+    } else {
+      lines.push(`  ${JSON.stringify(key)}: ${JSON.stringify(value)}${comma}`);
+    }
+  });
+  lines.push("}");
+  return lines.join("\n");
+}
+
+function stringifyTopLevelLines(summary) {
+  if (!summary || typeof summary !== "object" || Array.isArray(summary)) return JSON.stringify(summary);
+  const entries = Object.entries(summary);
+  const lines = ["{"];
+  entries.forEach(([key, value], index) => {
+    lines.push(`  ${JSON.stringify(key)}: ${JSON.stringify(value)}${index < entries.length - 1 ? "," : ""}`);
+  });
+  lines.push("}");
+  return lines.join("\n");
+}
+
+function fitsBudget(candidate, maxLines, maxChars) {
+  return candidate.length <= maxChars && candidate.split("\n").length <= maxLines;
+}
+
+function compactSummaryValue(value, aggressive, depth = 0) {
+  if (typeof value === "string") {
+    const limit = aggressive ? 48 : 80;
+    return value.length > limit ? `${value.slice(0, limit - 3)}...` : value;
+  }
+  if (value === null || typeof value !== "object") return value;
+  if (hasErrorBearingKey(value)) return value;
+  if (depth >= 3) return Array.isArray(value) ? `[Array(${value.length})]` : `{Object(${Object.keys(value).length} keys)}`;
+  if (Array.isArray(value)) {
+    const limit = aggressive ? 1 : 2;
+    const head = value.slice(0, limit).map((item) => compactSummaryValue(item, aggressive, depth + 1));
+    if (value.length > limit) head.push(`... (+${value.length - limit})`);
+    return head;
+  }
+  const keys = Object.keys(value);
+  const limit = aggressive ? 6 : 10;
+  const out = {};
+  for (const key of keys.slice(0, limit)) {
+    if (key === "outliers" && Array.isArray(value[key])) {
+      const errors = value[key].filter((entry) => entry && (entry.reason === "error_item" || hasErrorBearingKey(entry.value)));
+      out[key] = errors.map((entry) => compactSummaryValue(entry, aggressive, depth + 1));
+    } else {
+      out[key] = compactSummaryValue(value[key], aggressive, depth + 1);
+    }
+  }
+  if (keys.length > limit) out.__omittedKeys = keys.length - limit;
+  return out;
+}
+
+function compressNdjson(text, options = {}) {
+  const maxLines = Math.max(1, Number(options.maxLines) || DEFAULT_MAX_LINES);
+  const maxChars = Math.max(200, Number(options.maxChars) || DEFAULT_MAX_CHARS);
+  const rawLines = text.split(/\r?\n/u);
+  const records = [];
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const raw = rawLines[i];
+    if (!raw.trim()) continue;
+    let parsed;
+    let parseOk = false;
+    try {
+      parsed = JSON.parse(raw);
+      parseOk = parsed !== null && typeof parsed === "object";
+    } catch {
+      // truncated or non-JSON line
+    }
+    const http = parseOk ? extractHttpStatus(parsed) : { status: null, non2xx: false };
+    records.push({
+      lineNo: i + 1,
+      raw,
+      parsed,
+      parseOk,
+      isLong: raw.length > NDJSON_LONG_LINE_CHARS,
+      non2xx: http.non2xx,
+      error: parseOk ? isErrorItem(parsed) || http.non2xx : isFailureLine(raw),
+    });
+  }
+  const total = records.length;
+  const errorCount = records.filter((record) => record.error).length;
+  const non2xxCount = records.filter((record) => record.non2xx).length;
+  const unparsedCount = records.filter((record) => !record.parseOk).length;
+
+  const emitted = new Set();
+  const errorEntries = [];
+  const firstEntries = [];
+  const lastEntries = [];
+  // Reserve lines and chars for the header and footer hint.
+  const headerReserve = 140;
+  const footerReserve = 160;
+  let remainingLines = Math.max(0, maxLines - 2);
+  let remainingChars = Math.max(0, maxChars - headerReserve - footerReserve - 2);
+  let longOmitted = records.filter(record => record.isLong).length;
+  const truncated = records.filter(record => record.raw === INCOMPLETE_RECORD).length;
+
+  const emitRaw = (record, index, bucket) => {
+    if (emitted.has(index) || remainingLines <= 0 || record.raw.length + 1 > remainingChars) return false;
+    emitted.add(index);
+    remainingLines -= 1;
+    remainingChars -= record.raw.length + 1;
+    bucket.push(record.raw);
+    if (record.isLong) longOmitted -= 1;
+    return true;
+  };
+
+  // 1) Error lines first: critical evidence wins the budget.
+  for (let index = 0; index < records.length; index += 1) {
+    const record = records[index];
+    if (!record.error) continue;
+    if (emitRaw(record, index, errorEntries)) continue;
+    if (record.parseOk && remainingLines > 0) {
+      const compactError = JSON.stringify(summarizeErrorRecord(record.parsed, 0, true));
+      if (compactError.length + 1 <= remainingChars) {
+        emitted.add(index);
+        remainingLines -= 1;
+        remainingChars -= compactError.length + 1;
+        errorEntries.push(compactError);
+        continue;
+      }
+    }
+    return { text, handled: true, errors: errorCount };
+  }
+
+  // 2) First 2 + last 1 samples with leftover budget.
+  const sampleIndexes = [];
+  for (let i = 0; i < Math.min(2, total); i += 1) sampleIndexes.push(i);
+  if (total > 2 && !sampleIndexes.includes(total - 1)) sampleIndexes.push(total - 1);
+  for (const index of sampleIndexes) {
+    if (emitted.has(index)) continue;
+    const record = records[index];
+    const bucket = total > 2 && index === total - 1 ? lastEntries : firstEntries;
+    if (!record.isLong && emitRaw(record, index, bucket)) continue;
+    if (record.parseOk && remainingLines > 0) {
+      const compact = JSON.stringify(summarizeJsonValue(record.parsed, 0, 3));
+      if (compact.length + 1 <= remainingChars) {
+        emitted.add(index);
+        remainingLines -= 1;
+        remainingChars -= compact.length + 1;
+        bucket.push(compact);
+      }
+    }
+  }
+
+  const omittedCount = total - emitted.size;
+  const header = `[ndjson] records=${total} errors=${errorCount} non2xx=${non2xxCount} omitted=${omittedCount} unparsed=${unparsedCount} long_omitted=${longOmitted} truncated=${truncated}`;
+  const out = [header, ...firstEntries, ...errorEntries, ...lastEntries];
+  if (omittedCount || longOmitted) out.push(`... (${omittedCount} records omitted; ${longOmitted} long lines not shown in full; expand: --expand PATH --contains TEXT)`);
+  return {
+    text: out.join("\n"),
+    handled: true,
+    records: total,
+    errors: errorCount,
+    non2xx: non2xxCount,
+    omitted: omittedCount,
+    longOmitted,
+  };
+}
+
+function extractHttpStatus(record, depth = 0) {
+  if (!record || typeof record !== "object" || depth > 3) return { status: null, non2xx: false };
+  if (Array.isArray(record)) {
+    for (const item of record.slice(0, 8)) {
+      const found = extractHttpStatus(item, depth + 1);
+      if (found.non2xx || found.status !== null) return found;
+    }
+    return { status: null, non2xx: false };
+  }
+  let status = null;
+  for (const key of ["status", "statusCode", "status_code", "httpStatus", "http_status"]) {
+    if (Object.hasOwn(record, key)) {
+      const numeric = Number(record[key]);
+      if (Number.isInteger(numeric) && numeric >= 100 && numeric <= 599) {
+        if (numeric < 200 || numeric >= 300) return { status: numeric, non2xx: true };
+        if (status === null) status = numeric;
+      }
+    }
+  }
+  for (const value of Object.values(record)) {
+    if (value && typeof value === "object") {
+      const found = extractHttpStatus(value, depth + 1);
+      if (found.non2xx) return found;
+      if (status === null && found.status !== null) status = found.status;
+    }
+  }
+  return { status, non2xx: false };
+}
+
+function compressJson(text, { maxLines, maxChars }) {
   let parsed;
   try {
     parsed = JSON.parse(text);
   } catch {
-    return compressLog(text.split(/\r?\n/u), maxLines);
+    if (isNdjson(text)) return compressNdjson(text, { maxLines, maxChars });
+    return { text: compressLog(text.split(/\r?\n/u), maxLines), handled: false };
   }
-  const slimLines = JSON.stringify(summarizeJsonValue(parsed), null, 2).split("\n");
-  if (slimLines.length <= maxLines) return slimLines.join("\n");
-  return [...slimLines.slice(0, maxLines - 1), `... (${slimLines.length - maxLines + 1} lines omitted)`].join("\n");
+
+  const errors = isErrorItem(parsed);
+  const result = candidate => ({ text: candidate, handled: true, errors });
+  const outlierCap = Math.min(8, Math.max(1, maxLines - 8));
+
+  if (Array.isArray(parsed) && parsed.length > 4) {
+    const outliers = findArrayOutliers(parsed, outlierCap);
+    const firstRaw = parsed.slice(0, 2);
+    const lastRaw = parsed[parsed.length - 1];
+    const summarizeEntry = (item, errorOnly = false) => {
+      if (isErrorItem(item) || hasErrorBearingKey(item)) return summarizeErrorRecord(item, 0, errorOnly);
+      return summarizeJsonValue(item, 1, outlierCap);
+    };
+    const buildSummary = (level) => {
+      const errorOnly = level >= 2;
+      const keptOutliers = level >= 1
+        ? outliers.filter((outlier) => outlier.kind === "error" || isErrorItem(outlier.item) || hasErrorBearingKey(outlier.item))
+        : outliers;
+      const first = firstRaw.filter((item, index) => !errorOnly || index === 0 || isErrorItem(item))
+        .map((item) => summarizeEntry(item, errorOnly));
+      const outlierEntries = keptOutliers.map((outlier) => formatOutlier(outlier, level));
+      const last = summarizeEntry(lastRaw, errorOnly);
+      const keptCount = first.length + outlierEntries.length + 1;
+      return {
+        __arrayLength: parsed.length,
+        ...(first.length > 0 ? { first } : {}),
+        ...(outlierEntries.length > 0 ? { outliers: outlierEntries } : {}),
+        last,
+        __omitted: Math.max(0, parsed.length - keptCount),
+      };
+    };
+    for (const level of [0, 1, 2]) {
+      const summary = buildSummary(level);
+      for (const candidate of [stringifySummaryObject(summary), JSON.stringify(summary)]) {
+        if (fitsBudget(candidate, maxLines, maxChars)) return result(candidate);
+      }
+    }
+    // Critical error records cannot fit even after compaction: return full cleaned JSON.
+    if (errors) return result(text);
+    const compact = JSON.stringify(compactSummaryValue(buildSummary(2), true));
+    if (fitsBudget(compact, maxLines, maxChars)) return { text: compact, handled: true };
+    const sliced = `${compact.slice(0, Math.max(0, maxChars - 80))}\n... [truncated to ${maxChars} chars; use --expand PATH --contains TEXT]`;
+    return { text: sliced, handled: true };
+  }
+
+  const summary = summarizeJsonValue(parsed, 0, outlierCap);
+  for (const candidate of [
+    JSON.stringify(summary, null, 2),
+    stringifyTopLevelLines(summary),
+    JSON.stringify(summary),
+  ]) {
+    if (fitsBudget(candidate, maxLines, maxChars)) return result(candidate);
+  }
+  // Generic compaction samples arrays and can drop critical entries.
+  if (errors) return result(text);
+  for (const aggressive of [false, true]) {
+    const compact = JSON.stringify(compactSummaryValue(summary, aggressive));
+    if (fitsBudget(compact, maxLines, maxChars)) return { text: compact, handled: true };
+  }
+  const compact = JSON.stringify(compactSummaryValue(summary, true));
+  const sliced = `${compact.slice(0, Math.max(0, maxChars - 80))}\n... [truncated to ${maxChars} chars; use --expand PATH --contains TEXT]`;
+  return { text: sliced, handled: true };
 }
 
 function compressLog(lines, maxLines, extraLines = 0) {
@@ -349,7 +784,7 @@ function compressLog(lines, maxLines, extraLines = 0) {
     addIdx(idx - 1);
     addIdx(idx + 1);
     for (let i = idx + 1; i < deduped.length && keepIdx.size < maxLines; i += 1) {
-      if (!/^\s*(?:at\s+|File "|Caused by:)/u.test(deduped[i])) break;
+      if (!STACK_FRAME_RE.test(deduped[i])) break;
       addIdx(i);
     }
   }
@@ -380,30 +815,10 @@ function compressLog(lines, maxLines, extraLines = 0) {
   return out.join("\n");
 }
 
-export function checkSlimGitIgnore(root, execSyncFn = spawnSync) {
-  try {
-    const inside = execSyncFn("git", ["rev-parse", "--is-inside-work-tree"], {
-      cwd: root,
-      encoding: "utf8",
-      timeout: 1000,
-      windowsHide: true,
-    });
-    if (inside.status !== 0 || String(inside.stdout || "").trim() !== "true") {
-      return null;
-    }
-    const ignored = execSyncFn("git", ["check-ignore", "-q", ".craft/tmp/slim"], {
-      cwd: root,
-      encoding: "utf8",
-      timeout: 1000,
-      windowsHide: true,
-    });
-    if (ignored.status === 1) {
-      return "hint: .craft/tmp/slim is not gitignored (add .craft/tmp/ to .gitignore)";
-    }
-    return null;
-  } catch {
-    return null;
-  }
+export function checkSlimGitIgnore(root) {
+  // Raw logs live under resolveProjectAnchor(root).worktreeTmpDir/slim (`~/.craft_data/...`),
+  // never under `<root>/.craft/tmp/slim`, so repo .gitignore checks are obsolete.
+  return null;
 }
 
 export function pruneSlimLogs(dir, options = {}) {
@@ -442,12 +857,11 @@ export function pruneSlimLogs(dir, options = {}) {
   return removed;
 }
 
-function slimStorageDir(root) {
-  return path.join(resolveProjectAnchor(root).worktreeTmpDir, "slim");
+function slimStorageDir(root, env) {
+  return path.join(resolveProjectAnchor(root, { dataDir: env.CRAFT_DATA_DIR }).worktreeTmpDir, "slim");
 }
 
-function persistRawLog(root, fileName, clean, options = {}) {
-  const dir = slimStorageDir(root);
+function persistRawLog(dir, fileName, clean, options = {}) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   if (process.platform !== "win32") {
     try { fs.chmodSync(dir, 0o700); } catch { /* ignore */ }
@@ -477,6 +891,7 @@ function persistRawLog(root, fileName, clean, options = {}) {
 function safeRecords(input, scan) {
   if (!/[{[]|data:/iu.test(input)) return input;
   const lines = input.split('\n');
+  const ndjson = lines.length > 1 && isNdjson(input);
   const output = [];
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -498,8 +913,10 @@ function safeRecords(input, scan) {
       do {
         const chunk = lines[i].replace(/"(?:\\.|[^"\\])*"/gu, '');
         depth += chunk.split(/[[{]/u).length - chunk.split(/[\]}]/u).length;
-        if (depth > 0 && i + 1 < lines.length) i++;
-        else break;
+        if (depth <= 0 || i + 1 >= lines.length) break;
+        // An unfinished object expecting a property cannot consume the next independent record.
+        if (ndjson && depth === 1 && line[start] === '{' && !/:\s*$/u.test(chunk) && /^\s*[[{]/u.test(lines[i + 1])) break;
+        i++;
       } while (depth > 0);
       record = lines.slice(begin, i + 1).join('\n');
     }
@@ -507,45 +924,72 @@ function safeRecords(input, scan) {
     try {
       inspectStructured(record.slice(start).replace(/,\s*$/u, ''), scan, true);
       output.push(scan.count === prior && !opaqueAttachments({ content: record }) ? record : '[REDACTED]');
-    } catch {
-      output.push('[REDACTED]');
+    } catch (error) {
+      output.push(error instanceof SyntaxError ? INCOMPLETE_RECORD : '[REDACTED]');
     }
   }
   return output.join('\n');
 }
 
-function readSlimLog(root, ref) {
+function readSlimLog(root, ref, { env, crossTask = false }) {
   const name = path.basename(ref);
-  const dir = slimStorageDir(root);
+  const dir = slimStorageDir(root, env);
   const expectedFile = path.join(dir, name);
   const validRef = ref === expectedFile || ref === `.craft/tmp/slim/${name}`;
   if (!SLIM_LOG_FILE_RE.test(name) || !validRef
       || !fs.existsSync(dir) || fs.lstatSync(dir).isSymbolicLink()
-      || fs.realpathSync(dir) !== path.join(fs.realpathSync(path.dirname(dir)), path.basename(dir))) throw new Error('Invalid log path');
+      || fs.realpathSync(dir) !== path.join(fs.realpathSync(path.dirname(dir)), path.basename(dir))) {
+    throw new Error('Invalid log path: expected a private craft-slim raw log in the project anchor');
+  }
   const file = expectedFile;
   const stat = fs.lstatSync(file);
-  if (!stat.isFile() || stat.nlink !== 1 || stat.size > DEFAULT_MAX_RAW_BYTES ||
-      Date.now() - stat.mtimeMs > DEFAULT_MAX_RAW_AGE_MS) throw new Error('Unavailable log');
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 ||
+      stat.size > DEFAULT_MAX_RAW_BYTES || Date.now() - stat.mtimeMs > DEFAULT_MAX_RAW_AGE_MS) {
+    throw new Error('Unavailable log: symlinks, hardlinks, oversized or expired raw logs are rejected');
+  }
+  const actual = fs.realpathSync(file);
+  if (path.resolve(actual) !== path.resolve(path.join(fs.realpathSync(dir), name))) {
+    throw new Error('Invalid log path: symlink/hardlink redirection not allowed');
+  }
+  const taskId = env.SC_TASK_ID;
+  const allowCrossTask = crossTask === true || env.CRAFT_SLIM_CROSS_TASK === "1";
+  const scopeMatch = SCOPED_SLIM_LOG_RE.exec(name);
+  if (scopeMatch && !allowCrossTask && (!taskId || scopeMatch[1] !== localTaskHash(root, taskId).slice(0, 12))) {
+    throw new Error('Cross-task log expansion denied: pass --cross-task or CRAFT_SLIM_CROSS_TASK=1');
+  }
   const value = fs.readFileSync(file, 'utf8');
-  const scan = new Sanitizer(EXTENDED_RULES, () => '');
+  const scan = new Sanitizer(slimRules(root, env), () => '');
   scan.text(value);
-  if (scan.count || value.includes('[CRAFT_') || safeRecords(value, scan) !== value) throw new Error('Unsafe log');
+  if (scan.count || containsRedaction(value) || safeRecords(value, scan) !== value) throw new Error('Unsafe log');
   return value;
 }
 
+function evidenceFor(text) {
+  return collectEvidence(text, { isFailureLine, isErrorItem, non2xx: item => extractHttpStatus(item).non2xx });
+}
+
 function expandLog(args) {
-  const lines = readSlimLog(args.root, args.expand).split(/\r?\n/u);
+  const raw = readSlimLog(args.root, args.expand, {
+    env: args.env ?? process.env,
+    crossTask: args.crossTask === true,
+  });
+  if (args.cluster || args.errors) {
+    const evidence = evidenceFor(raw);
+    if (args.cluster && args.cluster > evidence.groups.length) throw new Error('Unknown cluster');
+    return evidence.records.filter(row => args.cluster ? row.cluster === args.cluster : row.cluster)
+      .map(row => row.text).join('\n');
+  }
+  const lines = raw.split(/\r?\n/u);
   if (args.lines !== undefined) {
     const range = /^([1-9]\d*):([1-9]\d*)$/.exec(args.lines);
     if (!range || +range[1] > +range[2]) throw new Error('Expected START:END');
     return lines.slice(+range[1] - 1, +range[2]).join('\n');
   }
-  if (args.errors) return lines.filter(isFailureLine).join('\n');
   return lines.filter(line => line.includes(args.contains ?? '')).join('\n');
 }
 
-function changedLines(root, previous, lines, maxLines) {
-  const old = readSlimLog(root, '.craft/tmp/slim/' + previous).split(/\r?\n/u);
+function changedLines(root, previous, lines, maxLines, env) {
+  const old = readSlimLog(root, '.craft/tmp/slim/' + previous, { env }).split(/\r?\n/u);
   let start = 0;
   while (start < lines.length && lines[start] === old[start]) start++;
   let end = lines.length;
@@ -595,38 +1039,91 @@ function retentionBonus(root, taskId, options) {
 }
 
 export function compressOutput(rawText, options = {}) {
-  const started = performance.now();
-  const scan = new Sanitizer(EXTENDED_RULES, () => '[REDACTED]');
-  const input = stripAnsi(rawText);
-  let clean;
-  let inspected;
-  try {
-    if (input.length > MAX_SCAN_CHARS) throw new Error('Oversized output');
-    inspected = safeRecords(input, scan);
-    clean = scan.text(inspected);
-  } catch {
-    return { text: '[craft-slim] Output withheld: sensitivity scan failed', compressed: false, rawPath: null };
+  const env = options.env ?? process.env;
+  const strategy = resolveStrategy(options.strategy ?? options.policy ?? env.CRAFT_SLIM_STRATEGY ?? env.CRAFT_SLIM_POLICY);
+  const result = compressChecked(rawText, { ...options, strategy, env });
+  const expansion = result.rawPath ? (result.rawTruncated ? 'partial' : 'full') : 'unavailable';
+  if (options.retry) {
+    recordTrace({ plugin: 'craft-slim', cmd: 'retry', outcome: 'ok', repoRoot: options.root ?? process.cwd(),
+      metrics: { retry: true, retry_chars: result.text.length } }, { env, traceDir: options.traceDir });
   }
-  if (options.failures) return failureSummary(clean.split(/\r?\n/u), scan.count > 0);
-  // Adaptive compression under high context-window pressure (inspired by `headroom`)
-  const pressurePct = Number(options.contextUsagePct ?? process.env.CRAFT_SLIM_CONTEXT_PCT ?? 0);
+  return { ...result, strategy, expansion, expandable: expansion !== 'unavailable', exitCode: options.exitCode };
+}
+
+function slimRules(root, env) {
+  const required = new Set(EXTENDED_RULES.filter(rule => rule.enabled !== false).map(rule => rule.name));
+  return [...EXTENDED_RULES, ...resolveActiveRules(root, env).filter(rule => rule.enabled !== false && !required.has(rule.name))];
+}
+
+function compressChecked(rawText, options) {
+  const started = performance.now();
+  const { strategy, env } = options;
+  const hard = strategy === 'hard';
+  const pressurePct = Number(options.contextUsagePct ?? env.CRAFT_SLIM_CONTEXT_PCT ?? 0);
   const pressureScale = Number.isFinite(pressurePct) && pressurePct >= 70 ? 0.55 : 1;
-  const baseMaxLines = Math.max(10, Number(options.maxLines || DEFAULT_MAX_LINES));
-  const baseMaxChars = Math.max(400, Number(options.maxChars || DEFAULT_MAX_CHARS));
-  let maxLines = Math.max(10, Math.round(baseMaxLines * pressureScale));
-  let maxChars = Math.max(400, Math.round(baseMaxChars * pressureScale));
+  const maxLines = Math.max(strategy === 'fidelity' ? 10 : 1, Math.round(positiveLimit(options.maxLines ?? DEFAULT_MAX_LINES) * pressureScale));
+  const maxChars = Math.max(strategy === 'fidelity' ? 400 : 1, Math.round(positiveLimit(options.maxChars ?? DEFAULT_MAX_CHARS) * pressureScale));
   const root = path.resolve(options.root || process.cwd());
-  const taskId = (options.env ?? process.env).SC_TASK_ID;
+  let clean;
+  let sensitive;
+  try {
+    const input = stripAnsi(typeof rawText === 'object' && rawText !== null ? JSON.stringify(rawText) : rawText);
+    if (input.length > MAX_SCAN_CHARS) throw new Error('Oversized output');
+    const scan = new Sanitizer(slimRules(root, env), () => '[REDACTED]');
+    const inspected = safeRecords(input, scan);
+    clean = scan.text(inspected);
+    const command = options.command?.join(' ') ?? '';
+    scan.text(command);
+    sensitive = inspected !== input || scan.count > 0 || containsRedaction(clean) || containsRedaction(command) || isSensitiveCommand(command);
+  } catch {
+    const message = '[craft-slim] Output withheld: sensitivity scan failed';
+    return { text: hard ? message.slice(0, maxChars) : message, compressed: false, rawPath: null, reason: 'scan-failed' };
+  }
+  if (options.failures && strategy === 'fidelity') return failureSummary(clean.split(/\r?\n/u), sensitive);
+  const taskId = env.SC_TASK_ID;
   const taskMetric = taskId ? {
     task_hash: localTaskHash(root, taskId),
   } : {};
-  const dir = slimStorageDir(root);
-  const saveRaw = options.saveRaw !== false && inspected === input && scan.count === 0 && !clean.includes('[CRAFT_')
+  const dir = slimStorageDir(root, env);
+  const focus = env.CRAFT_SLIM_FOCUS;
+  const saveRaw = options.saveRaw !== false && !options.failures && !sensitive
     && !fs.lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink();
   const lines = clean.split(/\r?\n/u);
   const intent = (options.env ?? process.env).CRAFT_SLIM_INTENT;
   const hint = new Map([['review', 'diff'], ['diagnose', 'log'], ['search', 'grep']]).get(intent);
   const kind = detectKind(options.hint && options.hint !== 'auto' ? options.hint : hint, clean);
+  const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+  const scope = taskId ? taskMetric.task_hash.slice(0, 12) + createHash('sha256').update(JSON.stringify([kind, options.command])).digest('hex').slice(0, 12) + '-' : '';
+  const hash = scope + createHash('sha256').update(taskId ? taskId + '\0' + clean : clean).digest('hex').slice(0, 8);
+  let stamp = nowMs;
+  while (saveRaw && fs.lstatSync(path.join(dir, `${stamp}-${hash}.log`), { throwIfNoEntry: false })) stamp++;
+  if (strategy !== 'fidelity') {
+    const evidence = evidenceFor(clean);
+    const fits = !options.failures && fitsBudget(clean, maxLines, maxChars);
+    let rawPath = null;
+    let rawTruncated = false;
+    let unavailableReason = sensitive ? 'sensitive' : fits ? 'not-needed' : 'disabled';
+    if (saveRaw && !fits) {
+      try {
+        const saved = persistRawLog(dir, `${stamp}-${hash}.log`, clean, { ...options, nowMs });
+        if (fs.existsSync(saved.rawPath)) ({ rawPath, rawTruncated } = saved);
+        else unavailableReason = 'pruned';
+      } catch { unavailableReason = 'write-failed'; }
+    }
+    const expansion = rawPath ? (rawTruncated ? 'partial' : 'full') : 'unavailable';
+    const report = fits ? { text: clean, records: evidence.records.length, clusters: evidence.groups.length,
+      errors: evidence.errors, omittedErrors: 0, omittedClusters: 0, omittedRecords: 0 }
+      : renderEvidence(evidence, { strategy, maxLines, maxChars, rawPath, expansion, focus, exitCode: options.exitCode });
+    const slimChars = report.text.length;
+    const savedChars = Math.max(0, clean.length - slimChars);
+    recordTrace({ plugin: 'craft-slim', cmd: 'slim', outcome: 'ok', repoRoot: root, durationMs: performance.now() - started,
+      metrics: { ...taskMetric, kind, strategy, raw_chars: clean.length, slim_chars: slimChars, saved_chars: savedChars,
+        omitted_errors: report.omittedErrors, omitted_records: report.omittedRecords, expansion } }, { env, traceDir: options.traceDir });
+    return { ...report, kind, rawPath, rawTruncated, ...(rawPath ? {} : { unavailableReason }), compressed: savedChars > 0,
+      rawLines: lines.length, slimLines: report.text.split('\n').length, rawChars: clean.length, slimChars, savedChars,
+      savedPct: Math.round(savedChars * 100 / Math.max(1, clean.length)), tokensBeforeEst: Math.ceil(clean.length / 3.5),
+      tokensAfterEst: Math.ceil(slimChars / 3.5), overBudget: !fitsBudget(report.text, maxLines, maxChars) };
+  }
   const tool = options.command?.[0];
   const breaker = saveRaw && tool && path.join(dir,
     'disabled-' + createHash('sha256').update(JSON.stringify([tool, kind])).digest('hex').slice(0, 24));
@@ -666,27 +1163,51 @@ export function compressOutput(rawText, options = {}) {
     };
   }
 
-  const critical = new Set(lines.filter(isFailureLine));
+  const jsonOptions = { maxLines, maxChars, pattern: options.pattern, env: options.env ?? process.env, command: options.command };
+  const structural = kind === "json" || kind === "ndjson" ? compressJson(clean, jsonOptions) : null;
+  // Structured compressors preserve JSON error fields and NDJSON error records themselves;
+  // raw line-level failure matching would treat a minified JSON line as an atomic must-keep line.
+  const critical = new Set(structural?.handled ? [] : lines.filter(line => isFailureLine(line) || STACK_FRAME_RE.test(line)));
   let body;
-  if (kind === "diff") body = compressDiff(lines, maxLines);
+  if (structural) body = structural.text;
+  else if (kind === "diff") body = compressDiff(lines, maxLines);
   else if (kind === "status") body = compressStatus(lines, maxLines);
-  else if (kind === "grep") body = compressGrep(lines, maxLines);
+  else if (kind === "grep") body = compressGrep(lines, maxLines, jsonOptions);
   else if (kind === "list") body = compressList(lines, maxLines);
-  else if (kind === "json") body = compressJson(clean, maxLines);
   else body = compressLog(lines, maxLines);
 
-  if (body.length > maxChars) {
-    body = `${body.slice(0, maxChars - 40)}\n... [truncated to ${maxChars} chars]`;
+  // Conservative fallback: never slice off critical error evidence. Compress non-essential
+  // parts first; if critical lines still cannot fit, return the full cleaned text.
+  if (!structural?.handled && body.length > maxChars) {
+    const bodyLines = body.split(/\r?\n/u);
+    const criticalLines = bodyLines.filter((line) => isFailureLine(line) || /^\[ndjson\]|"error_item"/u.test(line));
+    const essential = criticalLines.join("\n");
+    if (essential.length + 60 <= maxChars) {
+      const nonEssential = bodyLines.filter((line) => !criticalLines.includes(line));
+      const footer = `\n... [truncated to ${maxChars} chars; expand --contains TEXT]`;
+      const budget = maxChars - essential.length - footer.length;
+      let head = "";
+      let tail = "";
+      for (const line of nonEssential) {
+        if (head.length + tail.length + line.length + 1 > budget) break;
+        head += `${line}\n`;
+      }
+      for (let i = nonEssential.length - 1; i >= head.split("\n").length - 1; i -= 1) {
+        const line = nonEssential[i];
+        if (head.length + tail.length + line.length + 1 > budget) continue;
+        tail = `${line}\n${tail}`;
+      }
+      body = `${head}${essential}${footer}`;
+    } else if (structural?.handled || kind === "json" || kind === "ndjson") {
+      body = clean;
+    } else {
+      body = compressLog(lines, maxLines, 0);
+      if (body.length > maxChars) body = clean;
+    }
   }
 
-  const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
-  const focus = (options.env ?? process.env).CRAFT_SLIM_FOCUS;
-  const scope = taskId ? taskMetric.task_hash.slice(0, 12) + createHash('sha256').update(JSON.stringify([kind, options.command])).digest('hex').slice(0, 12) + '-' : '';
-  const hash = scope + createHash('sha256').update(taskId ? taskId + '\0' + clean : clean).digest('hex').slice(0, 8);
-  let stamp = nowMs;
-  while (saveRaw && fs.lstatSync(path.join(dir, `${stamp}-${hash}.log`), { throwIfNoEntry: false })) stamp++;
-  if (saveRaw && taskId) {
-
+  // Deltas and identical-output notices would hide failures already selected by the JSON compressor.
+  if (saveRaw && taskId && !structural?.errors) {
     if (fs.existsSync(dir) && fs.lstatSync(dir).isDirectory()) {
       const files = fs.readdirSync(dir).filter((f) => SLIM_LOG_FILE_RE.test(f));
       const latest = files.filter((f) => f.includes(`-${scope}`))
@@ -694,7 +1215,7 @@ export function compressOutput(rawText, options = {}) {
       if (latest) stamp = Math.max(stamp, parseInt(latest, 10) + 1);
       if (latest && !latest.endsWith('-' + hash + '.log')) {
         try {
-          const delta = changedLines(root, latest, lines, maxLines);
+          const delta = changedLines(root, latest, lines, maxLines, env);
           if (delta && delta.length <= maxChars) body = delta;
         } catch { /* Ignore unavailable history and use the current output. */ }
       }
@@ -729,7 +1250,7 @@ export function compressOutput(rawText, options = {}) {
       }
     }
   }
-  if (focus) {
+  if (focus && !structural?.errors) {
     const hits = [];
     let remaining = maxChars;
     for (const line of lines) {
@@ -745,7 +1266,17 @@ export function compressOutput(rawText, options = {}) {
       remaining -= line.length + 1;
       if (hits.length === 5) break;
     }
-    if (hits.length) body = [...hits, body].join('\n').slice(0, maxChars);
+    if (hits.length) {
+      const combined = [...hits, body].join("\n");
+      if (combined.length <= maxChars) body = combined;
+      else {
+        // Focus lines take priority; keep body only if it fits the remaining budget.
+        const prefix = hits.join("\n");
+        const reserve = maxChars - prefix.length - 1;
+        const keptBody = body.split("\n").filter((line) => line.length <= reserve).join("\n");
+        body = `${prefix}\n${keptBody}`.slice(0, maxChars);
+      }
+    }
   }
   const retained = new Set(body.split(/\r?\n/u).map(line => line.trim().replace(/ \(x\d+\)$/, '')));
   const missing = [...critical].filter(line => !retained.has(line.trim()));
@@ -768,7 +1299,7 @@ export function compressOutput(rawText, options = {}) {
   }
   const fileName = `${stamp}-${hash}.log`;
   const candidateRawPath = saveRaw ? path.join(dir, fileName) : null;
-  const gitignoreHint = saveRaw && dir.startsWith(root + path.sep) ? checkSlimGitIgnore(root, options.gitCheckFn) : null;
+  const gitignoreHint = checkSlimGitIgnore(root);
 
   const slimLines = body.split(/\r?\n/u).length;
   const buildFooter = (pct) => {
@@ -807,7 +1338,7 @@ export function compressOutput(rawText, options = {}) {
   let rawPath = null;
   let rawTruncated = false;
   if (saveRaw) {
-    const saved = persistRawLog(root, fileName, clean, { ...options, nowMs });
+    const saved = persistRawLog(dir, fileName, clean, { ...options, nowMs });
     rawPath = saved.rawPath;
     rawTruncated = saved.rawTruncated;
   }
@@ -860,6 +1391,9 @@ export function parseSlimArgs(argv) {
       break;
     }
     if (tok === '--failures') args.failures = true;
+    else if (tok === '--strategy' || tok === '--policy') args.strategy = resolveStrategy(argv[++i] ?? '');
+    else if (tok === '--cluster') args.cluster = positiveLimit(Number(argv[++i]));
+    else if (tok === '--retry') args.retry = true;
     else if (tok === '--hint') args.hint = argv[++i] || '';
     else if (tok === "--max-lines") args.maxLines = Number(argv[++i]);
     else if (tok === "--max-chars") args.maxChars = Number(argv[++i]);
@@ -869,11 +1403,17 @@ export function parseSlimArgs(argv) {
     else if (tok === '--errors') args.errors = true;
     else if (tok === '--file' || tok === '--contains') args.contains = argv[++i];
     else if (tok === "--no-save") args.saveRaw = false;
+    else if (tok === "--save") args.saveRaw = true;
+    else if (tok === "--cross-task") args.crossTask = true;
+    else if (tok === "--pattern") args.pattern = argv[++i];
     else if (tok === "--json") args.json = true;
     else if (tok === "--help" || tok === "-h") args.help = true;
     else throw new Error(`unknown option: ${tok}`);
   }
   if (!VALID_KINDS.has(args.hint)) throw new Error(`invalid --hint: ${args.hint}`);
+  if (args.maxLines !== undefined) positiveLimit(args.maxLines);
+  if (args.maxChars !== undefined) positiveLimit(args.maxChars);
+  if (args.cluster && (!args.expand || args.lines || args.errors || args.contains !== undefined)) throw new Error('Use --cluster N with --expand PATH only');
   return args;
 }
 
@@ -885,13 +1425,20 @@ export function runWrappedCommand(cmdArgs, options = {}, execSyncFn = spawnSync)
     windowsHide: true,
   });
   if (res.error || res.signal) {
-    const text = '[craft-slim] command interrupted or output incomplete';
-    return { exitCode: res.error?.code === 'ETIMEDOUT' ? 124 : 1,
-      result: { text, compressed: false, rawPath: null, reason: 'incomplete' } };
+    const message = '[craft-slim] command interrupted or output incomplete';
+    /** @type {NodeJS.ErrnoException | undefined} */
+    const error = res.error;
+    const exitCode = error?.code === 'ETIMEDOUT' ? 124 : 1;
+    const env = options.env ?? process.env;
+    const strategy = resolveStrategy(options.strategy ?? options.policy ?? env.CRAFT_SLIM_STRATEGY ?? env.CRAFT_SLIM_POLICY);
+    const text = strategy === 'hard' ? message.slice(0, options.maxChars) : message;
+    return { exitCode, result: { text, exitCode, strategy, expansion: 'unavailable', expandable: false,
+      compressed: false, rawPath: null, reason: 'incomplete' } };
   }
   const combined = `${res.stdout || ""}${res.stderr ? (res.stdout ? "\n" : "") + res.stderr : ""}`;
-  const result = compressOutput(combined, options);
-  return { exitCode: typeof res.status === "number" ? res.status : 1, result };
+  const exitCode = typeof res.status === 'number' ? res.status : 1;
+  const result = compressOutput(combined, { ...options, command: cmdArgs, exitCode });
+  return { exitCode, result };
 }
 
 export async function main(argv = process.argv.slice(2), io = {}) {
@@ -900,44 +1447,52 @@ export async function main(argv = process.argv.slice(2), io = {}) {
   let args;
   try {
     args = parseSlimArgs(argv);
+    args.env = io.env ?? process.env;
+    args.strategy = resolveStrategy(args.strategy ?? args.env.CRAFT_SLIM_STRATEGY ?? args.env.CRAFT_SLIM_POLICY);
   } catch (err) {
     stderr.write(`craft-slim: ${err.message}\n`);
     return 2;
   }
   if (args.help) {
-    stdout.write('Usage: craft-slim [--failures] [--expand PATH [--lines START:END|--errors|--file NAME|--contains TEXT]] [--hint auto|diff|status|grep|list|json|log] [--max-lines N] [--max-chars N] [--root DIR] [--no-save] [--json] [-- <command...>]\n');
+    stdout.write('Usage: craft-slim [--strategy fidelity|layered|hard] [--retry] [--failures] [--expand PATH [--lines START:END|--errors|--cluster N|--file NAME|--contains TEXT]] [--cross-task] [--hint auto|diff|status|grep|list|json|ndjson|log] [--max-lines N] [--max-chars N] [--pattern REGEX] [--root DIR] [--no-save|--save] [--json] [-- <command...>]\n');
     return 0;
   }
   if (Object.hasOwn(args, 'expand')) {
     try {
       const start = performance.now();
+      const taskEnv = args.env;
       const text = expandLog(args);
-      stdout.write(text + '\n');
+      stdout.write((args.json ? JSON.stringify({ text, expandedChars: text.length, tokensEst: Math.ceil(text.length / 3.5) }) : text) + '\n');
       // An unscoped or foreign log still costs a read, but cannot train the current task.
-      const task = process.env.SC_TASK_ID;
-      const scoped = task && path.basename(args.expand).split('-')[1].startsWith(localTaskHash(args.root, task).slice(0, 12));
+      const task = taskEnv.SC_TASK_ID;
+      const scopeMatch = SCOPED_SLIM_LOG_RE.exec(path.basename(args.expand));
+      const scoped = task && scopeMatch && scopeMatch[1] === localTaskHash(args.root, task).slice(0, 12);
       recordTrace({ plugin: 'craft-slim',
         cmd: 'expand',
         outcome: 'ok',
         durationMs: performance.now() - start,
         repoRoot: args.root,
-        metrics: { expanded_chars: text.length } }, { env: scoped ? process.env : { ...process.env, SC_TASK_ID: '' } });
+        metrics: { expanded_chars: text.length } }, { env: scoped ? taskEnv : { ...taskEnv, SC_TASK_ID: '' } });
       return 0;
-    } catch {
-      stderr.write('craft-slim: unavailable log or invalid range\n');
+    } catch (err) {
+      stderr.write(`craft-slim: unavailable log or invalid range (${err instanceof Error ? err.message : String(err)})\n`);
       return 2;
     }
   }
+  const writeResult = result => {
+    if (args.json) stdout.write(JSON.stringify(result, null, 2) + '\n');
+    else stdout.write(result.text + (args.strategy === 'hard' ? '' : '\n'));
+  };
   if (args.command.length > 0) {
     const { exitCode, result } = runWrappedCommand(args.command, args, io.execSyncFn);
-    stdout.write(`${args.json ? JSON.stringify(result, null, 2) : result.text}\n`);
+    writeResult(result);
     return exitCode;
   }
   const stdin = io.stdin || process.stdin;
   let raw = "";
   for await (const chunk of stdin) raw += chunk;
   const result = compressOutput(raw, args);
-  stdout.write(`${args.json ? JSON.stringify(result, null, 2) : result.text}\n`);
+  writeResult(result);
   return 0;
 }
 

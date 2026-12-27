@@ -3,15 +3,21 @@ packages:
   - craft-context
   - craft-datasec
   - craft-usage
+  - craft-slim
+  - craft-super-code
   - craft-experience
   - craft-knowledge
   - craft-memory
   - craft-notes
-linkWorkspacePackages: false
+linkWorkspacePackages: true
 excludeLinksFromLockfile: false
 autoInstallPeers: false
 overrides:
-  craft-common-store-local: 0.28.0
+  craft-common-store-local: link:../craft-common/craft-common-store-local
+  craft-common-base: link:../craft-common/craft-common-base
+  craft-common-log: link:../craft-common/craft-common-log
+  craft-common-ontology: link:../craft-common/craft-common-ontology
+  craft-common-settings: link:../craft-common/craft-common-settings
 allowBuilds:
   esbuild: true
 minimumReleaseAgeExclude:

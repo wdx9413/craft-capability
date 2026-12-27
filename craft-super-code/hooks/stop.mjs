@@ -91,7 +91,8 @@ async function main() {
 
   const primary = isBlock(loopDecision) ? loopDecision : isBlock(qualityDecision) ? qualityDecision : null;
   if (!primary) {
-    emit({ continue: true, reasons: [loopDecision.reason, qualityDecision.reason].filter(Boolean) });
+    const systemMessage = [loopDecision.systemMessage, qualityDecision.systemMessage].filter(Boolean).join("\n");
+    emit(systemMessage ? { continue: true, systemMessage } : { continue: true });
     return;
   }
 
@@ -103,7 +104,7 @@ async function main() {
     (otherReason ? `\n\n另需处理（${primary === loopDecision ? "质量门" : "sc-loop 迭代"}）：\n${otherReason}` : "");
 
   log(`输出单一 block（主：${primaryLabel}）`);
-  emit({ decision: "block", stopReason: reason, reason });
+  emit({ decision: "block", reason });
 }
 
 await main();

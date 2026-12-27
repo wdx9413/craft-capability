@@ -2,15 +2,19 @@
 /**
  * craft-loop — Zero-MCP bounded local iteration & feature-checklist state machine.
  *
- * Persists `.super-code/loop/state.json` compatible with `handoff.mjs` snapshot
+ * Persists worktree-scoped runtime state compatible with `handoff.mjs` snapshot
  * collection (`status`, `iteration`, `completionPromise`) while tracking
  * structured acceptance features so long-running tasks cannot falsely claim done.
  */
+import { spawnSync } from "node:child_process";
+import { computeTargetFingerprint } from "./lib/diff-fingerprint.mjs";
+import { atomic } from "./lib/worktree-snapshot.mjs";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { recordTrace } from "craft-common-base/trace";
+import { safePath, safeRuntimePath } from './lib/tool-cli.mjs';
 
 export const DEFAULT_MAX_ITERATIONS = 10;
 export const HARD_MAX_ITERATIONS = 50;
@@ -24,15 +28,25 @@ const LOOP_STATUS = Object.freeze({
 class UsageError extends Error {}
 
 export function loopStatePath(root) {
-  return path.join(path.resolve(root), ".super-code", "loop", "state.json");
+  return safeRuntimePath(root, 'loop/state.json');
 }
 
 export function loopLedgerPath(root) {
-  return path.join(path.resolve(root), ".super-code", "loop", "ledger.md");
+  return safeRuntimePath(root, 'loop/ledger.md');
 }
 
 export function loopSummaryPath(root) {
-  return path.join(path.resolve(root), ".super-code", "loop", "summary.md");
+  return safeRuntimePath(root, 'loop/summary.md');
+}
+
+/** Previous runtime and repo-local states are read-only fallbacks. */
+export function findLoopStatePath(root) {
+  const current = loopStatePath(root);
+  if (fs.existsSync(current)) return current;
+  const previous = safeRuntimePath(root, 'ralph-loop/state.json');
+  if (fs.existsSync(previous)) return previous;
+  const legacy = safePath(root, '.super-code/loop/state.json');
+  return fs.existsSync(legacy) ? legacy : current;
 }
 
 const VALID_CLAIM_STATUS = new Set(["PROVED", "REFUTED", "OPEN", "RETRACT"]);
@@ -90,6 +104,7 @@ export function checkAnswerSentinels(dir, stems, { floor = 0 } = {}) {
   for (const rawStem of stems) {
     const stem = String(rawStem || "").trim();
     if (!stem) continue;
+    if (/[\\/:]/u.test(stem) || stem === '..') throw new UsageError('invalid answer stem');
     const answerFile = path.join(absDir, `${stem}.answer.md`);
     const partialFile = path.join(absDir, `${stem}.partial.md`);
     const sentinel = `=== END OF ANSWER ${stem} ===`;
@@ -136,32 +151,47 @@ export function checkAnswerSentinels(dir, stems, { floor = 0 } = {}) {
 }
 
 export function readLoopState(root) {
-  const file = loopStatePath(root);
-  if (!fs.existsSync(file)) return null;
   try {
-    return JSON.parse(fs.readFileSync(file, "utf8"));
+    const file = findLoopStatePath(root);
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (!stat?.isFile() || stat.size > 256 * 1024) return null;
+    const state = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!Number.isInteger(state?.maxIterations) || state.maxIterations < 1 || state.maxIterations > HARD_MAX_ITERATIONS ||
+        !Number.isInteger(state.iteration) || state.iteration < 0 || !Object.values(LOOP_STATUS).includes(state.status)) return null;
+    state.features ??= [];
+    return Array.isArray(state.features) && state.features.every(f => typeof f?.id === 'string') ? state : null;
   } catch {
     return null;
   }
 }
 
-function writeLoopState(root, state) {
+function writeLoopState(root, state, action) {
   const file = loopStatePath(root);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const temp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(temp, `${JSON.stringify(state, null, 2)}\n`, "utf8");
-  fs.renameSync(temp, file);
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  atomic(file, JSON.stringify(state, null, 2) + '\n');
+  // An explicitly configured bridge can observe transitions, never decide them.
+  if (!action || process.env.CRAFT_LOOP_MCP !== 'on') return;
+  const local = path.join(import.meta.dirname, 'loop-tick-bridge.mjs');
+  const bridge = fs.existsSync(local) ? local : path.resolve(import.meta.dirname, '../hooks/loop-tick-bridge.mjs');
+  const result = spawnSync(process.execPath, [bridge, action, state.runId, path.resolve(root), String(state.maxIterations)],
+    { timeout: 4000, windowsHide: true, stdio: 'ignore' });
+  if (result.status !== 0) process.stderr.write('craft-loop: optional MCP sync unavailable; local state saved\n');
+}
+
+function fingerprint(root) {
+  const snapshot = computeTargetFingerprint(root);
+  return snapshot.ok ? `${snapshot.headSha}:${snapshot.digest}` : null;
 }
 
 export function startLoop(root, { prompt, max = DEFAULT_MAX_ITERATIONS, promise = null, features = [] }) {
-  const cleanPrompt = String(prompt).trim();
+  const cleanPrompt = String(prompt ?? "").trim();
   if (!cleanPrompt) throw new UsageError("--prompt is required");
   const maxIterations = Number(max);
   if (!Number.isInteger(maxIterations) || maxIterations < 1 || maxIterations > HARD_MAX_ITERATIONS) {
     throw new UsageError(`--max must be an integer between 1 and ${HARD_MAX_ITERATIONS}`);
   }
   const nowIso = new Date().toISOString();
-  const runId = `sha256:${createHash("sha256").update(`${path.resolve(root)}|${cleanPrompt}|${nowIso}`).digest("hex").slice(0, 16)}`;
+  const runId = `sha256:${createHash("sha256").update(`${path.resolve(root)}|${cleanPrompt}|${nowIso}`).digest("hex")}`;
   const normalizedFeatures = features
     .map((text) => String(text).trim())
     .filter(Boolean)
@@ -174,11 +204,13 @@ export function startLoop(root, { prompt, max = DEFAULT_MAX_ITERATIONS, promise 
     maxIterations,
     completionPromise: promise ? String(promise).trim() : null,
     features: normalizedFeatures,
+    fingerprint: fingerprint(root),
+    noProgressCount: 0,
     status: LOOP_STATUS.RUNNING,
     startedAt: nowIso,
     updatedAt: nowIso,
   };
-  writeLoopState(root, state);
+  writeLoopState(root, state, 'start');
   return state;
 }
 
@@ -191,10 +223,19 @@ export function tickLoop(root) {
   state.updatedAt = new Date().toISOString();
   if (state.iteration >= state.maxIterations) {
     state.status = LOOP_STATUS.EXHAUSTED;
-    writeLoopState(root, state);
-    return { action: "stop", reason: "max_iterations reached", state };
+    writeLoopState(root, state, 'tick');
+    return { action: 'stop', reason: 'max_iterations reached', state };
   }
-  writeLoopState(root, state);
+  const current = fingerprint(root);
+  state.noProgressCount = current !== null && current === state.fingerprint ? (state.noProgressCount ?? 0) + 1 : 0;
+  state.fingerprint = current;
+  if (state.noProgressCount >= 3) {
+    state.status = LOOP_STATUS.STOPPED;
+    state.stopReason = 'no_progress';
+    writeLoopState(root, state, 'stop');
+    return { action: 'stop', reason: state.stopReason, state };
+  }
+  writeLoopState(root, state, 'tick');
   return { action: "continue", reason: "next iteration", state };
 }
 
@@ -203,15 +244,16 @@ export function markFeatureDone(root, featureId) {
   if (!state) return { ok: false, message: "no active loop" };
   const target = state.features.find((f) => f.id === featureId);
   if (!target) return { ok: false, message: `feature not found: ${featureId}` };
+  if (!target.done) state.noProgressCount = 0;
   target.done = true;
   state.updatedAt = new Date().toISOString();
   writeLoopState(root, state);
   return { ok: true, state };
 }
 
-export function completeLoop(root, { force = false } = {}) {
+export function completeLoop(root, { force = false, evidence, verifyCmd } = {}) {
   const state = readLoopState(root);
-  if (!state) return { ok: false, message: "no active loop" };
+  if (state?.status !== LOOP_STATUS.RUNNING) return { ok: false, message: "no active loop" };
   const pending = state.features.filter((f) => !f.done);
   if (pending.length > 0 && !force) {
     return {
@@ -220,9 +262,22 @@ export function completeLoop(root, { force = false } = {}) {
       message: `cannot mark done with pending features: ${pending.map((f) => f.id).join(", ")}`,
     };
   }
+  const text = evidence?.trim();
+  if (verifyCmd !== undefined && verifyCmd !== null) {
+    if (!verifyCmd.trim()) return { ok: false, message: '--verify-cmd requires a command' };
+    // Never execute command strings read back from a repository or state file.
+    const result = spawnSync(verifyCmd, { cwd: root, shell: true, timeout: 120000, windowsHide: true, stdio: 'ignore' });
+    if (result.status !== 0) return { ok: false, message: `--verify-cmd failed (exit ${result.status ?? 'error'})` };
+    state.verifiedBy = 'command';
+    state.commandDigest = createHash('sha256').update(verifyCmd).digest('hex');
+  } else {
+    if (!text) return { ok: false, message: 'done requires --evidence TEXT or --verify-cmd CMD' };
+    state.verifiedBy = 'declaration';
+  }
+  if (text) state.evidence = text.slice(0, 4000);
   state.status = LOOP_STATUS.DONE;
   state.updatedAt = new Date().toISOString();
-  writeLoopState(root, state);
+  writeLoopState(root, state, 'done');
   return { ok: true, state };
 }
 
@@ -231,7 +286,7 @@ export function stopLoop(root) {
   if (!state) return { ok: false, message: "no active loop" };
   state.status = LOOP_STATUS.STOPPED;
   state.updatedAt = new Date().toISOString();
-  writeLoopState(root, state);
+  writeLoopState(root, state, 'stop');
   return { ok: true, state };
 }
 
@@ -273,6 +328,11 @@ function parseArgs(argv) {
     else if (arg === "--dir") args.dir = rest[++i];
     else if (arg === "--stems") args.stems = String(rest[++i] || "").split(",").map((s) => s.trim()).filter(Boolean);
     else if (arg === "--floor") args.floor = Number(rest[++i]);
+    else if (arg === '--evidence' || arg === '--verify-cmd') {
+      const value = rest[++i];
+      if (!value || value.startsWith('--')) throw new UsageError(`${arg} requires a value`);
+      args[arg === '--evidence' ? 'evidence' : 'verifyCmd'] = value;
+    }
     else if (arg === "--force") args.force = true;
     else if (arg === "--json") args.json = true;
     else if (arg === "--help" || arg === "-h") return { command: "help" };
@@ -290,7 +350,7 @@ export function main(argv = process.argv.slice(2)) {
     return 2;
   }
   if (args.command === "help") {
-    process.stdout.write("Usage: craft-loop <start|status|tick|feature|claim|summary|check-answers|done|stop> [--root DIR] [--prompt TEXT] [--max N] [--promise TEXT] [--features a,b] [--feature F1] [--status PROVED|REFUTED|OPEN|RETRACT --text TEXT] [--dir DIR --stems a,b --floor N] [--force] [--json]\n");
+    process.stdout.write("Usage: craft-loop <start|status|tick|feature|claim|summary|check-answers|done|stop> [--root DIR] [--prompt TEXT] [--max N] [--promise TEXT] [--features a,b] [--feature F1] [--status PROVED|REFUTED|OPEN|RETRACT --text TEXT] [--dir DIR --stems a,b --floor N] [done: --evidence TEXT | --verify-cmd CMD] [--force] [--json]\n");
     return 0;
   }
 
@@ -344,7 +404,7 @@ export function main(argv = process.argv.slice(2)) {
       return res.floorTripped ? 3 : 0;
     }
     if (args.command === "done") {
-      const res = completeLoop(root, { force: args.force });
+      const res = completeLoop(root, args);
       recordTrace({ plugin: "craft-super-code", cmd: "loop", outcome: res.ok ? "ok" : "denied", durationMs: performance.now() - started, repoRoot: root, metrics: { subcmd: "done", forced: args.force } });
       process.stdout.write(`${args.json ? JSON.stringify(res) : (res.ok ? `LOOP_DONE | iter=${res.state.iteration}` : `craft-loop: ${res.message}`)}\n`);
       return res.ok ? 0 : 1;

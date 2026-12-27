@@ -8,7 +8,12 @@ export type RepositoryFile = { path: string; digest: string; content: string; la
 export type RepositoryContextFile = { path: string; digest: string; content: string; file_version?: string };
 export type RepositoryFiles = { root: string; state: "ready" | "disabled" | "not_repository"; files: RepositoryFile[]; context_files: RepositoryContextFile[]; context_files_omitted: number; omitted: number; omitted_by_language: Record<string, number>;
   /** Why files were dropped, so a missing central class cannot silently degrade resolution. */
-  omitted_by_reason: Record<string, number> };
+  omitted_by_reason: Record<string, number>;
+  /** Up to 100 sample relative paths per omission reason, so callers can see which files were dropped. */
+  omitted_paths: Record<string, string[]>;
+  omitted_paths_truncated: boolean;
+  omitted_files: { path: string; reason: string }[];
+  omitted_files_truncated: boolean };
 export type RepositoryGitRunner = (root: string, args: string[], input?: string) => string;
 const LANGUAGE_EXTENSIONS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   "typescript-javascript": [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"],
@@ -126,7 +131,7 @@ export function repositoryPolicyDigest(root: string, runGit: RepositoryGitRunner
   return repositoryPolicySnapshot(root, runGit).digest;
 }
 
-function hasSymlinkPath(root: string, path: string): boolean {
+export function hasSymlinkPath(root: string, path: string): boolean {
   let current = root;
   for (const component of path.split("/")) {
     current = join(current, component);
@@ -156,7 +161,7 @@ export function repositoryFiles(root: string, _query = '', runGit: RepositoryGit
   if (config.enabled !== undefined && typeof config.enabled !== "boolean") throw new Error("enabled must be boolean");
   const excludes: unknown = config.exclude_paths ?? [];
   if (!Array.isArray(excludes) || excludes.some(p => typeof p !== "string" || !p || isAbsolute(p) || p.includes("\\") || p.split("/").includes(".."))) throw new Error("exclude_paths must contain repository-relative paths");
-  if (config.enabled === false || process.env.CRAFT_CODEBASE_AUTO_INDEX === "0") return { root, state: "disabled", files: [], context_files: [], context_files_omitted: 0, omitted: 0, omitted_by_language: {}, omitted_by_reason: {} };
+  if (config.enabled === false || process.env.CRAFT_CODEBASE_AUTO_INDEX === "0") return { root, state: "disabled", files: [], context_files: [], context_files_omitted: 0, omitted: 0, omitted_by_language: {}, omitted_by_reason: {}, omitted_paths: {}, omitted_paths_truncated: false, omitted_files: [], omitted_files_truncated: false };
   const paths = [...new Set(runGit(root, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"]).split("\0").filter(Boolean))].sort();
   const symlinkPaths = new Set(paths.filter(path => {
     const extension = extname(path).toLowerCase();
@@ -190,20 +195,29 @@ export function repositoryFiles(root: string, _query = '', runGit: RepositoryGit
   const candidates = new Map<string, Array<{ path: string; absolute: string; size: number; extension: string; file_version: string }>>();
   const omitted_by_language: Record<string, number> = {};
   const omitted_by_reason: Record<string, number> = {};
-  const omit = (extension: string, reason = "unspecified"): void => {
+  const omitted_paths: Record<string, string[]> = {};
+  const MAX_OMITTED_PATH_SAMPLES = 100;
+  let omitted_paths_truncated = false;
+  const recordOmittedPath = (reason: string, path: string): void => {
+    const list = omitted_paths[reason] ?? (omitted_paths[reason] = []);
+    if (list.length < MAX_OMITTED_PATH_SAMPLES) list.push(path);
+    else omitted_paths_truncated = true;
+  };
+  const omit = (extension: string, reason = "unspecified", path?: string): void => {
     const group = LANGUAGE_GROUPS[extension]!;
     omitted_by_language[group] = (omitted_by_language[group] ?? 0) + 1;
     omitted_by_reason[reason] = (omitted_by_reason[reason] ?? 0) + 1;
+    if (path !== undefined) recordOmittedPath(reason, path);
   };
   for (const path of paths) {
     const extension = extname(path).toLowerCase();
     if (ignoredPaths.has(path) || !EXTENSIONS.has(extension) || GENERATED.test(path) || excludes.some(p => path === p || path.startsWith(`${String(p).replace(/\/$/u, "")}/`))) continue;
     const absolute = join(root, path);
-    if (!existsSync(absolute)) { if (symlinkPaths.has(path)) omit(extension, "symlink"); continue; }
+    if (!existsSync(absolute)) { if (symlinkPaths.has(path)) omit(extension, "symlink", path); continue; }
     const stat = lstatSync(absolute);
     // Reject links, including a symlinked ancestor, before reading source bodies.
-    if (!stat.isFile() || hasSymlinkPath(root, path)) { omit(extension, "symlink"); continue; }
-    if (stat.size > MAX_FILE_BYTES) { omit(extension, "too_large"); continue; }
+    if (!stat.isFile() || hasSymlinkPath(root, path)) { omit(extension, "symlink", path); continue; }
+    if (stat.size > MAX_FILE_BYTES) { omit(extension, "too_large", path); continue; }
     const group = LANGUAGE_GROUPS[extension]!;
     const queue = candidates.get(group) ?? [];
     queue.push({ path, absolute, size: stat.size, extension, file_version: fileVersion(stat) });
@@ -220,34 +234,41 @@ export function repositoryFiles(root: string, _query = '', runGit: RepositoryGit
   while (files.length < MAX_FILES && bytes < MAX_TOTAL_BYTES && progressed) {
     progressed = false;
     for (const group of groups) {
-      if (bytes >= MAX_TOTAL_BYTES) break;
+      // Re-check inside the round: another language family in the same round
+      // may have just filled the shared file budget.
+      if (files.length >= MAX_FILES || bytes >= MAX_TOTAL_BYTES) break;
       const queue = candidates.get(group)!;
       const cursor = cursors.get(group)!;
       if (cursor >= queue.length) continue;
       progressed = true;
       const candidate = queue[cursor]!;
       cursors.set(group, cursor + 1);
-      if (bytes + candidate.size > MAX_TOTAL_BYTES) { omit(candidate.extension, "total_budget"); continue; }
+      if (bytes + candidate.size > MAX_TOTAL_BYTES) { omit(candidate.extension, "total_budget", candidate.path); continue; }
       const content = readFileSync(candidate.absolute, "utf8");
-      if (content.includes("\0")) { omit(candidate.extension, "binary"); continue; }
+      if (content.includes("\0")) { omit(candidate.extension, "binary", candidate.path); continue; }
       bytes += candidate.size;
       files.push({ path: candidate.path, content, digest: createHash("sha256").update(content).digest("hex"), language: candidate.extension.slice(1), file_version: candidate.file_version });
     }
   }
   for (const [group, queue] of candidates) {
-    const remaining = queue.length - cursors.get(group)!;
+    const cursor = cursors.get(group)!;
+    const remaining = queue.length - cursor;
     if (remaining > 0) {
       omitted_by_language[group] = (omitted_by_language[group] ?? 0) + remaining;
       // Distinguish which limit stopped the selection: a byte budget needs a
       // different remedy from a file-count budget.
       const reason = bytes >= MAX_TOTAL_BYTES ? "total_budget" : "file_budget";
       omitted_by_reason[reason] = (omitted_by_reason[reason] ?? 0) + remaining;
+      for (let index = cursor; index < queue.length; index += 1) recordOmittedPath(reason, queue[index]!.path);
     }
   }
+  for (const reason of Object.keys(omitted_paths)) omitted_paths[reason]!.sort();
   // Git paths are unique here; code-unit comparison is locale-independent
   // across Hosts and produces the same checkpoint set on every machine.
   files.sort((left, right) => left.path < right.path ? -1 : 1);
   const omitted = Object.values(omitted_by_language).reduce((sum, count) => sum + count, 0);
   // context files retain the already sorted Git path order from `paths`.
-  return { root, state: "ready", files, context_files, context_files_omitted, omitted, omitted_by_language, omitted_by_reason };
+  const omitted_files = Object.entries(omitted_paths).flatMap(([reason, paths]) => paths.map(path => ({ path, reason }))).slice(0, MAX_OMITTED_PATH_SAMPLES);
+  return { root, state: "ready", files, context_files, context_files_omitted, omitted, omitted_by_language, omitted_by_reason, omitted_paths, omitted_paths_truncated,
+    omitted_files, omitted_files_truncated: omitted > omitted_files.length };
 }

@@ -144,7 +144,7 @@ test('host reconciles each task independently, skips unchanged inputs and expose
   delete process.env.CRAFT_CTX_AUTO_LEARN;
   assert.doesNotMatch(JSON.stringify(hook()), /private/u);
   assert.equal(check().capture, 'unchanged');
-  const state = () => fs.statSync(path.join(tmp, 'ctx-distill-state.json')).mtimeMs;
+  const state = () => fs.statSync(path.join(store.runtimeTmpDir(), 'ctx-distill-state.json')).mtimeMs;
   const stamp = state();
   hook();
   assert.equal(state(), stamp);

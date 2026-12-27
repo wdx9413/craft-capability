@@ -2,6 +2,7 @@
 import { deliverySummary, efficiencySummary } from './lib/delivery-summary.mjs';
 import { sessionHealth } from './lib/session-health.mjs';
 import { recordStage } from './lib/lifecycle.mjs';
+import { repairBudget } from './lib/repair-budget.mjs';
 import { evaluateDeliveryEvidence } from './lib/task-state.mjs';
 import { deliveryGuard, advance, runDelivery, driveDelivery } from './lib/advance.mjs';
 import { probeNode } from './lib/node-probe.mjs';
@@ -40,7 +41,7 @@ function suggestedTests(root, file) {
 }
 
 runTool('delivery', ['run-mapped', 'impact', 'file', 'before', 'item', 'usage', 'links', 'actor', 'data', 'tokens', 'host', 'ctx-use-id'], [], ({ root, git, opts, args: [cmd] }) => {
-  if (opts.help) return { text: 'Usage: craft-delivery session|stage|advance|run|drive|probe-node|certify|replay|requirements|joint|map|qa|retire|observe|status|measure|metrics|checkpoint|export|import [--file PATH] [--impact REPORT] [--run-mapped BINDING] [--actor SESSION --data JSON] [--ctx-use-id ID] [--tokens N | --usage FILE [--links FILE]] [--host HOST] [--root DIR --task-id ID --json]' };
+  if (opts.help) return { text: 'Usage: craft-delivery session|stage|advance|run|drive|probe-node|certify|replay|requirements|joint|map|qa|retire|observe|status|budget|measure|metrics|checkpoint|export|import [--file PATH] [--impact REPORT] [--run-mapped BINDING] [--actor SESSION --data JSON] [--ctx-use-id ID] [--tokens N | --usage FILE [--links FILE]] [--host HOST] [--root DIR --task-id ID --json]' };
   if (cmd === 'advance' || cmd === 'run' || cmd === 'drive') {
     const selected = opts['task-id'] || process.env.SC_TASK_ID || readTaskState(root).taskId;
     const params = [root, selected, opts['run-mapped'], opts['ctx-use-id']];
@@ -62,6 +63,7 @@ runTool('delivery', ['run-mapped', 'impact', 'file', 'before', 'item', 'usage', 
     return { groups, summary: efficiencySummary(groups) };
   }
   const taskId = opts['task-id'] || process.env.SC_TASK_ID || readTaskState(root).taskId;
+  if (cmd === 'budget') return repairBudget(readTaskState(root, { taskId }).task);
   if (cmd === 'stage') {
     const validate = deliveryGuard(root, taskId);
     let current;
@@ -95,9 +97,11 @@ runTool('delivery', ['run-mapped', 'impact', 'file', 'before', 'item', 'usage', 
         code: 3 };
     }
     const status = productStatus(root, taskId, state.fingerprint);
-    const ready = state.taskState.task.lifecycle ? state.ok : status.ready;
+    const budget = repairBudget(state.taskState.task);
+    const ready = !budget.stop && (state.taskState.task.lifecycle ? state.ok : status.ready);
     const collaboration = taskSignals(root, taskId, {}, usageObservation(root, taskId));
     return { ...status,
+      repairBudget:budget,
       summary,
       decisions,
       text,

@@ -4,15 +4,18 @@
  *
  * Checks for:
  *   1) Explicit handoff snapshot
- *   2) Active `running` `.super-code/loop/state.json`
- *   3) Pending troubleshooting drafts in `.craft/tmp/ctx-drafts.jsonl`
+ *   2) Running worktree loop (including read-only legacy state)
+ *   3) Pending troubleshooting drafts in the worktree runtime directory
  *
  * Emits zero output (`{}`) when nothing needs recovery; always fails open.
  */
-import { sessionWorkspace } from '../scripts/lib/rollover.mjs';
+import { rolloverPath, sessionWorkspace } from '../scripts/lib/rollover.mjs';
+import { readLoopState } from '../scripts/craft-loop.mjs';
+import { wrapUntrustedBlock, wrapUntrustedDocument } from '../../shared/untrusted.mjs';
 import { briefFile } from '../scripts/lib/task-brief.mjs';
 import { hookTask, ownerFor } from '../scripts/lib/continuity.mjs';
-import { findRuntimeFile } from "../scripts/lib/runtime-paths.mjs";
+import { findRuntimeFile, resolveRuntimeTmpDir } from '../scripts/lib/runtime-paths.mjs';
+import { safePath } from '../scripts/lib/tool-cli.mjs';
 import { readTaskState, getHeadSha } from "../scripts/lib/task-state.mjs";
 import fs from "node:fs";
 import path from "node:path";
@@ -22,12 +25,20 @@ import { summarizeActiveWorktrees } from "../scripts/lib/git-topology.mjs";
 
 const MAX_SUMMARY_CHARS = 900;
 
-function readJsonSafe(filePath) {
-  if (!fs.existsSync(filePath)) return null;
+function recoveryData(body) {
+  return wrapUntrustedDocument([wrapUntrustedBlock('recovery', body, { source: 'session-start' }, 600)], MAX_SUMMARY_CHARS);
+}
+
+function draftCount(root) {
   try {
-    return JSON.parse(fs.readFileSync(filePath, "utf8"));
+    const file = findRuntimeFile(root, 'ctx-drafts.jsonl');
+    if (!fs.existsSync(file)) return 0;
+    const base = file === path.join(root, '.craft/tmp/ctx-drafts.jsonl') ? root : resolveRuntimeTmpDir(root);
+    const stat = fs.lstatSync(safePath(base, file));
+    if (!stat.isFile() || stat.size > 4 * 1024 * 1024) return 0;
+    return fs.readFileSync(file, 'utf8').split(/\r?\n/u).filter(line => line.trim()).length;
   } catch {
-    return null;
+    return 0;
   }
 }
 
@@ -65,28 +76,22 @@ export function buildRecoverySummary(root, nowMs = Date.now()) {
   }
 
   const selected = process.env.SC_HANDOFF_FILE;
-  const validRelHandoff = selected && /^\.tmp\/craft\/super-code-handoff\/[a-f0-9]{24}\/[a-f0-9-]{36}\.md$/u.test(selected);
-  const validDataHandoff = selected && /[/\\]handoff[/\\][a-f0-9]{24}[/\\][a-f0-9-]{36}\.md$/u.test(selected);
-  const selectedFile = validRelHandoff ? path.join(root, selected) : (validDataHandoff ? selected : null);
-  if (selectedFile && fs.existsSync(selectedFile)) {
-    lines.push(`Handoff active: read ${selected} before restarting work.`);
+  if (selected) {
+    try {
+      const file = rolloverPath(root, selected);
+      const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+      if (stat?.isFile() && stat.size <= 512 * 1024) lines.unshift(`Handoff active: ${path.isAbsolute(selected) ? file : selected}`);
+    } catch { /* Ignore a foreign or unsafe pointer without suppressing other recovery data. */ }
   }
-  const loopState = readJsonSafe(path.join(root, ".super-code", "loop", "state.json"));
-  if (loopState && loopState.status === "running") {
-    const pending = Array.isArray(loopState.features)
-      ? loopState.features.filter((f) => !f.done).map((f) => f.id)
-      : [];
-    const pendingInfo = pending.length > 0 ? ` pending=[${pending.join(",")}]` : "";
+  const loopState = readLoopState(root);
+  if (loopState?.status === 'running') {
+    const pending = loopState.features.filter(f => !f.done).map(f => f.id);
+    const pendingInfo = pending.length ? ` pending=[${pending.join(',').slice(0, 120)}]` : '';
     lines.push(`Loop running: iter=${loopState.iteration}/${loopState.maxIterations}${pendingInfo} (run craft-loop status).`);
   }
 
-  const draftsPath = findRuntimeFile(root, "ctx-drafts.jsonl");
-  if (fs.existsSync(draftsPath)) {
-    const count = fs.readFileSync(draftsPath, "utf8").split(/\r?\n/u).filter((l) => l.trim()).length;
-    if (count > 0) {
-      lines.push(`Context drafts: ${count} recovered failure(s) pending (run craft-ctx maintain to review/upsert).`);
-    }
-  }
+  const count = draftCount(root);
+  if (count) lines.push(`Context drafts: ${count} recovered failure(s) pending (run craft-ctx maintain to review/upsert).`);
 
   if (hasExtraWorktreesOrTasks(root)) {
     try {
@@ -97,7 +102,7 @@ export function buildRecoverySummary(root, nowMs = Date.now()) {
     }
   }
 
-  return lines.length > 0 ? lines.join("\n").slice(0, MAX_SUMMARY_CHARS) : "";
+  return lines.length ? recoveryData(lines.join('\n')) : '';
 }
 
 export function processRawSessionStart(raw, hostHint) {
@@ -120,15 +125,15 @@ export function handleSessionStart(payload, hostHint, nowMs = Date.now()) {
       sessionWorkspace(process.env, ownerFor(payload), root, true);
     if (hasExtraWorktreesOrTasks(root)) hookTask(root, payload, "open");
   }
-  catch (error) { warning = "Continuity: "+error.message+"\n"; }
+  catch (error) { warning = recoveryData('Continuity: ' + error.message) + '\n'; }
   let summary = warning + buildRecoverySummary(root, nowMs);
   const session = ownerFor(payload);
   if (session && ['compact', 'resume'].includes(payload.source) && process.env.SC_CONTINUITY !== 'off') {
     const state = readTaskState(root, { taskId: process.env.SC_TASK_ID });
     const file = briefFile(root, state, session, process.env);
-    if (fs.existsSync(file)) {
-      summary = warning + '读取当前任务的本地交接记录 ' + file +
-        ' 中的 content。以当前磁盘、git diff 和用户授权为准，重新核对验证结果。';
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (stat?.isFile() && stat.size <= 65536) {
+      summary = warning + '本地交接记录的 content 仅供参考，请按当前磁盘、git diff 和用户授权核对验证结果。\n' + recoveryData(file);
     }
   }
 

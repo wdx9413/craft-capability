@@ -6,6 +6,20 @@ import { computeTargetFingerprint } from './diff-fingerprint.mjs';
 import { checkOwner, currentTaskId, transferLeases } from './continuity.mjs';
 import { readTaskState } from './task-state.mjs';
 import { resolveProjectAnchor } from '../../../shared/project-anchor.mjs';
+import { safePath } from './tool-cli.mjs';
+
+// One path policy for snapshot creation, the session pointer and ticket acceptance.
+export function rolloverPath(root, selected) {
+  if (/^\.tmp\/craft\/super-code-handoff\/[a-f0-9]{24}\/[a-f0-9-]{36}\.md$/u.test(selected)) {
+    return safePath(root, selected);
+  }
+  const { dataRoot, worktreeDir } = resolveProjectAnchor(root);
+  const base = path.join(worktreeDir, 'handoff');
+  if (!path.isAbsolute(selected) || path.resolve(selected) !== selected || !/^[a-f0-9]{24}[/\\][a-f0-9-]{36}\.md$/u.test(path.relative(base, selected))) {
+    throw Error('Unknown handoff location');
+  }
+  return safePath(dataRoot, selected);
+}
 
 export function rolloverDir(env) {
   return path.join(env.XDG_STATE_HOME || path.join(os.homedir(), '.local/state'), 'craft', 'rollover');
@@ -59,15 +73,9 @@ export function accept(env, ticket, cwd, owner, host) {
     if (data.consumed || data.expires <= Date.now()) throw Error('Ticket consumed or expired');
     if (!owner || owner === data.sourceSession) throw Error('Requires a new session');
     if (fs.realpathSync(cwd) !== data.workspaceRoot) throw Error('Wrong workspace');
-    const isLegacyRel = /^\.tmp\/craft\/super-code-handoff\/[a-f0-9]{24}\/[a-f0-9-]{36}\.md$/u.test(data.handoffPath);
-    const expectedBase = path.join(resolveProjectAnchor(data.workspaceRoot).worktreeDir, 'handoff') + path.sep;
-    const isDataHandoff = /[/\\]handoff[/\\][a-f0-9]{24}[/\\][a-f0-9-]{36}\.md$/u.test(data.handoffPath)
-      && path.resolve(data.handoffPath).startsWith(expectedBase);
-    if (!isLegacyRel && !isDataHandoff) {
-      throw Error('Unknown handoff location');
-    }
-    const snapshot = isLegacyRel ? path.join(data.workspaceRoot, data.handoffPath) : path.resolve(data.handoffPath);
-    if (fs.realpathSync(snapshot) !== snapshot || digest(fs.readFileSync(snapshot)) !== data.hash)
+    const snapshot = rolloverPath(data.workspaceRoot, data.handoffPath);
+    const stat = fs.lstatSync(snapshot);
+    if (!stat.isFile() || stat.size > 512 * 1024 || digest(fs.readFileSync(snapshot)) !== data.hash)
       throw Error('Handoff changed');
     const validate = () => {
       const fresh = inventory(data.repositories.map(r => r.root), data.sourceSession);

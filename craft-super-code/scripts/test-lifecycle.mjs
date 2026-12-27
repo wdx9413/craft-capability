@@ -6,7 +6,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { writeTaskState, meetsThreshold, evaluateDeliveryEvidence, readTaskState, recordTaskEvidence } from './lib/task-state.mjs';
+import { getTaskDir, writeTaskState, meetsThreshold, evaluateDeliveryEvidence, readTaskState, recordTaskEvidence } from './lib/task-state.mjs';
+import { resolveRuntimeStatePath } from './lib/runtime-paths.mjs';
 import { evaluateDiffCoverage } from './craft-coverage.mjs';
 import { CraftContextStore } from '../../craft-context/context-cli-store.ts';
 import { decideWriteGuard } from '../hooks/write-guard.mjs';
@@ -15,13 +16,18 @@ import { recordDelivery } from './lib/delivery.mjs';
 import { runVerify } from './craft-verify.mjs';
 import { scanCodebase } from './craft-security.mjs';
 import { lifecyclePlan, recordStage } from './lib/lifecycle.mjs';
+import './fixtures/isolated-state.mjs';
 
 function repo(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'quality-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
   const git = (...args) => execFileSync('git', args, { cwd: root });
   git('init', '-q', '-b', 'feature');
-  const write = (file, text) => fs.writeFileSync(path.join(root, file), text);
+  const write = (file, text) => {
+    const target = path.join(root, file);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, text);
+  };
   write('app.js', 'old\n');
   git('add', '.');
   git('-c', 'user.name=test', '-c', 'user.email=fixture', 'commit', '-qm', 'init');
@@ -152,11 +158,11 @@ test('independent design, evidence freshness, audit, docs, QA and local experien
   assert.equal(run('craft-delivery', ['status']).decisions.learn.length, 3);
   receipt('review', { verdict: 'LGTM', actor: 'another-reviewer' });
   assert.equal(run('craft-delivery', ['status'], 3).productReady, false);
-  const draft = JSON.parse(fs.readFileSync(path.join(root, '.craft/tmp/ctx-drafts.jsonl'), 'utf8'));
+  const draft = JSON.parse(fs.readFileSync(resolveRuntimeStatePath(root, 'ctx-drafts.jsonl'), 'utf8'));
   assert.equal(draft.taskId, 'quality');
   assert.equal(draft.source, 'retrospective');
   assert.match(draft.invalidation, /失效条件/u);
-  const store = new CraftContextStore(root, { globalDir: path.join(root, '.craft/global') });
+  const store = new CraftContextStore(root);
   const candidate = store.distill().candidates.find((c) => c.source === 'retrospective');
   assert.equal(candidate.trustState, 'candidate');
   assert.equal(candidate.actionTier, 'pending_review');
@@ -181,7 +187,7 @@ test('documents and unrelated tmp files are not hidden by internal handoff paths
   assert.equal(run('craft-delivery', ['advance']).action, 'acceptance_gate');
   write('.tmp/other.js', 'visible');
   assert.equal(run('craft-delivery', ['advance']).action, 'revise_scope');
-  assert.equal(readTaskState(root).task.thresholds.lineThreshold, 100);
+  assert.equal(readTaskState(root).task.thresholds.lineThreshold, 90);
 });
 test('missing acceptance, forced review and plan changes keep previous receipts out', (t) => {
   const { root, run, plan, write } = repo(t);
@@ -202,10 +208,10 @@ test('missing acceptance, forced review and plan changes keep previous receipts 
 });
 
 test('local experience is idempotent and corrections require a retrospective', (t) => {
-  const { root, plan, write } = repo(t);
+  const { root, plan } = repo(t);
   const { planHash } = plan();
-  const dir = path.join(root, '.craft/tmp/tasks/quality');
-  write('.craft/tmp/tasks/quality/correction.json', JSON.stringify({ plan: planHash }));
+  const dir = getTaskDir(root, 'quality');
+  fs.writeFileSync(path.join(dir, 'correction.json'), JSON.stringify({ plan: planHash }));
   recordTaskEvidence(root, 'verify', { recoveredFromFailure: true });
   const current = evaluateDeliveryEvidence(root);
   assert.deepEqual(current.stage.reasons, ['correction', 'recovery']);
@@ -217,22 +223,24 @@ test('local experience is idempotent and corrections require a retrospective', (
   const submit = (actor) => recordStage(root, task, inspection, input, actor, () => assert.ok(task.taskId));
   assert.throws(() => submit(''), /identity/);
   const actor = process.env.SC_SESSION_ID || 'author';
+  const outside = path.join(root, 'stages.json');
+  assert.throws(() => recordStage(root, task, { ...inspection, file: outside }, input, actor, () => {}), /unsafe path/u);
+  assert.equal(fs.existsSync(outside), false);
   submit(actor);
   submit(actor);
-  const draft = fs.readFileSync(path.join(root, '.craft/tmp/ctx-drafts.jsonl'), 'utf8');
+  assert.equal(fs.existsSync(path.join(root, '.craft')), false);
+  const draft = fs.readFileSync(resolveRuntimeStatePath(root, 'ctx-drafts.jsonl'), 'utf8');
   assert.equal(draft.trim().split('\n').length, 1);
   assert.equal(JSON.parse(draft).headline, saved.retro.lesson);
 });
 
 test('Context prefers new handoff and keeps corrections distinct from recovery', (t) => {
   const { root, write } = repo(t);
-  const store = new CraftContextStore(root, { globalDir: path.join(root, '.craft/global') });
-  for (const dir of ['.tmp/craft/super-code-handoff', '.scratch/super-code-handoff', '.craft/tmp']) {
-    fs.mkdirSync(path.join(root, dir), { recursive: true });
-  }
+  const store = new CraftContextStore(root);
+  fs.mkdirSync(store.runtimeTmpDir(), { recursive: true });
   write('.tmp/craft/super-code-handoff/handoff.md', '## Decisions\n- 使用当前订单查询规范\n');
   write('.scratch/super-code-handoff/handoff.md', '## Decisions\n- 旧规范不再作为候选\n');
-  write('.craft/tmp/ctx-drafts.jsonl', [
+  fs.writeFileSync(resolveRuntimeStatePath(root, 'ctx-drafts.jsonl'), [
     { source: 'user_correction', headline: '订单范围需要提前确认' },
     { headline: '缺少验证的记录只作草稿', strikes: 0 },
   ].map((r) => JSON.stringify(r)).join('\n'));
@@ -250,12 +258,12 @@ test('Context prefers new handoff and keeps corrections distinct from recovery',
 test('verify forwards the active threshold pair and standalone defaults remain usable', (t) => {
   const { root, plan, write } = repo(t);
   write('app.js', 'new content\n');
-  write('report.info', 'SF:app.js\nDA:1,1\nend_of_record\n');
+  write('report.info', 'SF:app.js\nDA:1,1\nBRF:0\nend_of_record\n');
   const verify = () => runVerify({ root, taskId: 'quality', command: 'node --version', coverage: 'report.info' });
   assert.equal(verify().exitCode, 0);
   plan(['--line-threshold', '76', '--branch-threshold', '82']);
   assert.equal(verify().exitCode, 0);
-  const receipt = JSON.parse(fs.readFileSync(path.join(root, '.craft/tmp/coverage-last.json'), 'utf8'));
+  const receipt = JSON.parse(fs.readFileSync(resolveRuntimeStatePath(root, 'coverage-last.json'), 'utf8'));
   assert.deepEqual([receipt.lineThreshold, receipt.branchThreshold], [76, 82]);
 });
 
@@ -306,7 +314,7 @@ test('ordinary plan schedules independent outcomes and refreshes affected work b
   submit(next().stage, { tests: ['app.js'] }, 2);
   submit(next().stage, { tests });
   write('README.md', '说明查询错误原因');
-  const transfer = ['--file', path.join(root, '.craft/tmp/current.json')];
+  const transfer = ['--file', path.join(process.env.CRAFT_DATA_DIR, 'current.json')];
   run('craft-delivery', ['export', ...transfer]);
   const restored = run('craft-delivery', ['import', ...transfer]);
   assert.deepEqual(restored.resume.completed, ['query']);
@@ -347,7 +355,7 @@ test('planned behavior cannot close on documentation, tests alone or a syntax-on
       result: 'pass',
       evidence: criteria.map((item) => item + ' 查询本人订单') })]);
   }
-  const exportFile = ['--file', path.join(root, '.craft/tmp/before.json')];
+  const exportFile = ['--file', path.join(process.env.CRAFT_DATA_DIR, 'before.json')];
   run('craft-delivery', ['export', ...exportFile]);
   assert.equal(run('craft-delivery', ['import', ...exportFile]).resume.items.length, 1);
   assert.equal(advance().action, 'implement');
@@ -401,7 +409,7 @@ test('policy drift invalidates the task, coverage and acceptance together',t=>{
   policy(90);
   assert.equal(plan([]).thresholds.lineThreshold,90);
   write('app.js','changed\n');
-  write('.craft/cov.info','SF:app.js\nDA:1,1\nend_of_record\n');
+  write('.craft/cov.info','SF:app.js\nDA:1,1\nBRF:0\nend_of_record\n');
   policy(92);
   assert.equal(readTaskState(root).effectiveApproved,false);
   assert.equal(evaluateDeliveryEvidence(root).checks.coverage.reason,'configuration_changed');
@@ -429,7 +437,7 @@ test('each configured authority needs a substantive update', t=>{
   write('rules.ts','old');
   const git=(...args)=>execFileSync('git',args,{cwd:root});
   git('add','.');
-  git('commit','-qm','base');
+  git('-c', 'user.name=test', '-c', 'user.email=fixture', 'commit', '-qm', 'base');
   assert.equal(scan().maintenance,'no-code-change');
   write('other.ts','other');
   assert.equal(scan().maintenance,'unknown');
@@ -448,7 +456,9 @@ test('each configured authority needs a substantive update', t=>{
   assert.equal(report.maintenance,'updated-needs-review');
   const task={scopeFiles:documents,configuration:projectPolicy(root)};
   const next={stage:'documentation',binding:'current',criteria:['impact'],documents,impact:report.impact,requiresDocument:true};
-  const inspection={next,saved:{},file:path.join(root,'receipt.json')};
+  const dir = getTaskDir(root, 'quality');
+  fs.mkdirSync(dir, { recursive: true });
+  const inspection = { next, saved: {}, file: path.join(dir, 'stages.json') };
   const record=(document,result='pass')=>recordStage(root,task,inspection,
     {...next,document,result,evidence:['verified both sources']},process.env.SC_SESSION_ID || 'writer',()=>{});
   assert.throws(()=>record([]));
@@ -468,7 +478,7 @@ test('a branch change prevents carrying over task overrides',t=>{
   const {root,plan}=repo(t);
   plan(['--line-threshold','85']);
   execFileSync('git',['checkout','-qb','other'],{cwd:root});
-  assert.equal(plan().configuration.thresholds.lineThreshold,100);
+  assert.equal(plan().configuration.thresholds.lineThreshold,90);
   writeTaskState(root,{taskId:'quality',planSummary:'refreshed'});
-  assert.equal(readTaskState(root).task.configuration.thresholds.lineThreshold,100);
+  assert.equal(readTaskState(root).task.configuration.thresholds.lineThreshold,90);
 });

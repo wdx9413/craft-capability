@@ -1,6 +1,6 @@
 import type { CraftStore, JsonObject } from 'craft-common-store-local/store';
 import { payload, stableDigest } from 'craft-common-base/digest';
-import { repositoryFiles, repositoryPolicyDigest, repositoryPolicySnapshot, repositoryPolicySnapshotCurrent, repositoryRoot } from "./repository-files.ts";
+import { repositoryFiles, repositoryPolicyDigest, repositoryPolicySnapshot, repositoryPolicySnapshotCurrent, repositoryRoot, REPOSITORY_SELECTION_LIMITS } from "./repository-files.ts";
 import { basicAnalysis } from "./basic-analysis.ts";
 import { analyzeShell } from "./shell-analysis.ts";
 import { analyzeTypeScript, TYPESCRIPT_ANALYZER_VERSION, type TypeScriptFileUnit } from "./typescript-analysis.ts";
@@ -14,11 +14,12 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { configuredLspWorkerEnvironment, languageIdForFile, readTrustedLspConfig, type TrustedLspAdapter } from "./lsp-config.ts";
+import { configuredLspWorkerEnvironment, languageIdForFile, minimalLspEnv, readTrustedLspConfig, type TrustedLspAdapter } from "./lsp-config.ts";
 import { lspDocumentSymbolsDigest } from "./lsp-adapter.ts";
 import { CODEBASE_LSP_WORKER_FLAG } from "./lsp-worker.ts";
 import { stageLspSnapshotFiles } from "./lsp-snapshot-files.ts";
 import { ProjectAnalysisCache } from "./project-analysis-cache.ts";
+import { budgetExceeded } from "./graph-budget.ts";
 import { projectStorageDirectory } from 'craft-common-store-local/paths';
 import type { RepositoryContextFile, RepositoryFile } from "./repository-files.ts";
 import type { LspStdioRequest } from "./lsp-stdio-client.ts";
@@ -36,12 +37,12 @@ export interface RepositoryOnboardingPort {
   analyzeJava?: typeof analyzeJavaCheckpoint;
   analyzeLsp?: (request: LspStdioRequest, timeoutMs: number) => JsonObject;
 }
-// 14: repository file selection admits files up to 1 MiB and 24 MiB total, so
-// core/application/craft-service.ts is no longer dropped. Older indexes were
-// built without it (breaking every `declare module` augmentation) and must be
-// rebuilt rather than reused.
-const REPOSITORY_INDEX_POLICY = 14;
+// Older summaries lack bounded omission details and may contain implicit LSP results.
+const REPOSITORY_INDEX_POLICY = 15;
 const SEMANTIC_RETRY_DELAY_MS = 5 * 60 * 1_000;
+// Align cache listing with the repository selection limit (1500 files) with
+// headroom so a full selection never trips ProjectAnalysisCache.list's limit.
+export const ANALYSIS_CACHE_LIST_LIMIT = REPOSITORY_SELECTION_LIMITS.maxFiles * 2;
 
 function hasSemanticAdapterFailure(prior: JsonObject | null | undefined): boolean {
   const diagnostics = Array.isArray((prior?.summary as JsonObject | undefined)?.diagnostics)
@@ -91,7 +92,7 @@ function runConfiguredLsp(adapter: TrustedLspAdapter, files: readonly LspSourceF
       const entry = process.argv[1];
       if (!entry) throw new Error("worker_unavailable");
       const entryArgs = entry.endsWith(".ts") ? ["--experimental-strip-types", entry, CODEBASE_LSP_WORKER_FLAG] : [entry, CODEBASE_LSP_WORKER_FLAG];
-      const env = configuredLspWorkerEnvironment(adapter.language, join(projectStorageDirectory(service.store.paths, repositoryRootPath), "codebase"));
+      const env = minimalLspEnv(configuredLspWorkerEnvironment(adapter.language, join(projectStorageDirectory(service.store.paths, repositoryRootPath), "codebase")));
       const output = execFileSync(process.execPath, entryArgs, { cwd: root, input: JSON.stringify(request), encoding: "utf8", timeout: 120_000,
         maxBuffer: 96 * 1024 * 1024, shell: false, stdio: ["pipe", "pipe", "ignore"], env });
       result = JSON.parse(output) as JsonObject;
@@ -106,7 +107,16 @@ function runConfiguredLsp(adapter: TrustedLspAdapter, files: readonly LspSourceF
   } finally { rmSync(root, { recursive: true, force: true }); }
 }
 
-function typeScriptGraph(units: readonly TypeScriptFileUnit[], mode: string, reason: string): JsonObject {
+// An analyzer may report global truncation without marking every affected unit.
+// Counts in both places describe the same omissions, not two disjoint sets.
+function graphBudget(units: readonly JsonObject[], diagnostics: JsonObject) {
+  const count = (key: string) => Math.max(Number(diagnostics[key] ?? 0), units.reduce((sum, unit) => sum + Number(unit[key] ?? 0), 0));
+  const omitted_nodes = count("omitted_nodes"), omitted_edges = count("omitted_edges");
+  return { omitted_nodes, omitted_edges, budget_limited: diagnostics.budget_limited === true || omitted_nodes > 0 || omitted_edges > 0
+    || units.some(unit => unit.budget_limited === true) };
+}
+
+function typeScriptGraph(units: readonly TypeScriptFileUnit[], mode: string, reason: string, diagnostics: JsonObject = {}): JsonObject {
   const nodes = units.flatMap(unit => unit.nodes), edges = units.flatMap(unit => unit.edges);
   const sum = (field: "unresolved_relations" | "external_references" | "unresolved_type_references" | "unresolved_heritage" | "unresolved_imports" | "unresolved_calls" | "local_type_parameters" | "computed_invocations" | "inline_invocations"): number =>
     units.reduce((total, unit) => total + Number(unit[field] ?? 0), 0);
@@ -118,8 +128,8 @@ function typeScriptGraph(units: readonly TypeScriptFileUnit[], mode: string, rea
       inline_invocations: sum("inline_invocations"),
       // Samples live per file; union them so the merged graph still reports them.
       unresolved_call_samples: [...new Set(units.flatMap((unit) => unit.unresolved_call_samples ?? []))].sort().slice(0, 20),
-      external_references: sum("external_references"), omitted_nodes: 0, omitted_edges: 0,
-      budget_limited: units.some(unit => unit.budget_limited), selected_file_count: units.length, incremental_mode: mode, incremental_reason: reason } };
+      external_references: sum("external_references"), ...graphBudget(units, diagnostics),
+      selected_file_count: units.length, incremental_mode: mode, incremental_reason: reason } };
 }
 
 function typeScriptCacheId(workspaceId: string, path: string): string {
@@ -132,32 +142,42 @@ function javaCacheId(workspaceId: string, path: string): string {
   return `codebase_java_file_${stableDigest({ workspaceId, path }).slice(-24)}`;
 }
 function analysisCacheRecords(cache: ProjectAnalysisCache, store: CraftStore, kind: string, workspaceId: string, limit: number): JsonObject[] {
-  const project = cache.list(kind, limit), projectIds = new Set(project.map(item => String(item.id)));
+  let project: JsonObject[];
+  try { project = cache.list(kind, limit); }
+  catch (error) {
+    if (!/cache exceeds requested limit/iu.test(error instanceof Error ? error.message : String(error))) throw error;
+    // Stale or legacy cache files may outnumber the current selection budget;
+    // never abort repository onboarding because the cache is large.
+    try { project = cache.list(kind, 10_000); } catch { project = []; }
+  }
+  const projectIds = new Set(project.map(item => String(item.id)));
   const legacy = store.list(kind, limit, item => item.workspace_id === workspaceId).filter(item => !projectIds.has(String(item.id)));
   return [...legacy, ...project];
 }
 function removeLegacyAnalysisCache(store: CraftStore, kind: string, workspaceId: string): void {
   for (const record of store.list(kind, 10_000, item => item.workspace_id === workspaceId)) store.remove(kind, String(record.id));
 }
-function pythonGraph(units: readonly PythonFileUnit[], mode: string, reason: string, parsedFileCount = mode === "reuse" ? 0 : units.length,
-  reusedFileCount = mode === "reuse" ? units.length : 0): JsonObject {
+/** Propagate the analyzer's truthful truncation/budget fields instead of overriding them. */
+export function pythonGraph(units: readonly PythonFileUnit[], mode: string, reason: string, parsedFileCount = mode === "reuse" ? 0 : units.length,
+  reusedFileCount = mode === "reuse" ? units.length : 0, diagnostics: JsonObject = {}): JsonObject {
   return { format: "craft-static-analysis-v1", analyzer: units[0]!.analyzer, analyzer_version: units[0]!.analyzer_version,
     nodes: units.flatMap(unit => unit.nodes), edges: units.flatMap(unit => unit.edges), diagnostics: {
+      ...diagnostics,
       unresolved_calls: units.reduce((sum, unit) => sum + unit.unresolved_calls, 0),
       unresolved_imports: units.reduce((sum, unit) => sum + unit.unresolved_imports, 0),
       unresolved_relations: units.reduce((sum, unit) => sum + unit.unresolved_relations, 0),
-      omitted_nodes: 0, omitted_edges: 0, budget_limited: false, incremental_mode: mode, incremental_reason: reason,
+      ...graphBudget(units, diagnostics),
+      incremental_mode: mode, incremental_reason: reason,
       parsed_file_count: parsedFileCount, reused_file_count: reusedFileCount,
     } };
 }
-function javaGraph(units: readonly JavaFileUnit[], mode: string, reason: string, parsedFileCount = mode === "reuse" ? 0 : units.length,
+export function javaGraph(units: readonly JavaFileUnit[], mode: string, reason: string, parsedFileCount = mode === "reuse" ? 0 : units.length,
   reusedFileCount = mode === "reuse" ? units.length : 0, diagnostics: JsonObject = {}): JsonObject {
   return { format: "craft-static-analysis-v1", analyzer: "jdk-compiler-tree", analyzer_version: units[0]!.analyzer_version,
     nodes: units.flatMap(unit => unit.nodes), edges: units.flatMap(unit => unit.edges), diagnostics: {
       ...diagnostics, unresolved_calls: units.reduce((sum, unit) => sum + unit.unresolved_calls, 0),
       unresolved_imports: units.reduce((sum, unit) => sum + unit.unresolved_imports, 0),
-      omitted_nodes: units.reduce((sum, unit) => sum + (unit.budget_limited ? 1 : 0), 0), omitted_edges: 0,
-      budget_limited: units.some(unit => unit.budget_limited), incremental_mode: mode, incremental_reason: reason,
+      ...graphBudget(units, diagnostics), incremental_mode: mode, incremental_reason: reason,
       parsed_file_count: parsedFileCount, reused_file_count: reusedFileCount,
       graph_unit_rebuild_count: parsedFileCount, graph_unit_reuse_count: reusedFileCount,
     } };
@@ -165,7 +185,16 @@ function javaGraph(units: readonly JavaFileUnit[], mode: string, reason: string,
 
 /** Same real worktree + same data space yields the same identity across all Hosts. */
 export function ensureRepository(service: RepositoryOnboardingPort, args: JsonObject): JsonObject {
-  return ensureRepositoryAttempt(service, args, 0);
+  try {
+    const result = ensureRepositoryAttempt(service, args, 0);
+    const summary = result.summary as JsonObject | undefined;
+    if (summary?.budget_limited === true) return { ...result, partial: true, budget_limited: true, reason: "budget_exceeded" };
+    return result;
+  } catch (error) {
+    const partial = budgetExceeded(error);
+    if (!partial) throw error;
+    return partial;
+  }
 }
 
 function ensureRepositoryAttempt(service: RepositoryOnboardingPort, args: JsonObject, sourceRetry: number): JsonObject {
@@ -175,8 +204,9 @@ function ensureRepositoryAttempt(service: RepositoryOnboardingPort, args: JsonOb
   if (!isRepository) return { ...base, status: "skipped", reason: "not_repository" };
   if (args.index_depth !== undefined && !["basic", "semantic"].includes(String(args.index_depth))) throw new Error("index_depth must be basic or semantic");
   if (service.store.find("codebase_activation", `codebase_activation_${workspaceId}`)?.status === "disabled") return { ...base, status: "disabled", reason: "project_opt_out" };
-  const lspConfig = readTrustedLspConfig(service.store.paths.configDir);
   const depth = args.index_depth ?? "basic";
+  const lspEnabled = depth === "semantic" && args.lsp === true;
+  const lspConfig = lspEnabled ? readTrustedLspConfig(service.store.paths.configDir) : { digest: "disabled", adapters: [], diagnostics: [] };
   const stateId = `${workspaceId}_${depth}`;
   const priorState = service.store.find("codebase_repository_state", stateId);
   const policySnapshot = repositoryPolicySnapshot(root);
@@ -197,10 +227,16 @@ function ensureRepositoryAttempt(service: RepositoryOnboardingPort, args: JsonOb
     const summary = priorState.summary as JsonObject;
     if (!priorState.checkpoint_id) service.store.save("codebase_repository_state", stateId, { ...priorState, checkpoint_id: priorCheckpointId });
     return { ...base, status: "ready", index_id: priorState.index_id, checkpoint_id: priorCheckpointId, index_depth: depth,
-      reused: true, omitted_files: summary.omitted_files ?? 0, omitted_by_language: summary.omitted_by_language ?? {}, summary };
+      reused: true, omitted_files: summary.omitted_files ?? 0, omitted_file_details: summary.omitted_file_details ?? [], omitted_file_count: summary.omitted_files ?? 0,
+      omitted_files_truncated: summary.omitted_files_truncated, omitted_by_language: summary.omitted_by_language, omitted_by_reason: summary.omitted_by_reason,
+      omitted_paths: summary.omitted_paths, omitted_paths_truncated: summary.omitted_paths_truncated, summary };
   }
   const analysisCache = new ProjectAnalysisCache(root, workspaceId, service.store.paths);
   const selected = repositoryFiles(root);
+  // Existing kernel callers consume omitted_files as a count; keep the bounded detail additive.
+  const selection = { omitted_files: selected.omitted, omitted_file_details: selected.omitted_files, omitted_file_count: selected.omitted, omitted_files_truncated: selected.omitted_files_truncated,
+    omitted_by_language: selected.omitted_by_language, omitted_by_reason: selected.omitted_by_reason,
+    omitted_paths: selected.omitted_paths, omitted_paths_truncated: selected.omitted_paths_truncated };
   const hasGoLspAdapter = lspConfig.adapters.some(adapter => adapter.language === "go");
   const workspaceContextFiles = args.index_depth === "semantic" && hasGoLspAdapter && selected.files.some(file => file.language === "go")
     ? selected.context_files : [];
@@ -227,7 +263,7 @@ function ensureRepositoryAttempt(service: RepositoryOnboardingPort, args: JsonOb
       && prior.repository_policy_digest === currentPolicyDigest
       && cachedIndex?.status === "ready" && repositoryStateReusable(prior) && repositoryPolicySnapshotCurrent(policySnapshot)) {
       service.store.save("codebase_repository_state", stateId, { ...prior, repository_policy_digest: currentPolicyDigest });
-      return { ...base, status: "ready", index_id: prior.index_id, checkpoint_id: checkpointId, index_depth: depth, reused: true, omitted_files: selected.omitted, omitted_by_language: selected.omitted_by_language, summary: prior.summary };
+      return { ...base, status: "ready", index_id: prior.index_id, checkpoint_id: checkpointId, index_depth: depth, reused: true, ...selection, summary: prior.summary };
     }
   }
   // Parsing and per-file cache publication must not retain the checkpoint/index
@@ -253,12 +289,12 @@ function ensureRepositoryAttempt(service: RepositoryOnboardingPort, args: JsonOb
   let cachedPythonUnits: PythonFileUnit[] = [];
   let cachedJavaUnits: JavaFileUnit[] = [];
   if (depth === "semantic") {
-    cachedTypeScriptUnits = analysisCacheRecords(analysisCache, service.store, "codebase_semantic_file_analysis", workspaceId, 1_000) as TypeScriptFileUnit[];
-    cachedPythonUnits = analysisCacheRecords(analysisCache, service.store, "codebase_python_file_analysis", workspaceId, 1_000) as PythonFileUnit[];
-    cachedJavaUnits = analysisCacheRecords(analysisCache, service.store, "codebase_java_file_analysis", workspaceId, 2_000) as JavaFileUnit[];
+    cachedTypeScriptUnits = analysisCacheRecords(analysisCache, service.store, "codebase_semantic_file_analysis", workspaceId, ANALYSIS_CACHE_LIST_LIMIT) as TypeScriptFileUnit[];
+    cachedPythonUnits = analysisCacheRecords(analysisCache, service.store, "codebase_python_file_analysis", workspaceId, ANALYSIS_CACHE_LIST_LIMIT) as PythonFileUnit[];
+    cachedJavaUnits = analysisCacheRecords(analysisCache, service.store, "codebase_java_file_analysis", workspaceId, ANALYSIS_CACHE_LIST_LIMIT) as JavaFileUnit[];
   }
-  const cachedLspFileUnits = depth === "semantic"
-    ? analysisCacheRecords(analysisCache, service.store, "codebase_lsp_file_analysis", workspaceId, 1_000) : [];
+  const cachedLspFileUnits = lspEnabled
+    ? analysisCacheRecords(analysisCache, service.store, "codebase_lsp_file_analysis", workspaceId, ANALYSIS_CACHE_LIST_LIMIT) : [];
   if (selected.state === "ready" && depth === "semantic") {
     degraded.push(...lspConfig.diagnostics);
     if (hasGoLspAdapter && selected.files.some(file => file.language === "go") && selected.context_files_omitted > 0)
@@ -348,14 +384,14 @@ function ensureRepositoryAttempt(service: RepositoryOnboardingPort, args: JsonOb
               tsAnalysis = { ...full, diagnostics: { ...(full.diagnostics as JsonObject), incremental_mode: "full", incremental_reason: "incremental_result_incomplete" } };
             } else {
               semanticFileUnits = files.map(file => refreshed.get(file.path) ?? cachedByPath.get(file.path)!);
-              tsAnalysis = typeScriptGraph(semanticFileUnits, plan.mode, plan.reason);
+              tsAnalysis = typeScriptGraph(semanticFileUnits, plan.mode, plan.reason, partial.diagnostics as JsonObject);
             }
           }
         } else {
           const full = (service.analyzeTypeScript ?? analyzeTypeScript)(files, { include_file_units: true });
           semanticFileUnits = (full.file_units ?? []) as TypeScriptFileUnit[];
           tsAnalysis = semanticFileUnits.length === files.length
-            ? typeScriptGraph(semanticFileUnits, "full", plan.reason)
+            ? typeScriptGraph(semanticFileUnits, "full", plan.reason, full.diagnostics as JsonObject)
             : { ...full, diagnostics: { ...(full.diagnostics as JsonObject), incremental_mode: "full", incremental_reason: plan.reason } };
         }
         const { file_units: _fileUnits, ...importableAnalysis } = tsAnalysis;
@@ -366,100 +402,127 @@ function ensureRepositoryAttempt(service: RepositoryOnboardingPort, args: JsonOb
         // `degraded` state: the evaluation then measured a partial graph and
         // reported missing callers with no clue why. Keep the failure bounded
         // but make its cause observable.
-        degraded.push({ language: "typescript", status: "unavailable", reason: "analysis_failed",
-          detail: error instanceof Error ? error.message : String(error) });
+        const detail = error instanceof Error ? error.message : String(error);
+        if (/budget/iu.test(detail)) {
+          degraded.push({ language: "typescript", status: "partial", reason: "input_budget_exceeded", budget_limited: true, detail });
+        } else {
+          degraded.push({ language: "typescript", status: "unavailable", reason: "analysis_failed", detail });
+        }
       }
     }
     if (pythonFiles.length) {
-      const cached = cachedPythonUnits;
-      const plan = planPythonIncremental(pythonFiles, cached);
-      if (plan.mode === "reuse") {
-        pythonFileUnits = cached;
-        semanticAnalyses.push(pythonGraph(pythonFileUnits, plan.mode, plan.reason));
-      } else if (plan.mode === "incremental") {
-        const reused = new Set(plan.reused_paths);
-        const partial = (service.analyzePython ?? analyzePythonCheckpoint)(pythonFiles, { includePaths: plan.affected_paths, includeFileUnits: true,
-          cachedFileUnits: cached.filter(unit => reused.has(String(unit.path))) });
-        const units = partial.analysis?.file_units;
-        const expectedVersion = String((cached[0] as JsonObject).analyzer_version);
-        const unitPaths = Array.isArray(units) ? new Set(units.map(unit => String(unit.path))) : new Set<string>();
-        const completeUnits = Array.isArray(units) && unitPaths.size === pythonFiles.length
-          && pythonFiles.every(file => unitPaths.has(file.path));
-        const unitVersionChanged = Array.isArray(units) && units.some(unit => unit.analyzer_version !== expectedVersion);
-        const analyzerCompletedFullFallback = (partial.analysis?.diagnostics as JsonObject | undefined)?.incremental_mode === "full" && completeUnits;
-        if (!partial.analysis || !Array.isArray(units) || (partial.analysis.diagnostics as JsonObject | undefined)?.budget_limited === true
-          || units.some(unit => unit.budget_limited !== false) || ((unitVersionChanged || analyzerCompletedFullFallback) && !completeUnits)) {
+      const pythonDiagnostic = (diagnostic: JsonObject | undefined): JsonObject => {
+        const reason = String(diagnostic?.reason ?? "");
+        return diagnostic && /budget/iu.test(reason) ? { ...diagnostic, budget_limited: true } : (diagnostic ?? { language: "python", status: "unavailable", reason: "analysis_empty_or_missing_file_units" });
+      };
+      try {
+        const cached = cachedPythonUnits;
+        const plan = planPythonIncremental(pythonFiles, cached);
+        if (plan.mode === "reuse") {
+          pythonFileUnits = cached;
+          semanticAnalyses.push(pythonGraph(pythonFileUnits, plan.mode, plan.reason));
+        } else if (plan.mode === "incremental") {
+          const reused = new Set(plan.reused_paths);
+          const partial = (service.analyzePython ?? analyzePythonCheckpoint)(pythonFiles, { includePaths: plan.affected_paths, includeFileUnits: true,
+            cachedFileUnits: cached.filter(unit => reused.has(String(unit.path))) });
+          const units = partial.analysis?.file_units;
+          const partialDiagnostics = (partial.analysis?.diagnostics as JsonObject | undefined) ?? {};
+          const expectedVersion = String((cached[0] as JsonObject).analyzer_version);
+          const unitPaths = Array.isArray(units) ? new Set(units.map(unit => String(unit.path))) : new Set<string>();
+          const completeUnits = Array.isArray(units) && unitPaths.size === pythonFiles.length
+            && pythonFiles.every(file => unitPaths.has(file.path));
+          const unitVersionChanged = Array.isArray(units) && units.some(unit => unit.analyzer_version !== expectedVersion);
+          const analyzerCompletedFullFallback = partialDiagnostics.incremental_mode === "full" && completeUnits;
+          if (!partial.analysis || !Array.isArray(units) || partialDiagnostics.budget_limited === true
+            || units.some(unit => unit.budget_limited !== false) || ((unitVersionChanged || analyzerCompletedFullFallback) && !completeUnits)) {
+            const full = (service.analyzePython ?? analyzePythonCheckpoint)(pythonFiles, { includeFileUnits: true });
+            if (full.analysis && Array.isArray(full.analysis.file_units) && full.analysis.file_units.length > 0) {
+              pythonFileUnits = full.analysis.file_units as PythonFileUnit[];
+              semanticAnalyses.push(pythonGraph(pythonFileUnits, "full", "incremental_result_incomplete_or_analyzer_changed", undefined, undefined, full.analysis.diagnostics as JsonObject));
+            } else if (full.analysis && Array.isArray(full.analysis.nodes) && full.analysis.nodes.length > 0) semanticAnalyses.push(full.analysis);
+            else if (!full.diagnostic) degraded.push({ language: "python", status: "unavailable", reason: "analysis_empty_or_missing_file_units" });
+            if (full.diagnostic) degraded.push(pythonDiagnostic(full.diagnostic));
+          } else if (completeUnits && (unitVersionChanged || analyzerCompletedFullFallback)) {
+            pythonFileUnits = units as PythonFileUnit[];
+            semanticAnalyses.push(pythonGraph(pythonFileUnits, "full", String(partialDiagnostics.incremental_reason ?? "analyzer_version_changed"), undefined, undefined, partialDiagnostics));
+          } else {
+            const refreshed = new Map((units as PythonFileUnit[]).map(unit => [unit.path, unit]));
+            pythonFileUnits = pythonFiles.map(file => refreshed.get(file.path) ?? cached.find(unit => unit.path === file.path) as PythonFileUnit);
+            const incrementalUsed = partialDiagnostics.incremental_mode === "incremental";
+            semanticAnalyses.push(pythonGraph(pythonFileUnits, incrementalUsed ? plan.mode : "full",
+              incrementalUsed ? plan.reason : "analyzer_did_not_confirm_incremental_reuse",
+              incrementalUsed ? plan.affected_paths.length : pythonFiles.length,
+              incrementalUsed ? plan.reused_paths.length : 0, partialDiagnostics));
+          }
+        } else {
           const full = (service.analyzePython ?? analyzePythonCheckpoint)(pythonFiles, { includeFileUnits: true });
           if (full.analysis && Array.isArray(full.analysis.file_units) && full.analysis.file_units.length > 0) {
             pythonFileUnits = full.analysis.file_units as PythonFileUnit[];
-            semanticAnalyses.push(pythonGraph(pythonFileUnits, "full", "incremental_result_incomplete_or_analyzer_changed"));
+            semanticAnalyses.push(pythonGraph(pythonFileUnits, "full", plan.reason, undefined, undefined, full.analysis.diagnostics as JsonObject));
           } else if (full.analysis && Array.isArray(full.analysis.nodes) && full.analysis.nodes.length > 0) semanticAnalyses.push(full.analysis);
-          else degraded.push({ language: "python", status: "unavailable", reason: "analysis_empty_or_missing_file_units" });
-          if (full.diagnostic) degraded.push(full.diagnostic);
-        } else if (completeUnits && (unitVersionChanged || analyzerCompletedFullFallback)) {
-          pythonFileUnits = units as PythonFileUnit[];
-          semanticAnalyses.push(pythonGraph(pythonFileUnits, "full", String((partial.analysis.diagnostics as JsonObject | undefined)?.incremental_reason ?? "analyzer_version_changed")));
-        } else {
-          const refreshed = new Map((units as PythonFileUnit[]).map(unit => [unit.path, unit]));
-          pythonFileUnits = pythonFiles.map(file => refreshed.get(file.path) ?? cached.find(unit => unit.path === file.path) as PythonFileUnit);
-          const incrementalUsed = (partial.analysis.diagnostics as JsonObject | undefined)?.incremental_mode === "incremental";
-          semanticAnalyses.push(pythonGraph(pythonFileUnits, incrementalUsed ? plan.mode : "full",
-            incrementalUsed ? plan.reason : "analyzer_did_not_confirm_incremental_reuse",
-            incrementalUsed ? plan.affected_paths.length : pythonFiles.length,
-            incrementalUsed ? plan.reused_paths.length : 0));
+          else if (!full.diagnostic) degraded.push({ language: "python", status: "unavailable", reason: "analysis_empty_or_missing_file_units" });
+          if (full.diagnostic) degraded.push(pythonDiagnostic(full.diagnostic));
         }
-      } else {
-        const full = (service.analyzePython ?? analyzePythonCheckpoint)(pythonFiles, { includeFileUnits: true });
-        if (full.analysis && Array.isArray(full.analysis.file_units) && full.analysis.file_units.length > 0) {
-          pythonFileUnits = full.analysis.file_units as PythonFileUnit[];
-          semanticAnalyses.push(pythonGraph(pythonFileUnits, "full", plan.reason));
-        } else if (full.analysis && Array.isArray(full.analysis.nodes) && full.analysis.nodes.length > 0) semanticAnalyses.push(full.analysis);
-        else degraded.push({ language: "python", status: "unavailable", reason: "analysis_empty_or_missing_file_units" });
-        if (full.diagnostic) degraded.push(full.diagnostic);
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        degraded.push(/budget/iu.test(detail)
+          ? { language: "python", status: "partial", reason: "input_budget_exceeded", budget_limited: true, detail }
+          : { language: "python", status: "unavailable", reason: "analysis_failed", detail });
       }
     }
     if (javaFiles.length) {
-      const analyze = (includePaths: readonly string[]) => (service.analyzeJava ?? analyzeJavaCheckpoint)(javaFiles, { includePaths });
-      const completeUnits = (units: unknown, paths: readonly string[]): units is JavaFileUnit[] => Array.isArray(units)
-        && units.length === paths.length && new Set(units.map(unit => String((unit as JsonObject).path))).size === paths.length
-        && paths.every(path => units.some(unit => (unit as JsonObject).path === path));
-      const publishFull = (reason: string): boolean => {
-        const full = analyze(javaFiles.map(file => file.path));
-        const units = full.analysis?.file_units;
-        if (full.analysis && completeUnits(units, javaFiles.map(file => file.path)) && units!.length > 0) {
-          javaFileUnits = units;
-          semanticAnalyses.push(javaGraph(javaFileUnits, "full", reason, undefined, undefined, full.analysis.diagnostics as JsonObject));
-          return true;
-        }
-        if (full.analysis && Array.isArray(full.analysis.nodes) && full.analysis.nodes.length > 0 && Array.isArray(full.analysis.edges)) {
-          const { file_units: _units, ...graph } = full.analysis;
-          semanticAnalyses.push(graph);
-          return true;
-        }
-        if (full.diagnostic) degraded.push(full.diagnostic);
-        return false;
+      const javaDiagnostic = (diagnostic: JsonObject | undefined): JsonObject => {
+        const reason = String(diagnostic?.reason ?? "");
+        return diagnostic && /budget/iu.test(reason) ? { ...diagnostic, budget_limited: true } : (diagnostic ?? { language: "java", status: "unavailable", reason: "analysis_empty_or_invalid" });
       };
-      const plan = planJavaIncremental(javaFiles, cachedJavaUnits, JAVA_ANALYZER_VERSION);
-      if (plan.mode === "reuse") {
-        javaFileUnits = cachedJavaUnits;
-        semanticAnalyses.push(javaGraph(javaFileUnits, plan.mode, plan.reason));
-      } else if (plan.mode === "incremental") {
-        const partial = analyze(plan.affected_paths);
-        const refreshed = partial.analysis?.file_units;
-        const completeAffected = completeUnits(refreshed, plan.affected_paths);
-        const refreshedByPath = new Map((completeAffected ? refreshed : []).map(unit => [unit.path, unit]));
-        const cachedByPath = new Map(cachedJavaUnits.map(unit => [unit.path, unit]));
-        const combined = javaFiles.map(file => refreshedByPath.get(file.path) ?? cachedByPath.get(file.path)).filter(Boolean) as JavaFileUnit[];
-        const unmappedCompilerErrors = Number((partial.analysis?.diagnostics as JsonObject | undefined)?.unmapped_compiler_errors ?? 0);
-        if (!partial.analysis || !completeAffected || combined.length !== javaFiles.length
-          || unmappedCompilerErrors > 0 || plan.affected_paths.some(path => refreshedByPath.get(path)?.budget_limited)) {
-          if (!publishFull("incremental_result_incomplete_or_unsafe")) degraded.push(partial.diagnostic ?? { language: "java", status: "unavailable", reason: "analysis_empty_or_invalid" });
-        } else {
-          javaFileUnits = combined;
-          semanticAnalyses.push(javaGraph(javaFileUnits, plan.mode, plan.reason, plan.affected_paths.length, plan.reused_paths.length,
-            partial.analysis.diagnostics as JsonObject));
-        }
-      } else if (!publishFull(plan.reason)) degraded.push({ language: "java", status: "unavailable", reason: "analysis_empty_or_invalid" });
+      try {
+        const analyze = (includePaths: readonly string[]) => (service.analyzeJava ?? analyzeJavaCheckpoint)(javaFiles, { includePaths });
+        const completeUnits = (units: unknown, paths: readonly string[]): units is JavaFileUnit[] => Array.isArray(units)
+          && units.length === paths.length && new Set(units.map(unit => String((unit as JsonObject).path))).size === paths.length
+          && paths.every(path => units.some(unit => (unit as JsonObject).path === path));
+        const publishFull = (reason: string): boolean => {
+          const full = analyze(javaFiles.map(file => file.path));
+          const units = full.analysis?.file_units;
+          if (full.analysis && completeUnits(units, javaFiles.map(file => file.path)) && units!.length > 0) {
+            javaFileUnits = units;
+            semanticAnalyses.push(javaGraph(javaFileUnits, "full", reason, undefined, undefined, full.analysis.diagnostics as JsonObject));
+            return true;
+          }
+          if (full.analysis && Array.isArray(full.analysis.nodes) && full.analysis.nodes.length > 0 && Array.isArray(full.analysis.edges)) {
+            const { file_units: _units, ...graph } = full.analysis;
+            semanticAnalyses.push(graph);
+            return true;
+          }
+          if (full.diagnostic) degraded.push(javaDiagnostic(full.diagnostic));
+          return false;
+        };
+        const plan = planJavaIncremental(javaFiles, cachedJavaUnits, JAVA_ANALYZER_VERSION);
+        if (plan.mode === "reuse") {
+          javaFileUnits = cachedJavaUnits;
+          semanticAnalyses.push(javaGraph(javaFileUnits, plan.mode, plan.reason));
+        } else if (plan.mode === "incremental") {
+          const partial = analyze(plan.affected_paths);
+          const refreshed = partial.analysis?.file_units;
+          const completeAffected = completeUnits(refreshed, plan.affected_paths);
+          const refreshedByPath = new Map((completeAffected ? refreshed : []).map(unit => [unit.path, unit]));
+          const cachedByPath = new Map(cachedJavaUnits.map(unit => [unit.path, unit]));
+          const combined = javaFiles.map(file => refreshedByPath.get(file.path) ?? cachedByPath.get(file.path)).filter(Boolean) as JavaFileUnit[];
+          const unmappedCompilerErrors = Number((partial.analysis?.diagnostics as JsonObject | undefined)?.unmapped_compiler_errors ?? 0);
+          if (!partial.analysis || !completeAffected || combined.length !== javaFiles.length
+            || unmappedCompilerErrors > 0 || plan.affected_paths.some(path => refreshedByPath.get(path)?.budget_limited)) {
+            if (!publishFull("incremental_result_incomplete_or_unsafe")) degraded.push(javaDiagnostic(partial.diagnostic));
+          } else {
+            javaFileUnits = combined;
+            semanticAnalyses.push(javaGraph(javaFileUnits, plan.mode, plan.reason, plan.affected_paths.length, plan.reused_paths.length,
+              partial.analysis.diagnostics as JsonObject));
+          }
+        } else if (!publishFull(plan.reason)) degraded.push({ language: "java", status: "unavailable", reason: "analysis_empty_or_invalid" });
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        degraded.push(/budget/iu.test(detail)
+          ? { language: "java", status: "partial", reason: "input_budget_exceeded", budget_limited: true, detail }
+          : { language: "java", status: "unavailable", reason: "analysis_failed", detail });
+      }
     }
   }
   const analysis = selected.state !== "ready" || selected.files.length === 0 ? undefined
@@ -477,7 +540,7 @@ function ensureRepositoryAttempt(service: RepositoryOnboardingPort, args: JsonOb
     if (activation?.status === "disabled") return { ...base, status: "disabled", reason: "project_opt_out" };
     if (selected.state === "disabled") return { ...base, status: "disabled", reason: "project_opt_out" };
     const old = service.store.find("workspace", workspaceId);
-    if (!old && !includes.length) return { ...base, status: "empty", omitted_files: selected.omitted, omitted_by_language: selected.omitted_by_language };
+    if (!old && !includes.length) return { ...base, status: "empty", ...selection };
     if (!old) service.workspaceOpen({ workspace_id: workspaceId, root_path: root, include_paths: includes, name: root, snapshot_storage: "project_codebase" });
     else if (JSON.stringify(old.include_paths) !== JSON.stringify(includes) || old.snapshot_storage !== "project_codebase")
       service.store.save("workspace", workspaceId, { ...payload(old), include_paths: includes, snapshot_storage: "project_codebase" });
@@ -511,7 +574,7 @@ function ensureRepositoryAttempt(service: RepositoryOnboardingPort, args: JsonOb
       }
     }
     const workspace = service.store.get("workspace", workspaceId);
-    if (!includes.length) return { ...base, status: "empty", checkpoint_id: workspace.latest_checkpoint_id, omitted_files: selected.omitted, omitted_by_language: selected.omitted_by_language };
+    if (!includes.length) return { ...base, status: "empty", checkpoint_id: workspace.latest_checkpoint_id, ...selection };
     const checkpointId = String(workspace.latest_checkpoint_id);
     if (workspaceContextFiles.length) {
       const checkpoint = service.store.get("workspace_checkpoint", checkpointId);
@@ -531,12 +594,11 @@ function ensureRepositoryAttempt(service: RepositoryOnboardingPort, args: JsonOb
     const index = built.index as JsonObject;
     const details = index.analysis as JsonObject;
     const rawDiagnostics = analysis?.diagnostics ?? index.diagnostics;
-    const diagnostics = Array.isArray(rawDiagnostics) ? rawDiagnostics : [rawDiagnostics];
+    const diagnostics = Array.isArray(rawDiagnostics) ? rawDiagnostics : rawDiagnostics ? [rawDiagnostics] : [];
     if (!analysis) diagnostics.push(...degraded);
     const summary = { analyzer: details.analyzer, certainty: details.certainty, supported_file_count: details.supported_file_count, unsupported_file_count: details.unsupported_file_count,
-      omitted_files: selected.omitted, omitted_by_language: selected.omitted_by_language, diagnostic_count: diagnostics.length, diagnostics: diagnostics.slice(0, 10) };
-      // A dropped file is a resolution hazard, not just a headcount. Surface why.
-      (summary as JsonObject).omitted_by_reason = selected.omitted_by_reason;
+      ...selection,
+      budget_limited: diagnostics.some(item => item.budget_limited === true), diagnostic_count: diagnostics.length, diagnostics: diagnostics.slice(0, 10) };
     service.store.transaction(() => {
       const current = service.store.get("workspace", workspaceId);
       if (current.version !== workspace.version || current.latest_checkpoint_id !== checkpointId)
@@ -549,7 +611,9 @@ function ensureRepositoryAttempt(service: RepositoryOnboardingPort, args: JsonOb
       ...(semanticAdapterFailed ? { semantic_retry_after: new Date(Date.now() + SEMANTIC_RETRY_DELAY_MS).toISOString() } : {}),
       ...(depth === "semantic" ? { typescript_path_set_digest: typeScriptPathSetDigest } : {}) });
     });
-    if (depth === "semantic" && semanticFileUnits.length === semanticFiles.length) {
+    // Never promote globally truncated graphs to a complete per-file cache.
+    const cacheable = depth === "semantic" && !summary.budget_limited;
+    if (cacheable && semanticFileUnits.length === semanticFiles.length) {
       const cacheableUnits = semanticFileUnits.filter(unit => unit.budget_limited === false);
       const livePaths = new Set(cacheableUnits.map(unit => unit.path));
       const oldUnits = cachedTypeScriptUnits;
@@ -563,7 +627,7 @@ function ensureRepositoryAttempt(service: RepositoryOnboardingPort, args: JsonOb
       }
       removeLegacyAnalysisCache(service.store, "codebase_semantic_file_analysis", workspaceId);
     }
-    if (depth === "semantic" && pythonFileUnits.length === pythonFiles.length && pythonFileUnits.every(unit => unit.budget_limited === false)) {
+    if (cacheable && pythonFileUnits.length === pythonFiles.length && pythonFileUnits.every(unit => unit.budget_limited === false)) {
       const livePaths = new Set(pythonFileUnits.map(unit => unit.path));
       const oldUnits = cachedPythonUnits;
       const oldByPath = new Map(oldUnits.map(unit => [unit.path, unit]));
@@ -576,7 +640,7 @@ function ensureRepositoryAttempt(service: RepositoryOnboardingPort, args: JsonOb
       }
       removeLegacyAnalysisCache(service.store, "codebase_python_file_analysis", workspaceId);
     }
-    if (depth === "semantic" && javaFileUnits.length === javaFiles.length && javaFileUnits.every(unit => unit.budget_limited === false)) {
+    if (cacheable && javaFileUnits.length === javaFiles.length && javaFileUnits.every(unit => unit.budget_limited === false)) {
       const livePaths = new Set(javaFileUnits.map(unit => unit.path));
       const oldUnits = cachedJavaUnits;
       const oldByPath = new Map(oldUnits.map(unit => [unit.path, unit]));
@@ -589,8 +653,7 @@ function ensureRepositoryAttempt(service: RepositoryOnboardingPort, args: JsonOb
       }
       removeLegacyAnalysisCache(service.store, "codebase_java_file_analysis", workspaceId);
     }
-    if (depth === "semantic") {
-      const configuredLanguages = new Set(lspConfig.adapters.map(adapter => adapter.language));
+    if (cacheable && lspEnabled) {
       const livePaths = new Set(selected.files.map(file => `${languageIdForFile(file.path) ?? ""}\0${file.path}`));
       for (const oldUnit of cachedLspFileUnits) {
         if (!configuredLanguages.has(String(oldUnit.language)) || !livePaths.has(`${String(oldUnit.language)}\0${String(oldUnit.path)}`))
@@ -603,8 +666,7 @@ function ensureRepositoryAttempt(service: RepositoryOnboardingPort, args: JsonOb
       }
       removeLegacyAnalysisCache(service.store, "codebase_lsp_file_analysis", workspaceId);
     }
-    return { ...base, status: "ready", index_id: index.id, checkpoint_id: checkpointId, index_depth: depth, reused: false, omitted_files: selected.omitted, omitted_by_language: selected.omitted_by_language,
-      summary };
+    return { ...base, status: "ready", index_id: index.id, checkpoint_id: checkpointId, index_depth: depth, reused: false, ...selection, summary };
   };
   try { return publish(); }
   catch (error) {

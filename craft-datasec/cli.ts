@@ -12,13 +12,14 @@ import { homedir } from "node:os";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { recordTrace, taskHash } from 'craft-common-base/trace';
-import { handleHook, MODES, type Event, type HookInput, type Host, type Mode } from './hook.ts';
+import { failureNotice, handleHook, MODES, type Event, type HookInput, type Host, type Mode } from './hook.ts';
 import { Sanitizer, TOKEN_PREFIX, enabledRuleNames, type Json, type Rule } from './rules.ts';
-import { readPauseState, resolveActiveRules, setPauseState } from "./custom-rules.ts";
+import { getCustomRulesStatus, readPauseState, resolveActiveRules, setPauseState } from "./custom-rules.ts";
 import { inspectStructured, protectCommand } from './command-output.ts';
 import { inspectAttachment } from './ocr.ts';
 import { localText } from './local-check.ts';
 import { TokenVault } from './vault.ts';
+import { diagnose } from './diagnose.ts';
 
 // Host paths may use a symlink (for example, the macOS temporary directory).
 function sessionMetric(cwd: string | undefined, session: string | undefined): string {
@@ -145,8 +146,6 @@ function handleAntigravityEvent(
     vault?.flush();
     const overwrite = diffOverwrite(args, safe);
     return Object.keys(overwrite).length > 0 ? { overwrite } : {};
-  } catch {
-    return {};
   } finally {
     vault?.close();
   }
@@ -163,6 +162,13 @@ export function runDataSecCli(args: readonly string[], raw: string, env: NodeJS.
   const root = env.CRAFT_DATASEC_DIR ?? join(homedir(), ".craft-datasec");
   const mode = resolveMode(env);
 
+  if (cmd === 'diagnose') {
+    try {
+      return diagnose(args.slice(1), resolveActiveRules(process.cwd(), env), mode, readPauseState(root).paused, env, runDataSecCli);
+    } catch {
+      return { exitCode: 2, stderr: 'Cannot verify local hook behavior. Check rules and temporary storage.\n' };
+    }
+  }
   if (cmd === 'flow') {
     const target = args[1];
     const protectedTargets = ['memory', 'report', 'temporary', 'attachment', 'external', 'cache', 'subagent', 'context', 'evaluation', 'handoff'];
@@ -195,6 +201,7 @@ export function runDataSecCli(args: readonly string[], raw: string, env: NodeJS.
   }
   if (cmd === 'rules' || cmd === 'doctor' || cmd === 'check' || cmd === 'explain' || cmd === 'protect' || cmd === 'audit') {
     const rules = resolveActiveRules(process.cwd(), env);
+    const customRules = getCustomRulesStatus(process.cwd(), { dataDir: env.CRAFT_DATA_DIR });
     if (cmd === 'protect' && args[1] === '--') return protectCommand(args.slice(2), rules, protectMedia);
     const local = args.length > 1 && (cmd === 'check' || cmd === 'protect');
     if (local) {
@@ -210,6 +217,7 @@ export function runDataSecCli(args: readonly string[], raw: string, env: NodeJS.
     const result = cmd === 'protect' ? safe : JSON.stringify({
       ...(cmd === 'audit' ? { at: new Date().toISOString(), target: 'stdin', result: scan.count ? 'detected' : 'clear' } : {}),
       rules: enabledRuleNames(rules),
+      customRules,
       count: scan.count,
       categories: [...scan.names],
       paused: readPauseState(root).paused,
@@ -234,9 +242,10 @@ export function runDataSecCli(args: readonly string[], raw: string, env: NodeJS.
     }
     const pause = readPauseState(root);
     const activeRules = resolveActiveRules(repoRoot, env);
+    const customRules = getCustomRulesStatus(repoRoot, { dataDir: env.CRAFT_DATA_DIR });
     return {
       exitCode: 0,
-      stdout: `${JSON.stringify({ ok: true, mode, pause, enabledRules: enabledRuleNames(activeRules) })}\n`,
+      stdout: `${JSON.stringify({ ok: true, mode, pause, enabledRules: enabledRuleNames(activeRules), customRules })}\n`,
     };
   }
 
@@ -251,8 +260,9 @@ export function runDataSecCli(args: readonly string[], raw: string, env: NodeJS.
     if (pauseState.paused && event !== 'Stop') {
       return { exitCode: 0, stdout: "{}\n" };
     }
+    let parsed: Record<string, unknown> | undefined;
     try {
-      const parsed = JSON.parse(raw.trim() || "{}") as Record<string, unknown>;
+      parsed = JSON.parse(raw.trim() || "{}") as Record<string, unknown>;
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Invalid payload");
       const repoRoot = typeof parsed.cwd === "string"
         ? parsed.cwd
@@ -279,7 +289,8 @@ export function runDataSecCli(args: readonly string[], raw: string, env: NodeJS.
         durationMs: performance.now() - started,
         metrics: { mode, decision: "allow" },
       }, { env });
-      return { exitCode: 0, stdout: "{}\n" };
+      const out = event === 'PreToolUse' ? failureNotice(root, host, parsed?.conversationId, mode) : {};
+      return { exitCode: 0, stdout: `${JSON.stringify(out)}\n` };
     }
   }
 
@@ -299,7 +310,8 @@ export function runDataSecCli(args: readonly string[], raw: string, env: NodeJS.
     if (input === null || typeof input !== "object" || Array.isArray(input)) throw new Error("Invalid event");
     const effectiveMode: Mode = event === "SessionEnd" ? "silent" : mode;
     const repoRoot = typeof (input as Record<string, unknown>).cwd === "string" ? String((input as Record<string, unknown>).cwd) : undefined;
-    const output = handleHook(host, event as Event, input, root, resolveActiveRules(repoRoot, env), effectiveMode, env) as Record<string, unknown>;
+    const rules = event === 'SessionEnd' ? undefined : resolveActiveRules(repoRoot, env);
+    const output = handleHook(host, event as Event, input, root, rules, effectiveMode, env) as Record<string, unknown>;
     const hso = output.hookSpecificOutput as Record<string, unknown> | undefined;
     const redacted = hso?.updatedToolOutput !== undefined || hso?.updatedInput !== undefined ||
       (event === 'PostToolUse' && output.decision === 'block');
@@ -326,7 +338,10 @@ export function runDataSecCli(args: readonly string[], raw: string, env: NodeJS.
       durationMs: performance.now() - started,
       metrics: { mode, decision: "allow" },
     }, { env });
-    return { exitCode: 0, stdout: "{}\n" };
+    const checking = event === 'PreToolUse' || event === 'PostToolUse' ||
+      (event !== 'SessionEnd' && env.CRAFT_DATASEC_SCAN_FAILURES === 'on');
+    const out = checking ? failureNotice(root, host, input?.session_id, mode) : {};
+    return { exitCode: 0, stdout: `${JSON.stringify(out)}\n` };
   }
 }
 
@@ -371,7 +386,7 @@ const invokedDirectly = Boolean(process.argv[1])
 if (invokedDirectly) {
   const configured = Number(process.env.CRAFT_DATASEC_STDIN_DEADLINE_MS);
   const deadline = Number.isFinite(configured) && configured >= 0 && configured <= 10_000 ? configured : 2_000;
-  const noInput = (process.argv[2] === 'protect' && process.argv[3] === '--') ||
+  const noInput = process.argv[2] === 'diagnose' || (process.argv[2] === 'protect' && process.argv[3] === '--') ||
     (process.argv[2] === 'flow' && ['--file', ...inspectors].includes(process.argv[4]));
   const raw = noInput ? '' : await readStdinBounded(deadline);
   const hook = ['claude', 'codex', 'antigravity'].includes(process.argv[2]);

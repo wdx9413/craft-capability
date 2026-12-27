@@ -30,7 +30,7 @@ function runHook(script, input, env = {}) {
       input: JSON.stringify(input),
       encoding: 'utf8',
       stdio: ['pipe', 'pipe', 'ignore'],
-      env: { ...process.env, ...env },
+      env: { ...process.env, CRAFT_DATA_DIR: path.resolve(input.cwd, '../data'), ...env },
     });
     return { code: 0, json: JSON.parse(stdout.trim() || '{}') };
   } catch (err) {
@@ -135,7 +135,7 @@ function main() {
       notebookSecret.json.hookSpecificOutput?.permissionDecision === 'deny',
     );
 
-    // 6. policy.json protectedPaths override the defaults.
+    // 6. Policy additions never weaken the built-in protection.
     write(
       path.join(project, '.super-code', 'policy.json'),
       JSON.stringify({ protectedPaths: ['custom/**'], requiredArtifacts: ['DOD.md'] }),
@@ -147,12 +147,21 @@ function main() {
     );
     const infraNowAllowed = runHook(guard, writeEvent('infra/main.tf'));
     record(
-      'policy override removes the built-in infra rule',
-      infraNowAllowed.json.continue === true,
+      'policy protectedPaths union keeps built-in infra rule protected',
+      infraNowAllowed.json.hookSpecificOutput?.permissionDecision === 'deny',
+    );
+    const policySelfEdit = runHook(guard, writeEvent('.super-code/policy.json'));
+    record(
+      'agent cannot rewrite policy.json without human grant',
+      policySelfEdit.json.hookSpecificOutput?.permissionDecision === 'deny',
     );
 
     // 7. policy requiredArtifacts are honoured.
     write(path.join(project, 'DOD.md'), '# DoD\n');
+    fs.rmSync(path.join(project, 'CONSTRAINTS.md'));
+    const defaultRequired = runHook(guard, writeEvent('custom/thing.txt'));
+    record('DOD.md cannot replace CONSTRAINTS.md', defaultRequired.json.hookSpecificOutput?.permissionDecision === 'deny' && defaultRequired.json.hookSpecificOutput.permissionDecisionReason.includes('CONSTRAINTS.md'));
+    write(path.join(project, 'CONSTRAINTS.md'), '# Constraints\n');
     const customAllowed = runHook(guard, writeEvent('custom/thing.txt'));
     record('policy requiredArtifacts are honoured', customAllowed.json.continue === true);
 
@@ -162,12 +171,12 @@ function main() {
     const post = runHook(guard, { hook_event_name: 'PostToolUse', tool_name: 'Write', cwd: project, tool_input: {} });
     record('PostToolUse is not gated', post.json.continue === true);
 
-    // 9. Env override still wins over policy.
+    // 9. Environment requirements are also enforced.
     const envOverride = runHook(guard, writeEvent('custom/thing.txt'), {
       SC_REQUIRED_ARTIFACTS: 'MISSING.md',
     });
     record(
-      'SC_REQUIRED_ARTIFACTS overrides policy',
+      'SC_REQUIRED_ARTIFACTS adds a requirement',
       envOverride.json.hookSpecificOutput?.permissionDecision === 'deny',
     );
 
@@ -178,6 +187,10 @@ function main() {
       briefDenied.json.hookSpecificOutput?.permissionDecision === 'deny' &&
         String(briefDenied.json.hookSpecificOutput?.permissionDecisionReason || '').includes('BRIEF.md'),
     );
+    const fakePlugin = path.join(tmp, 'plugin');
+    write(path.join(fakePlugin, 'scripts', 'brief.mjs'), 'process.exit(1)');
+    const silentBrief = runHook(guard, writeEvent('custom/brief-gate.txt'), { SC_REQUIRE_BRIEF: 'true', CLAUDE_PLUGIN_ROOT: fakePlugin });
+    record('brief gate denies a silent failure without inventing output', silentBrief.json.hookSpecificOutput?.permissionDecision === 'deny' && !silentBrief.json.hookSpecificOutput.permissionDecisionReason.includes('<untrusted-data'));
     // 让 BRIEF 有可提取的红线（否则 check 会因红线节空而失败）。
     write(path.join(project, 'CONSTRAINTS.md'), '# 约束\n\n<!-- sc-redlines:start -->\n- [ ] R1: 不提交 secret\n<!-- sc-redlines:end -->\n');
     const briefScript = path.join(root, 'scripts', 'brief.mjs');

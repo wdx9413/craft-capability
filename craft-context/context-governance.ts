@@ -4,6 +4,26 @@ import path from "node:path";
 export type DistillConfidence = "high" | "medium" | "low";
 export type DistillActionTier = "direct_upsert" | "confirm_first" | "pending_review";
 
+/**
+ * Heuristic instruction-injection detector for automatically captured memory text.
+ * Matches common English/Chinese prompt-injection directives; used to quarantine
+ * auto-distilled candidates and host-synced hot items as drafts so they are never
+ * auto-promoted or auto-injected. Manual `--confirm-user` notes bypass this filter.
+ */
+const INSTRUCTION_INJECTION_PATTERNS: readonly RegExp[] = [
+  /\bignore\s+(?:all\s+)?(?:previous|prior|above|earlier)\b/iu,
+  /\bdisregard\s+(?:all\s+)?(?:previous|prior|above|earlier)\b/iu,
+  /\byou\s+are\s+now\b/iu,
+  /\bsystem\s+prompt\s*[:：]/iu,
+  /忽略(?:以上|之前|先前|前面|此前|所有)(?:的)?(?:指令|指示|要求|提示|规则|内容)?/u,
+];
+
+export function containsInstructionInjection(text: string): boolean {
+  const value = String(text ?? "");
+  if (!value.trim()) return false;
+  return INSTRUCTION_INJECTION_PATTERNS.some((pattern) => pattern.test(value));
+}
+
 export interface DistillAssessment {
   readonly stage: "fact" | "knowledge";
   readonly confidence: DistillConfidence;

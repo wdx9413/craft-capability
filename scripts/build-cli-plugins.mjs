@@ -8,11 +8,13 @@
  *   - craft-codebase   (bin/craft-cb.mjs)
  *   - craft-super-code (bin/craft-verify.mjs, bin/craft-review.mjs, bin/craft-classify.mjs, optional bash-guard/pre-compact hooks, on-demand references/checks.md)
  *   - craft-context    (bin/craft-ctx.mjs, optional zero-LLM UserPromptSubmit bin/craft-ctx-hook.mjs)
+ *   - craft-slim       (bin/craft-slim.mjs and a PreToolUse hook)
  *   - craft-datasec    (bin/hook.mjs + restored Claude/Codex hooks/hooks.json & codex-hooks.json)
  *   - craft-usage      (bin/craft-usage.mjs covering Claude Code + Codex + Antigravity)
  */
 import { buildPin } from '../craft-super-code/scripts/lib/marketplace-build.mjs';
-import { spawnSync } from "node:child_process";
+import { buildSync } from "esbuild";
+import { createRequire } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -36,49 +38,35 @@ const ANTIGRAVITY_ALLOWED_MANIFEST_KEYS = new Set([
   "skills",
 ]);
 
-function resolveEsbuildBin() {
-  const direct = path.join(CAP_ROOT, "node_modules", ".bin", process.platform === "win32" ? "esbuild.cmd" : "esbuild");
-  if (fs.existsSync(direct)) return direct;
-  const pnpmDir = path.join(CAP_ROOT, "node_modules", ".pnpm");
-  if (fs.existsSync(pnpmDir)) {
-    const match = fs.readdirSync(pnpmDir).find((name) => name.startsWith("esbuild@"));
-    if (match) {
-      const candidate = path.join(pnpmDir, match, "node_modules", "esbuild", "bin", "esbuild");
-      if (fs.existsSync(candidate)) return candidate;
-    }
-  }
-  return "esbuild";
-}
-
-const ESBUILD = resolveEsbuildBin();
-
-function bundleCli(entryFile, outFile, flags = []) {
-  fs.mkdirSync(path.dirname(outFile), { recursive: true });
-  const res = spawnSync(
-    ESBUILD,
-    [
-      entryFile,
-      "--bundle",
-      ...flags,
-      "--platform=node",
-      "--format=esm",
-      "--target=node24",
-      "--packages=bundle",
-      "--external:node:*",
-      `--outfile=${outFile}`,
-    ],
-    { cwd: CAP_ROOT, encoding: "utf8" },
-  );
-  if (res.status !== 0) {
-    throw new Error(`esbuild failed for ${entryFile}: ${res.stderr || res.stdout}`);
-  }
-  const raw = fs.readFileSync(outFile, "utf8");
-  const normalized = raw.startsWith("#!") ? raw : `#!/usr/bin/env node\n${raw}`;
-  fs.writeFileSync(outFile, normalized, "utf8");
+// The JS API selects the platform binary, including native esbuild installs without a shebang.
+function bundleCli(entryFile, outFile, options = {}) {
+  buildSync({ absWorkingDir: CAP_ROOT, entryPoints: [entryFile], outfile: outFile, bundle: true,
+    platform: 'node', format: 'esm', target: 'node23', external: ['node:*'], ...options });
+  const raw = fs.readFileSync(outFile, 'utf8');
+  if (!raw.startsWith('#!')) fs.writeFileSync(outFile, '#!/usr/bin/env node\n' + raw);
   fs.chmodSync(outFile, 0o755);
 }
 
-function writeTriHostManifests(pluginDir, { name, description, commands, hasHooks = false, hasCodexHooks = false, codexInterface }) {
+function shipAnalyzers(bin) {
+  // The semantic host uses noLib:true and loads the compiler only on demand.
+  const local = createRequire(path.join(CAP_ROOT, 'craft-codebase/package.json'));
+  const ts = path.dirname(local.resolve('typescript/package.json'));
+  // Keep the standalone compiler within the marketplace's 4 MiB file limit.
+  buildSync({ entryPoints: [local.resolve('typescript')], outfile: path.join(bin, 'craft-typescript.cjs'),
+    platform: 'node', target: 'node23', minify: true, keepNames: true, legalComments: 'eof',
+    banner: { js: '/* TypeScript, minified by Craft. See typescript-LICENSE.txt and typescript-ThirdPartyNoticeText.txt. */' } });
+  fs.writeFileSync(path.join(bin, 'craft-typescript-version.json'), JSON.stringify({ version: local('typescript/package.json').version }) + '\n');
+  for (const file of ['LICENSE.txt', 'ThirdPartyNoticeText.txt']) {
+    fs.copyFileSync(path.join(ts, file), path.join(bin, 'typescript-' + file));
+  }
+  const analyzers = path.join(CAP_ROOT, 'craft-codebase/analyzers');
+  fs.mkdirSync(path.join(bin, 'analyzers'), { recursive: true });
+  for (const file of fs.readdirSync(analyzers).filter(file => /\.(?:py|java)$/u.test(file))) {
+    fs.copyFileSync(path.join(analyzers, file), path.join(bin, 'analyzers', file));
+  }
+}
+
+function writeTriHostManifests(pluginDir, { name, description, commands, hasHooks = false, hasCodexHooks = false, codexInterface, agentFiles = [], commandFiles = [], withMcp = false }) {
   const base = {
     name,
     version: VERSION,
@@ -87,13 +75,29 @@ function writeTriHostManifests(pluginDir, { name, description, commands, hasHook
     license: "MIT",
     skills: "./skills/",
   };
-  const claude = { ...base, ...(hasHooks ? { hooks: "./hooks/hooks.json" } : {}) };
+  const claude = {
+    ...base,
+    ...(hasHooks ? { hooks: "./hooks/hooks.json" } : {}),
+    ...(agentFiles.length ? { agents: agentFiles.map((f) => `./agents/${f}`) } : {}),
+    ...(commandFiles.length ? { commands: commandFiles.map((f) => `./commands/${f}`) } : {}),
+  };
   const codex = {
     ...claude,
     cli: commands.map((c) => ({ name: c.name, path: `./bin/${c.file}` })),
     ...(codexInterface ? { interface: codexInterface } : {}),
     ...(hasCodexHooks ? { hooks: "./hooks/codex-hooks.json" } : {}),
   };
+  if (name === 'craft-super-code') {
+    claude.userConfig = { review_api_key: { type: 'string', title: 'Review API key',
+      description: 'Optional key for the explicitly configured review endpoint', sensitive: true, required: false } };
+  }
+  const product = { 'craft-context': 'context', 'craft-codebase': 'codebase' }[name];
+  if (withMcp && product) {
+    const servers = { [name]: { command: 'craft-mcp', args: ['--product', product] } };
+    claude.mcpServers = servers;
+    codex.mcpServers = './.mcp.json';
+    fs.writeFileSync(path.join(pluginDir, '.mcp.json'), JSON.stringify({ mcpServers: servers }, null, 2) + '\n');
+  }
   // Antigravity native manifest: enforce strict allowlist so unknown fields are never silently dropped.
   const antigravity = {
     ...(name === 'craft-super-code' ? { suggestedPrompts: ['使用 craft-clarify 澄清模糊需求与方案权衡', '使用 craft-rollover 准备交接，保留当前会话'] } : {}),
@@ -132,7 +136,9 @@ function writeHooks(pluginDir, { claudeHooks, codexHooks, antigravityHooks }) {
   }
   if (antigravityHooks) {
     // Antigravity native plugins load hooks exclusively from `<plugin_root>/hooks.json`.
-    fs.writeFileSync(path.join(pluginDir, "hooks.json"), `${JSON.stringify(antigravityHooks, null, 2)}\n`, "utf8");
+    const hooks = JSON.stringify(antigravityHooks, (key, value) => key === 'command'
+      ? value.replace(/^node \.\/bin\/([\w.-]+)/u, 'node "${ANTIGRAVITY_PLUGIN_ROOT}/bin/$1"') : value, 2);
+    fs.writeFileSync(path.join(pluginDir, 'hooks.json'), hooks + '\n');
   }
 }
 
@@ -190,6 +196,8 @@ Invoke the bundled CLI from \`<plugin_root>/bin/craft-cb.mjs\` (\`\${CLAUDE_PLUG
   - \`symbol <name> [scope]\` — locate declarations.
   - \`read <file:start-end>\` — slice with Javadoc/JSDoc & annotations.
   - \`impact <symbol> [--lsp]\` — bounded direct callers & tests (lazy single-shot LSP fallback).
+  - \`scip-import INDEX.json --generation-snapshot ID\` — verify the index against the original source snapshot. LSP is opt-in (--lsp). Inspect errors and skipped locations before relying on results.
+  - \`business-impact [symbol] [--base REF] [--staged] [--max N] --json\` — inspect static contract, field, event and test candidates. Runtime coverage requires separate evidence.
   - \`diff-impact [--base REF] [--staged]\` — changed symbols, callers, and affected tests.
 - **On-demand**: \`deps <file>\` (imports/reverse edges), \`hotspots [--root DIR] [--max N] [--json]\` (git churn + shallow-module scan).`,
   },
@@ -219,11 +227,18 @@ Invoke the bundled CLI from \`<plugin_root>/bin/craft-cb.mjs\` (\`\${CLAUDE_PLUG
       { name: "craft-classify", file: "craft-classify.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "scripts", "classify.mjs") },
       { name: "craft-loop", file: "craft-loop.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "scripts", "craft-loop.mjs") },
       { name: "craft-handoff", file: "craft-handoff.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "scripts", "craft-handoff.mjs") },
+      { name: "craft-trust", file: "craft-trust.mjs", entry: path.join(CAP_ROOT, "shared", "trust-cli.mjs") },
+      { name: "craft-autopilot", file: "craft-autopilot.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "scripts", "autopilot.mjs") },
+      { name: "craft-rework", file: "craft-rework.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "scripts", "rework.mjs") },
+      { name: "craft-orchestrate", file: "craft-orchestrate.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "scripts", "orchestrate.mjs") },
     ],
     extraBundles: [
-      ...["docs-drift","contract-check","detect-stack","init-policy"].map(tool => ({
+      ...["docs-drift","contract-check","detect-stack","init-policy","init-docs","quality-gates","mutation-gate","test-quality-check"].map(tool => ({
         file: tool + ".mjs", entry: path.join(CAP_ROOT, "craft-super-code", "scripts", tool + ".mjs"),
       })),
+      { dir: 'hooks', file: 'loop-tick-bridge.mjs', entry: path.join(CAP_ROOT, 'craft-super-code/hooks/loop-tick-bridge.mjs') },
+      { dir: 'scripts', file: 'generate-docs.mjs', entry: path.join(CAP_ROOT, 'craft-super-code/scripts/generate-docs.mjs') },
+      { file: 'runtime-paths.mjs', entry: path.join(CAP_ROOT, 'craft-super-code/scripts/lib/runtime-paths.mjs') },
       { file: "bash-guard.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "hooks", "bash-guard.mjs") },
       { file: "write-guard.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "hooks", "write-guard.mjs") },
       { file: "stop-gate-core.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "hooks", "stop-gate.mjs") },
@@ -300,6 +315,7 @@ Invoke the bundled CLI from \`<plugin_root>/bin/craft-cb.mjs\` (\`\${CLAUDE_PLUG
       'semantic.md': fs.readFileSync(path.join(CAP_ROOT, 'craft-super-code/references/semantic.md'), 'utf8'),
       'feedback.md': fs.readFileSync(path.join(CAP_ROOT, 'craft-super-code/references/feedback.md'), 'utf8'),
       "ecosystem-routing.md": fs.readFileSync(path.join(CAP_ROOT,"craft-super-code/references/ecosystem-routing.md"),"utf8"),
+      'orchestration-protocol.md': readSuperCodeRef('orchestration-protocol.md'),
       'lifecycle.md': readSuperCodeRef('lifecycle.md'),
       'clarify.md': readSuperCodeRef('clarify.md'),
       'checks.md': readSuperCodeRef('checks.md'),
@@ -317,6 +333,7 @@ Invoke the bundled CLI from \`<plugin_root>/bin/craft-cb.mjs\` (\`\${CLAUDE_PLUG
         name: "craft-code-review",
         description: "Isolated read-only subagent incremental code & security review on git diff (Spec, Standards, SQLi/Security, Silent Failures, Test Quality, Coverage). 手动或自动子代理增量代码与安全评审。",
         body: readPluginSkill('craft-code-review'),
+        references: { 'standards.md': readSuperCodeRef('standards.md') },
       },
       {
         name: "craft-security",
@@ -382,10 +399,13 @@ Invoke the bundled CLI from \`<plugin_root>/bin/craft-cb.mjs\` (\`\${CLAUDE_PLUG
 
 ## 核心用法（热知识 / 冷档案 / 本机环境）
 - **查热知识**：\`search "<keywords>" [--path <dir>] [--error <sig>]\`（单仓自动穿透父工作区与 \`global\`，同源宿主自动去重）。
-- **查历史冷档案**：\`search "<keywords>" --history\`（按需检索同步自 Codex 的历史任务摘要）。
-- **同步三端记忆**：\`sync-hosts [--from codex,claude] [--dry-run]\`（只读脱敏纳入 Codex & Claude 记忆）。
+- 用 \`search "<keywords>" --history\` 查同项目历史。跨项目检索需显式加 \`--all-projects\`。
+- 用 \`quality --id ID [--revision N]\` 分开看展示、采用、绑定验证与反例。写入时可用 \`--valid-from\` 指定生效日期。
+- 用 \`sources doctor\` 检查私有配置，\`search QUERY --source ID\` 只读检索。外部内容只作参考。镜像用 \`sync plan --target ID\`，单篇项目文档用 \`publish plan --target ID --file PATH.md\`，恢复草稿用 \`restore plan --source ID\`。用户核对计划后才执行 apply。
+- 个人笔记用 \`curate list --target ID\` 筛选。用户在私有 curation 目录整理个人判断后，用 \`curate plan --target ID --file NAME.json\` 预览。公开须另加 --public 并逐篇确认。\`documents-git diff --target ID\` 核对文件摘要，提交、推送各需独立授权。
+- **同步宿主记忆**：\`sync-hosts [--from codex,claude] [--dry-run]\`（只读脱敏纳入 Codex & Claude 记忆）。
 - **看/重置本机环境**：\`env [--show|--reset]\`（管理 \`~/.craft_data/projects/<slug>/env.json\` 中的 JDK/Maven 参数）。
-- **排障后按需记录**：\`upsert\` / \`note\`（仅记录有复用价值的结论与反例）；维护用 \`audit-docs\` / \`maintain\` / \`migrate\`。`,
+- **排障后按需记录**：\`upsert\` / \`note\`（仅记录有复用价值的结论与反例）；用 feedback 记录采用结果，forget 撤销，review-unattributed 核对未归属记录；维护用 \`audit-docs\` / \`maintain\` / \`migrate\`。`,
   },
   {
     name: "craft-datasec",
@@ -401,14 +421,17 @@ Invoke the bundled CLI from \`<plugin_root>/bin/craft-cb.mjs\` (\`\${CLAUDE_PLUG
     commands: [{ name: "craft-datasec-hook", file: "hook.mjs", entry: path.join(CAP_ROOT, "craft-datasec", "cli.ts") }],
     claudeHooks: {
       hooks: {
-        PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: "node \"${CLAUDE_PLUGIN_ROOT}/bin/hook.mjs\" claude PreToolUse", timeout: 30 }] }],
+        UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/bin/hook.mjs" claude UserPromptSubmit', timeout: 5 }] }],
+        PostToolUseFailure: [{ hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/bin/hook.mjs" claude PostToolUseFailure', timeout: 5 }] }],
+        PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/bin/hook.mjs" claude PreToolUse', timeout: 30 }] }],
         PostToolUse: [{ matcher: "*", hooks: [{ type: "command", command: "node \"${CLAUDE_PLUGIN_ROOT}/bin/hook.mjs\" claude PostToolUse", timeout: 30 }] }],
         SessionEnd: [{ hooks: [{ type: "command", command: "node \"${CLAUDE_PLUGIN_ROOT}/bin/hook.mjs\" claude SessionEnd", timeout: 15 }] }],
       },
     },
     codexHooks: {
       hooks: {
-        PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: "node \"${PLUGIN_ROOT}/bin/hook.mjs\" codex PreToolUse", timeout: 30 }] }],
+        UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'node "${PLUGIN_ROOT}/bin/hook.mjs" codex UserPromptSubmit', timeout: 5 }] }],
+        PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: 'node "${PLUGIN_ROOT}/bin/hook.mjs" codex PreToolUse', timeout: 30 }] }],
         PostToolUse: [{ matcher: "*", hooks: [{ type: "command", command: "node \"${PLUGIN_ROOT}/bin/hook.mjs\" codex PostToolUse", timeout: 30 }] }],
         SessionEnd: [{ hooks: [{ type: 'command', command: 'node "${PLUGIN_ROOT}/bin/hook.mjs" codex SessionEnd', timeout: 3 }] }],
       },
@@ -434,22 +457,23 @@ node "<plugin_root>/bin/hook.mjs" check --staged
 node "<plugin_root>/bin/hook.mjs" check --file PATH
 node "<plugin_root>/bin/hook.mjs" protect --file PATH
 node "<plugin_root>/bin/hook.mjs" status [--root .]
+node "<plugin_root>/bin/hook.mjs" diagnose [HOST [EVENT]]   # synthetic capability check, host execution unverified
 node "<plugin_root>/bin/hook.mjs" pause [--minutes 30]   # auto-resumes after TTL
 node "<plugin_root>/bin/hook.mjs" resume
 \`\`\`
 - Built-in rules (\`CRAFT_DATASEC_RULES\`): \`phone,email,identity,ipv4,bank,api_key,password,provider_key,jwt,private_key,chinese_name,service_400,landline,license_plate,us_ssn,iban,cn_address\`.
-- Project custom declarative rules: place YAML-frontmatter Markdown rules in \`.craft/datasec-rules.local.md\` or \`.craft/datasec-rules/*.md\`.`,
+- After user approval of the datasec-custom-rules digest, load YAML-frontmatter Markdown rules from \`.craft/datasec-rules.local.md\` or \`.craft/datasec-rules/*.md\`.`,
   },
   {
     name: "craft-slim",
-    description: "Zero-dependency live-zone tool output dehydrator (RTK-style) that shrinks noisy command output before entering context while preserving prompt cache and saving lossless raw logs.",
+    description: "Zero-dependency live-zone tool output dehydrator (RTK-style) that shrinks noisy command output before entering context while preserving prompt cache and supporting optional private raw logs.",
     codexInterface: {
       displayName: "Craft Slim",
       shortDescription: "零依赖实时工具输出脱水器（RTK 思路），只压缩新输出、不破坏 Prompt Cache、原始日志可回溯。",
-      longDescription: "在 git diff/log/status、rg/grep、find/ls、大 JSON 与构建测试长日志进入上下文前实时脱水，保留全部错误与摘要，原输出无损落盘至 .craft/tmp/slim/。",
+      longDescription: "在 git diff/log/status、rg/grep、find/ls、大 JSON 与构建测试长日志进入上下文前实时脱水，保留全部错误与摘要，Hook 默认不保存原文。",
       developerName: "wdx9413",
       category: "Developer Tools",
-      capabilities: ["Live-zone output dehydration", "Cache-safe PreToolUse wrapper", "Lossless raw log fallback"],
+      capabilities: ["Live-zone output dehydration", "Cache-safe PreToolUse wrapper", "Scoped log expansion"],
     },
     commands: [{ name: "craft-slim", file: "craft-slim.mjs", entry: path.join(CAP_ROOT, "craft-slim", "slim.mjs") }],
     extraBundles: [
@@ -465,7 +489,7 @@ node "<plugin_root>/bin/hook.mjs" resume
     codexHooks: {
       hooks: {
         PreToolUse: [
-          { matcher: "exec_command|shell|Bash", hooks: [{ type: "command", command: "node \"${PLUGIN_ROOT}/bin/craft-slim-hook.mjs\"", timeout: 5 }] },
+          { matcher: "exec_command|shell|Bash", hooks: [{ type: "command", command: "node \"${PLUGIN_ROOT}/bin/craft-slim-hook.mjs\" --host codex", timeout: 5 }] },
         ],
       },
     },
@@ -479,19 +503,20 @@ node "<plugin_root>/bin/hook.mjs" resume
         ],
       },
     },
-    skillDesc: "Zero-dependency live-zone tool output dehydrator (craft-slim) preserving prompt cache, JSON array outliers, stack frames, adaptive context-pressure limits, and lossless raw logs. Use when shrinking large command outputs, diffs, JSON payloads, or build/test logs to cut token waste. 实时命令输出脱水降 Token。",
+    skillDesc: "Zero-dependency live-zone tool output dehydrator (craft-slim) preserving prompt cache, JSON array outliers, stack frames, adaptive context-pressure limits, and optional private logs. Use when shrinking large command outputs, diffs, JSON payloads, or build/test logs to cut token waste. 实时命令输出脱水降 Token。",
     skillBody: `# craft-slim
 
-Shrink noisy command outputs (\`git diff/log/status\`, \`rg/grep\`, \`find/ls\`, large JSON with error/statistical outliers preserved, and test/build logs with contiguous stack traces preserved) BEFORE they enter context, without touching historical turns (preserving 96%+ prompt cache hit rate).
+Shrink noisy command outputs (\`git diff/log/status\`, \`rg/grep\`, \`find/ls\`, large JSON with error/statistical outliers preserved, and test/build logs with contiguous stack traces preserved) BEFORE they enter context, without touching historical turns.
 
-- On **Antigravity** and **Claude Code**, \`craft-slim-hook.mjs\` transparently wraps safe single read-only/check commands (disable via \`CRAFT_SLIM=off\`).
-- Automatically tightens line/char budgets when \`CRAFT_SLIM_CONTEXT_PCT >= 70\`, and reports real \`tokensBeforeEst -> tokensAfterEst\` savings.
+- On **Antigravity**, **Codex** and **Claude Code**, \`craft-slim-hook.mjs\` transparently wraps safe single read-only/check commands (disable via \`CRAFT_SLIM=off\`).
+- Automatically tightens line/char budgets when \`CRAFT_SLIM_CONTEXT_PCT >= 70\`, and reports estimated \`tokensBeforeEst -> tokensAfterEst\` savings.
 - Direct / piped usage on all hosts (including **Codex**):
 \`\`\`bash
 node "<plugin_root>/bin/craft-slim.mjs" -- git diff HEAD
 npm test | node "<plugin_root>/bin/craft-slim.mjs" --hint log
 \`\`\`
-- Slim screens output for phone numbers, email addresses and credentials independently of the DataSec hook. Detected values are masked and matching output is excluded from raw logs. Eligible logs under \`.craft/tmp/slim/\` are private and bounded by age and count.`,
+- Use \`--strategy fidelity\` (default) to retain critical errors, \`layered\` for grouped evidence, or \`hard\` for strict output limits. Use \`--expand PATH --cluster N\` for eligible saved logs and \`--retry\` to measure repeated work.
+- Slim screens output for phone numbers, email addresses and credentials independently of the DataSec hook. Detected values are masked and matching output is excluded from raw logs. Hooks use --no-save by default; --save retains eligible logs in ~/.craft_data/.../tmp/slim. Use --expand within the same task.`,
   },
   {
     name: "craft-usage",
@@ -517,9 +542,11 @@ Invoke directly from this plugin's root (\`../../bin/craft-usage.mjs\`):
 node "<plugin_root>/bin/craft-usage.mjs" [summary] [--days 7] [--host all|claude|codex|antigravity] [--with-git] [--root .] [--html usage-report.html] [--json]
 node "<plugin_root>/bin/craft-usage.mjs" task TASK_ID [--host all|claude|codex|antigravity] [--json]
 node "<plugin_root>/bin/craft-usage.mjs" trace [--days 7] [--plugin all|craft-codebase|craft-super-code|craft-context|craft-datasec|craft-slim|craft-usage] [--json]
+node "<plugin_root>/bin/craft-usage.mjs" otel [--input records.json|--latest] [--days 7]
 node "<plugin_root>/bin/craft-usage.mjs" audit <session.jsonl|--latest> [--html session-audit.html] [--json]
 \`\`\`
 
+- For cross-host comparisons use normalized \`metering\` and its completeness flags. Cache reads are part of total input. Missing counters and costs stay unknown. Snapshots without timings produce INTERNAL spans.
 - \`audit\` surfaces \`cacheBreaks\`, \`topPrompts\` (% of session tokens), \`subagentTypes\` (>1M tok/call alerts), and compaction warnings.
 - \`--with-git\` cross-references local \`git log\` (zero network) for SHA-deduplicated \`commitsWithOurWork\` and distinguishes \`?\` (git error) from \`–\` (honest zero).
 - \`--html\` writes a self-contained single-file HTML report with embedded JSON & CSV export.`,
@@ -558,6 +585,7 @@ const host = hostIdx >= 0 && process.argv[hostIdx + 1] ? process.argv[hostIdx + 
 process.stdout.write(JSON.stringify(processRawContextMonitor(raw, host ? { host } : {})) + "\\n");
 `;
   const stopLauncher = `#!/usr/bin/env node
+import { resolveRuntimeTmpDir } from "./runtime-paths.mjs";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -578,12 +606,13 @@ if (String(env.SC_STOP_GATE || "").trim().toLowerCase() === "off" || (isAg && in
   process.exit(0);
 }
 const root = path.resolve(input?.cwd || (Array.isArray(input?.workspacePaths) ? input.workspacePaths[0] : "") || process.cwd());
+const files = ['task-gate.json', 'active-task.json', 'verify-last.json', 'circuit-breaker.json', 'verify-strikes.json'];
+const tmp = resolveRuntimeTmpDir(root);
 const hasWorkflow = Boolean(env.SC_TASK_ID)
-  || fs.existsSync(path.join(root, ".craft", "tmp", "task-gate.json"))
-  || fs.existsSync(path.join(root, ".craft", "tmp", "active-task.json"))
-  || fs.existsSync(path.join(root, ".craft", "tmp", "verify-last.json"))
-  || fs.existsSync(path.join(root, ".craft", "tmp", "circuit-breaker.json"))
-  || fs.existsSync(path.join(root, ".super-code", "loop", "state.json"));
+  || files.some(file => fs.existsSync(path.join(tmp, file)) || fs.existsSync(path.join(root, '.craft', 'tmp', file)))
+  || fs.existsSync(path.join(root, '.super-code', 'policy.json'))
+  || fs.existsSync(path.join(root, '.super-code', 'loop', 'state.json'))
+  || ['loop', 'ralph-loop'].some(dir => fs.existsSync(path.join(tmp, dir, 'state.json')));
 if (!hasWorkflow) {
   const session = input?.session_id || input?.conversationId || env.SC_SESSION_ID || env.CODEX_THREAD_ID || "";
   const rDir = path.join(env.XDG_STATE_HOME || path.join(os.homedir(), ".local/state"), "craft", "rollover");
@@ -632,7 +661,89 @@ process.stdout.write(JSON.stringify(processRawStopGate(raw, host ? { host } : {}
   }
 }
 
-export function buildAllCliPlugins(outRoot = OUT_ROOT) {
+// The source commands point to development-only sc-* skills. Published aliases use product skills.
+function publishedCommand(file, source) {
+  const alias = file.slice(0, -3);
+  const skill = { 'sc-review': 'craft-code-review', 'sc-audit': 'craft-code-review', 'sc-grill': 'craft-clarify' }[alias] || 'craft-super-code';
+  const tool = { 'sc-orchestrate': 'craft-orchestrate', 'sc-implement-graph': 'craft-orchestrate',
+    'sc-loop': 'craft-loop', 'sc-autopilot': 'craft-autopilot', 'sc-classify': 'craft-classify' }[alias];
+  const intro = source.split(/\r?\n---\r?\n/u)[0].replaceAll('\r\n', '\n');
+  const lines = [intro, '---', '', `# /${alias}`, '', `按本阶段目标执行，先读 \`\${CLAUDE_PLUGIN_ROOT}/skills/${skill}/SKILL.md\`。`];
+  if (tool) lines.push(`命令入口：\`node "\${CLAUDE_PLUGIN_ROOT}/bin/${tool}.mjs" --help\`。`);
+  if (tool === 'craft-orchestrate') lines.push('按 `skills/craft-super-code/references/orchestration-protocol.md` 核对授权与文件范围后，用 `next --spawn-plan` 获取任务单。');
+  if (tool === 'craft-loop') lines.push('只在用户明确要求时开始，完成需提供 --evidence 或 --verify-cmd。');
+  return lines.join('\n') + '\n';
+}
+
+function exportSkills(pluginDir, destination) {
+  const root = path.resolve(destination);
+  const skills = path.join(pluginDir, 'skills');
+  for (const name of fs.readdirSync(skills)) {
+    const target = path.join(root, name);
+    if (fs.lstatSync(target, { throwIfNoEntry: false })) {
+      if (root !== path.join(CAP_ROOT, 'dist', 'agent-skills') || !fs.lstatSync(target).isDirectory()) {
+        throw Error(`Refusing to replace existing skill: ${target}`);
+      }
+      fs.rmSync(target, { recursive: true });
+    }
+    fs.cpSync(path.join(skills, name), target, { recursive: true });
+    const scripts = path.join(target, 'scripts');
+    fs.mkdirSync(scripts, { recursive: true });
+    const extra = { 'craft-code-review': ['craft-review.mjs'], 'craft-security': ['craft-security.mjs'],
+      'craft-product-qa': ['craft-delivery.mjs'], 'craft-rollover': ['craft-handoff.mjs'], 'craft-clarify': [] }[name];
+    const bin = path.join(pluginDir, 'bin');
+    for (const file of extra ?? fs.readdirSync(bin)) {
+      fs.cpSync(path.join(bin, file), path.join(scripts, file), { recursive: true });
+    }
+    if (name === 'craft-super-code' || name === 'craft-rollover') {
+      fs.cpSync(path.join(pluginDir, 'scripts'), scripts, { recursive: true });
+      fs.copyFileSync(path.join(pluginDir, 'hooks/loop-tick-bridge.mjs'), path.join(scripts, 'loop-tick-bridge.mjs'));
+    }
+    for (const rel of fs.readdirSync(target, { recursive: true }).filter(file => file.endsWith('.md'))) {
+      const file = path.join(target, rel);
+      const doc = fs.readFileSync(file, 'utf8').replaceAll('<plugin_root>/bin/', 'scripts/').replaceAll('../../bin/', 'scripts/')
+        .replaceAll('node bin/', 'node scripts/').replaceAll('${CLAUDE_PLUGIN_ROOT}/bin/', 'scripts/').replaceAll('${PLUGIN_ROOT}/bin/', 'scripts/');
+      fs.writeFileSync(file, doc);
+    }
+  }
+}
+
+function syncDevelopmentManifests() {
+  for (const plugin of PLUGINS) {
+    for (const rel of ['.claude-plugin/plugin.json', '.codex-plugin/plugin.json', '.claude-plugin/marketplace.json']) {
+      const file = path.join(CAP_ROOT, plugin.name, rel);
+      if (!fs.existsSync(file)) continue;
+      const original = fs.readFileSync(file, 'utf8');
+      const manifest = JSON.parse(original);
+      manifest.version = VERSION;
+      manifest.description = plugin.description;
+      if (manifest.interface) manifest.interface = plugin.codexInterface;
+      for (const entry of manifest.plugins ?? []) {
+        if (entry.name === plugin.name) Object.assign(entry, { version: VERSION, description: plugin.description });
+      }
+      const updated = JSON.stringify(manifest, null, 2) + '\n';
+      if (updated !== original.replaceAll('\r\n', '\n')) fs.writeFileSync(file, updated);
+    }
+  }
+}
+
+// Antigravity strict validation flags Claude-only command and hook discovery paths.
+export function exportAntigravity(plugins, target) {
+  if (fs.lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink()) throw Error('Refusing linked export directory');
+  for (const { name, dir } of plugins) {
+    const dest = path.join(target, name);
+    if (fs.existsSync(dest)) {
+      if (path.resolve(target) !== path.join(CAP_ROOT, 'dist', 'antigravity-plugins') || !fs.lstatSync(dest).isDirectory()) {
+        throw Error(`Refusing to replace an existing plugin: ${dest}`);
+      }
+      fs.rmSync(dest, { recursive: true });
+    }
+    const omit = new Set(['.claude-plugin', '.codex-plugin', '.mcp.json', 'commands', 'hooks/hooks.json', 'hooks/codex-hooks.json']);
+    fs.cpSync(dir, dest, { recursive: true, filter: file => !omit.has(path.relative(dir, file).split(path.sep).join('/')) });
+  }
+}
+
+export function buildAllCliPlugins(outRoot = OUT_ROOT, { withMcp = false, skillsRoot = path.join(path.dirname(outRoot), 'agent-skills') } = {}) {
   fs.rmSync(outRoot, { recursive: true, force: true });
   fs.mkdirSync(outRoot, { recursive: true });
   const built = [];
@@ -646,15 +757,42 @@ export function buildAllCliPlugins(outRoot = OUT_ROOT) {
     }
     const assistant = `${plugin.name}-advice`;
     bundleCli(path.join(CAP_ROOT, 'scripts/advice-cli.mjs'), path.join(dir, 'bin', `${assistant}.mjs`),
-      [`--alias:advice-provider=./${plugin.name}/advice.mjs`]);
+      { alias: { 'advice-provider': `./${plugin.name}/advice.mjs` } });
     for (const cmd of plugin.commands) {
-      bundleCli(cmd.entry, path.join(dir, "bin", cmd.file));
+      bundleCli(cmd.entry, path.join(dir, "bin", cmd.file), plugin.name === "craft-codebase" ? { define: { CRAFT_TYPESCRIPT_BUNDLE: "true" } } : {});
+    }
+    if (plugin.name === "craft-codebase" || plugin.name === "craft-datasec") {
+      bundleCli(path.join(CAP_ROOT, "shared/trust-cli.mjs"), path.join(dir, "bin/craft-trust.mjs"));
+    }
+    if (plugin.name === "craft-codebase") {
+      shipAnalyzers(path.join(dir, "bin"));
     }
     for (const extra of plugin.extraBundles ?? []) {
       bundleCli(extra.entry, path.join(dir, extra.dir ?? "bin", extra.file));
     }
+    const agentFiles = [];
+    const commandFiles = [];
     if (plugin.name === "craft-super-code") {
       writeThinHookLaunchers(path.join(dir, "bin"));
+      // Ship the reviewer agents so sc-review/sc-audit references resolve inside the plugin.
+      const srcAgents = path.join(CAP_ROOT, "craft-super-code", "agents");
+      const dstAgents = path.join(dir, "agents");
+      fs.mkdirSync(dstAgents, { recursive: true });
+      for (const file of fs.readdirSync(srcAgents).filter((f) => f.endsWith(".md"))) {
+        const text = fs.readFileSync(path.join(srcAgents, file), 'utf8');
+        if (!/^tools: \[Read, Grep, Glob\]\r?$/mu.test(text)) throw Error(`Reviewer must be read-only: ${file}`);
+        fs.writeFileSync(path.join(dstAgents, file), text);
+        agentFiles.push(file);
+      }
+      // Slash commands (Claude Code) mirroring the skill stages.
+      const srcCommands = path.join(CAP_ROOT, "craft-super-code", "commands");
+      const dstCommands = path.join(dir, "commands");
+      fs.mkdirSync(dstCommands, { recursive: true });
+      for (const file of fs.readdirSync(srcCommands).filter((f) => f.endsWith(".md"))) {
+        const text = publishedCommand(file, fs.readFileSync(path.join(srcCommands, file), 'utf8'));
+        fs.writeFileSync(path.join(dstCommands, file), text);
+        commandFiles.push(file);
+      }
     }
     const hasHooks = Boolean(plugin.claudeHooks);
     const hasCodexHooks = Boolean(plugin.codexHooks);
@@ -669,12 +807,16 @@ export function buildAllCliPlugins(outRoot = OUT_ROOT) {
       hasHooks,
       hasCodexHooks,
       codexInterface: plugin.codexInterface,
+      agentFiles,
+      commandFiles,
+      withMcp,
     });
     writeSkill(dir, plugin.name, plugin.skillDesc, `${plugin.skillBody}\n\n诊断与建议（按需）：\`node ../../bin/craft-doctor.mjs all\`；证据分析参考 \`references/advice.md\`（\`node ../../bin/${assistant}.mjs\`），不替代授权与验收。`,
       { ...plugin.references, 'advice.md': fs.readFileSync(path.join(CAP_ROOT, 'docs/advice.md'), 'utf8') });
     for (const extraSkill of plugin.extraSkills ?? []) {
       writeSkill(dir, extraSkill.name, extraSkill.description, extraSkill.body, extraSkill.references ?? {});
     }
+    if (skillsRoot) exportSkills(dir, skillsRoot);
     built.push({ name: plugin.name, dir });
   }
   return built;
@@ -682,7 +824,11 @@ export function buildAllCliPlugins(outRoot = OUT_ROOT) {
 
 const invokedDirectly = Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (invokedDirectly) {
-  const built = buildAllCliPlugins();
+  const built = buildAllCliPlugins(OUT_ROOT, {
+    withMcp: process.argv.includes('--with-mcp'), skillsRoot: process.env.CRAFT_AGENT_SKILLS_DIR || undefined,
+  });
+  if (process.argv.includes('--export-antigravity')) exportAntigravity(built, path.join(CAP_ROOT, 'dist', 'antigravity-plugins'));
+  syncDevelopmentManifests();
   if (process.argv.includes('--print-build-pin')) {
     console.log(buildPin(CAP_ROOT, built.map((item) => item.name)).pin);
   }

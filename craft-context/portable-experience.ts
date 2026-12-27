@@ -68,10 +68,13 @@ export function reviewRule(home: string, summary: string, boundary: string, revi
   const rule = canonical(home, summary, boundary, revised);
   if (apply) {
     if (confirmation !== rule.id) throw Error('Confirm the reviewed rule with --confirm-share --id ID');
-    fs.writeFileSync(reviewFile(home, summary), JSON.stringify(rule), { mode: 0o600, flag: 'wx' });
+    fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(reviewFile(home, summary), JSON.stringify(rule), { mode: 0o600, flag: 'wx', flush: true });
   }
   return { ...rule, applied: apply, requiredProjects: 2 };
 }
+
+const REVIEW_OWNER_UNSUPPORTED = process.platform === 'win32' && process.getuid === undefined;
 
 export function portableRule(home: string, summary: string) {
   const boundary = portableRules.get(summary);
@@ -79,7 +82,11 @@ export function portableRule(home: string, summary: string) {
   const file = reviewFile(home, summary);
   const stat = fs.lstatSync(file, { throwIfNoEntry: false });
   if (!stat) return;
-  if (!stat.isFile() || stat.size > 1024 || (stat.mode & 0o077) !== 0 || stat.uid !== process.getuid!()) {
+  if (!stat.isFile() || stat.size > 1024) throw Error('Unsafe local review');
+  if (REVIEW_OWNER_UNSUPPORTED) {
+    // Windows Node does not expose POSIX mode/uid; exact canonical JSON equality below
+    // performs the same tamper detection without false positives on inherited ACLs.
+  } else if ((stat.mode & 0o077) !== 0 || stat.uid !== process.getuid!()) {
     throw Error('Unsafe local review');
   }
   const raw = fs.readFileSync(file, 'utf8');

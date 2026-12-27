@@ -19,6 +19,11 @@ import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { collectSnapshot, renderHandoff, validateContent } from "./handoff.mjs";
+import { resolveRuntimeStatePath } from "./lib/runtime-paths.mjs";
+
+import './fixtures/isolated-state.mjs';
+const defaultHandoffFile = (root) => resolveRuntimeStatePath(root, "handoff", "handoff.md");
+const indexFile = (root) => resolveRuntimeStatePath(root, "handoff-index.json");
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..");
@@ -72,7 +77,7 @@ describe("handoff.mjs", () => {
     write(path.join(project, '.super-code', 'policy.json'), JSON.stringify({ mode: 'manual' }));
     const result = generate(null, ["--reason", "compact"]);
     assert.equal(result.code, 0, result.stderr);
-    const file = path.join(project, '.tmp', 'craft', 'super-code-handoff', 'handoff.md');
+    const file = defaultHandoffFile(project);
     assert.ok(fs.existsSync(file));
     const content = fs.readFileSync(file, "utf8");
     for (const field of ['schema', 'reason', 'status', 'generated_at', 'mode', 'branch', 'head']) {
@@ -90,11 +95,11 @@ describe("handoff.mjs", () => {
     assert.match(content, /- \(待补充\)/);
     assert.match(content, /- Git 分支: /);
     assert.match(content, /- Mode: auto/);
-    const index = JSON.parse(fs.readFileSync(path.join(project, ".super-code", "handoff-index.json"), "utf8"));
+    const index = JSON.parse(fs.readFileSync(indexFile(project), "utf8"));
     assert.equal(index.status, "active");
     assert.equal(index.generated_at, FIXED_AT);
     assert.equal(index.reason, "compact");
-    assert.equal(index.path, '.tmp/craft/super-code-handoff/handoff.md');
+    assert.equal(path.resolve(project, index.path), path.resolve(defaultHandoffFile(project)));
     assert.equal(validateContent(content).ok, true);
   });
 
@@ -113,7 +118,7 @@ describe("handoff.mjs", () => {
     write(path.join(project, '.craft', 'tmp', 'task-gate.json'), JSON.stringify({ mode: 'manual' }));
     const result = generate(data);
     assert.equal(result.code, 0, result.stderr);
-    const content = fs.readFileSync(path.join(project, '.tmp', 'craft', 'super-code-handoff', 'handoff.md'), 'utf8');
+    const content = fs.readFileSync(defaultHandoffFile(project), 'utf8');
     assert.match(content, /^mode: "manual"$/m);
     assert.match(content, /^branch: "feature\/handoff"$/m);
     assert.match(content, /^head: "abc123"$/m);
@@ -151,7 +156,7 @@ describe("handoff.mjs", () => {
     });
     const result = run(["resume", "--root", project]);
     assert.equal(result.code, 0, result.stderr);
-    assert.match(result.stdout, /先读取 \.tmp\/craft\/super-code-handoff\/handoff\.md 再继续工作/);
+    assert.match(result.stdout, /先读取 .*handoff\.md 再继续工作/);
     assert.match(result.stdout, /Goal: 续作目标/);
     assert.match(result.stdout, /第一步[\s\S]*第二步[\s\S]*第三步/);
     assert.doesNotMatch(result.stdout, /第四步/);
@@ -177,11 +182,22 @@ describe("handoff.mjs", () => {
     assert.equal(result.code, 0, result.stderr);
     const parsed = JSON.parse(result.stdout);
     assert.equal(parsed.ok, true);
-    assert.match(parsed.archived, /archive\/2024-01-02T03-04-05\.000Z\.md$/);
-    assert.ok(fs.existsSync(path.join(project, parsed.archived)));
-    assert.equal(fs.existsSync(path.join(project, ".super-code", "handoff-index.json")), false);
+    assert.match(parsed.archived.replace(/\\/gu, '/'), /archive\/2024-01-02T03-04-05\.000Z\.md$/);
+    assert.ok(fs.existsSync(path.resolve(project, parsed.archived)));
+    assert.equal(fs.existsSync(indexFile(project)), false);
     const again = run(["clear", "--root", project]);
     assert.equal(again.code, 1);
+  });
+
+  it('clear preserves a legacy index without replaying it', () => {
+    generate(null);
+    const oldIndex = path.join(project, '.super-code', 'handoff-index.json');
+    const original = fs.readFileSync(indexFile(project), 'utf8');
+    write(oldIndex, original);
+    fs.unlinkSync(indexFile(project));
+    assert.equal(run(['clear', '--root', project]).code, 0);
+    assert.equal(fs.readFileSync(oldIndex, 'utf8'), original);
+    assert.equal(run(['clear', '--root', project]).code, 1);
   });
 
   it("边界：--reason 非法、--data 非 JSON、--output 越界均返回 2", () => {
@@ -205,11 +221,22 @@ describe("handoff.mjs", () => {
     assert.equal(rendered.generatedAt, FIXED_AT);
   });
 
+  it('an explicitly chosen legacy document can be read only while its frontmatter is active', () => {
+    const output = path.join(project, '.super-code', 'manual.md');
+    assert.equal(generate({}, ['--output', output]).code, 0);
+    const index = JSON.parse(fs.readFileSync(indexFile(project), 'utf8'));
+    assert.equal(index.path, '.super-code/manual.md');
+    const body = fs.readFileSync(output, 'utf8');
+    assert.equal(run(['resume', '--root', project, '--json']).code, 0);
+    fs.writeFileSync(output, body.replace('status: "active"', 'status: "archived"'));
+    assert.equal(run(['resume', '--root', project, '--json']).stdout.trim(), 'null');
+  });
+
   it('缺失或过时的交接索引不恢复历史文件', () => {
     assert.equal(generate(null).code, 0);
-    const index = path.join(project, '.super-code/handoff-index.json');
+    const index = indexFile(project);
     const data = JSON.parse(fs.readFileSync(index, 'utf8'));
-    const current = path.join(project, data.path);
+    const current = path.resolve(project, data.path);
     delete data.path;
     fs.writeFileSync(index, JSON.stringify(data));
     assert.equal(run(['validate', '--root', project]).code, 0);

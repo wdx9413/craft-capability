@@ -7,8 +7,9 @@ import {
   isCraftCodebaseServer,
   isCraftContextServer,
   normalizeModel,
-  parseClaudeLine,
-  parseClaudeLines,
+  taskMetadata,
+  detectCraftCliBuckets,
+  parseClaudeLine,  parseClaudeLines,
   parseCodexLines,
   readHostLogs,
   resolveHostLogRoots,
@@ -90,8 +91,9 @@ test("resolveHostLogRoots falls back to home directories", () => {
   assert.ok(roots.codex[0].endsWith(join(".codex", "sessions")));
 });
 
-test("normalizeModel strips bracket suffixes only", () => {
+test("normalizeModel removes bracket tags without truncating model variants", () => {
   assert.equal(normalizeModel("group/free[1m]"), "group/free");
+  assert.equal(normalizeModel("gpt-5[1m].1-codex-mini"), "gpt-5.1-codex-mini");
   assert.equal(normalizeModel("group/free"), "group/free");
   assert.equal(normalizeModel("openai/gpt-6-astra"), "openai/gpt-6-astra");
 });
@@ -111,6 +113,21 @@ test("isCraftCodebaseServer recognizes bare and plugin-prefixed craft-codebase n
 });
 
 
+test("taskMetadata only accepts explicit host task ids", () => {
+  assert.deepEqual(taskMetadata({}), {});
+  assert.deepEqual(taskMetadata({ task_id: "t" }), { attribution: { task: "t", stage: "unknown", agent: "unknown" } });
+  assert.deepEqual(taskMetadata({ craft_task_id: "t", stage: "dev", agent_id: "a" }), {
+    attribution: { task: "t", stage: "dev", agent: "a" },
+  });
+});
+
+test("detectCraftCliBuckets recognizes all three craft CLI families", () => {
+  assert.deepEqual(detectCraftCliBuckets("node craft-cb.mjs impact"), ["craft-codebase"]);
+  assert.deepEqual(detectCraftCliBuckets("node craft-verify.mjs"), ["craft-super-code"]);
+  assert.deepEqual(detectCraftCliBuckets("node craft-ctx.mjs search"), ["craft-context"]);
+  assert.deepEqual(detectCraftCliBuckets("echo plain"), []);
+});
+
 test("parseClaudeLine attributes craft-super-code skills and subagents", () => {
   for (const fields of [
     { attributionPlugin: "craft-super-code" },
@@ -122,6 +139,85 @@ test("parseClaudeLine attributes craft-super-code skills and subagents", () => {
     if (event?.kind !== "usage") return;
     assert.ok(event.block.craftBuckets.includes("craft-super-code"), JSON.stringify(fields));
   }
+});
+
+test("parseClaudeLine detects craft CLI buckets inside Bash tool_use input", () => {
+  const line = JSON.stringify({
+    type: "assistant",
+    timestamp: "2026-12-06T10:00:00Z",
+    requestRef: "r-cli",
+    message: {
+      id: "m-cli",
+      model: "group/free",
+      usage: { input_tokens: 10 },
+      content: [{
+        type: "tool_use",
+        id: "tu-cli",
+        name: "Bash",
+        input: { command: "node craft-cb.mjs impact && node craft-verify.mjs && node craft-ctx.mjs search" },
+      }],
+    },
+  });
+  const event = parseClaudeLine(line);
+  assert.equal(event?.kind, "usage");
+  if (event?.kind !== "usage") return;
+  assert.deepEqual([...event.block.craftBuckets].sort(), ["craft-codebase", "craft-context", "craft-super-code"]);
+  assert.deepEqual(event.block.craftToolCallIds, ["tu-cli"]);
+  assert.deepEqual(event.block.craftCodebaseToolCallIds, ["tu-cli"]);
+});
+
+test("parseCodexLines falls back to event_msg token_count snapshots", () => {
+  const lines = [
+    '{"type":"event_msg","timestamp":"2026-12-06T09:00:00Z","payload":{"type":"token_count","turn_id":"t1","info":{"last_token_usage":{"input_tokens":10,"output_tokens":2},"total_token_usage":{"input_tokens":10,"output_tokens":2}}}}',
+    '{"type":"event_msg","timestamp":"2026-12-06T09:00:01Z","payload":{"type":"token_count","turn_id":"t1","info":{"last_token_usage":{"input_tokens":20,"output_tokens":4},"total_token_usage":{"input_tokens":10,"output_tokens":2}}}}',
+    '{"type":"event_msg","timestamp":"2026-12-06T09:00:02Z","payload":{"type":"token_count","turn_id":"t2","info":{"last_token_usage":{"input_tokens":30,"output_tokens":6}}}}',
+    '{"type":"event_msg","timestamp":"2026-12-06T09:00:03Z","payload":{"type":"token_count","turn_id":"t2","info":{"last_token_usage":{"input_tokens":40,"output_tokens":8}}}}',
+    // Missing timestamp or last_token_usage skips the snapshot.
+    '{"type":"event_msg","payload":{"type":"token_count","turn_id":"t2","info":{"last_token_usage":{"input_tokens":1}}}}',
+    '{"type":"event_msg","timestamp":"2026-12-06T09:00:04Z","payload":{"type":"token_count","turn_id":"t2","info":{}}}',
+    // turn_id missing -> currentTurn (empty -> "turn" fallback for id) and model provided vs omitted.
+    '{"type":"event_msg","timestamp":"2026-12-06T08:59:59Z","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":5}}}}',
+    '{"type":"turn_context","timestamp":"2026-12-06T09:00:05Z","payload":{"turn_id":"turn-current"}}',
+    '{"type":"event_msg","timestamp":"2026-12-06T09:00:06Z","payload":{"type":"token_count","model":"gpt-5","info":{"last_token_usage":{"input_tokens":50}}}}',
+    '{"type":"event_msg","timestamp":"2026-12-06T09:00:07Z","payload":{"type":"token_count","turn_id":"","info":{"last_token_usage":{"input_tokens":60}}}}',
+  ];
+  const parsed = parseCodexLines(lines);
+  assert.deepEqual(parsed.usage.map((b) => b.usage.input_tokens), [10, 30, 40, 5, 50, 60]);
+  assert.ok(parsed.usage[3]?.id.startsWith("codex-tc-turn-"));
+  assert.equal(parsed.usage[4]?.model, "gpt-5");
+  assert.equal(parsed.usage[4]?.turnId, "turn-current");
+  assert.equal(parsed.usage[5]?.model, "(unknown)");
+  assert.ok(parsed.usage[5]?.id.startsWith("codex-tc-"));
+});
+
+test("parseCodexLines detects CLI craft tools from non-string arguments and object payloads", () => {
+  const parsed = parseCodexLines([
+    codexTurnContext("2026-12-06T09:00:00Z", "turn-cli2", "group/free"),
+    '{"type":"response_item","timestamp":"2026-12-06T09:00:01Z","payload":{"type":"function_call","name":"exec_command","arguments":{"command":"node craft-ctx.mjs search"},"internal_chat_message_metadata_passthrough":{"turn_id":"turn-cli2"}}}',
+    '{"type":"response_item","timestamp":"2026-12-06T09:00:02Z","payload":{"type":"custom_tool_call","name":"run","input":"node craft-cb.mjs impact","internal_chat_message_metadata_passthrough":{"turn_id":"turn-cli2"}}}',
+    '{"type":"response_item","timestamp":"2026-12-06T09:00:03Z","payload":{"type":"function_call","name":"run","arguments":null,"internal_chat_message_metadata_passthrough":{"turn_id":"turn-other"}}}',
+    codexTokenUsageRecord("2026-12-06T09:00:04Z", { responseId: "resp-cli2", turnId: "turn-cli2" }),
+  ]);
+  assert.deepEqual([...(parsed.usage[0]?.craftBuckets ?? [])].sort(), ["craft-codebase", "craft-context"]);
+});
+
+test("parseCodexLines super-code CLI function calls use input strings and attribute responses", () => {
+  const lines = [
+    codexTurnContext("2026-12-06T09:00:00Z", "turn-cli", "group/free"),
+    '{"type":"response_item","timestamp":"2026-12-06T09:00:01Z","payload":{"type":"function_call","name":"exec_command","input":"node craft-verify.mjs","internal_chat_message_metadata_passthrough":{"turn_id":"turn-cli"}}}',
+    codexTokenUsageRecord("2026-12-06T09:00:02Z", { responseId: "resp-cli", turnId: "turn-cli", usage: { input_tokens: 12 } }),
+  ];
+  const parsed = parseCodexLines(lines);
+  assert.deepEqual(parsed.usage[0]?.craftBuckets, ["craft-super-code"]);
+});
+
+test("readHostLogs prunes files older than the range lower bound", async () => {
+  const root = await tempRoot();
+  const oldFile = join(root, "old.jsonl");
+  await writeFile(oldFile, claudeAssistantLine({ requestRef: "old", timestamp: "2020-01-01T00:00:00Z" }));
+  const logs = await readHostLogs({ claude: [root], codex: [] }, { from: "2099-01-01T00:00:00Z" });
+  assert.deepEqual(logs.claude.usage, []);
+  assert.deepEqual(logs.unavailable, []);
 });
 
 test("parseClaudeLine reads usage, attribution and craft tool_use ids", () => {
@@ -895,7 +991,8 @@ test("inRange handles invalid and bounded timestamps", async () => {
     join(claudeRoot, "a.jsonl"),
     [
       claudeAssistantLine({ requestRef: "bad", timestamp: "not-a-date" }),
-      claudeAssistantLine({ requestRef: "early", timestamp: "2026-12-05T10:00:00Z" }),
+      claudeAssistantLine({ requestRef: "early", timestamp: "2026-12-06T00:00:01Z" }),
+      claudeAssistantLine({ requestRef: "early", timestamp: "2026-12-05T23:59:59Z" }),
       claudeAssistantLine({ requestRef: "late", timestamp: "2026-12-07T10:00:00Z" }),
       claudeAssistantLine({ requestRef: "in", timestamp: "2026-12-06T10:00:00Z" }),
     ].join("\n"),

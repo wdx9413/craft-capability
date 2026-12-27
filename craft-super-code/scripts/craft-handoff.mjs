@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Manual rollover prepares an isolated snapshot. Only explicit --launch may call Antigravity.
-import { sessionWorkspace, inventory, issue, accept, ticketStatus } from './lib/rollover.mjs';
+import { sessionWorkspace, inventory, issue, accept, ticketStatus, rolloverPath } from './lib/rollover.mjs';
 import { randomUUID } from 'node:crypto';
-import { atomic, directory, digest } from './lib/worktree-snapshot.mjs';
+import { atomic, digest } from './lib/worktree-snapshot.mjs';
 import { currentTaskId, registry, checkOwner } from './lib/continuity.mjs';
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -245,7 +245,7 @@ export async function runRollover(options, deps = {}) {
   const scope = digest(JSON.stringify([workspaceRoot, activeRoot, taskId, state.taskId, sourceSession])).slice(0, 24);
   const ticket = randomUUID();
   const handoffDir = path.join(resolveProjectAnchor(workspaceRoot).worktreeDir, "handoff", scope);
-  const relPath = path.join(handoffDir, `${ticket}.md`);
+  const relPath = rolloverPath(workspaceRoot, path.join(handoffDir, `${ticket}.md`));
   const hasLease = Boolean(managed?.lease || repositories.some((r) => r.taskId));
   const promptText = hasLease
     ? buildRolloverPrompt(relPath, sourceSession) +

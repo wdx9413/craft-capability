@@ -2,6 +2,7 @@
 import { runtimePath } from './runtime-path.ts';
 import { symbolHistory } from './history.ts';
 import { compareContract } from './contracts.ts';
+import { businessImpact } from './business-impact.ts';
 /**
  * craft-cb — High-density pipe-delimited code slicing & impact CLI.
  *
@@ -16,10 +17,18 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadCraftConfig } from "craft-common-base/craft-config";
 import { recordTrace } from "craft-common-base/trace";
+import { digestValue, isTrusted } from "../shared/trust.mjs";
+import { wrapUntrustedBlock, wrapUntrustedDocument } from "../shared/untrusted.mjs";
+import { craftPaths } from "craft-common-store-local/paths";
+import { CraftStore } from "craft-common-store-local/store";
+import { CodebaseIndexKernel } from "./codebase-index.ts";
+import { budgetExceeded } from "./graph-budget.ts";
 import { StructuralCodebaseIndex } from "./structural-index.ts";
-import { detectInstalledLspServer, LazyLspBroker, type LspSemanticItem } from "./lsp-broker.ts";
+import { readTrustedLspConfig } from "./lsp-config.ts";
+import { LazyLspBroker, type LspSemanticItem } from "./lsp-broker.ts";
 import { detectLanguage } from "./structural-parser.ts";
 import { formatArchHotspots, scanArchHotspots } from "./arch-hotspots.ts";
+import { checkpointWorkspace, importScipJson } from "./scip-import.ts";
 
 export interface CraftCbResult {
   readonly exitCode: number;
@@ -29,6 +38,7 @@ export interface CraftCbResult {
 function parseCraftCbArgs(argv: readonly string[], defaultRoot: string) {
   let root = defaultRoot;
   let maxItems: number | undefined;
+  let indexId: string | undefined, generationSnapshot: string | undefined;
   let baseRef = "HEAD", staged = false;
   let useLsp = false;
   let json = false;
@@ -37,17 +47,27 @@ function parseCraftCbArgs(argv: readonly string[], defaultRoot: string) {
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]!;
-    if (arg === "--root") root = argv[++i] ?? "";
+    if (arg === "--root" || arg === "--repo") {
+      root = argv[++i];
+      if (!root || root.startsWith("-")) throw new Error(`${arg} requires a directory`);
+    }
+    else if (arg === '--generation-snapshot') {
+      generationSnapshot = argv[++i];
+      if (!generationSnapshot || generationSnapshot.startsWith('-')) throw new Error('expected generation checkpoint id');
+    }
+    else if (arg === "--index") { indexId = argv[++i]; if (!indexId) throw new Error("--index requires an index id"); }
     else if (arg === "--base") { baseRef = argv[++i] ?? ""; if (!baseRef || baseRef.startsWith("-")) throw new Error("invalid base"); }
     else if (arg === "--staged") staged = true;
     else if (arg === "--max") maxItems = Number(argv[++i]);
     else if (arg === "--lsp") useLsp = true;
     else if (arg === "--json") json = true;
+    else if (arg === "-" && positional[0] === "scip-import") positional.push(arg);
     else if (arg === "--help" || arg === "-h") help = true;
     else if (arg.startsWith("-")) throw new Error(`unknown option ${arg}`);
     else positional.push(arg);
   }
-  return { root, baseRef, staged, maxItems, useLsp, json, help, positional };
+  if (generationSnapshot && positional[0] !== 'scip-import') throw new Error('--generation-snapshot requires scip-import');
+  return { root, generationSnapshot, baseRef, staged, maxItems, useLsp, json, help, positional, indexId };
 }
 
 export function runCraftCb(argv: readonly string[], defaultRoot = process.cwd()): CraftCbResult {
@@ -60,11 +80,16 @@ export function runCraftCb(argv: readonly string[], defaultRoot = process.cwd())
   if (opts.help) {
     return {
       exitCode: 0,
-      output: 'Usage: craft-cb <outline|symbol|read|impact|deps|diff-impact|hotspots|profile|onboard|field|map|history|contracts|tests|flow|dataflow|state|domain|config-impact|architecture|runtime-path> [target] [scope] [--root DIR] [--max N] [--lsp] [--json]',
+      output: 'Usage: craft-cb <outline|symbol|read|impact|deps|diff-impact|business-impact|hotspots|profile|onboard|field|map|history|contracts|tests|flow|dataflow|state|domain|config-impact|architecture|runtime-path|scip-import|prune> [target] [scope] [--root DIR] [--max N] [--index ID] [--generation-snapshot ID] [--base REF] [--staged] [--lsp] [--json]',
     };
   }
   const cmd = opts.positional[0];
   const target = opts.positional[1] ?? (cmd === "diff-impact" ? opts.baseRef : "");
+  if (cmd === 'business-impact') {
+    try {
+      return { exitCode: 0, output: JSON.stringify(businessImpact(opts.root, target, opts)) };
+    } catch (error) { return { exitCode: 1, output: (error as Error).message }; }
+  }
   if (['profile', 'map', 'onboard', 'field', 'history', 'contracts', 'runtime-path'].includes(cmd) || (cmd === 'architecture' && target)) {
     try {
       if (cmd === 'runtime-path') {
@@ -106,8 +131,10 @@ export function runCraftCb(argv: readonly string[], defaultRoot = process.cwd())
     });
     return { exitCode: 0, output };
   }
+  if (cmd === "scip-import" || cmd === "prune" || opts.indexId)
+    return { exitCode: 2, output: "craft-cb: stored index commands require runCraftCbAsync" };
   if (!cmd || !target) {
-    return { exitCode: 2, output: 'craft-cb: requires <outline|symbol|read|impact|deps|diff-impact|hotspots|profile|onboard|field|map|history|contracts|tests|flow|dataflow|state|domain|config-impact|architecture|runtime-path> and <target>' };
+    return { exitCode: 2, output: 'craft-cb: requires <outline|symbol|read|impact|deps|diff-impact|business-impact|hotspots|profile|onboard|field|map|history|contracts|tests|flow|dataflow|state|domain|config-impact|architecture|runtime-path|scip-import|prune> and <target>' };
   }
 
   const started = performance.now();
@@ -221,6 +248,32 @@ export async function runCraftCbAsync(
   } catch (error) {
     return { exitCode: 2, output: `craft-cb: ${(error as Error).message}` };
   }
+  const [command, input] = opts.positional;
+  if (!opts.help && (command === "scip-import" || command === "prune" || opts.indexId)) {
+    if (command !== "prune" && !input) return { exitCode: 2, output: `craft-cb ${command} requires a target` };
+    if (opts.indexId && command !== "symbol") return { exitCode: 2, output: "--index requires symbol <query>" };
+    const repoRoot = path.resolve(opts.root);
+    const store = new CraftStore(craftPaths());
+    let result;
+    try {
+      await store.open();
+      if (command === "scip-import") {
+        result = importScipJson(input === "-" ? input : path.resolve(repoRoot, input), { repoRoot, store, generationSnapshot: opts.generationSnapshot });
+      } else {
+        const workspace_id = checkpointWorkspace(store, repoRoot).id;
+        const kernel = new CodebaseIndexKernel(store);
+        result = command === "prune" ? kernel.prune({ workspace_id })
+          : kernel.exploreSymbols({ workspace_id, index_id: opts.indexId, query: input, symbol_limit: opts.maxItems, path: opts.positional[2] });
+      }
+    } catch (error) {
+      result = budgetExceeded(error);
+      if (!result) {
+        const message = `craft-cb ${command}: ${(error as Error).message}`;
+        return { exitCode: 1, output: opts.json ? JSON.stringify({ status: "error", message }) : message };
+      }
+    } finally { store.close(); }
+    return { exitCode: 0, output: JSON.stringify(result) };
+  }
   if (!opts.useLsp || opts.positional[0] !== "impact" || !opts.positional[1]) {
     return runCraftCb(argv, defaultRoot);
   }
@@ -237,38 +290,65 @@ export async function runCraftCbAsync(
   }
 
   const lspStarted = performance.now();
-  const cfgLsp = loadCraftConfig(path.resolve(opts.root)).codebase.lsp ?? {};
+  const rootPath = path.resolve(opts.root);
+  const cfgLsp = loadCraftConfig(rootPath).codebase.lsp ?? {};
+  const cfgLspKeys = Object.keys(cfgLsp);
+  const cfgLspDigest = cfgLspKeys.length > 0 ? digestValue(cfgLsp) : null;
+  // ADR-0005: repository `.craft/config.yaml` LSP entries are untrusted data.
+  // Only an explicit digest-based `lsp` trust entry permits spawning them.
+  const cfgLspTrusted = cfgLspDigest !== null
+    ? isTrusted("lsp", rootPath, cfgLspDigest).trusted
+    : false;
+  const userLsp = readTrustedLspConfig(craftPaths().configDir);
+  const usableCfgLsp = cfgLspTrusted ? cfgLsp : {};
   const bareSymbol = target.includes(".") ? target.slice(target.lastIndexOf(".") + 1) : target;
   const locations: LspSemanticItem[] = [];
   const seenLocs = new Set<string>();
   const primaryLang = defs.length > 0 ? detectLanguage(defs[0]!.relPath) : null;
   let lspNote: string;
   let lspMode: "lsp" | "fallback" = "fallback";
+  let lspReason: string | null = null;
   let lastFallbackReason: string | null = null;
-  let anyConfigured = false;
+  const queries = [];
+  const semanticLanguages = new Set<string>();
+  const skipped = { not_configured: 0, untrusted_config: 0, budget: 0 };
+  const omitted_examples: { path: string; line: number; reason: keyof typeof skipped }[] = [];
+  let failed = 0, partialQueries = 0;
   let usedLang = primaryLang;
 
   try {
-    for (const definition of defs.slice(0, 5)) {
-      const lang = detectLanguage(definition.relPath);
-      if (!lang) continue;
-      const explicitCfg = cfgLsp[lang];
-      const detected = explicitCfg ? undefined : (Object.keys(cfgLsp).length === 0 ? detectInstalledLspServer(lang) : undefined);
-      const server = explicitCfg ?? detected;
-      if (!server) continue;
-      anyConfigured = true;
+    for (const definition of defs) {
+      const lang = detectLanguage(definition.relPath)!;
+      const adapter = userLsp.adapters.find(item => item.language === lang);
+      const server = adapter ?? usableCfgLsp[lang];
+      if (!server || queries.length >= 5) {
+        const reason = server ? 'budget' : cfgLsp[lang] ? 'untrusted_config' : 'not_configured';
+        skipped[reason]++;
+        if (omitted_examples.length < 5) omitted_examples.push({ path: definition.relPath, line: definition.startLine, reason });
+        continue;
+      }
       usedLang = lang;
+      const site = { path: definition.relPath, line: definition.startLine, language: lang };
       const res = await broker.querySymbol(
         {
           language: lang,
           command: server.command,
           args: server.args,
-          cwd: path.resolve(opts.root),
-          queryTimeoutMs: explicitCfg?.queryTimeoutMs,
+          cwd: rootPath,
+          queryTimeoutMs: adapter?.request_timeout_ms ?? usableCfgLsp[lang]?.queryTimeoutMs,
         },
         { relPath: definition.relPath, line: definition.startLine, symbolName: bareSymbol },
-      );
+      ).catch(() => null);
+      if (!res) {
+        queries.push({ ...site, status: 'error', reason: 'query_failed' });
+        failed++;
+        lastFallbackReason = 'query_failed';
+        continue;
+      }
+      queries.push({ ...site, status: res.status, reason: res.reason, methods: res.methods });
       if (res.mode === "lsp") {
+        semanticLanguages.add(lang);
+        if (res.status === 'partial') partialQueries++;
         lspMode = "lsp";
         for (const item of res.items) {
           const key = `${item.kind}:${item.location}`;
@@ -277,7 +357,8 @@ export async function runCraftCbAsync(
             locations.push(item);
           }
         }
-      } else if (res.reason) {
+      } else {
+        failed++;
         lastFallbackReason = res.reason;
       }
     }
@@ -285,29 +366,47 @@ export async function runCraftCbAsync(
     broker.dispose();
   }
 
-  if (defs.length === 0) {
+  const anyConfigured = queries.length > 0;
+  const untrusted = !anyConfigured && skipped.untrusted_config > 0;
+  const omitted = defs.length - queries.length;
+  const shown = locations.slice(0, opts.maxItems ?? 500);
+  const omitted_locations = locations.length - shown.length;
+  const partial = !anyConfigured || omitted + failed + partialQueries + omitted_locations > 0;
+  const coverage = { definitions: defs.length, queried: queries.length, omitted, failed, skipped, omitted_examples, queries, partial,
+    partial_queries: partialQueries, omitted_locations, confidence: failed === queries.length ? 'syntactic' : partial ? 'partial' : 'semantic' };
+  if (untrusted) {
+    lspReason = "untrusted_repository_lsp_config";
+    lspMode = "fallback";
+    lspNote = `[syntactic] LSP fallback (untrusted_repository_lsp_config) — after review, approve from the repository root with craft-trust trust --kind lsp --digest ${cfgLspDigest}`;
+  } else if (defs.length === 0) {
+    lspReason = "symbol_not_found";
     lspNote = `[syntactic] LSP skipped: symbol "${target}" not found in structural index`;
   } else if (!anyConfigured) {
-    lspNote = `[syntactic] LSP not configured for ${usedLang ?? "unknown"} in .craft/config.yaml`;
+    lspReason = "not_configured";
+    lspNote = `[syntactic] LSP not configured for ${usedLang ?? "unknown"}`;
   } else if (lspMode === "lsp") {
-    lspNote = `[lsp:${usedLang ?? "unknown"}] ${locations.length} semantic implementation/reference item(s) ${locations.map(i => i.location).join(", ")}`;
+    if (partial) lspReason = 'partial_query';
+    lspNote = `[lsp:${[...semanticLanguages].join(',')}] ${shown.length} semantic implementation/reference item(s) ${shown.map(i => i.location).join(", ")}`;
   } else {
-    lspNote = `[syntactic] LSP fallback (${lastFallbackReason ?? "unavailable"})`;
+    lspReason = lastFallbackReason ?? "unavailable";
+    lspNote = `[syntactic] LSP fallback (${lspReason})`;
   }
+  if (partial) lspNote += ` [partial queried=${queries.length}/${defs.length} omitted=${omitted} failed=${failed} partial_queries=${partialQueries} omitted_locations=${omitted_locations}]`;
   recordTrace({
     plugin: "craft-codebase",
     cmd: "impact-lsp",
     outcome: lspMode === "lsp" ? "ok" : "skipped",
     durationMs: performance.now() - lspStarted,
     repoRoot: opts.root,
-    metrics: { lang: usedLang ?? "unknown", defs_queried: Math.min(defs.length, 5), lsp_used: lspMode === "lsp", lsp_fallback: lspMode !== "lsp" },
+    metrics: { lang: usedLang ?? "unknown", defs_queried: queries.length, defs_omitted: omitted, defs_failed: failed, partial, lsp_used: lspMode === "lsp", lsp_fallback: lspMode !== "lsp", lsp_reason: lspReason ?? "none" },
   });
 
   if (opts.json) {
     const parsed = JSON.parse(base.output) as Record<string, unknown>;
-    return { exitCode: 0, output: JSON.stringify({ ...parsed, lsp: lspNote, locations }) };
+    const lsp = { status: untrusted ? "untrusted_config" : lspMode, note: lspNote, reason: lspReason };
+    return { exitCode: 0, output: JSON.stringify({ ...parsed, lsp, lsp_status: { ...coverage, mode: lspMode, reason: lspReason, repository_lsp_config_trusted: cfgLspTrusted }, locations: shown }) };
   }
-  return { exitCode: 0, output: `${base.output}\n${lspNote}` };
+  return { exitCode: 0, output: wrapUntrustedDocument([wrapUntrustedBlock("impact", base.output), wrapUntrustedBlock("lsp", lspNote)]) };
 }
 
 const invokedDirectly = Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);

@@ -1,6 +1,6 @@
 # Craft Usage CLI
 
-summary 按宿主和模型汇总。trace --plugin craft-slim 计算含页脚的净节省，字符换算仅为估计。audit --latest [--host codex|claude|antigravity|all] [--root DIR] 根据会话头尾的事件时间选择文件，没有时间时回退到修改时间。
+summary 按宿主和模型汇总。trace --plugin craft-slim 计算含页脚的净节省，字符换算仅为估计。audit --latest [--host codex|claude|antigravity|all] [--root DIR] 根据会话头尾的事件时间选择文件，没有时间时回退到修改时间。`otel --input records.json` 或 `otel --latest [--days N]` 将 OTel GenAI 的 OTLP/HTTP JSON 写到标准输出。
 
 # @craft/capability-usage
 
@@ -42,16 +42,55 @@ const report = buildUsageReport({ logs, tzOffsetMinutes: -480 }); // craft.usage
 
 - Claude 同一 `requestRef` 的多 block 重复 usage 按最早时间戳去重，未去重会虚高约一倍。
 - Codex 只累加 `token_usage_record.payload.usage`；`turn_token_usage` / `thread_token_usage` 是累计值，绝不跨轮相加。
-- 分桶按本地时区（`tzOffsetMinutes` 使用 JS `getTimezoneOffset()` 约定，UTC+8 为 `-480`）。
+- 分桶按本地时区（`tzOffsetMinutes` 使用 JS `getTimezoneOffset()` 约定，UTC+8 为 `-480`）。CLI 内部统一用 `new Date().getTimezoneOffset()` 取值；`report --period` 的周/月分组也按同一本地墙钟偏移换算。`--from/--to` 边界始终是 UTC 时间戳。
 - 缺失字段为 `null` 并进入 `unavailable_metrics`，不填 0。
 - 指令文件与注入成本是字符估算（`ceil(chars / charsPerToken)`），不是真实 tokenizer 计数。
+
+## 成本估算口径（参考价，非账单）
+
+`estimateCostUsd` 是参考目录价估算，不是权威账单；JSON 报告中的 `pricing_note` 与 `pricing_source` 标明来源（built-in / custom-file）。
+
+- `reasoning_tokens`（含 Claude thinking 和 Codex reasoning）按已观测输出的子集核算。令 `r = min(reasoning, output_tokens)`，输出费用为 `((output_tokens - r) × output 单价 + r × (reasoning 单价 ?? output 单价)) / 1_000_000`。超出输出总量的部分不再加价。
+- OpenAI/Codex 的缓存读取已计入输入。估算时，缓存部分最多按实测输入总数扣出，按 `cache_read` 计价。Claude 的输入不含缓存读取和创建，两项单独计费。
+- 模型匹配保留完整型号和档位，仅移除 `[1m]` 等标签及 `anthropic/`、`openai/`、`google/` 前缀。精确键优先，版本后缀可用有效日期（如 `-20250929`、`-2026-01`、`-2026-01-15`）、`-v1` 或 `.2`。GPT、Gemini 的小版本须有独立定价。`-high`、`-mini` 等后缀不会回退到基础型号。
+- 价格单位为美元/百万 token。内置 Claude 5 系列沿用仓库的本地参考表，`source` 记录参考出处。按输入、输出、缓存读、缓存写的顺序，Opus 5.5/5.6 为 `4 / 20 / 0.20 / 5`，Sonnet 5.5/5.6 为 `2 / 10 / 0.10 / 2.50`，Haiku 5.5 为 `0.10 / 0.50 / 0.01 / 0.125`，Fable 5.2 为 `8 / 40 / 0.20 / 10`。程序不联网核价，也不推断阶梯价、折扣或真实账单。
+- `gpt-5.1`、`gpt-5.1-codex-mini`、`gpt-5-codex` 系列、`gemini-3-*`、`gemini-4-carbon` 和 `gemini-4-neon` 缺少可核实的本地定价，默认 `unpriced`（`usd: null`）。
+- 通过 `CRAFT_PRICING_FILE` 或 `~/.craft/pricing.json` 提供按型号索引的本地价格。`input`、`output` 必填，所有单价都必须是有限非负数，可附 `effective_from`、`source`。仅被接受的条目会改变 `pricing_source`，该字段说明整张表的来源。`summary` 的 `estimated_usd_total` 只累计可估算部分，`unpriced_models` 列出其余型号。没有可估算记录时总额为 `null`，显式零价仍为 `0`。
+
+## 任务预算
+
+运行 `CRAFT_TASK_TOKEN_LIMIT=50000 craft-usage task TASK --links links.json` 可查看按宿主和请求去重后的模型用量及预算。预算只计算输入和输出，达到上限返回 `reached`，未设置上限时返回 `disabled`。缺测且尚未达到上限时返回 `unknown`。`within` 仅说明已闭合的请求清单未超过上限。协作结果中的 expandedChars 为 Slim 展开内容的字符数，不能直接折算实际账单。
+
+`budget.cache_read_tokens` 单列缓存读取量，缺测为 `null`。`budget.budgetTokens.inputOutput` 是已观测的输入和输出之和。`withCacheRead` 是在该数值上再加缓存读取量的对照值，任一项缺测时为 `null`。Codex 输入已含缓存，不能把这个对照值当作用量或预算依据。`observedInputOutput` 只在闭合清单完整匹配后给值。
+
+默认 `budget.advisory=true`、`budget.enforced=false`，退出码为 0。`--enforce-budget` 或 `CRAFT_TASK_TOKEN_ENFORCE=1` 将两者切换为 `false`、`true`，顶层同名字段保持一致。任务达到上限时退出 1。强制模式下若设置了 `SC_TOKEN_LIMIT`，还会按 `craft-delivery` 的规则单独检查宿主累计值 `SC_TOKEN_USED`，结果见 `budget.delivery`。达到宿主上限、宿主累计值缺失或无效时退出 1，不用部分日志填补。无效上限或清单错误退出 2。该命令只读，调用方可用退出码阻止后续执行。
+
+## OpenTelemetry GenAI 导出
+
+```bash
+craft-usage otel --latest --days 2 --host codex
+craft-usage otel --input records.json --from 2026-12-01T00:00:00Z --to 2026-12-02T00:00:00Z
+```
+
+`--latest` 汇总最近 N 天的宿主日志，默认 7 天。省略数据源时沿用这一行为。`--input` 只读指定的 JSON 普通文件，默认导出文件内全部记录，不能和 `--latest` 同用。两种来源都支持 `--host all|claude|codex|antigravity`、`--days N` 及 `--from`（含）、`--to`（不含）。显式边界覆盖对应的天数边界，日期按 UTC 解析，时间戳须带 `Z` 或偏移量。
+
+文件内容可为下面的数组，或带 `records` 数组的对象。`usage` 中已知 token 字段须为非负安全整数，缺失或 `null` 的指标不导出，实测 0 保留。相同宿主和请求 ID 的重复记录取最早时刻，模型或用量冲突、文件无效返回退出码 2，不回退读取宿主日志。
+
+```json
+[{"host":"codex","id":"r1","at":"2026-12-01T08:00:00Z","model":"gpt-5","usage":{"input_tokens":120,"output_tokens":30,"cache_read_tokens":20}}]
+```
+
+每条请求导出一个 CLIENT span，使用 `resourceSpans` → `scopeSpans`，scope 为 `craft-usage@0.28.0`。属性包括 `gen_ai.operation.name=chat`、`gen_ai.provider.name`（anthropic/openai/google）、`gen_ai.request.model`、`gen_ai.response.id`、`craft.host`，以及 `gen_ai.usage` 下可用的 `input_tokens`、`output_tokens`、`cache_read.input_tokens`、`cache_creation.input_tokens` 和 `reasoning.output_tokens`。traceId/spanId 由 host 和 id 确定性派生。CLI 按 ProtoJSON 将 `intValue` 和纳秒时间编码为十进制字符串。
+
+默认不导出正文。只有 `--input FILE --include-prompt` 才把记录顶层的 `prompt` 字符串写入 `gen_ai.input.messages`，输出可能含敏感内容，请仅使用可披露的数据。宿主日志不提取提示词，completion 始终不导出。库函数 `buildGenAiOtlpPayload(records, { includePrompt: true })` 可显式开启同一选项，内存对象中的计数沿用 number。
 
 ## 测试
 
 独立评测执行器（craft-eval）已为本包建立 regression suite：`craft-eval/{suite,subject,runtime}.json` + `runner.mjs` + 两个 grade script，覆盖 `npm test` 与真实日志 smoke。本机结果（2026-12-07）：`validate valid (2 cases)`、`audit passed`、`run 2/2 passed`。`craft-eval/` 为开发资产，随 plugin 根目录分发；`outputs/` 已 gitignore。
 
 ```bash
-npm test   # 67 tests；三个核心文件 100% 行/分支/函数覆盖率
+npm test   # 99 tests；transcripts/aggregate/report 三个核心文件 100% 行/分支/函数覆盖率
+node --experimental-strip-types --test tests/cli-upgrade.test.ts tests/otel.test.ts tests/pricing.test.ts tests/task.test.ts tests/antigravity.test.ts tests/latest.test.ts
 npm run build
 node scripts/smoke-real-logs.mjs --from "2026-12-01T00:00:00Z"  # 只读真实日志 smoke，只打印聚合计数
 ```
@@ -62,9 +101,7 @@ node scripts/smoke-real-logs.mjs --from "2026-12-01T00:00:00Z"  # 只读真实�
 
 Set SC_TASK_ID consistently for Slim, Context and Verify in one repository. `craft-usage trace --json` groups matching events under tasks using a hash of the resolved workspace path and task ID. Untagged events remain in plugin totals. Duration sums instrumented calls and can include overlapping work. Net characters include the Slim footer. Estimated token savings divide net characters by three. Measured tokens, retries and USD cost are null unless every event in the selected group supplies that metric. Trace groups are scoped to the selected plugin and time window.
 
-## 任务预算
-
-运行 `CRAFT_TASK_TOKEN_LIMIT=50000 craft-usage task TASK --links links.json` 可查看按宿主和请求去重后的模型用量及预算。预算只计算输入和输出，达到上限返回 reached，仅作提示。缺测且尚未达到上限时返回 unknown。within 仅说明已闭合的请求清单未超过上限。协作结果中的 expandedChars 为 Slim 展开内容的字符数，不能直接折算实际账单。
+## 交付结果
 
 使用 `craft-usage outcomes [DIR ...]` 汇总指定工作目录的本地交付历史，未指定时只查当前目录。输出按任务等级和有无采用记录分组，未记录不能证明未采用。首次通过率和返工率以有效计划记录为分母，缺少完整消耗时每次通过的成本为空。分组差异仅供复核，不能证明因果。可在 task 命令中设置 CRAFT_TASK_TOKEN_LIMIT 和 CRAFT_TASK_PROGRESS_PCT（大于 0 且不超过 100）查看按进度线性外推的预警。trace 的净节省扣除展开字符，负值代表回读超过压缩收益。audit 只显示提示长度，重复搜索、读取和失败输出提示人工核对。
 

@@ -3,6 +3,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { execFileSync } from "node:child_process";
 import { recordTrace } from "craft-common-base/trace";
+import { resolveRuntimeTmpDir } from "./runtime-paths.mjs";
 
 export function requireInput(condition, message) {
   if (!condition) throw Object.assign(new Error(message), { exitCode: 2 });
@@ -36,10 +37,15 @@ export async function runTool(name, strings, flags, handler) {
     } });
 }
 
+// Internal state only. User-supplied reports, staging paths and test names stay repository-scoped.
+export function safeRuntimePath(root, file) {
+  return safePath(resolveRuntimeTmpDir(root), file);
+}
+
 export function safePath(root, file) {
   const full = path.resolve(root, file);
   const rel = path.relative(root, full);
-  requireInput(rel && !rel.startsWith("..") && !path.isAbsolute(rel) && !rel.split(path.sep).includes(".git"), "unsafe path");
+  requireInput(rel && !rel.startsWith("..") && !path.isAbsolute(rel) && !rel.split(path.sep).some(p => p.toLowerCase() === '.git'), "unsafe path");
   let cursor = root;
   for (const part of rel.split(path.sep)) {
     cursor = path.join(cursor, part);

@@ -46,7 +46,11 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { parsePorcelainZ } from './lib/diff-fingerprint.mjs';
+import { wrapUntrustedBlock, wrapUntrustedDocument } from '../../shared/untrusted.mjs';
+import { resolveRuntimeStatePath } from './lib/runtime-paths.mjs';
+import { createHash, randomUUID } from 'node:crypto';
 
 const STATE_SCHEMA = 2;
 const PLAN_SCHEMA = 2;
@@ -64,7 +68,7 @@ function usage() {
 Usage:
   node scripts/orchestrate.mjs validate --plan plan.json
   node scripts/orchestrate.mjs init --plan plan.json --workspace DIR
-  node scripts/orchestrate.mjs next --workspace DIR [--limit N]
+  node scripts/orchestrate.mjs next [--workspace DIR] [--limit N] [--spawn-plan] [--root WORKTREE] [--host NAME]
   node scripts/orchestrate.mjs claim --workspace DIR --task ID --owner NAME [--ttl-seconds N]
   node scripts/orchestrate.mjs heartbeat --workspace DIR --task ID --owner NAME [--ttl-seconds N]
   node scripts/orchestrate.mjs release --workspace DIR --task ID --owner NAME
@@ -82,9 +86,9 @@ function readJson(p) {
 }
 
 function writeJsonAtomic(p, value) {
-  fs.mkdirSync(path.dirname(p), { recursive: true });
+  fs.mkdirSync(path.dirname(p), { recursive: true, mode: 0o700 });
   const temp = `${p}.${process.pid}.${randomUUID()}.tmp`;
-  fs.writeFileSync(temp, JSON.stringify(value, null, 2) + '\n');
+  fs.writeFileSync(temp, JSON.stringify(value, null, 2) + '\n', { mode: 0o600, flag: 'wx', flush: true });
   fs.renameSync(temp, p);
 }
 
@@ -173,6 +177,7 @@ function validatePlan(plan) {
       continue;
     }
     if (typeof task.id !== 'string' || !task.id.trim()) errors.push(`${label}.id is required`);
+    else if (task.id.length > 128 || /[\x00-\x1f/\\]/u.test(task.id) || Object.hasOwn(Object.prototype, task.id)) errors.push(`${label}.id must be a safe task identifier`);
     else if (ids.has(task.id)) errors.push(`${label}.id "${task.id}" is duplicated`);
     else ids.add(task.id);
 
@@ -184,6 +189,13 @@ function validatePlan(plan) {
     }
     if (!Array.isArray(task.acceptance) || task.acceptance.length === 0) {
       errors.push(`${label}.acceptance must be a non-empty array`);
+    }
+    if (task.acceptanceCommands !== undefined && (!Array.isArray(task.acceptanceCommands) ||
+        !task.acceptanceCommands.every(cmd => typeof cmd === 'string' && cmd.trim()))) {
+      errors.push(`${label}.acceptanceCommands must be an array of non-empty strings`);
+    }
+    if (task.worktreePath !== undefined && (typeof task.worktreePath !== 'string' || !task.worktreePath.trim())) {
+      errors.push(`${label}.worktreePath must be a non-empty string`);
     }
     if (task.blockedBy !== undefined && !Array.isArray(task.blockedBy)) {
       errors.push(`${label}.blockedBy must be an array`);
@@ -253,7 +265,7 @@ function validatePlan(plan) {
   return { errors, warnings };
 }
 
-function initialState(plan) {
+function initialState(plan, root) {
   const tasks = {};
   for (const task of plan.tasks) {
     tasks[task.id] = {
@@ -266,7 +278,7 @@ function initialState(plan) {
       updatedAt: null,
     };
   }
-  return { schema: STATE_SCHEMA, version: 1, goal: plan.goal, tasks };
+  return { schema: STATE_SCHEMA, version: 1, goal: plan.goal, root, tasks };
 }
 
 function normalizeTaskState(raw) {
@@ -274,6 +286,8 @@ function normalizeTaskState(raw) {
     status: typeof raw?.status === 'string' ? raw.status : 'pending',
     handoff: typeof raw?.handoff === 'string' ? raw.handoff : null,
     changedFiles: Array.isArray(raw?.changedFiles) ? raw.changedFiles : [],
+    baseline: raw?.baseline,
+    evidence: raw?.evidence,
     lease: raw?.lease && typeof raw.lease === 'object' && !Array.isArray(raw.lease) ? raw.lease : null,
     attempts: Number.isInteger(raw?.attempts) ? raw.attempts : 0,
     note: typeof raw?.note === 'string' ? raw.note : null,
@@ -293,6 +307,7 @@ function loadWorkspace(workspace) {
       schema: STATE_SCHEMA,
       version: Number.isInteger(raw?.version) ? raw.version : 1,
       goal: typeof raw?.goal === 'string' ? raw.goal : plan.goal,
+      root: raw?.root,
       tasks: {},
     };
     for (const task of plan.tasks) state.tasks[task.id] = normalizeTaskState(raw?.tasks?.[task.id]);
@@ -338,8 +353,7 @@ function activeRunningCount(plan, state, now, excludeId = null) {
 }
 
 function runnable(plan, state, now, limit) {
-  const max = limit ?? (Number.isInteger(plan.maxConcurrency) ? plan.maxConcurrency : Infinity);
-  const slots = Math.max(0, max - activeRunningCount(plan, state, now));
+  const slots = Math.max(0, Math.min(limit ?? Infinity, (plan.maxConcurrency ?? Infinity) - activeRunningCount(plan, state, now)));
   return plan.tasks
     .filter((task) => {
       const taskState = state.tasks[task.id];
@@ -356,6 +370,9 @@ function runnable(plan, state, now, limit) {
         type: task.type,
         scopedGoal: task.scopedGoal,
         acceptance: task.acceptance,
+        blockedBy: task.blockedBy ?? [],
+        acceptanceCommands: task.acceptanceCommands ?? [],
+        worktreePath: task.worktreePath,
         pathsAllowed: task.pathsAllowed || [],
         verifies: task.verifies || null,
         merges: task.merges || [],
@@ -383,9 +400,10 @@ function filesOutsideAllowed(changedFiles, globs) {
 function parseArgs(argv) {
   const [command, ...rest] = argv;
   const args = {
-    command,
+    command: command === '--spawn-plan' ? 'spawn-plan' : command,
     plan: null,
-    workspace: path.join('.tmp', 'craft', 'orchestration'),
+    workspace: null,
+    root: null,
     task: null,
     status: null,
     handoff: null,
@@ -407,6 +425,18 @@ function parseArgs(argv) {
       case '--workspace':
         args.workspace = rest[++i];
         if (!args.workspace) throw new UsageError('--workspace requires a value');
+        break;
+      case '--spawn-plan':
+        if (args.command !== 'next') throw new UsageError('Use next --spawn-plan');
+        args.command = 'spawn-plan';
+        break;
+      case '--host':
+        args.host = rest[++i];
+        if (!['claude', 'codex', 'antigravity', 'auto'].includes(args.host)) throw new UsageError('Unknown host');
+        break;
+      case '--root':
+        args.root = rest[++i];
+        if (!args.root) throw new UsageError('--root requires a value');
         break;
       case '--task':
         args.task = rest[++i];
@@ -463,7 +493,84 @@ function parseArgs(argv) {
         throw new UsageError(`unexpected argument: ${arg}`);
     }
   }
+  if (args.command === 'record' && args.status === 'running') args.command = 'claim';
+  if (!args.workspace) {
+    args.root ??= process.cwd();
+    args.workspace = resolveRuntimeStatePath(args.root, 'orchestration');
+  }
   return args;
+}
+
+function gitAt(root, ...args) {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
+  return execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', timeout: 10000, env,
+    stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, maxBuffer: 8 * 1024 * 1024 });
+}
+
+/** Return real git-changed files (uncommitted + untracked) relative to root, or null if not a git repo. */
+export function gitChangedFiles(root) {
+  const cwd = path.resolve(root);
+  try {
+    const out = gitAt(cwd, 'status', '--porcelain=v1', '-z', '--untracked-files=all');
+    return [...new Set(parsePorcelainZ(out).flatMap(row => row.origPath && row.xy.includes('R') ? [row.path, row.origPath] : [row.path]))];
+  } catch (error) {
+    if (!fs.existsSync(path.join(cwd, '.git')) && /not a git repository/i.test(String(error.stderr))) return null;
+    throw new RefusedError('Unable to verify Git changes; inspect the worktree before recording completion');
+  }
+}
+
+const sha = data => createHash('sha256').update(data).digest('hex');
+
+function checkpoint(root, task, changes = gitChangedFiles(root)) {
+  const physical = fs.realpathSync.native(root);
+  const identity = sha(JSON.stringify([physical, task]));
+  if (changes === null) return { identity, git: false, head: null, branch: null };
+  try {
+    const [top, gitDir] = gitAt(root, 'rev-parse', '--show-toplevel', '--absolute-git-dir').trimEnd().split(/\r?\n/u);
+    if (fs.realpathSync.native(top) !== physical) throw Error('Not at repository root');
+    const head = gitAt(root, 'rev-parse', '--revs-only', '--verify', '--end-of-options', 'HEAD^{commit}').trim();
+    const branch = gitAt(root, 'rev-parse', '--abbrev-ref', 'HEAD').trim();
+    return { identity, git: true, head, branch, gitDir: sha(fs.realpathSync.native(gitDir)) };
+  } catch {
+    // A new repository has a symbolic HEAD but not yet a commit.
+    try {
+      const branch = gitAt(root, 'symbolic-ref', '--short', 'HEAD').trim();
+      const top = gitAt(root, 'rev-parse', '--show-toplevel').trim();
+      if (fs.realpathSync.native(top) === physical && !gitAt(root, 'rev-parse', '--revs-only', 'HEAD').trim()) {
+        return { identity, git: true, head: null, branch, gitDir: sha(fs.realpathSync.native(gitAt(root, 'rev-parse', '--absolute-git-dir').trim())) };
+      }
+    } catch { /* refuse a missing or damaged repository */ }
+    throw new RefusedError('Unable to verify Git worktree identity');
+  }
+}
+
+function inspectWork(root, task, baseline) {
+  const pending = gitChangedFiles(root);
+  const current = checkpoint(root, task, pending);
+  if (!baseline || baseline.identity !== current.identity || baseline.gitDir !== current.gitDir || baseline.branch !== current.branch) {
+    throw new RefusedError('Task plan or worktree changed; verify the original assignment');
+  }
+  const committed = [];
+  if (baseline.head !== current.head) {
+    try {
+      if (baseline.head) gitAt(root, 'merge-base', '--is-ancestor', baseline.head, current.head);
+      const range = baseline.head ? `${baseline.head}..${current.head}` : current.head;
+      // Include intermediate commits and both rename endpoints, even for changes later reverted.
+      committed.push(...gitAt(root, 'log', '--format=', '-z', '-m', '--name-only', '--no-renames', range, '--').split('\0').filter(Boolean));
+    } catch { throw new RefusedError('Commit history changed or cannot be verified'); }
+  }
+  const kind = !current.git ? 'declared' : committed.length ? pending.length ? 'mixed' : 'committed' : pending.length ? 'workspace' : 'clean';
+  return { actual: pending && [...new Set([...pending, ...committed])], evidence: { kind, base: baseline.head, head: current.head,
+    worktree: current.gitDir, taskDigest: current.identity, acceptance: 'unverified' } };
+}
+
+function taskRoot(state, task, requested) {
+  const base = state.root || requested || process.cwd();
+  const root = path.resolve(base, task.worktreePath || '.');
+  if (requested && state.root && path.relative(base, requested) && path.relative(root, requested)) {
+    throw new RefusedError('Worktree differs from the initialized plan');
+  }
+  return root;
 }
 
 function taskOrThrow(plan, taskId) {
@@ -508,7 +615,7 @@ function main(argv = process.argv.slice(2)) {
       const workspace = path.resolve(args.workspace);
       fs.mkdirSync(path.join(workspace, 'handoffs'), { recursive: true });
       writeJsonAtomic(path.join(workspace, 'plan.json'), plan);
-      writeJsonAtomic(path.join(workspace, 'state.json'), initialState(plan));
+      writeJsonAtomic(path.join(workspace, 'state.json'), initialState(plan, path.resolve(args.root || process.cwd())));
       console.log(JSON.stringify({ ok: true, workspace, tasks: plan.tasks.length, warnings: result.warnings }, null, 2));
       return 0;
     }
@@ -527,10 +634,13 @@ function main(argv = process.argv.slice(2)) {
         const task = taskOrThrow(plan, args.task);
         const taskState = stateTask(state, task.id);
         const now = Date.now();
+        if (args.expectedVersion !== null && state.version !== args.expectedVersion) {
+          throw new RefusedError(`state version is ${state.version}, expected ${args.expectedVersion}`);
+        }
         if (taskState.status === 'done') throw new RefusedError(`task ${task.id} is already done`);
         if (taskState.status === 'running' && activeLease(taskState, now)) {
           if (taskState.lease.owner === args.owner) {
-            console.log(JSON.stringify({ ok: true, task: task.id, lease: taskState.lease, idempotent: true }, null, 2));
+            console.log(JSON.stringify({ ok: true, task: task.id, lease: taskState.lease, baseline: taskState.baseline, idempotent: true }, null, 2));
             return 0;
           }
           throw new RefusedError(`task ${task.id} is leased by ${taskState.lease.owner} until ${taskState.lease.expires_at}`);
@@ -548,6 +658,7 @@ function main(argv = process.argv.slice(2)) {
         if (activeRunningCount(plan, state, now) >= max) {
           throw new RefusedError(`plan.maxConcurrency=${max} reached`);
         }
+        if (task.type === 'worker') taskState.baseline ??= checkpoint(taskRoot(state, task, args.root), task);
         taskState.status = 'running';
         taskState.attempts += 1;
         taskState.lease = {
@@ -556,7 +667,7 @@ function main(argv = process.argv.slice(2)) {
         };
         taskState.updatedAt = new Date(now).toISOString();
         saveState(statePath, state);
-        console.log(JSON.stringify({ ok: true, task: task.id, lease: taskState.lease, version: state.version }, null, 2));
+        console.log(JSON.stringify({ ok: true, task: task.id, lease: taskState.lease, baseline: taskState.baseline, version: state.version }, null, 2));
         return 0;
       });
     }
@@ -574,6 +685,7 @@ function main(argv = process.argv.slice(2)) {
           throw new RefusedError(`task ${args.task} lease is owned by ${taskState.lease.owner}`);
         }
         const now = Date.now();
+        if (!activeLease(taskState, now)) throw new RefusedError('Lease expired; claim the task again');
         taskState.lease.expires_at = new Date(now + args.ttlSeconds * 1000).toISOString();
         taskState.updatedAt = new Date(now).toISOString();
         saveState(statePath, state);
@@ -617,49 +729,40 @@ function main(argv = process.argv.slice(2)) {
           throw new RefusedError(`state version is ${state.version}, expected ${args.expectedVersion}`);
         }
 
-        if (args.status === 'running') {
-          if (taskState.status === 'done') throw new RefusedError(`task ${task.id} is done and cannot be reopened`);
-          if (taskState.status === 'running' && activeLease(taskState, now)
-            && args.owner && taskState.lease.owner !== args.owner) {
-            throw new RefusedError(`task ${task.id} is leased by ${taskState.lease.owner}`);
-          }
-          if (taskState.status === 'pending' || taskState.status === 'failed') {
-            if (!dependenciesSatisfied(plan, state, task, now)) {
-              throw new RefusedError(`task ${task.id} dependencies are not complete`);
-            }
-            taskState.attempts += 1;
-            taskState.status = 'running';
-          }
-          if (args.owner) {
-            taskState.lease = {
-              owner: args.owner,
-              expires_at: new Date(now + args.ttlSeconds * 1000).toISOString(),
-            };
-          }
-        } else if (args.status === 'done') {
-          if (taskState.status !== 'running' && !args.force) {
-            throw new RefusedError(`task ${task.id} must be running before it can be marked done; use --force to override`);
+        if (taskState.lease && (taskState.lease.owner !== args.owner || !activeLease(taskState, now))) {
+          throw new RefusedError(`task ${task.id} requires the current lease owner; claim again if expired`);
+        }
+        if (args.status === 'done') {
+          if (taskState.status !== 'running' || !args.owner || !activeLease(taskState, now)) {
+            throw new RefusedError(`task ${task.id} must be claimed before it can be marked done`);
           }
           if (!args.handoff) throw new RefusedError('--handoff is required when marking a task done');
           const handoffPath = path.resolve(args.handoff);
-          if (!fs.existsSync(handoffPath)) {
-            throw new RefusedError(`handoff file not found: ${args.handoff}`);
+          const handoff = fs.lstatSync(handoffPath, { throwIfNoEntry: false });
+          if (!handoff?.isFile() || !handoff.size || handoff.size > 512 * 1024) throw new RefusedError('handoff file not found, empty or too large');
+          const handoffDigest = sha(fs.readFileSync(handoffPath));
+          taskState.evidence = { kind: 'declaration', handoffDigest, acceptance: 'unverified' };
+          const declared = (args.changedFiles || []).map(file => file.replace(/\\/gu, '/'));
+          if (declared.some(file => path.isAbsolute(file) || path.win32.isAbsolute(file) || file.split('/').some(p => !p || p === '.' || p === '..'))) {
+            throw new RefusedError('Expected repository-relative changed files');
           }
-          if (task.pathsAllowed?.length) {
-            if (!args.changedFiles || args.changedFiles.length === 0) {
-              throw new RefusedError(`--changed-files is required because task ${task.id} declares pathsAllowed`);
+          if (task.pathsAllowed?.length && !declared.length) throw new RefusedError(`--changed-files is required because task ${task.id} declares pathsAllowed`);
+          if (declared.length || task.type === 'worker') {
+            const root = taskRoot(state, task, args.root);
+            const { actual, evidence } = task.type === 'worker' ? inspectWork(root, task, taskState.baseline)
+              : { actual: gitChangedFiles(root), evidence: taskState.evidence };
+            const outside = task.pathsAllowed?.length ? filesOutsideAllowed([...new Set([...declared, ...(actual || [])])], task.pathsAllowed) : [];
+            if (outside.length) throw new RefusedError(`changed files outside pathsAllowed: ${outside.join(', ')}`);
+            taskState.evidence = { ...evidence, handoffDigest, changedFiles: actual ?? declared };
+            if (actual !== null) {
+              const absent = declared.filter(file => !actual.includes(file));
+              const omitted = actual.filter(file => !declared.includes(file));
+              if (absent.length || omitted.length) throw new RefusedError(`Git changes mismatch: not present [${absent}], not declared [${omitted}]`);
             }
-            const outside = filesOutsideAllowed(args.changedFiles, task.pathsAllowed);
-            if (outside.length) {
-              throw new RefusedError(`changed files outside pathsAllowed: ${outside.join(', ')}`);
-            }
-          }
-          if (taskState.lease && args.owner && taskState.lease.owner !== args.owner) {
-            throw new RefusedError(`task ${task.id} is leased by ${taskState.lease.owner}`);
           }
           taskState.status = 'done';
           taskState.handoff = path.relative(workspace, handoffPath).split(path.sep).join('/');
-          taskState.changedFiles = args.changedFiles || [];
+          taskState.changedFiles = declared;
           taskState.lease = null;
           taskState.note = args.note || null;
         } else {
@@ -673,9 +776,37 @@ function main(argv = process.argv.slice(2)) {
 
         taskState.updatedAt = new Date(now).toISOString();
         saveState(statePath, state);
-        console.log(JSON.stringify({ ok: true, task: task.id, status: taskState.status, version: state.version }, null, 2));
+        console.log(JSON.stringify({ ok: true, task: task.id, status: taskState.status, version: state.version, evidence: taskState.evidence }, null, 2));
         return 0;
       });
+    }
+    case 'spawn-plan': {
+      const workspace = path.resolve(args.workspace);
+      const { plan, state } = loadWorkspace(workspace);
+      const ready = runnable(plan, state, Date.now(), args.limit);
+      const host = args.host || 'auto';
+      const instructions = ready.map(task => {
+        const root = taskRoot(state, task, args.root);
+        const common = ['--root', root, '--workspace', workspace, '--task', task.id, '--owner', `subagent-${task.id}`];
+        return {
+          taskId: task.id, role: task.type, scopedGoal: task.scopedGoal, worktreePath: root,
+          pathsAllowed: task.pathsAllowed, acceptance: task.acceptance, acceptanceCommands: task.acceptanceCommands,
+          blockedBy: task.blockedBy, verifies: task.verifies, merges: task.merges,
+          prompt: wrapUntrustedDocument([wrapUntrustedBlock('task description', JSON.stringify(task), { source: 'orchestration-plan' })]),
+          claimArgv: [process.execPath, process.argv[1], 'claim', ...common],
+          recordDoneArgv: [process.execPath, process.argv[1], 'record', ...common, '--status', 'done', '--handoff', '<handoff-file>', '--changed-files', '<files>'],
+        };
+      });
+      console.log(JSON.stringify({
+        goal: plan.goal,
+        host,
+        orchestrationMode: 'host-native-subagents',
+        note: 'Craft does not spawn agents itself. Dispatch the items below through the host\'s native subagent/Task tool (or run serially when subagents are unavailable).',
+        items: instructions,
+        count: instructions.length,
+        version: state.version,
+      }, null, 2));
+      return 0;
     }
     case 'status': {
       const workspace = path.resolve(args.workspace);

@@ -1,7 +1,7 @@
 {
   "name": "craft-usage",
-  "version": "0.27.0",
-  "description": "Read-only host token usage accounting for Claude Code and Codex",
+  "version": "0.46.1",
+  "description": "Read-only token usage, cost estimation, and plugin trace health CLI (craft-usage) across Claude Code, Codex, and Google Antigravity.",
   "keywords": [
     "usage",
     "tokens",
@@ -10,12 +10,14 @@
   ],
   "interface": {
     "displayName": "Craft Usage",
-    "shortDescription": "Read-only host token usage accounting library",
-    "longDescription": "A zero-runtime-dependency library that computes token usage reports from local Claude Code and Codex transcripts. Exposes pure functions for host log parsing, aggregation, and reporting.",
-    "developerName": "Craft team",
+    "shortDescription": "Claude Code / Codex / Antigravity 三端 Token 用量、费用估算与插件 Trace 分析。",
+    "longDescription": "只读统计三端各模型 Token 分布与可配置费用估算，并提供 craft-usage trace 汇总各插件延迟、脱水率、熔断与召回闭环健康度。",
+    "developerName": "wdx9413",
     "category": "Developer Tools",
     "capabilities": [
-      "Read"
+      "Tri-host token attribution",
+      "Configurable USD cost estimate",
+      "Plugin trace health report"
     ]
   }
 }

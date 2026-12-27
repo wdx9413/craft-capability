@@ -5,11 +5,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { writeTaskState } from './lib/task-state.mjs';
+import { getTaskDir, writeTaskState } from './lib/task-state.mjs';
 import { learn } from '../../craft-context/learning.mjs';
 import { lineage } from '../../craft-codebase/lineage.mjs';
 import { allocate } from '../../craft-slim/allocation.mjs';
 import { select } from '../../craft-usage/selection.mjs';
+import { isolatedState } from './fixtures/isolated-state.mjs';
 
 test('bounded observations preserve uncertainty and rank historical failures before successes', () => {
   const win = { passed: true, firstAcceptance: true, attempts: 1, failures: 0 };
@@ -54,7 +55,8 @@ test('drive checks explicit bindings and carries forward verified history only',
   git('-c', 'user.name=test', '-c', 'user.email=test-local', 'commit', '-qm', 'base');
   write('calc.mjs', 'export default 1;');
   write('test-calc.mjs', 'import assert from "node:assert";import n from "./calc.mjs";assert.equal(n,1);');
-  const env = { HOME: root, PATH: process.env.PATH, CRAFT_TRACE: 'off' };
+  /** @type {NodeJS.ProcessEnv} */
+  const env = { ...isolatedState, PATH: process.env.PATH, CRAFT_TRACE: 'off' };
   const scopeFiles = ['calc.mjs', 'test-calc.mjs'];
   const task = (taskId, mode = 'auto') => {
     env.SC_TASK_ID = taskId;
@@ -84,6 +86,7 @@ test('drive checks explicit bindings and carries forward verified history only',
   assert.match(cli(0, '--help').text, /drive/u);
   task('manual', 'manual');
   assert.match(cli(2, 'drive'), /auto/u);
+  fs.mkdirSync(path.join(root, '.craft'));
   for (const id of ['first', 'second', 'third']) {
     task(id);
     env.SC_TOKEN_LIMIT = '1';
@@ -138,9 +141,9 @@ test('drive checks explicit bindings and carries forward verified history only',
   env.CRAFT_CTX_AUTO_LEARN = 'off';
   assert.equal(cli(0, 'drive').steering.history.policy, 'disabled');
   delete env.CRAFT_CTX_AUTO_LEARN;
-  write('.craft/tmp/tasks/first/outcomes.json', '{');
+  fs.writeFileSync(path.join(getTaskDir(root, 'first'), 'outcomes.json'), '{');
   assert.equal(cli(0, 'drive').steering.history.policy, 'unavailable');
-  for (let i = 0; i < 65; i++) fs.mkdirSync(path.join(root, '.craft/tmp/tasks', String(i)));
+  for (let i = 0; i < 65; i++) fs.mkdirSync(getTaskDir(root, String(i)));
   assert.equal(cli(0, 'drive').steering.history.policy, 'partial');
 });
 

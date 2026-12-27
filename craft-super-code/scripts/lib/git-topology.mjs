@@ -14,7 +14,7 @@
  * truth for live worktrees; `.craft/tmp/worktrees.json` stores legacy topic
  * metadata to assist cross-session recognition.
  */
-import {archiveBeforeRemoval, register, registry, taskList} from "./continuity.mjs";
+import {archiveBeforeRemoval, canon, register, registry, taskList} from "./continuity.mjs";
 import { cleanupWorktreeSlot } from "../../../shared/project-anchor.mjs";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -265,7 +265,7 @@ export function loadGitTopologyConfig(repoRoot, options = {}) {
   };
   const trees = runGit(absRoot, ['worktree', 'list', '--porcelain', '-z']);
   const primary = trees.stdout.split('\0')[0].replace(/^worktree /u, '');
-  if (primary && primary !== fs.realpathSync(absRoot)) {
+  if (primary && fs.existsSync(primary) && canon(primary) !== canon(absRoot)) {
     shared(primary, 'craft-branches.yaml', 'primary/craft-branches.yaml');
     shared(primary, '.craft/config.yaml', 'primary/.craft/config.yaml');
   }
@@ -346,7 +346,7 @@ export function listActiveWorktrees(repoRoot, options = {}) {
   const meta = Object.assign(Object.create(null),readWorktreeMetadata(absRoot));
   for (const task of registry(absRoot)) if (!task.archivedAt) meta[task.branch]=task;
 
-  const absRootReal = fs.existsSync(absRoot) ? fs.realpathSync(absRoot) : absRoot;
+  const absRootReal = fs.existsSync(absRoot) ? canon(absRoot) : absRoot;
 
   const worktrees = [];
   for (const block of blocks) {
@@ -363,7 +363,7 @@ export function listActiveWorktrees(repoRoot, options = {}) {
       else if (line === "bare") bare = true;
     }
     if (!wtPath || bare) continue;
-    const wtReal = fs.existsSync(wtPath) ? fs.realpathSync(wtPath) : wtPath;
+    const wtReal = fs.existsSync(wtPath) ? canon(wtPath) : wtPath;
     if (currentBranch === null && wtReal === absRootReal && branch) currentBranch = branch;
     const isMainWorktree = block === blocks[0];
     const isMainBranch = branch === config.mainBranch;
@@ -392,7 +392,7 @@ export function listActiveWorktrees(repoRoot, options = {}) {
     );
 
     worktrees.push({
-      path: wtPath,
+      path: wtReal,
       head,
       branch,
       detached,
@@ -758,8 +758,9 @@ export function resolveMultiRepoDecision(workspaceRoot, options = {}) {
         ...(divergenceWarnings.length ? { divergenceWarnings } : {}),
       });
     }
-  } catch {
-    // fall through
+  } catch (error) {
+    const applied = childRepos.filter(repo => repo.applied).map(repo => repo.name);
+    throw new Error(`Workspace resolution failed (already applied: ${applied.join(', ') || 'none'}): ${error.message}`, { cause: error });
   }
   if (childRepos.length === 0 && skippedRepos.length === 0) {
     return { multiRepo: false, decision: resolveBranchDecision(absRoot, options) };

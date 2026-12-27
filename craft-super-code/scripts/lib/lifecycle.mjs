@@ -5,7 +5,7 @@ import { suggest, organize, schedule, assess, testSnapshot } from './delivery-pl
 import fs from 'node:fs';
 import path from 'node:path';
 import { atomic, digest, sensitive } from './worktree-snapshot.mjs';
-import { requireInput, safePath } from './tool-cli.mjs';
+import { requireInput, safePath, safeRuntimePath } from './tool-cli.mjs';
 
 const criteria = {
   requirements: ['用户目标与成功指标', '非目标与约束', '正常路径和异常场景'],
@@ -142,7 +142,7 @@ export function inspectStages(root, dir, task, fp, receipts, product) {
 }
 
 export function recordStage(root, task, inspection, input, actor, validate) {
-  const { next, file, saved } = inspection;
+  const { next, saved } = inspection;
   requireInput(next && input.stage === next.stage && input.binding === next.binding, 'Refresh the current stage');
   const { stage, criteria: fields } = next;
   requireInput(/^[\w.-]{1,128}$/u.test(actor || ''), 'Expected session identity');
@@ -200,8 +200,10 @@ export function recordStage(root, task, inspection, input, actor, validate) {
     slot = `deliver-${next.current.id}`;
   }
   validate();
+  const file = safeRuntimePath(root, inspection.file);
   if (stage === 'learn' && result === 'pass' && process.env.CRAFT_CTX_AUTO_LEARN !== 'off') {
-    const drafts = safePath(root, '.craft/tmp/ctx-drafts.jsonl');
+    const drafts = safeRuntimePath(root, 'ctx-drafts.jsonl');
+    fs.mkdirSync(path.dirname(drafts), { recursive: true });
     const headline = saved.retro.lesson;
     const evidenceId = hash([task.taskId, task.planHash, headline]);
     const size = fs.statSync(drafts, { throwIfNoEntry: false })?.size ?? 0;
@@ -224,6 +226,6 @@ export function recordStage(root, task, inspection, input, actor, validate) {
   const payload = JSON.stringify({ ...history, [slot]: entry });
   requireInput(Buffer.byteLength(payload) <= 262144, '阶段证据过长，请缩短记录');
   atomic(file, payload);
-  requireInput(read(root, file)[slot].binding === next.binding, 'Stage receipt missing');
+  requireInput(read(path.dirname(file), file)[slot].binding === next.binding, 'Stage receipt missing');
   return { recorded: stage, result };
 }

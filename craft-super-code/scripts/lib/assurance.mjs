@@ -16,8 +16,8 @@ function read(root, file) {
   return JSON.parse(readEvidence(root, file, 256 * 1024));
 }
 
-function baseline(root, dir, task) {
-  const spec = read(root, path.join(dir, 'requirements.json'));
+function baseline(dir, task) {
+  const spec = read(dir, path.join(dir, 'requirements.json'));
   if (!spec) return { status: 'unknown' };
   if (spec.planHash !== task.planHash) return { status: 'stale' };
   requireInput(Array.isArray(spec.requirements) && spec.requirements.length > 0 &&
@@ -111,8 +111,9 @@ function regression(root, task, rows, params) {
       : ['add_reproducer', 'map_acceptance'] };
 }
 
-function checkpoint(root, file, task, params, now, goal, progress, status) {
-  const old = read(root, file);
+function checkpoint(dir, task, params, now, goal, progress, status) {
+  const file = safePath(dir, 'assurance.json');
+  const old = read(dir, file);
   const identity = hash([task.taskId, task.branch, task.planHash, task.planVersion, goal]);
   const { revision } = params;
   if (old) {
@@ -155,8 +156,8 @@ function checkpoint(root, file, task, params, now, goal, progress, status) {
     params.validateOwner();
     const data = JSON.stringify({ ...record, key, at: now });
     requireInput(Buffer.byteLength(data) <= 256 * 1024, 'Checkpoint too large');
-    atomic(safePath(root, file), data);
-    requireInput(readEvidence(root, file, 256 * 1024) === data, 'Checkpoint unavailable');
+    atomic(file, data);
+    requireInput(readEvidence(dir, file, 256 * 1024) === data, 'Checkpoint unavailable');
   }
   return { action: resume,
     replay,
@@ -185,7 +186,7 @@ export function assurance(root, task, params) {
       ? productStatus(root, task.taskId, params.fingerprint)
       : { rows: task.acceptanceItems.map((item) => ({ item })), observations: {} };
     const requirements = audit(task, params.files, status.rows);
-    requirements.original = baseline(root, dir, task);
+    requirements.original = baseline(dir, task);
     const rollout = track(status.observations, now);
     const goal = hash([task.planSummary, task.acceptanceItems, task.scopeFiles,
       requirements.original]);
@@ -193,8 +194,7 @@ export function assurance(root, task, params) {
       params.budget?.warning,
       Object.values(params.checks).map((check) => check.status)]);
     const replay = params.action === 'repair' ? regression(root, task, status.rows, params) : null;
-    const resume = checkpoint(root, path.join(dir, 'assurance.json'), task, params,
-      now, goal, progress, status);
+    const resume = checkpoint(dir, task, params, now, goal, progress, status);
     return { ...result, resume, requirements, rollout, regression: replay };
   } catch {
     return { ...result, resume: { action: 'inspect_checkpoint' } };

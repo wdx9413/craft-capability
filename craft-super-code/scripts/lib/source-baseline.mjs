@@ -5,7 +5,7 @@ import { digest } from './worktree-snapshot.mjs';
 
 function repositoryPath(root, file) {
   const full = safePath(root, file);
-  requireInput(path.relative(root, full) === file, '使用仓内相对路径');
+  requireInput(path.relative(root, full).split(path.sep).join('/') === file, '使用仓内相对路径');
   return full;
 }
 

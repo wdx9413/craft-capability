@@ -12,6 +12,9 @@ import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:chil
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { minimalLspEnv } from "./lsp-config.ts";
+
+export { minimalLspEnv } from "./lsp-config.ts";
 
 const envTimeout = Number(process.env.CRAFT_LSP_TIMEOUT_MS);
 export const DEFAULT_LSP_QUERY_TIMEOUT_MS = Number.isFinite(envTimeout) && envTimeout >= 500 ? envTimeout : 12_000;
@@ -36,8 +39,9 @@ export function detectInstalledLspServer(
   const candidates = KNOWN_LSP_CANDIDATES[language];
   if (!candidates) return undefined;
   const finder = process.platform === "win32" ? "where" : "which";
+  const probeEnv = minimalLspEnv(undefined, env);
   for (const cand of candidates) {
-    const res = spawnSync(finder, [cand.command], { env, encoding: "utf8", timeout: 1_000 });
+    const res = spawnSync(finder, [cand.command], { env: probeEnv, encoding: "utf8", timeout: 1_000, shell: false, windowsHide: true });
     if (res.status === 0 && (res.stdout || "").trim()) return cand;
   }
   return undefined;
@@ -45,7 +49,14 @@ export function detectInstalledLspServer(
 
 export type LspPositionEncoding = "utf-16" | "utf-8";
 
-export type LspQueryStatus = "ok" | "unsupported" | "timeout" | "error" | "unconfigured";
+export type LspQueryStatus = "ok" | "partial" | "unsupported" | "timeout" | "error" | "unconfigured";
+
+export interface LspMethodResult {
+  readonly method: LspRequestedMethod;
+  readonly queried: boolean;
+  readonly status: LspQueryStatus;
+  readonly reason: string | null;
+}
 
 export type LspSemanticItemKind = "implementation" | "reference";
 
@@ -77,6 +88,7 @@ export interface LspDocumentTarget {
 }
 
 export interface LspSemanticQueryResult {
+  readonly methods?: readonly LspMethodResult[];
   readonly mode: "lsp" | "syntactic_fallback";
   readonly status: LspQueryStatus;
   readonly language: string;
@@ -223,7 +235,25 @@ function uriToPaths(uri: string, cwd: string): { absPath: string | null; relPath
   if (!uri.startsWith("file://")) {
     return { absPath: null, relPath: uri };
   }
-  const fsPath = fileURLToPath(uri);
+  let fsPath: string;
+  try {
+    fsPath = fileURLToPath(uri);
+  } catch {
+    // Windows `fileURLToPath` rejects drive-less POSIX-style URIs such as
+    // `file:///OrderImpl.java`. Normalize them without crashing so custom
+    // transports and cross-platform LSP servers still resolve.
+    try {
+      const parsed = new URL(uri);
+      let pathname = decodeURIComponent(parsed.pathname);
+      if (process.platform === "win32") {
+        if (/^\/[A-Za-z]:[\\/]/u.test(pathname)) pathname = pathname.slice(1);
+        else return { absPath: null, relPath: pathname.replace(/^\/+/u, "") || uri };
+      }
+      fsPath = pathname || uri;
+    } catch {
+      return { absPath: null, relPath: uri };
+    }
+  }
   const realCwd = safeRealpath(cwd);
   const realTarget = safeRealpath(fsPath);
   const rel = path.relative(realCwd, realTarget).split(path.sep).join("/");
@@ -298,11 +328,22 @@ function encodeLspMessage(payload: Record<string, unknown>): Buffer {
 }
 
 function defaultSpawn(spec: LspBrokerServerSpec): ChildProcessWithoutNullStreams {
+  const commandName = path.basename(spec.command).toLowerCase();
+  const extra: NodeJS.ProcessEnv = {};
+  const isJava = spec.language === "java" || commandName.includes("jdtls");
+  const isGo = spec.language === "go" || commandName.includes("gopls");
+  if (isJava && process.env.JAVA_HOME !== undefined) extra.JAVA_HOME = process.env.JAVA_HOME;
+  if (isGo) {
+    for (const name of ["GOPATH", "GOMODCACHE"]) {
+      if (process.env[name] !== undefined) extra[name] = process.env[name];
+    }
+  }
   return spawn(spec.command, [...(spec.args ?? [])], {
     cwd: spec.cwd,
     shell: false,
     stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true,
+    env: minimalLspEnv(extra),
   });
 }
 
@@ -464,6 +505,16 @@ export class LazyLspBroker {
     return this.#activeChildren.size;
   }
 
+  private async transportRequest(spec: LspBrokerServerSpec, method: string, params: Record<string, unknown>, timeoutMs: number) {
+    let timer: ReturnType<typeof setTimeout>;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new LspRpcError('timeout', `LSP query timed out after ${timeoutMs}ms`)), timeoutMs);
+      timer.unref();
+    });
+    try { return await Promise.race([this.#transport!(spec, method, params, timeoutMs), timeout]); }
+    finally { clearTimeout(timer!); }
+  }
+
   /**
    * Low-level single method query (primarily used with the injected `transport`
    * seam or custom LSP method invocations).
@@ -474,13 +525,7 @@ export class LazyLspBroker {
 
     if (this.#transport) {
       try {
-        const raw = await new Promise<unknown>((resolve, reject) => {
-          const timer = setTimeout(() => reject(new LspRpcError("timeout", `LSP query timed out after ${timeoutMs}ms`)), timeoutMs);
-          timer.unref?.();
-          this.#transport!(spec, method, params, timeoutMs)
-            .then((res) => { clearTimeout(timer); resolve(res); })
-            .catch((err) => { clearTimeout(timer); reject(err); });
-        });
+        const raw = await this.transportRequest(spec, method, params, timeoutMs);
         const rawItems = Array.isArray(raw) ? raw : raw ? [raw] : [];
         const items = normalizeLspLocations(raw, kind, spec.cwd, "utf-16");
         return { mode: "lsp", status: "ok", language: spec.language, positionEncoding: "utf-16", reason: null, items, rawItems };
@@ -551,51 +596,37 @@ export class LazyLspBroker {
     const fileUri = pathToFileURL(safeRealpath(fullPath)).href;
     const languageId = target.languageId ?? spec.language;
 
-    if (this.#transport) {
-      const position = findSymbolIdentifierPosition(content, target.line, target.symbolName, "utf-16");
-      const allItems: LspSemanticItem[] = [];
-      const allRaw: unknown[] = [];
-      let unsupportedCount = 0;
-      let lastUnsupportedReason: string | null = null;
+    const collect = async (encoding: LspPositionEncoding, supported: readonly LspRequestedMethod[],
+      request: (method: string, params: Record<string, unknown>) => Promise<unknown>): Promise<LspSemanticQueryResult> => {
+      const position = findSymbolIdentifierPosition(content, target.line, target.symbolName, encoding);
+      const items: LspSemanticItem[] = [], rawItems: unknown[] = [];
+      const results: LspMethodResult[] = [];
       const fileCache = new Map<string, readonly string[] | null>();
-
-      for (const reqKind of methods) {
-        const rpcMethod = reqKind === "implementation" ? "textDocument/implementation" : "textDocument/references";
-        const params: Record<string, unknown> = reqKind === "references"
-          ? { textDocument: { uri: fileUri }, position, context: { includeDeclaration: false } }
-          : { textDocument: { uri: fileUri }, position };
-        const res = await this.query(spec, rpcMethod, params);
-        if (res.status === "ok") {
-          allRaw.push(...res.rawItems);
-          allItems.push(...normalizeLspLocations(res.rawItems, reqKind === "implementation" ? "implementation" : "reference", spec.cwd, "utf-16", fileCache));
-        } else if (res.status === "unsupported") {
-          unsupportedCount += 1;
-          lastUnsupportedReason = res.reason;
-        } else {
-          return res;
+      for (const method of methods) {
+        if (!supported.includes(method)) {
+          results.push({ method, queried: false, status: 'unsupported', reason: 'capability_not_advertised' });
+          continue;
+        }
+        const params = { textDocument: { uri: fileUri }, position,
+          ...(method === 'references' ? { context: { includeDeclaration: false } } : {}) };
+        try {
+          const raw = await request(`textDocument/${method}`, params);
+          const normalized = normalizeLspLocations(raw, method === 'implementation' ? 'implementation' : 'reference', spec.cwd, encoding, fileCache);
+          for (const item of normalized) items.push(item);
+          for (const item of Array.isArray(raw) ? raw : raw ? [raw] : []) rawItems.push(item);
+          results.push({ method, queried: true, status: 'ok', reason: null });
+        } catch (error) {
+          const { status, message } = classifyError(error);
+          results.push({ method, queried: true, status, reason: message });
         }
       }
-      if (unsupportedCount === methods.length) {
-        return {
-          mode: "syntactic_fallback",
-          status: "unsupported",
-          language: spec.language,
-          positionEncoding: "utf-16",
-          reason: lastUnsupportedReason ?? "LSP server does not support requested methods",
-          items: [],
-          rawItems: [],
-        };
-      }
-      return {
-        mode: "lsp",
-        status: "ok",
-        language: spec.language,
-        positionEncoding: "utf-16",
-        reason: null,
-        items: allItems,
-        rawItems: allRaw,
-      };
-    }
+      const success = results.some(result => result.status === 'ok');
+      const failure = results.find(result => result.status !== 'ok');
+      return { mode: success ? 'lsp' : 'syntactic_fallback', language: spec.language, positionEncoding: encoding,
+        status: success ? (failure ? 'partial' : 'ok') : failure?.status ?? 'unsupported',
+        reason: failure?.reason ?? null, items, rawItems, methods: results };
+    };
+    if (this.#transport) return collect('utf-16', methods, (method, params) => this.transportRequest(spec, method, params, timeoutMs));
 
     const child = this.#spawnFn(spec);
     this.#activeChildren.add(child);
@@ -638,19 +669,7 @@ export class LazyLspBroker {
 
       client.notify("initialized", {});
 
-      if (supportedMethods.length === 0) {
-        return {
-          mode: "syntactic_fallback",
-          status: "unsupported",
-          language: spec.language,
-          positionEncoding: encoding,
-          reason: `LSP server does not advertise ${methods.join(" or ")} capability`,
-          items: [],
-          rawItems: [],
-        };
-      }
-
-      client.notify("textDocument/didOpen", {
+      if (supportedMethods.length) client.notify("textDocument/didOpen", {
         textDocument: {
           uri: fileUri,
           languageId,
@@ -659,63 +678,9 @@ export class LazyLspBroker {
         },
       });
 
-      const position = findSymbolIdentifierPosition(content, target.line, target.symbolName, encoding);
-      const fileCache = new Map<string, readonly string[] | null>();
-      const allItems: LspSemanticItem[] = [];
-      const allRaw: unknown[] = [];
-      let unsupportedCount = 0;
-      let lastUnsupportedReason: string | null = null;
-
-      for (const reqKind of supportedMethods) {
-        const rpcMethod = reqKind === "implementation" ? "textDocument/implementation" : "textDocument/references";
-        const params: Record<string, unknown> = reqKind === "references"
-          ? { textDocument: { uri: fileUri }, position, context: { includeDeclaration: false } }
-          : { textDocument: { uri: fileUri }, position };
-        try {
-          const raw = await client.request(rpcMethod, params, remainingMs());
-          const rawList = Array.isArray(raw) ? raw : raw ? [raw] : [];
-          allRaw.push(...rawList);
-          allItems.push(
-            ...normalizeLspLocations(
-              raw,
-              reqKind === "implementation" ? "implementation" : "reference",
-              spec.cwd,
-              encoding,
-              fileCache,
-            ),
-          );
-        } catch (error) {
-          const classified = classifyError(error);
-          if (classified.status === "unsupported" || (reqKind === "implementation" && classified.status === "error" && supportedMethods.includes("references"))) {
-            unsupportedCount += 1;
-            lastUnsupportedReason = classified.message;
-            continue;
-          }
-          throw error;
-        }
-      }
-
-      if (unsupportedCount === supportedMethods.length) {
-        return {
-          mode: "syntactic_fallback",
-          status: "unsupported",
-          language: spec.language,
-          positionEncoding: encoding,
-          reason: lastUnsupportedReason ?? "LSP server rejected requested method as unsupported",
-          items: [],
-          rawItems: [],
-        };
-      }
-
-      return {
-        mode: "lsp",
-        status: "ok",
-        language: spec.language,
-        positionEncoding: encoding,
-        reason: null,
-        items: allItems,
-        rawItems: allRaw,
-      };
+      const result = await collect(encoding, supportedMethods, (method, params) => client.request(method, params, remainingMs()));
+      graceful = !result.methods!.some(method => method.status === 'timeout');
+      return result;
     } catch (error) {
       const classified = classifyError(error);
       if (classified.status === "timeout") graceful = false;

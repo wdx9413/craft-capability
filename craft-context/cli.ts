@@ -4,7 +4,7 @@
  * and Notes with full self-evolution lifecycle.
  *
  * Commands:
- *   craft-ctx search [query] [--root DIR] [--path REL] [--error SIG] [--task ID] [--scope-tag TAG] [--limit 3] [--all-projects] [--include-drafts] [--include-stale] [--no-synonyms] [--json]
+ *   craft-ctx search [query] [--root DIR] [--path REL] [--error SIG] [--task ID] [--scope-tag TAG] [--limit 3] [--semantic] [--all-projects] [--include-drafts] [--include-stale] [--no-synonyms] [--json]
  *   craft-ctx show <ID> [--root DIR] [--json]
  *   craft-ctx upsert --member <memory|knowledge|experience|notes> --kind <concept>
  *                    --scope <global|team|local> --scope-tag <tag> --tags <a,b>
@@ -44,18 +44,38 @@ import {
   type NoteSubjectType,
 } from "./context-cli-store.ts";
 import { auditRepoInstructions, formatDocsAuditReport, validateScoutPayload } from "./context-governance.ts";
-import { searchHostKnowledge, searchSessionArchives, syncHostMemories, type HostSource } from "./host-memory-sync.ts";
+import { formatHostRecallDocument, listUnattributed, searchHostKnowledge, searchSessionArchives, syncHostMemories, type HostSource } from "./host-memory-sync.ts";
+import { wrapUntrustedBlock } from '../shared/untrusted.mjs';
+import { fitUntrustedBlocks } from './recall.ts';
 import { readEnvProfile, resetEnvProfile } from "../shared/project-anchor.mjs";
 import type { ConceptKind } from "craft-common-ontology";
 
+import { runDocuments } from './document-sources.ts';
+
 const VALID_OUTCOMES = new Set<ContextFeedbackOutcome>(["hit", "fail", "misleading", "unknown"]);
+
+function documentCommand(argv: readonly string[]) {
+  return ['sources', 'sync', 'publish', 'curate', 'documents-git'].includes(argv[0]) || (argv[0] === 'search' && argv.some(x => x === '--source' || x.startsWith('--source='))) ||
+    (argv[0] === 'restore' && ['plan', 'apply'].includes(argv[1]));
+}
+
+export async function runCraftCtxAsync(argv: readonly string[], defaultRoot = process.cwd()) {
+  return documentCommand(argv) ? runDocuments(argv, defaultRoot) : runCraftCtx(argv, defaultRoot);
+}
 
 export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()): { exitCode: number; output: string } {
   const cmd = argv[0];
+  if (documentCommand(argv)) return { exitCode: 2, output: 'Document commands require runCraftCtxAsync or the CLI.' };
   if (!cmd || cmd === "--help" || cmd === "-h") {
     return {
       exitCode: 0,
-      output: 'Usage: craft-ctx <profile|review|audit-docs|search|show|upsert|note|suggest|visibility|use|resolve-use|feedback|distill|promote|effect|history|revoke|forget|check|maintain|migrate|migrate-project|learn|reconcile|review-rule|recheck|health|conflicts|workflow|rebind|explain|export|backup|import|restore> [options]',
+      output: 'Usage: craft-ctx <env|sync-hosts|review-unattributed|profile|review|audit-docs|search|show|upsert|note|suggest|visibility|use|resolve-use|feedback|distill|promote|effect|history|revoke|forget|check|maintain|migrate|migrate-project|learn|reconcile|review-rule|recheck|health|conflicts|workflow|rebind|explain|export|backup|import|restore|quality|sources|sync|publish|curate|documents-git> [options] [search --semantic] [--valid-from ISO]\n' +
+        'sources list|doctor · search QUERY --source ID · quality --id ID [--revision N]\n' +
+        'sync plan|status|conflicts|apply --target ID [--initialize] [--prune] [--plan DIGEST --confirm-share]\n' +
+        'restore plan|apply --source ID [--plan DIGEST --confirm-import] [--confirm-forget]\n' +
+        'publish plan|apply --file RELATIVE.md --target ID [--plan DIGEST --confirm-share]\n' +
+        'curate list|plan|apply --target ID [--file INPUT.json] [--public] [--plan DIGEST --confirm-personal [--confirm-public]]\n' +
+        'documents-git diff|commit|push --target ID [--public] [--plan DIGEST --confirm-commit|--confirm-push]',
     };
   }
 
@@ -103,6 +123,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
   let noSynonyms = false;
   let errorKey: string | undefined;
   let expiresAt: string | undefined;
+  let validFrom: string | undefined;
   let alwaysTop = false;
   let expectedRevision: number | undefined;
   let revision: number | undefined;
@@ -116,6 +137,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
   let confirmedByUser = false;
   let confirmShare = false;
   let includeHistory = false;
+  let semantic = false;
   let hostFilter = "";
   let resetFlag = false;
   const relations: ContextRelation[] = [];
@@ -132,6 +154,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
     else if (arg === "--worktree") worktreePath = argv[++i] ?? "";
     else if (arg === "--subject") subjectType = (argv[++i] ?? "directory") as NoteSubjectType;
     else if (arg === "--scenario") scenarioKey = argv[++i] ?? "";
+    else if (arg === "--semantic") semantic = true;
     else if (arg === "--history") includeHistory = true;
     else if (arg === "--host") hostFilter = argv[++i] ?? "";
     else if (arg === "--reset") resetFlag = true;
@@ -175,6 +198,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
     else if (arg === "--source") sourceSummary = argv[++i] ?? "";
     else if (arg === "--evidence-id") evidenceId = argv[++i] ?? "";
     else if (arg === '--expires') expiresAt = argv[++i] ?? '';
+    else if (arg === '--valid-from') validFrom = argv[++i] ?? '';
     else if (arg === "--task") taskId = argv[++i] ?? "";
     else if (arg === "--recall-id") recallId = argv[++i] ?? "";
     else if (arg === "--session") sessionId = argv[++i] ?? "";
@@ -191,12 +215,18 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
     else positional.push(arg);
   }
 
-  if (dryRun && cmd !== "migrate") return {exitCode:2,output:"--dry-run only supports migrate"};
+  if (dryRun && cmd !== 'migrate' && cmd !== 'sync-hosts') return { exitCode: 2, output: '--dry-run only supports migrate and sync-hosts' };
+  if (semantic && cmd !== 'search') return { exitCode: 2, output: '--semantic only supports search' };
   const started = performance.now();
   const taskMetric: Record<string,string> = taskId ? {
     task_hash: createHash("sha256").update(JSON.stringify([path.resolve(root), taskId])).digest("hex").slice(0, 24),
   } : {};
   const store = new CraftContextStore(root, { globalDir });
+  if (cmd === 'quality') {
+    if (!id || (revision !== undefined && (!Number.isSafeInteger(revision) || revision < 1))) return { exitCode: 2, output: 'Expected --id ID [--revision N]' };
+    const result = store.quality(id, revision);
+    return { exitCode: result ? 0 : 1, output: JSON.stringify(result ?? { status: 'not_found' }) };
+  }
   if (cmd === 'reconcile') {
     if (!taskId) return { exitCode: 2, output: 'Expected --task ID' };
     try {
@@ -248,10 +278,19 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
         : (res.env ? `ENV | ${res.anchor.slug} | ${JSON.stringify(res.env)}` : `ENV | ${res.anchor.slug} | (empty)`),
     };
   }
+  if (cmd === 'review-unattributed') {
+    const items = listUnattributed({ limit });
+    const blocks = items.map(item => wrapUntrustedBlock(item.title.replace(/\s+/gu, ' '), item.preview,
+      { id: item.id, source: 'claude/unattributed' }));
+    return { exitCode: 0, output: json ? JSON.stringify({ items }) : fitUntrustedBlocks(blocks, 20_000).text };
+  }
   if (cmd === "sync-hosts") {
     const parsedSources = fromDir
       ? fromDir.split(",").map((s) => s.trim().toLowerCase()).filter((s): s is HostSource => s === "codex" || s === "claude")
       : undefined;
+    if (argv.includes('--from') && parsedSources?.length !== fromDir.split(',').length) {
+      return { exitCode: 2, output: 'Expected --from codex,claude or one of those sources' };
+    }
     const res = syncHostMemories({ sources: parsedSources, dryRun });
     return {
       exitCode: 0,
@@ -263,6 +302,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
   if (cmd === "search") {
     const query = positional.join(" ");
     const res = store.search(query, {
+      semantic,
       scopeTags,
       currentPath: targetPath,
       limit,
@@ -273,14 +313,16 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
       errorKey,
       taskId,
     });
-    const hostHits = searchHostKnowledge(query, { cwd: root, currentHost: hostFilter || undefined, limit: limit ?? 3 });
-    const historyHits = includeHistory ? searchSessionArchives(query, { cwd: root, limit: limit ?? 5 }) : [];
+    const hostHits = searchHostKnowledge(query, { cwd: root, currentHost: hostFilter || undefined, limit: limit ?? 3, excludeBodies: res.items.map(i => i.body) });
+    const historyHits = includeHistory ? searchSessionArchives(query, { cwd: root, limit: limit ?? 5, allProjects }) : [];
     const output = json
       ? JSON.stringify({ ...res, ...(hostHits.length ? { hostKnowledge: hostHits } : {}), ...(includeHistory ? { sessionArchives: historyHits } : {}) }, null, 2)
       : [
+          semantic ? ['retrieval_mode=' + res.retrieval_mode, res.semanticFallbackReason].filter(Boolean).join(' ') : '',
           formatSearchResults(res),
-          ...hostHits.map((h) => `HOST[${h.sourceHost}/${h.scope}] ${h.title} (${h.score}): ${h.body.replace(/\s+/gu, " ").slice(0, 180)}`),
-          ...historyHits.map((a) => `ARCHIVE[${a.sourceHost}] ${a.title} (${a.updatedAt.slice(0, 10)}): ${a.excerpt.replace(/\s+/gu, " ").slice(0, 180)}`),
+          formatHostRecallDocument(hostHits),
+          fitUntrustedBlocks(historyHits.map(a => wrapUntrustedBlock(a.title.replace(/\s+/gu, ' '), a.excerpt,
+            { id: a.id, source: a.sourceHost + '/archive', score: a.score })), 20_000).text,
         ].filter(Boolean).join("\n");
     recordTrace({
       plugin: "craft-context",
@@ -343,7 +385,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
       scopeTag: resolvedScopeTag,
       tags: isNote ? [...new Set([...tags, resolvedSubject ?? "note"])] : tags,
       summary,
-        expiresAt,
+        expiresAt, validFrom,
       sections: { conclusion, boundary, verification: verify },
       verified,
       draft,
@@ -712,14 +754,14 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
 
   return { exitCode: 2, output: `craft-ctx: unsupported command ${cmd}` };
   };
-  if (['profile', 'review', 'audit-docs', 'show', 'history', 'check', 'search', 'resolve-use', 'env', 'sync-hosts'].includes(cmd)) return execute();
+  if (['profile', 'review', 'audit-docs', 'show', 'history', 'check', 'search', 'resolve-use', 'env', 'sync-hosts', 'review-unattributed'].includes(cmd)) return execute();
   try { return dryRun ? execute() : store.withWriter(execute); }
   catch (err) { return {exitCode:1,output:"craft-ctx: " + (err as Error).message}; }
 }
 
 const invokedDirectly = Boolean(process.argv[1]) && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
 if (invokedDirectly) {
-  const result = runCraftCtx(process.argv.slice(2));
+  const result = await runCraftCtxAsync(process.argv.slice(2));
   process.stdout.write(`${result.output}\n`);
   process.exitCode = result.exitCode;
 }

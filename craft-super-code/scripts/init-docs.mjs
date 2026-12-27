@@ -192,7 +192,7 @@ function constraintsTemplate(language = 'zh-CN') {
     '| --- | --- | --- | --- |',
     '| 类型 | 零类型错误 | <!-- TODO --> | 每次编辑 |',
     '| Lint | 零 error | <!-- TODO --> | 每次编辑 |',
-    '| 覆盖率 | 增量行与分支各 100% | <!-- TODO --> | 任务结束、CI |',
+    '| 覆盖率 | 增量行与分支按风险分级分别核算，遵守项目和 CI 下限 | <!-- TODO --> | 任务结束、CI |',
     '| 文档 | 派生件与 schema 一致 | `node <plugin>/scripts/generate-docs.mjs --root . --check` | 任务结束、CI |',
     '',
     '## 观察中，尚未强制执行',

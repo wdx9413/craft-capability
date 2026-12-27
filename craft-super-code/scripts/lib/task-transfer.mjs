@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { digest, git, sensitive } from './worktree-snapshot.mjs';
 import { computeTargetFingerprint } from './diff-fingerprint.mjs';
-import { checkOwner, registry } from './continuity.mjs';
+import { checkOwner, registry, sameWorktree, canon } from './continuity.mjs';
 import { organize } from './delivery-plan.mjs';
 import { evaluateDeliveryEvidence, checkReceiptFreshness, readTaskEvidence, readTaskState, recordTaskEvidence, sanitizeTaskId } from './task-state.mjs';
 import { requireInput } from './tool-cli.mjs';
@@ -31,8 +31,8 @@ function progress(data) {
 
 function workspace(root, fp) {
   const common = git(root, 'rev-parse', '--path-format=absolute', '--git-common-dir');
-  return { project: digest(fs.realpathSync(common)),
-    tree: digest(fs.realpathSync(root)),
+  return { project: digest(canon(common)),
+    tree: digest(canon(root)),
     branch: fp.branch,
     head: fp.headSha,
     diff: fp.digest ?? 'clean' };
@@ -41,7 +41,7 @@ function workspace(root, fp) {
 function leaseState(root, branch, taskId) {
   const current = registry(root).find(r => r.branch === branch && !r.archivedAt);
   if (!current) return 'unregistered';
-  if (current.taskId !== taskId || current.worktreePath !== fs.realpathSync(root)) return 'mismatch';
+  if (current.taskId !== taskId || !sameWorktree(current.worktreePath, root)) return 'mismatch';
   if (!current.lease || Date.parse(current.lease.until) <= Date.now()) return 'available';
   return Number.isFinite(Date.parse(current.lease.until)) ? 'occupied' : 'mismatch';
 }

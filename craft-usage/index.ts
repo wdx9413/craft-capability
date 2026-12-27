@@ -1,4 +1,9 @@
+export { normalizeTokens, summarizeMetering, type NormalizedTokens, type Measurement, type MeasurementState, type Metering } from './metering.ts';
+export { reconcileTask } from './task.ts';
+export { requestCostEvidence } from './pricing.ts';
 export type {
+  RequestAttribution,
+  RequestMetadata,
   ContextCostEvent,
   ContextCostKind,
   CraftPlugin,
@@ -65,11 +70,22 @@ export {
 export {
   DEFAULT_PRICING_TABLE,
   estimateCostUsd,
+  getPricingSourceInfo,
   loadPricingTable,
   matchModelPrice,
+  PRICING_NOTE,
   type ModelPricePerMillion,
+  type PricingSourceInfo,
   type PricingTable,
 } from "./pricing.ts";
+export {
+  buildGenAiOtlpPayload,
+  parseOtelRecords,
+  serializeOtel,
+  type BuildGenAiOtlpPayloadOptions,
+  type OtlpAttribute,
+  type OtlpSpan,
+} from "./otel.ts";
 export {
   buildTraceHealthReport,
   formatTraceHealthReport,

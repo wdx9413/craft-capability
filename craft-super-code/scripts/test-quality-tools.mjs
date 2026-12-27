@@ -62,6 +62,8 @@ function main() {
     return;
   }
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sc-quality-"));
+  process.env.CRAFT_DATA_DIR = path.join(tmp, "data");
+  delete process.env.CRAFT_TRUST_ALL;
   const results = [];
   const record = (name, ok, detail) => {
     results.push({ name, ok });
@@ -78,14 +80,16 @@ function main() {
         docs: ["# TODO: wire docs"],
       },
     }));
-    const fast = run(scripts.gates, ["--root", gateRoot, "--mode", "fast", "--json", "--report", path.join(gateRoot, "report.json")], gateRoot);
+    const untrusted = run(scripts.gates, ["--root", gateRoot], gateRoot);
+    record("quality-gates requires an explicit manual check", untrusted.code === 2 && untrusted.stderr.includes("untrusted_configuration"));
+    const fast = run(scripts.gates, ["--check", "--root", gateRoot, "--mode", "fast", "--json", "--report", path.join(gateRoot, "report.json")], gateRoot);
     record("quality-gates fails on a failing command", fast.code === 1, `exit ${fast.code}`);
     const fastJson = JSON.parse(fast.stdout);
     record("quality-gates records summary", fastJson.summary.total === 2 && fastJson.summary.failed === 1, JSON.stringify(fastJson.summary));
     record("quality-gates writes report", fs.existsSync(path.join(gateRoot, "report.json")));
-    const full = run(scripts.gates, ["--root", gateRoot, "--mode", "full", "--json"], gateRoot);
+    const full = run(scripts.gates, ["--check", "--root", gateRoot, "--mode", "full", "--json"], gateRoot);
     record("quality-gates passes the full mode", full.code === 0, `exit ${full.code}`);
-    const all = JSON.parse(run(scripts.gates, ["--root", gateRoot, "--mode", "all", "--json"], gateRoot).stdout);
+    const all = JSON.parse(run(scripts.gates, ["--check", "--root", gateRoot, "--mode", "all", "--json"], gateRoot).stdout);
     record("quality-gates skips TODO placeholders", all.summary.skipped === 1, JSON.stringify(all.skipped));
 
     // --- quality-budget ----------------------------------------------------

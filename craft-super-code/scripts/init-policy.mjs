@@ -18,6 +18,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { detect } from './detect-stack.mjs';
+import { coverageRisks, defaultTestStrategy } from './lib/project-policy.mjs';
 
 
 class UsageError extends Error {}
@@ -34,6 +35,7 @@ Options:
   --path FILE      Explicit policy path (overrides --dir)
   --detect         Read the project's manifests and fill checks.* from its own
                    declared commands (read-only; no package manager is run)
+  --coverage-risk critical|high|normal|low   Set risk tier (default normal, 90% lines / 85% branches)
   --force          Overwrite an existing policy.json
   --dry-run        Print the policy without writing it
   --json           Emit machine-readable JSON on stdout
@@ -63,6 +65,10 @@ function parseArgs(argv) {
       case '--path':
         args.path = argv[++i];
         if (!args.path) throw new UsageError('--path requires a value');
+        break;
+      case '--coverage-risk':
+        args.coverageRisk = argv[++i];
+        if (!Object.hasOwn(coverageRisks, args.coverageRisk)) throw new UsageError('invalid --coverage-risk');
         break;
       case '--force':
         args.force = true;
@@ -125,7 +131,8 @@ function buildPolicy(detected) {
   return {
     version: 1,
     stack: stackOf(detected),
-    coverage: { lineThreshold: 100, branchThreshold: 100 },
+    coverage: { ...coverageRisks.normal },
+    testStrategy: defaultTestStrategy,
     git: { isolation: 'auto', reuseActiveBranch: true },
     verify: { scope: 'incremental', mavenDisableJacocoCheck: true },
     docs: {
@@ -197,6 +204,7 @@ function main() {
   }
 
   const policy = buildPolicy(detected);
+  if (options.coverageRisk) policy.coverage = { risk: options.coverageRisk, paths: {} };
   const serialized = `${JSON.stringify(policy, null, 2)}\n`;
 
   if (fs.existsSync(policyPath) && !options.force) {

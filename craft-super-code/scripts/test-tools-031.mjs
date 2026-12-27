@@ -42,7 +42,15 @@ test("git preview, bounded staging, history and same-name worktree protection",t
   const run=(args,code)=>cli("craft-git",args,code);
   const trial=run(["worktree","trial"]);
   assert.ok(!trial.reused);
-  assert.ok(run(["worktree","trial"]).reused);
+  const again = run(["worktree","trial"]);
+  assert.equal(again.reused, true);
+  assert.equal(again.taskId, trial.taskId);
+  git('worktree', 'lock', trial.dir);
+  assert.match(run(['worktree', 'trial'], 2), /branch occupied/);
+  git('worktree', 'unlock', trial.dir);
+  fs.mkdirSync(path.join(trial.dir, 'src'));
+  fs.writeFileSync(path.join(trial.dir, 'src', 'changed.ts'), 'dirty');
+  assert.match(run(['worktree', 'trial'], 2), /dirty or base mismatch/);
   assert.match(run(["history","src.ts:1-1"]).text,/base/);
   write("src.ts","export const demo = 2;\n");
   for(const file of [".env","a.pem","yarn.lock","../outside"]) {
@@ -73,7 +81,7 @@ test("verify, review and coverage are content and task bound",t=>{
   assert.match(diff,/demo = 2/);
   assert.match(diff,/n = 1/);
   const taskId="dev";
-  writeTaskState(cwd, { taskId, approved: true, mode: 'auto' });
+  writeTaskState(cwd, { taskId, approved: true, mode: 'auto', thresholds: { lineThreshold: 100, branchThreshold: 100 } });
   const diffHash=computeTargetFingerprint(cwd).digest;
   recordTaskEvidence(cwd,"verify",{ok:true,diffHash},{taskId});
   recordTaskEvidence(cwd,"review",{verdict:"LGTM",diffHash},{taskId});

@@ -1,4 +1,5 @@
 import { assurance } from './assurance.mjs';
+import { repairBudget, repairPause } from './repair-budget.mjs';
 import { efficiency } from './efficiency.mjs';
 import { learning } from './events.mjs';
 import { discover } from './discovery.mjs';
@@ -13,7 +14,7 @@ import { taskSignals } from 'craft-common-base/trace';
 import { usageObservation } from './outcomes.mjs';
 import { runVerify } from '../craft-verify.mjs';
 import { productStatus } from './delivery.mjs';
-import { registry, checkOwner } from './continuity.mjs';
+import { registry, checkOwner, sameWorktree } from './continuity.mjs';
 import { evaluateDeliveryEvidence, readTaskEvidence, recordTaskEvidence } from './task-state.mjs';
 import { requireInput, safePath } from './tool-cli.mjs';
 import { digest, git } from './worktree-snapshot.mjs';
@@ -24,6 +25,8 @@ function nextAction(root, taskId, evidence = evaluateDeliveryEvidence(root, { ta
   if (!taskState.effectiveApproved) return { action: 'plan' };
   const { task } = taskState;
   const { mode } = task;
+  const pause = repairPause(task);
+  if (pause) return pause;
   if (evidence.breakerTripped) return { action: 'hand_off', mode };
   if (!fingerprint.ok) return { action: 'resolve_blocker', reason: 'unknown_target', mode };
   if (!task.acceptanceItems.length) return { action: 'define_acceptance', mode };
@@ -80,7 +83,7 @@ function unplanned(root, taskId) {
 
 export function advance(root, taskId, expected, ctxUseId, checkPlan) {
   const next = nextAction(root, taskId);
-  if (expected === undefined) return next;
+  if (expected === undefined || next.action === 'pause') return next;
   requireInput(next.action === 'verify' && expected === next.binding, 'Expected current verification binding');
   if (!checkPlan) unplanned(root, taskId);
   const validate = deliveryGuard(root, taskId);
@@ -127,13 +130,13 @@ export function deliveryGuard(root, taskId, owner = process.env.SC_SESSION_ID) {
   const validateOwner = () => {
     const branch = git(root, 'branch', '--show-current');
     const matches = registry(root).filter(row => !row.archivedAt &&
-      (row.branch === branch || row.worktreePath === root));
+      (row.branch === branch || sameWorktree(row.worktreePath, root)));
     requireInput(branch === originalBranch && matches.length <= 1 && (!registered || matches.length),
       'Worktree registration changed');
     if (!matches.length) return;
     registered = true;
     const [row] = matches;
-    requireInput(row.branch === branch && row.taskId === taskId && row.worktreePath === root &&
+    requireInput(row.branch === branch && row.taskId === taskId && sameWorktree(row.worktreePath, root) &&
       owner && Date.parse(row.lease?.until) > Date.now(),
     'Revalidate task ownership and renew lease');
     checkOwner(root, owner);
@@ -196,10 +199,11 @@ function runStep(root, taskId, expected, ctxUseId, file, checkPlan) {
     planning = { ...advise(evidence), evidenceDigest: digest(JSON.stringify(evidence)) };
   }
   const next = nextAction(root, taskId, state);
+  if (next.action === 'pause') return { ...next, verificationExit };
   const fp = state.fingerprint;
   const gaps = Object.entries(state.checks)
     .filter(([, check]) => ['fail', 'unverified'].includes(check.status)).map(([key]) => key);
-  const result = { ...next, gaps, verificationExit, revision, planning, stop: 'host' };
+  const result = { ...next, gaps, verificationExit, revision, planning, stop: 'host', repairBudget:repairBudget(state.taskState.task) };
   if (!state.taskState.effectiveApproved || !fp.ok || !taskId) return result;
 
   const { task } = state.taskState;

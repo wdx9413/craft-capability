@@ -115,8 +115,11 @@ def analyze_with_jedi(data):
                                   "source_span": {"start_offset": utf16(path, expr.lineno, start_column), "end_offset": utf16(path, line, column)}})
                 if not target_ids:
                     unresolved += 1
-        return bound_graph({"format": "craft-static-analysis-v1", "analyzer": "jedi-static", "analyzer_version": f"{jedi.__version__}:{PYTHON_ANALYZER_SCHEMA}",
-                "nodes": nodes, "edges": edges, "diagnostics": {"unresolved_calls": unresolved, "external_resolution": False}})
+        result = bound_graph({"format": "craft-static-analysis-v1", "analyzer": "jedi-static", "analyzer_version": f"{jedi.__version__}:{PYTHON_ANALYZER_SCHEMA}",
+                "nodes": nodes, "edges": edges, "diagnostics": {"unresolved_calls": unresolved, "external_resolution": False}}, {"unresolved_calls": unresolved})
+        result.pop("_omitted_nodes_by_path", None)
+        result.pop("_omitted_edges_by_path", None)
+        return result
 
 
 def _line_prefixes(lines):
@@ -388,7 +391,9 @@ def analyze_with_ast(data):
         diagnostics.update({"incremental_mode": "full", "incremental_reason": "python_file_cache_incompatible"})
     analysis = bound_graph({"format": "craft-static-analysis-v1", "analyzer": "python-ast-static" if jedi is None else "jedi-static",
                             "analyzer_version": PYTHON_ANALYZER_SCHEMA if jedi is None else f"{jedi.__version__}:{PYTHON_ANALYZER_SCHEMA}",
-                            "nodes": nodes, "edges": edges, "diagnostics": diagnostics})
+                            "nodes": nodes, "edges": edges, "diagnostics": diagnostics}, unresolved_calls_by_path)
+    omitted_nodes_by_path = analysis.pop("_omitted_nodes_by_path")
+    omitted_edges_by_path = analysis.pop("_omitted_edges_by_path")
     if data.get("include_file_units") is True:
         node_paths = {node["id"]: node["path"] for node in analysis["nodes"]}
         nodes_by_path, edges_by_path = {}, {}
@@ -404,12 +409,15 @@ def analyze_with_ast(data):
             incremental_safe = tree is not None and _python_module_is_incrementally_safe(tree)
             class_methods = [{"class_id": value["class_id"], "name": name, "methods": value["methods"]}
                 for (class_path, name), value in class_method_ids.items() if class_path == path]
+            unit_omitted_nodes = omitted_nodes_by_path.get(path, 0)
+            unit_omitted_edges = omitted_edges_by_path.get(path, 0)
             unit = {"path": path, "source_digest": sources[path]["source_digest"], "analyzer": analysis["analyzer"],
                     "analyzer_version": analysis["analyzer_version"], "nodes": nodes_by_path.get(path, []), "edges": edges_by_path.get(path, []),
                     "class_methods": class_methods,
                     "unresolved_calls": unresolved_calls_by_path[path], "unresolved_imports": unresolved_imports_by_path[path],
                     "unresolved_relations": unresolved_relations_by_path[path], "incremental_safe": incremental_safe,
-                    "budget_limited": analysis["diagnostics"]["budget_limited"]}
+                    "budget_limited": analysis["diagnostics"]["budget_limited"] or unit_omitted_nodes > 0 or unit_omitted_edges > 0,
+                    "omitted_nodes": unit_omitted_nodes, "omitted_edges": unit_omitted_edges}
             unit["unit_digest"] = "sha256:" + hashlib.sha256(json.dumps(unit, sort_keys=True, ensure_ascii=True, separators=(",", ":")).encode()).hexdigest()
             units.append(unit)
         analysis["file_units"] = units
@@ -431,35 +439,52 @@ def _python_module_is_incrementally_safe(tree):
     return True
 
 
-def bound_graph(analysis):
+def bound_graph(analysis, unresolved_calls_by_path=None):
     nodes = analysis["nodes"]
     ordered_nodes = [node for node in nodes if node["kind"] == "file"] + [node for node in nodes if node["kind"] != "file"]
+    all_node_path = {node["id"]: node.get("path") for node in nodes if isinstance(node.get("id"), str)}
     kept_nodes, node_ids = [], set()
     used = 256
     omitted_nodes = 0
+    omitted_nodes_by_path = {}
     for node in ordered_nodes:
         size = len(json.dumps(node, ensure_ascii=True, separators=(",", ":"))) + (1 if kept_nodes else 0)
         if len(kept_nodes) >= MAX_NODES or used + size > MAX_ANALYSIS_CHARS:
             omitted_nodes += 1
+            path = node.get("path")
+            if isinstance(path, str):
+                omitted_nodes_by_path[path] = omitted_nodes_by_path.get(path, 0) + 1
             continue
         kept_nodes.append(node)
         node_ids.add(node["id"])
         used += size
     kept_edges, omitted_edges = [], 0
+    omitted_edges_by_path = {}
     for edge in analysis["edges"]:
+        owner_path = all_node_path.get(edge["from_node_id"])
         if edge["from_node_id"] not in node_ids or edge["to_node_id"] not in node_ids:
             omitted_edges += 1
+            if isinstance(owner_path, str):
+                omitted_edges_by_path[owner_path] = omitted_edges_by_path.get(owner_path, 0) + 1
             continue
         size = len(json.dumps(edge, ensure_ascii=True, separators=(",", ":"))) + (1 if kept_edges else 0)
         if len(kept_edges) >= MAX_EDGES or used + size > MAX_ANALYSIS_CHARS:
             omitted_edges += 1
+            if isinstance(owner_path, str):
+                omitted_edges_by_path[owner_path] = omitted_edges_by_path.get(owner_path, 0) + 1
             continue
         kept_edges.append(edge)
         used += size
     diagnostics = dict(analysis["diagnostics"])
     diagnostics.update({"omitted_nodes": omitted_nodes, "omitted_edges": omitted_edges,
                         "budget_limited": omitted_nodes > 0 or omitted_edges > 0})
+    if isinstance(unresolved_calls_by_path, dict) and unresolved_calls_by_path:
+        diagnostics["unresolved_calls"] = sum(unresolved_calls_by_path.values())
     analysis["nodes"], analysis["edges"], analysis["diagnostics"] = kept_nodes, kept_edges, diagnostics
+    # Per-path attribution is consumed by analyze() for truthful file units;
+    # never emit these helper keys in the response.
+    analysis["_omitted_nodes_by_path"] = omitted_nodes_by_path
+    analysis["_omitted_edges_by_path"] = omitted_edges_by_path
     return analysis
 
 

@@ -43,10 +43,10 @@ test("两个 block：只输出一个，loop 优先且保留质量门补充", () 
       SC_STOP_QUALITY_SCRIPT: quality,
     }));
     assert.equal(out.decision, "block");
-    assert.match(out.stopReason, /sc-loop 迭代/);
-    assert.match(out.stopReason, /LOOP 第 2 轮/);
-    assert.match(out.stopReason, /另需处理（质量门）/);
-    assert.match(out.stopReason, /质量门失败：重修/);
+    assert.match(out.reason, /sc-loop 迭代/);
+    assert.match(out.reason, /LOOP 第 2 轮/);
+    assert.match(out.reason, /另需处理（质量门）/);
+    assert.match(out.reason, /质量门失败：重修/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -62,8 +62,8 @@ test("单个质量门 block：主标签为质量门，无 loop 补充", () => {
       SC_STOP_QUALITY_SCRIPT: quality,
     }));
     assert.equal(out.decision, "block");
-    assert.match(out.stopReason, /质量门/);
-    assert.doesNotMatch(out.stopReason, /另需处理/);
+    assert.match(out.reason, /质量门/);
+    assert.doesNotMatch(out.reason, /另需处理/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

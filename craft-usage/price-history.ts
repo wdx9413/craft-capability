@@ -23,8 +23,12 @@ export function loadPriceHistory(file?: string): Snapshot[] {
       if (!/^[a-z0-9][a-z0-9._-]*$/u.test(key) || !Object.hasOwn(value, 'input') || !Object.hasOwn(value, 'output')) {
         throw new Error('Invalid model price');
       }
-      for (const [metric, price] of Object.entries<number>(value)) {
-        if (!allowed.has(metric) || !Number.isFinite(price) || price < 0) throw new Error('Invalid rate');
+      for (const [metric, price] of Object.entries(value)) {
+        if (metric === 'effective_from' || metric === 'source') {
+          if (typeof price !== 'string') throw new Error('Invalid rate metadata');
+          continue;
+        }
+        if (!allowed.has(metric) || typeof price !== 'number' || !Number.isFinite(price) || price < 0) throw new Error('Invalid rate');
       }
     }
     return { effective, rates };

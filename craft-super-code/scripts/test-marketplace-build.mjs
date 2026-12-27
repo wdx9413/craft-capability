@@ -47,7 +47,7 @@ test('coverage verifies pinned build copies and still measures handwritten chang
   const testFile = path.join(root, 'test.mjs');
   fs.writeFileSync(testFile, 'export default 1;');
   const coverage = path.join(base, 'coverage.info');
-  const measure = hits => fs.writeFileSync(coverage, 'SF:test.mjs\nDA:1,' + hits + '\nend_of_record\n');
+  const measure = hits => fs.writeFileSync(coverage, 'SF:test.mjs\nDA:1,' + hits + '\nBRF:0\nend_of_record\n');
   measure(1);
   const args = ['--coverage', coverage, '--root', root, '--include-untracked', '--task-id', 'test'];
   const source = path.join(base, cap.name);

@@ -1,0 +1,14 @@
+{
+  "name": "@craft/capability-slim",
+  "version": "0.28.0",
+  "private": true,
+  "description": "Live-zone tool output dehydrator",
+  "type": "module",
+  "scripts": {
+    "test": "node --test test-*.mjs"
+  },
+  "dependencies": {
+    "@craft/capability-datasec": "0.28.0",
+    "craft-common-base": "0.28.0"
+  }
+}

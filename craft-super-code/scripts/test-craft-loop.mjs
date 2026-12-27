@@ -4,12 +4,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import './fixtures/isolated-state.mjs';
 import { fileURLToPath } from "node:url";
 import {
   completeLoop,
   main as loopMain,
   markFeatureDone,
   readLoopState,
+  loopStatePath,
   startLoop,
   stopLoop,
   tickLoop,
@@ -25,6 +27,7 @@ test("craft-loop manages bounded iterations, feature gates, and CLI subcommands"
     assert.equal(completeLoop(root).ok, false);
     assert.equal(stopLoop(root).ok, false);
 
+    assert.throws(() => startLoop(root, {}), /--prompt is required/);
     assert.throws(() => startLoop(root, { prompt: " " }), /--prompt is required/);
     assert.throws(() => startLoop(root, { prompt: "x", max: 0 }), /--max must be/);
     assert.throws(() => startLoop(root, { prompt: "x", max: 51 }), /--max must be/);
@@ -58,7 +61,8 @@ test("craft-loop manages bounded iterations, feature gates, and CLI subcommands"
 
     // Restart and complete cleanly
     startLoop(root, { prompt: "Task 2", max: 3, features: ["Step A"] });
-    assert.equal(completeLoop(root, { force: true }).ok, true);
+    assert.equal(completeLoop(root, { force: true }).ok, false);
+    assert.equal(completeLoop(root, { force: true, evidence: 'reviewed summary' }).ok, true);
     assert.equal(readLoopState(root).status, "done");
 
     // Stop loop
@@ -83,15 +87,26 @@ test("craft-loop manages bounded iterations, feature gates, and CLI subcommands"
     assert.equal(loopMain(["feature", "--root", root, "--feature", "A"]), 1);
     assert.equal(loopMain(["feature", "--root", root, "--feature", "F1", "--json"]), 0);
     assert.equal(loopMain(["feature", "--root", root, "--feature", "F2"]), 0);
-    assert.equal(loopMain(["done", "--root", root, "--json"]), 0);
+    assert.equal(loopMain(['done', '--root', root, '--json']), 1);
+    assert.equal(loopMain(['done', '--root', root, '--evidence', '--json']), 2);
+    assert.equal(loopMain(['done', '--root', root, '--verify-cmd']), 2);
+    assert.equal(loopMain(['done', '--root', root, '--verify-cmd', 'node -e "process.exit(1)"']), 1);
+    assert.equal(readLoopState(root).status, 'running');
+    assert.equal(loopMain(['done', '--root', root, '--verify-cmd', 'node --version', '--json']), 0);
+    assert.equal(readLoopState(root).verifiedBy, 'command');
     assert.equal(loopMain(["start", "--root", root, "--prompt", "Force task", "--features", "X"]), 0);
     assert.equal(loopMain(["done", "--root", root]), 1);
-    assert.equal(loopMain(["done", "--root", root, "--force"]), 0);
+    assert.equal(loopMain(['done', '--root', root, '--force']), 1);
+    assert.equal(loopMain(['done', '--root', root, '--force', '--evidence', 'manual check']), 0);
     assert.equal(loopMain(["stop", "--root", root]), 0);
     assert.equal(loopMain(["stop", "--root", root, "--json"]), 0);
 
     // Corrupt state file gracefully returns null; status/tick/stop/done/feature handle missing state
-    fs.writeFileSync(path.join(root, ".super-code", "loop", "state.json"), "{bad", "utf8");
+    for (const features of ['wrong type', [null], [{ id: 42 }]]) {
+      fs.writeFileSync(loopStatePath(root), JSON.stringify({ status: 'running', maxIterations: 3, iteration: 0, features }));
+      assert.equal(readLoopState(root), null);
+    }
+    fs.writeFileSync(loopStatePath(root), "{bad", "utf8");
     assert.equal(readLoopState(root), null);
     assert.equal(loopMain(["status", "--root", root]), 1);
     assert.equal(loopMain(["status", "--root", root, "--json"]), 1);

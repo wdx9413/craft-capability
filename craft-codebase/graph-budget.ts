@@ -19,3 +19,9 @@ export const GRAPH_BUDGET = Object.freeze({
   /** Upper bound on the serialized graph written to shards. */
   maxGraphBytes: 192 * 1024 * 1024,
 } as const);
+
+/** Convert only known resource-limit failures; malformed input remains an error. */
+export function budgetExceeded(error: unknown) {
+  if (error instanceof Error && /\bexceeds? [^\n]*budget\b/iu.test(error.message))
+    return { status: "partial", partial: true, reason: "budget_exceeded", budget_limited: true } as const;
+}

@@ -19,6 +19,8 @@ import { runSecurityCli, scanChanges, scanCodebase } from "./craft-security.mjs"
 import { decideWriteGuard } from "../hooks/write-guard.mjs";
 import { buildReviewPacket, HIGH_RISK_SYSTEM_PROMPT } from "./craft-review.mjs";
 import { runVerify } from "./craft-verify.mjs";
+import { fileURLToPath } from "node:url";
+import "./fixtures/isolated-state.mjs";
 
 function makeTempDir(prefix = "craft-sec-") {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -90,10 +92,29 @@ test("general security sinks, inline exemptions, test exclusion, and custom proj
     "---\nname: no-primary-select\nenabled: true\naction: block\npattern: db\\.primary\\.select\\(\npath_pattern: \\.ts$\n---\nUse db.replica for reads.\n",
     "utf8",
   );
+  const trustCli = fileURLToPath(new URL("../../shared/trust-cli.mjs", import.meta.url));
+  const run = (...args) => JSON.parse(execFileSync(process.execPath, [trustCli, ...args, "--root", dir, "--kind", "craft-config"], { encoding: "utf8" }));
+  assert.deepEqual(loadProjectSecurityRules(dir), []);
+  const { digest } = run("digest");
+  assert.equal(run("trust", "--digest", digest).entry.digest, digest);
   const custom = loadProjectSecurityRules(dir);
   assert.equal(custom.length, 1);
   const hits = scanContentForSecurity("src/orders.ts", "db.primary.select('orders')", { repoRoot: dir });
   assert.equal(hits[0]?.ruleName, "custom:no-primary-select");
+  const folder = path.join(dir, ".craft", "security-rules");
+  fs.mkdirSync(folder);
+  const extra = path.join(folder, "extra.md");
+  const rule = (pattern, pathPattern = "") => `---\nname: fixture\npattern: ${pattern}\npath_pattern: ${pathPattern}\n---\n`;
+  fs.writeFileSync(extra, [rule("(a+)+"), rule("x", "(b+)+"), rule("x", "("), rule("(")].join("\n"));
+  assert.equal(loadProjectSecurityRules(dir).length, 0);
+  const approve = () => run("trust", "--digest", run("digest").digest);
+  approve();
+  assert.deepEqual(loadProjectSecurityRules(dir).map((item) => item.ruleName), ["custom:no-primary-select"]);
+  fs.writeFileSync(extra, Array.from({ length: 52 }, () => rule("fixture")).join("\n"));
+  approve();
+  assert.equal(loadProjectSecurityRules(dir).length, 50);
+  fs.writeFileSync(extra, "x".repeat(65536));
+  assert.deepEqual(loadProjectSecurityRules(dir), []);
 });
 
 test("write-guard hard-blocks SQLi writes for automatic agent rewrite and respects SC_SEC_GUARD=off", (t) => {
@@ -271,7 +292,10 @@ test("SQLi severity rubric, Verifier Panel tally, SARIF export, and CLI scan-cha
   assert.equal(sarifObj.runs[0].results[0].locations[0].physicalLocation.region.startLine, 12);
 });
 
-test("RDS/DBProxy security patterns & write-guard .sql DDL hard auto-fix gate", () => {
+test("RDS/DBProxy security patterns & write-guard .sql DDL hard auto-fix gate", (t) => {
+  const root = makeTempDir();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(root, "CONSTRAINTS.md"), "DDL fixture");
   // 1) Offline DB account `ol_*` in online config is hard-blocked
   const olHits = scanContentForSecurity("config/prod.yaml", "datasource:\n  username: ol_readonly_user\n");
   assert.ok(olHits.some((h) => h.ruleName === "db_offline_account_ol" && h.action === "block"));
@@ -284,6 +308,7 @@ test("RDS/DBProxy security patterns & write-guard .sql DDL hard auto-fix gate", 
 
   // 3) write-guard hard-blocks non-compliant .sql DDL writes with DDL AUTO-FIX
   const badSql = decideWriteGuard({
+    cwd: root,
     hookEventName: "PreToolUse",
     toolCall: {
       name: "write_file",
@@ -296,6 +321,7 @@ test("RDS/DBProxy security patterns & write-guard .sql DDL hard auto-fix gate", 
 
   // 4) Compliant .sql passes cleanly
   const goodSql = decideWriteGuard({
+    cwd: root,
     hookEventName: "PreToolUse",
     toolCall: {
       name: "write_file",
