@@ -355,7 +355,7 @@ test("craft-ctx full self-evolution loop: session feedback, stale revival dedup,
 
 test("craft-ctx fixes same-repo false-positive dedup, supports --from-verify/--ids attribution, and runs code-anchored maintain", async () => {
   const { execFileSync } = await import("node:child_process");
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "craft-ctx-maint-"));
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "craft-ctx-maint-")));
   const globalDir = fs.mkdtempSync(path.join(os.tmpdir(), "craft-ctx-maint-global-"));
   try {
     const git = (...args: string[]) => execFileSync("git", args, { cwd: root });

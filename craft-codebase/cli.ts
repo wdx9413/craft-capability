@@ -14,6 +14,7 @@ import { businessImpact } from './business-impact.ts';
  */
 import { boundary, inspectProject } from './profile.ts';
 import path from "node:path";
+import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { loadCraftConfig } from "craft-common-base/craft-config";
 import { recordTrace } from "craft-common-base/trace";
@@ -409,7 +410,7 @@ export async function runCraftCbAsync(
   return { exitCode: 0, output: wrapUntrustedDocument([wrapUntrustedBlock("impact", base.output), wrapUntrustedBlock("lsp", lspNote)]) };
 }
 
-const invokedDirectly = Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+const invokedDirectly = Boolean(process.argv[1]) && fs.existsSync(process.argv[1]) && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
 if (invokedDirectly) {
   const result = await runCraftCbAsync(process.argv.slice(2));
   process.stdout.write(`${result.output}\n`);

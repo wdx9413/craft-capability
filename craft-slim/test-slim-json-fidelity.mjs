@@ -510,7 +510,7 @@ test("CLI read, write, and delta paths share the injected task and data director
     return text;
   };
   const first = JSON.parse(await run(["--save", "--json"]));
-  assert.ok(first.rawPath.startsWith(data + path.sep));
+  assert.ok(first.rawPath.startsWith(fs.realpathSync(data) + path.sep));
   assert.match(path.basename(first.rawPath), new RegExp(taskHash12(root, env.SC_TASK_ID)));
   assert.equal(await run(["--expand", first.rawPath, "--lines", "31:31"]), "working on item 30\n");
   lines[30] = "changed item 30";

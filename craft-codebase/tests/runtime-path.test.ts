@@ -13,7 +13,7 @@ function ref(value: string) {
 
 test('runtime-path uses committed declarations and scoped trace parents', (t) => {
   const root = mkdtempSync(path.join(os.tmpdir(), 'cb-trace-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
   const write = (name: string, text: string | Buffer) => writeFileSync(path.join(root, name), text);
   const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
   git('init', '-q');

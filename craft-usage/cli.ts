@@ -440,7 +440,7 @@ export async function runCraftUsage(argv: readonly string[], env: Record<string,
   return { exitCode: 0, output: lines.join("\n") };
 }
 
-const invokedDirectly = Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+const invokedDirectly = Boolean(process.argv[1]) && fs.existsSync(process.argv[1]) && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
 if (invokedDirectly) {
   const res = await runCraftUsage(process.argv.slice(2));
   process.stdout.write(`${res.output}\n`);

@@ -132,7 +132,7 @@
 - `craft-worktree cleanup --apply` 同步回收对应的 `~/.craft_data/projects/<slug>/worktrees/<wtHash>/`。
 
 ### 模块 5：核心 CLI 入 `PATH` 与 `craft-clarify` 减法自检
-- `scripts/link-local-bins.mjs` 在 `~/.local/bin/` 维护无版本号软链（`craft-verify`、`craft-coverage`、`craft-worktree`、`craft-security`、`craft-review`、`craft-cb`、`craft-ctx`、`craft-handoff`、`craft-ddl-check`、`craft-usage`），升级插件自动刷新指向。
+- `scripts/link-local-bins.mjs` 根据选定构建目录生成本机命令。分别使用 `craft-ctx`、`craft-handoff`、`craft-cb`、`craft-usage`、`craft-slim` 和 `craft-datasec rules`。更新安装目录后核对命令实际指向和帮助，CLI 可用不代表宿主钩子已启用。
 - `craft-clarify` 方案前增加「3 句减法自检」：原链路有无 → 能否删除或复用 → 砍掉顺手附加的防御性过度设计。
 - `craft-review.mjs` 收敛为给宿主原生只读子代理服务的 Diff 打包与回执记录工具（已清除静态 `node:sqlite` 导入）。
 

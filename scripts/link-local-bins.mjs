@@ -26,6 +26,8 @@ export const CORE_BINS = [
   { name: "craft-ddl-check", plugin: "craft-super-code", file: "bin/craft-ddl-check.mjs" },
   { name: "craft-cb", plugin: "craft-codebase", file: "bin/craft-cb.mjs" },
   { name: "craft-ctx", plugin: "craft-context", file: "bin/craft-ctx.mjs" },
+  { name: "craft-slim", plugin: "craft-slim", file: "bin/craft-slim.mjs" },
+  { name: "craft-datasec", plugin: "craft-datasec", file: "bin/hook.mjs" },
   { name: "craft-usage", plugin: "craft-usage", file: "bin/craft-usage.mjs" },
 ];
 

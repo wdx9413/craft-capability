@@ -5,7 +5,8 @@ import path from 'node:path';
 import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { runRollover, parseRolloverArgs } from './craft-handoff.mjs';
-import { register, checkOwner } from './lib/continuity.mjs';
+import { decideWriteGuard } from '../hooks/write-guard.mjs';
+import { register, checkOwner, hookTask } from './lib/continuity.mjs';
 import { handleContextMonitor } from '../hooks/context-monitor.mjs';
 
 function setup(t) {
@@ -173,15 +174,33 @@ test('stale workspace pointers remain inactive', async (t) => {
   assert.doesNotMatch(buildRecoverySummary(workspace), /legacy.md/);
 });
 
+function recordLaunches() {
+  const requests=[];
+  const fetch=async url => {
+    requests.push(new URL(url).pathname);
+    return {ok:true,json:async()=>({conversation:{id:'test-conversation'}})};
+  };
+  return {fetch,history:()=>requests.slice()};
+}
+
+test('explicit unleased launch reaches the conversation service once',async t=>{
+  const {workspace,env}=setup(t);
+  const {fetch,history}=recordLaunches();
+  const result=await runRollover({root:workspace,host:'antigravity',fromSession:'plain',launch:true},
+    {env:{...env,ANTIGRAVITY_LS_ADDRESS:'fixture',ANTIGRAVITY_CSRF_TOKEN:'fixture'},fetch});
+  assert.equal(result.mode,'antigravity_created');
+  assert.deepEqual(history(),['/product.v1.ConversationService/CreateConversation']);
+});
+
 test('managed secondary repo prevents automatic external launch',async t=>{
   const {workspace,env,repos}=setup(t);
-  const fetch = t.mock.fn();
+  const {fetch,history}=recordLaunches();
   const result=await runRollover({root:workspace,host:'antigravity',fromSession:'old',launch:true,repos:[repos[0]]},{
     env:{...env,ANTIGRAVITY_LS_ADDRESS:'fixture',ANTIGRAVITY_CSRF_TOKEN:'fixture'},
     fetch
   });
   assert.equal(result.mode,'manual_resume');
-  assert.equal(fetch.mock.callCount(),0);
+  assert.deepEqual(history(),[]);
   assert.equal(result.fallbackReason,undefined);
   checkOwner(repos[0],'old');
 });
@@ -194,4 +213,66 @@ test('reject saved rollover tickets pointing at retired locations', async (t) =>
   data.handoffPath = data.handoffPath.replace(/[/\\]handoff[/\\]/, '/.scratch/');
   fs.writeFileSync(file, JSON.stringify(data));
   await assert.rejects(claim(p), /Unknown handoff location/);
+});
+
+test('old foreign child stays read-only during a cross-host handoff', async t => {
+  const {repos,prepare,run,workspace,env} = setup(t);
+  const file = path.join(repos[1],'.git','craft','worktrees.json');
+  const state = JSON.parse(fs.readFileSync(file));
+  state.tasks[0].lease = {key:'unrelated',until:new Date(0).toISOString()};
+  fs.writeFileSync(file,JSON.stringify(state));
+  const p = await prepare();
+  assert.match(p.prompt,/仅供只读/);
+  const accepted = await run('--root',workspace,'--accept',p.ticket,'--from-session','new','--host','antigravity');
+  assert.equal(accepted.repositories[1].taskId,null);
+  const input={cwd:repos[1],session_id:'new',hook_event_name:'PreToolUse',tool_name:'Write',
+    tool_input:{file_path:path.join(repos[1],'retry.ts')}};
+  assert.equal(decideWriteGuard(input,{env}).hookSpecificOutput?.permissionDecision,'deny');
+  assert.throws(()=>hookTask(repos[1],input,'open',env),/read-only/);
+  checkOwner(repos[0],'new',true,env);
+  checkOwner(repos[1],'unrelated-session',false,env);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)),state);
+  assert.throws(()=>checkOwner(repos[0],'old'),/occupied/);
+  await assert.rejects(run('--root',repos[1],'--from-session','old'),/reclaim/);
+});
+
+test('observed-only workspace uses Craft handoff and cannot auto-launch', async t => {
+  const {workspace,env,repos,claim}=setup(t);
+  const file=path.join(repos[0],'.git','craft','worktrees.json');
+  const state=JSON.parse(fs.readFileSync(file));
+  state.tasks[0].lease.until=new Date(0).toISOString();
+  fs.writeFileSync(file,JSON.stringify(state));
+  const {fetch,history}=recordLaunches();
+  const result=await runRollover({root:workspace,host:'antigravity',fromSession:'another',launch:true,repos:[repos[0]]},{
+    env:{...env,ANTIGRAVITY_LS_ADDRESS:'fixture',ANTIGRAVITY_CSRF_TOKEN:'fixture'},fetch});
+  assert.equal(result.mode,'manual_resume');
+  assert.deepEqual(history(),[]);
+  assert.match(result.prompt,/craft-handoff rollover --accept/);
+  assert.match(fs.readFileSync(result.handoffPath,'utf8'),/readOnlyLease/);
+  assert.equal((await claim(result)).repositories[0].taskId,null);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)),state);
+});
+
+test('a failed ticket receipt rolls back new observation markers and permits retry',async t=>{
+  const {repos,env,prepare,claim}=setup(t);
+  const file=path.join(repos[1],'.git','craft','worktrees.json');
+  const state=JSON.parse(fs.readFileSync(file));
+  state.tasks[0].lease={key:'foreign',until:new Date(0).toISOString()};
+  fs.writeFileSync(file,JSON.stringify(state));
+  const p=await prepare();
+  const dir=path.join(env.XDG_STATE_HOME,'craft','rollover');
+  const rename=fs.renameSync;
+  const failure=t.mock.method(fs,'renameSync',(a,b)=>{
+    if (b===path.join(dir,'tickets',p.ticket+'.json')) throw Error('receipt unavailable');
+    return rename(a,b);
+  });
+  await assert.rejects(claim(p),/receipt unavailable/);
+  failure.mock.restore();
+  assert.deepEqual(fs.readdirSync(dir).filter(name=>name.endsWith('.readonly')),[]);
+  checkOwner(repos[0],'old');
+  assert.equal((await claim(p)).mode,'accepted');
+  assert.throws(()=>checkOwner(repos[1],'new',true,env),/read-only/);
+  register(repos[1],{branch:'feature',owner:'new'});
+  checkOwner(repos[1],'new',true,env);
+  assert.throws(()=>checkOwner(repos[1],'old'),/occupied/);
 });

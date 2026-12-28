@@ -48,7 +48,7 @@ test('MCP export is opt-in and portable exports preserve existing skill folders'
 });
 
 test("shipped Super Code hook generates a usable handoff outside the source tree", t => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "craft-package-"));
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "craft-package-")));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const fixtureEnv = { ...process.env, XDG_STATE_HOME: root, HOME: root, USERPROFILE: root, CRAFT_DATA_DIR: path.join(root, "craft-data") };
   for (const name of ['SC_TASK_ID', 'SC_SESSION_ID', 'CODEX_THREAD_ID', 'CRAFT_TRUST_ALL']) delete fixtureEnv[name];
@@ -83,6 +83,13 @@ test("shipped Super Code hook generates a usable handoff outside the source tree
     assert.ok(body.includes(`name: ${name}\n`));
     assert.doesNotMatch(body, /<plugin_root>\/bin|\.\.\/\.\.\/bin/);
     for (const [, file] of body.matchAll(/\bscripts\/([\w-]+\.mjs)/gu)) assert.ok(fs.existsSync(path.join(skill, 'scripts', file)), file);
+  }
+  const linkedPlugins = path.join(root,'linked-plugins');
+  fs.symlinkSync(plugins,linkedPlugins,'junction');
+  for (const [plugin,command] of [['craft-codebase','craft-cb'],['craft-usage','craft-usage']]) {
+    const help = execFileSync(process.execPath, [path.join(linkedPlugins,plugin,'bin',command+'.mjs'),'--help'],
+      { cwd:root, env:fixtureEnv, encoding:'utf8' });
+    assert.ok(help.includes('Usage: '+command));
   }
   const standalone = path.join(portable, 'craft-codebase/scripts');
   assert.equal(fs.readdirSync(path.join(standalone, 'analyzers')).length, 5);

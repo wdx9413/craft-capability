@@ -1,5 +1,6 @@
 import { loadGitTopologyConfig, protectedBranch } from './git-topology.mjs';
 import path from 'node:path';
+import os from 'node:os';
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { git, directory, atomic, digest, capture, recover, sensitive } from './worktree-snapshot.mjs';
@@ -245,11 +246,29 @@ export function ownerFor(input, env = process.env) {
   return env.SC_SESSION_ID || input?.session_id || input?.sessionId || input?.conversationId;
 }
 
-export function checkOwner(root, owner, renew = false) {
+export function rolloverDir(env) {
+  return path.join(env.XDG_STATE_HOME || path.join(os.homedir(), '.local/state'), 'craft', 'rollover');
+}
+
+// Session-scoped markers live outside observed repositories. An explicit claim
+// changes the lease fingerprint, so a previous observation cannot block its owner.
+export function observationFile(env, owner, root, fingerprint) {
+  const key = digest(JSON.stringify([owner, canon(root), fingerprint]));
+  return path.join(rolloverDir(env), key + '.readonly');
+}
+
+function checkObservation(env, owner, root, task) {
+  if (!owner || !task?.lease || task.lease.key === ownerKey(owner)) return;
+  const file = observationFile(env, owner, root, digest(JSON.stringify([task.taskId, task.lease])));
+  if (fs.lstatSync(file, {throwIfNoEntry:false})) throw Error('Handoff is read-only for this repository. Review the original task before claiming it.');
+}
+
+export function checkOwner(root, owner, renew = false, env = process.env) {
   if (!fs.existsSync(path.join(root, '.git'))) return;
   const tasks = registry(root);
   if (!tasks.length) return;
   const task = active(tasks, branchOf(root));
+  if (renew) checkObservation(env, owner, root, task);
   if (occupied(task, owner)) throw Error(`Worktree occupied by another session until ${task.lease.until}`);
   if (renew && owner && task && (!task.lease || Date.parse(task.lease.until) - Date.now() < 15 * 60 * 1000)) {
     transaction(root, (rows) => update(active(rows, task.branch), { owner }));
@@ -267,6 +286,7 @@ export function hookTask(root, input, kind, env = process.env, protectedBranches
     const task = active(tasks, branch) ?? fresh(root, branch, wt, {});
     if (!fs.existsSync(task.worktreePath) || canon(task.worktreePath) !== wt) throw Error('Worktree path changed; check doctor');
     task.worktreePath = wt;
+    checkObservation(env, owner, root, task);
     const host = env.CODEX_HOME ? 'codex' : 'cli';
     update(task, { owner, host: input?.hookEventName ? 'antigravity' : host });
     if (kind === 'open' || env.SC_SNAPSHOT === 'off') {

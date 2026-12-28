@@ -22,7 +22,7 @@ const validId = (id: unknown) => typeof id === 'string' && /^[\w-][\w.-]{0,127}$
 const fileOf = (row: Entry) => row.file ?? `${row.member}-${row.id}-${row.hash}.md`;
 const toJson = (data: unknown) => JSON.stringify(data, null, 2) + '\n';
 const safe = (body: string) => new Sanitizer(EXTENDED_RULES, () => '[REDACTED]').text(body);
-function admissible(body: string) {
+export function admissible(body: string) {
   return safe(body) === body && !body.includes('[' + TOKEN_PREFIX) && !rejectsCredentials(body).rejected
     && !containsInstructionInjection(body) && !/\0|(?:\b[A-Za-z]:[\\/]|\/(?:Users|home|root|private|tmp)\/)|<\/?untrusted-data\b/iu.test(body);
 }
@@ -294,7 +294,9 @@ export async function runDocuments(argv: readonly string[], defaultRoot: string,
     const all = sources(root);
     if (command === 'sources') {
       check(positionals.length === 2 && ['list','doctor'].includes(action), 'expected_list_or_doctor');
-      const result = all.map(s => {
+      const selected = values.source === undefined ? all : all.filter(s => s.id === values.source);
+      check(values.source === undefined || selected.length > 0, 'unknown_source');
+      const result = selected.map(s => {
         const record = { id: s.id, provider: s.provider, scope: s.scope, mode: s.mode };
         if (action === 'list') return record;
         try {

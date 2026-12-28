@@ -480,3 +480,17 @@ test('an inaccessible or partial remote index never permits a write', async t =>
     }
   }
 });
+
+test('source diagnostics restrict checks to a selected source without changing its boundary', async t => {
+  const { source, set, root, base, run } = fixture(t);
+  set(source, {...source, id:'work', scope:'local', projectRoot:base});
+  const result = await run('sources','doctor','--source','private');
+  assert.deepEqual(result.sources.map((row: {id:string})=>row.id),['private']);
+  assert.equal(result.sources[0].status,'ready');
+  const blocked = await runCraftCtxAsync(['sources','doctor','--source','work'],root);
+  assert.equal(blocked.exitCode,1);
+  assert.equal(JSON.parse(blocked.output).sources[0].reason,'wrong_project');
+  const missing = await runCraftCtxAsync(['sources','doctor','--source','missing'],root);
+  assert.equal(missing.exitCode,1);
+  assert.match(missing.output,/unknown_source/);
+});

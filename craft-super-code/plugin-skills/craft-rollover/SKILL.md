@@ -12,12 +12,14 @@
 6. **下一步第一步动作与建议技能**（通过 `--skills` 标注如 `craft-verify,craft-code-review`）
 
 ```bash
-node "<plugin_root>/bin/craft-handoff.mjs" rollover --root ROOT --host HOST --from-session ID \
+craft-handoff rollover --root ROOT --host HOST --from-session ID \
   --focus "下轮聚焦目标" --skills "craft-verify,craft-code-review" --markdown "$HANDOFF_MD" --json
 ```
 （快速兜底也可传 `--data '{"goal":"...","done":[...],"dead_ends":[...],"constraints":[...],"next":[...]}'`；自动原位脱敏真实手机号/邮箱/密钥，保留技术路径、URL、`token` 等业务词；脚本自动追加时间戳、漂移声明与多仓客观状态。）
 
+准备和接管使用同一安装来源。若宿主 PATH 不一致，记录已核对的命令路径，接管前确认可用。
+
 ## 2. 交互与切换
 - 准备完成或自动提醒时，展示目标、进度、下一步和交接路径，用原生交互选项提供「继续当前会话」「换个会话继续」「查看交接详情」；独立新需求直接开空白会话。
 - 用户选择「换个会话继续」后，Codex 支持 `create_thread` 时直接用返回的 `title` 与 `prompt` 启动一次，Antigravity 可加 `--launch`，否则展示返回的启动命令。
-- **接管新会话**：读交接快照并先核对磁盘 `git status` / `git diff` / 分支与授权边界后直接从 Next 推进；**仅当交接提示中显式要求移交受管 worktree 租约（含 `--accept TICKET`）时**，才先执行 `craft-handoff.mjs rollover --accept TICKET --from-session 当前真实会话ID --host HOST --json`。
+- **接管新会话**：读交接快照并先核对磁盘 `git status` / `git diff` / 分支与授权边界后直接从 Next 推进；**仅当交接提示中显式要求移交受管 worktree 租约（含 `--accept TICKET`）时**，才先执行 `craft-handoff rollover --accept TICKET --from-session 当前真实会话ID --host HOST --json`。未安装命令时用同一插件的 `node "<plugin_root>/bin/craft-handoff.mjs"` 替换命令名。带 readOnlyLease 的子仓只核对，不移交。

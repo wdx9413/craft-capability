@@ -73,7 +73,8 @@ test("isSafeCustomPattern rejects nested quantifiers and allows bounded linear p
 });
 
 test("declarative custom rules require datasec-custom-rules trust and obey size/flag/ReDoS limits", (t) => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "craft-ds-custom-"));
+  // Use the same physical path as process.cwd() when binding trust to the file name.
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "craft-ds-custom-")));
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "craft-ds-state-"));
   t.after(() => {
     fs.rmSync(root, { recursive: true, force: true });

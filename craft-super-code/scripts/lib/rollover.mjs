@@ -1,9 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
 import { atomic, digest, directory } from './worktree-snapshot.mjs';
 import { computeTargetFingerprint } from './diff-fingerprint.mjs';
-import { checkOwner, currentTaskId, transferLeases } from './continuity.mjs';
+import { checkOwner, currentTaskId, registry, transferLeases, observationFile, rolloverDir } from './continuity.mjs';
 import { readTaskState } from './task-state.mjs';
 import { resolveProjectAnchor } from '../../../shared/project-anchor.mjs';
 import { safePath } from './tool-cli.mjs';
@@ -21,9 +20,7 @@ export function rolloverPath(root, selected) {
   return safePath(dataRoot, selected);
 }
 
-export function rolloverDir(env) {
-  return path.join(env.XDG_STATE_HOME || path.join(os.homedir(), '.local/state'), 'craft', 'rollover');
-}
+export { rolloverDir };
 
 export function sessionWorkspace(env, session, fallback, remember = false) {
   if (!session) return fallback;
@@ -44,7 +41,13 @@ export function inventory(roots, session) {
     if (!ok || !fs.existsSync(path.join(root, '.git'))) throw Error('Cannot verify repository: ' + root);
     checkOwner(root, session);
     const state = readTaskState(root);
-    return { root, branch, headSha, diff, taskId: currentTaskId(root, branch),
+    const taskId = currentTaskId(root, branch);
+    const lease = taskId && registry(root).find(t => t.taskId === taskId)?.lease;
+    // A foreign expired lease predating the snapshot is evidence only, never ours to give away.
+    const foreign = lease && lease.key !== digest(session || '').slice(0, 24);
+    if (foreign && !(Date.parse(lease.until) <= Date.now())) throw Error('Lease changed');
+    return { root, branch, headSha, diff, taskId: foreign ? null : taskId,
+      ...(foreign ? { readOnlyLease: digest(JSON.stringify([taskId, lease])) } : {}),
       gate: state.taskId, plan: state.task?.planHash, approved: state.effectiveApproved };
   });
 }
@@ -79,10 +82,25 @@ export function accept(env, ticket, cwd, owner, host) {
       throw Error('Handoff changed');
     const validate = () => {
       const fresh = inventory(data.repositories.map(r => r.root), data.sourceSession);
+      if (fresh.some((r,i) => r.readOnlyLease !== data.repositories[i].readOnlyLease)) throw Error('Lease changed');
       if (JSON.stringify(fresh) !== JSON.stringify(data.repositories)) throw Error('Repository changed');
     };
-    transferLeases(data.repositories, data.sourceSession, owner, host, validate,
-      () => atomic(file, JSON.stringify({ consumed: true })));
+    transferLeases(data.repositories, data.sourceSession, owner, host, validate, () => {
+      const added = [];
+      try {
+        for (const repo of data.repositories.filter(r => r.readOnlyLease)) {
+          const marker = observationFile(env, owner, repo.root, repo.readOnlyLease);
+          if (!fs.existsSync(marker)) {
+            fs.writeFileSync(marker, '', {flag:'wx',mode:0o600});
+            added.push(marker);
+          }
+        }
+        atomic(file, JSON.stringify({ consumed: true }));
+      } catch (error) {
+        for (const marker of added) fs.rmSync(marker, {force:true});
+        throw error;
+      }
+    });
     return { exitCode: 0, ok: true, mode: 'accepted', handoffPath: data.handoffPath,
       repositories: data.repositories, activeRoot: data.activeRoot };
   } finally { fs.unlinkSync(lock); }

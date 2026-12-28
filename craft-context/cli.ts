@@ -50,6 +50,7 @@ import { fitUntrustedBlocks } from './recall.ts';
 import { readEnvProfile, resetEnvProfile } from "../shared/project-anchor.mjs";
 import type { ConceptKind } from "craft-common-ontology";
 
+import { collect } from './collect.ts';
 import { runDocuments } from './document-sources.ts';
 
 const VALID_OUTCOMES = new Set<ContextFeedbackOutcome>(["hit", "fail", "misleading", "unknown"]);
@@ -69,8 +70,8 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
   if (!cmd || cmd === "--help" || cmd === "-h") {
     return {
       exitCode: 0,
-      output: 'Usage: craft-ctx <env|sync-hosts|review-unattributed|profile|review|audit-docs|search|show|upsert|note|suggest|visibility|use|resolve-use|feedback|distill|promote|effect|history|revoke|forget|check|maintain|migrate|migrate-project|learn|reconcile|review-rule|recheck|health|conflicts|workflow|rebind|explain|export|backup|import|restore|quality|sources|sync|publish|curate|documents-git> [options] [search --semantic] [--valid-from ISO]\n' +
-        'sources list|doctor · search QUERY --source ID · quality --id ID [--revision N]\n' +
+      output: 'Usage: craft-ctx <collect [--apply] < batch.json|env|sync-hosts|review-unattributed|profile|review|audit-docs|search|show|upsert|note|suggest|visibility|use|resolve-use|feedback|distill|promote|effect|history|revoke|forget|check|maintain|migrate|migrate-project|learn|reconcile|review-rule|recheck|health|conflicts|workflow|rebind|explain|export|backup|import|restore|quality|sources|sync|publish|curate|documents-git> [options] [search --semantic] [--valid-from ISO]\n' +
+        'sources list|doctor [--source ID] · search QUERY --source ID · quality --id ID [--revision N]\n' +
         'sync plan|status|conflicts|apply --target ID [--initialize] [--prune] [--plan DIGEST --confirm-share]\n' +
         'restore plan|apply --source ID [--plan DIGEST --confirm-import] [--confirm-forget]\n' +
         'publish plan|apply --file RELATIVE.md --target ID [--plan DIGEST --confirm-share]\n' +
@@ -761,7 +762,25 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
 
 const invokedDirectly = Boolean(process.argv[1]) && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
 if (invokedDirectly) {
-  const result = await runCraftCtxAsync(process.argv.slice(2));
-  process.stdout.write(`${result.output}\n`);
-  process.exitCode = result.exitCode;
+  if (process.argv[2] === 'collect') {
+    try {
+      if (process.argv.length > 4 || (process.argv[3] && process.argv[3] !== '--apply')) throw Error();
+      let input = '';
+      process.stdin.setEncoding('utf8');
+      for await (const chunk of process.stdin) {
+        input += chunk;
+        if (input.length > 65536) throw Error();
+      }
+      const result = collect(input, process.argv[3] === '--apply', process.cwd(), runCraftCtx);
+      console.log(JSON.stringify(result));
+      if (result.mode === 'stopped') process.exitCode = 1;
+    } catch {
+      console.error('collect: invalid or unsafe input, or store unavailable. Check drafts before retrying.');
+      process.exitCode = 2;
+    }
+  } else {
+    const result = await runCraftCtxAsync(process.argv.slice(2));
+    process.stdout.write(`${result.output}\n`);
+    process.exitCode = result.exitCode;
+  }
 }

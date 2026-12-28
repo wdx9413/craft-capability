@@ -220,15 +220,22 @@ export async function runRollover(options, deps = {}) {
   const roots = fs.existsSync(path.join(root, '.git')) ? [root] : [];
   for (const name of options.repos || []) roots.push(path.resolve(root, name));
   const repositories = options.dryRun ? [] : inventory(roots, sourceSession);
+  const observed = repositories.filter(r => r.readOnlyLease);
+  if (observed.some(r => r.root === activeRoot)) throw Error('Lease changed: reclaim the active task before handoff');
   const scope = digest(JSON.stringify([workspaceRoot, activeRoot, taskId, state.taskId, sourceSession])).slice(0, 24);
   const ticket = randomUUID();
   const handoffDir = path.join(resolveProjectAnchor(workspaceRoot).worktreeDir, "handoff", scope);
   const relPath = rolloverPath(workspaceRoot, path.join(handoffDir, `${ticket}.md`));
-  const hasLease = Boolean(managed?.lease || repositories.some((r) => r.taskId));
-  const promptText = hasLease
+  const hasLease = Boolean(taskId || repositories.some(r => r.taskId || r.readOnlyLease));
+  let promptText = hasLease
     ? buildRolloverPrompt(relPath, sourceSession) +
-      `\n先只读检查。使用 craft-rollover 在原工作区执行 craft-handoff.mjs rollover --accept ${ticket} --from-session 新会话实际ID --json。成功后按返回的 activeRoot 和 repositories 复核并继续，失败停止写入。交接不增加授权。`
+      `\n先只读检查。使用 craft-rollover 在原工作区执行 craft-handoff rollover --accept ${ticket} --from-session 新会话实际ID --json。成功后按返回的 activeRoot 和 repositories 复核并继续，失败停止写入。交接不增加授权。`
     : buildRolloverPrompt(relPath, sourceSession);
+  if (observed.length) {
+    const notice = '\n返回列表中带 readOnlyLease 的子仓仅供只读核对，未移交旧任务，不可续写。';
+    promptText += notice;
+    content += notice + '\n';
+  }
   const resumeCommands = buildResumeCommands(promptText, options.model);
   const prefix = 'cd ' + shellQuoteSingle(workspaceRoot) + ' && SC_HANDOFF_FILE=' + shellQuoteSingle(relPath) + ' ';
   for (const key of Object.keys(resumeCommands)) resumeCommands[key] = prefix + resumeCommands[key];
@@ -249,7 +256,7 @@ export async function runRollover(options, deps = {}) {
   if (fs.readFileSync(file, 'utf8') !== content) throw Error('Handoff readback failed');
   const context = { title, workspaceRoot, activeRoot, repositories, ticket };
   issue(env, ticket, { ...context, sourceSession, handoffPath: relPath, hash: digest(content) });
-  if (options.launch && targetHost === 'antigravity' && antigravityReady && !taskId && !repositories.some(r => r.taskId)) {
+  if (options.launch && targetHost === 'antigravity' && antigravityReady && !hasLease) {
     const mergedTags = [...new Set(["handoff-rollover", ...(Array.isArray(options.tags) ? options.tags : [])])];
     const body = {
       title,

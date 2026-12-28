@@ -131,7 +131,7 @@ export function decideWriteGuard(input, options = {}) {
       while (!fs.existsSync(path.join(target, ".git")) && path.dirname(target) !== target) target = path.dirname(target);
       const repoDir = fs.existsSync(path.join(target, ".git")) ? target : root;
       if (!options.checkedRepos || !options.checkedRepos.has(repoDir)) {
-        checkOwner(repoDir, ownerFor(input, env), true);
+        checkOwner(repoDir, ownerFor(input, env), true, env);
         options.checkedRepos?.add(repoDir);
       }
     } catch (error) { return deny("Super Code: " + error.message); }

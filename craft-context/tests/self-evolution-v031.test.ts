@@ -11,7 +11,7 @@ import { runCraftCtx } from "../cli.ts";
 import { handleContextHookPayload } from "../hook.ts";
 
 function makeTempDirs(prefix: string): { root: string; globalDir: string; cleanup: () => void } {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), `${prefix}-repo-`));
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `${prefix}-repo-`)));
   const globalDir = fs.mkdtempSync(path.join(os.tmpdir(), `${prefix}-global-`));
   return {
     root,
