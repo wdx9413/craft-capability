@@ -326,3 +326,22 @@ test("git SSH repository addresses are not misclassified as emails while real em
   assert.ok(out.includes(`a*${AT}example.com`));
   assert.ok(!out.includes(`alice${AT}example.com`));
 });
+
+test("Git repository templates require an explicit git user, namespace and .git suffix", () => {
+  const host = "git" + AT + "example.org";
+  for (const suffix of [
+    ':org/{name}.git"', ':org/sub/${repo}.git', ':team/" + name + ".git"',
+    ":org/' + repo_name + '.git'", ':org/{repo}.git',
+  ]) {
+    const scan = new Sanitizer(DEFAULT_RULES, () => "[X]");
+    assert.equal(scan.text(host + suffix), host + suffix);
+  }
+  for (const value of [
+    host, host + ":org/", host + ":org/{name}", host + ":org/{name}.git.txt",
+    "mailto:" + host + ":org/{name}.git", "user" + AT + "example.org:org/{repo}.git",
+    host + ":org/{x + y}.git", host + ':org/" + name + .git',
+  ]) {
+    const scan = new Sanitizer(DEFAULT_RULES, () => "[X]");
+    assert.notEqual(scan.text(value), value);
+  }
+});

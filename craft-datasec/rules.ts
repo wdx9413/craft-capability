@@ -28,6 +28,9 @@ const GIT_SSH_URL_DOTGIT_PATH = /^(?::\d{1,5})?\/~?[A-Za-z0-9._+-]+(?:\/[A-Za-z0
 const GIT_SCP_PATH = /^:\/?~?[A-Za-z0-9._+-]+(?:(?:\/[A-Za-z0-9._+-]+)+(?![A-Za-z0-9_/@+-]|\.[A-Za-z0-9_/@+-])|\.git(?![A-Za-z0-9_/@+-]|\.[A-Za-z0-9_/@+-]))/i;
 const GIT_SCP_DOTGIT_PATH = /^:\/?~?[A-Za-z0-9._+-]+(?:\/[A-Za-z0-9._+-]+)*\.git(?![A-Za-z0-9_/@+-]|\.[A-Za-z0-9_/@+-])/i;
 
+// Only exempt a complete template for a repository, never a bare email or path prefix.
+const GIT_SCP_TEMPLATE = /^:(?:[A-Za-z0-9._+-]+\/)+(?:\$?\{[A-Za-z_]\w*\}|(["'])[ \t]*\+[ \t]*[A-Za-z_]\w*[ \t]*\+[ \t]*\1)\.git(?=$|[\s"'\x60),;\]}])/;
+
 /** Recognize Git SSH remote addresses (SCP-like `git@host:org/repo[.git]` and `ssh://` /
  * `git+ssh://` URLs) so the email rule skips repository remotes while still catching real
  * email addresses. */
@@ -39,6 +42,7 @@ export function isGitSshAddress(subject: string, start: number, end: number): bo
     return (local === "git" ? GIT_SSH_URL_PATH : GIT_SSH_URL_DOTGIT_PATH).test(after);
   }
   if (OTHER_SCHEME.test(prefix)) return false;
+  if (local === "git" && GIT_SCP_TEMPLATE.test(after)) return true;
   return (local === "git" ? GIT_SCP_PATH : GIT_SCP_DOTGIT_PATH).test(after);
 }
 
