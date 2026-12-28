@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Count completed compactions and normal turns. Never read transcript bytes or
-// feed a context warning back into a Stop decision.
+// Count completed compactions and normal turns. Only a bounded transcript-tail read
+// to estimate context fullness on hosts with no usage field; never feed a context
+// warning back into a Stop decision (it only nudges, never blocks).
 import { deliveryGuard } from '../scripts/lib/advance.mjs';
 import { notice, toolEvent } from '../scripts/lib/events.mjs';
 import { promptAnalysis } from '../scripts/lib/dispatch.mjs';
@@ -20,6 +21,41 @@ import { collectSnapshot } from '../scripts/handoff.mjs';
 const inject = message => ({ injectSteps: [{ systemMessage: { systemMessage: '仅在本轮最终回复末尾提示，不要启动会话。' + message } }] });
 const COMPACTIONS = 3;
 const FALLBACK_TURNS = 40;
+
+// Claude Code hooks expose no context-usage field (only context_window capacity),
+// so estimate fullness from the transcript's most recent usage. Bounded tail read,
+// fail-open; other hosts may supply context_usage_pct directly.
+function lastUsageTokens(transcriptPath) {
+  const fd = fs.openSync(transcriptPath, 'r');
+  try {
+    const size = fs.fstatSync(fd).size;
+    const start = Math.max(0, size - 65536);
+    const buf = Buffer.alloc(size - start);
+    fs.readSync(fd, buf, 0, buf.length, start);
+    const lines = buf.toString('utf8').split('\n');
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      const line = lines[i].trim();
+      if (!line) continue;
+      let entry; try { entry = JSON.parse(line); } catch { continue; }
+      const u = entry?.message?.usage;
+      if (u && typeof u.input_tokens === 'number') {
+        return (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0);
+      }
+    }
+    return null;
+  } finally { fs.closeSync(fd); }
+}
+
+function contextUsagePct(input, options) {
+  if (typeof input.context_usage_pct === 'number') return input.context_usage_pct;
+  if (!(options.stop || input.hook_event_name === 'PostCompact')) return null;
+  const capacity = input.context_window?.context_window_size;
+  if (!input.transcript_path || typeof capacity !== 'number' || capacity <= 0) return null;
+  try {
+    const tokens = lastUsageTokens(input.transcript_path);
+    return tokens === null ? null : (tokens / capacity) * 100;
+  } catch { return null; }
+}
 
 export function handleContextMonitor(input, options = {}) {
   const env = options.env || process.env;
@@ -110,11 +146,12 @@ export function handleContextMonitor(input, options = {}) {
       counts.lastTurn = input.turn_id;
       counts.turns++;
     }
-    // Trust an explicit context measurement on any event that carries it, not only
-    // post-compaction, and do not cap at 100%: a context-heavy session can pass 75%
-    // (even 200%) before any compaction, and waiting for the turn fallback lets it
-    // balloon first. Only nudges when the host actually reports high usage.
-    if (typeof input.context_usage_pct === 'number' && input.context_usage_pct >= 75) counts.high = true;
+    // Trust an explicit context measurement on any event; on Claude Code (no usage
+    // field) estimate it from the transcript tail. Do not cap at 100%: a context-heavy
+    // session can pass 75% (even 200%) before any compaction, and waiting for the turn
+    // fallback lets it balloon first. Only nudges on real high usage.
+    const usagePct = contextUsagePct(input, options);
+    if (usagePct !== null && usagePct >= 75) counts.high = true;
     if (options.signal) counts.signal = options.signal;
     const threshold = /^[1-9]\d{0,2}$/u.test(env.SC_ROLLOVER_AFTER) ? Number(env.SC_ROLLOVER_AFTER) : COMPACTIONS;
     const due = counts.next != null ? counts.compact >= counts.next :

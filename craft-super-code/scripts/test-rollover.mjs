@@ -134,6 +134,21 @@ test('high context usage nudges rollover on Stop before any compaction, even abo
   assert.deepEqual(low,{});
 });
 
+test('Claude Code (no usage field) estimates context from the transcript tail and nudges at >=75%',t=>{
+  const {workspace,env}=setup(t);
+  const state={task:{taskId:'demo',deliveryStatus:'in_progress'}};
+  const writeTp=(name,read)=>{const p=path.join(workspace,name);fs.writeFileSync(p,JSON.stringify({type:'assistant',message:{role:'assistant',usage:{input_tokens:1000,cache_creation_input_tokens:0,cache_read_input_tokens:read,output_tokens:50}}})+'\n');return p;};
+  const stop=(session,tp,turn)=>handleContextMonitor({session_id:session,cwd:workspace,hook_event_name:'Stop',turn_id:turn,transcript_path:tp,context_window:{context_window_size:200000}},{env,state,stop:true});
+  // 160000/200000 = 80% -> nudge even with zero compactions and no usage field.
+  const high=stop('cc',writeTp('tp-high.jsonl',159000),'t1');
+  assert.match(high.systemMessage,/上下文占用较高/);
+  assert.match(high.systemMessage,/换个会话继续/);
+  // 40000/200000 = 20% -> no premature nudge.
+  assert.deepEqual(stop('cclow',writeTp('tp-low.jsonl',39000),'t1'),{});
+  // No transcript / no capacity -> fail open, no nudge.
+  assert.deepEqual(handleContextMonitor({session_id:'ccnone',cwd:workspace,hook_event_name:'Stop',turn_id:'t1'},{env,state,stop:true}),{});
+});
+
 test('explicit switch means handoff with no second confirmation, discussion does not launch', t=>{
   const {env,workspace}=setup(t);
   const prompt = text => handleContextMonitor({cwd:workspace,session_id:'id',hook_event_name:'UserPromptSubmit',prompt:text},{env});
