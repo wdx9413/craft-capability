@@ -28,4 +28,5 @@
 - `craft-trust.mjs digest` 查看当前配置摘要，交给用户审查；由用户决定信任或批准策略修改。
 - 并行任务按 `references/orchestration-protocol.md` 用 `craft-orchestrate.mjs next --spawn-plan` 获取授权范围、验收项和租约参数。
 - 配套技能：`craft-clarify`、`craft-code-review`、`craft-security`、`craft-product-qa`、`craft-rollover`；详单按需读 `references/`（`standards.md`、`clarify.md`、`checks.md`、`lifecycle.md`、`branch-roles.md`）。
+- 可靠自验证与省 token（跑测试/命令前、失败重试前、长会话必读）：环境预检、按契约写真红测试、失败签名分类、委派子代理、上下文≥75% 交接、经验沉淀，见 `references/selfverify.md`。
 - **Codex**：首次安装或升级后执行一次 `/hooks` 确认钩子。

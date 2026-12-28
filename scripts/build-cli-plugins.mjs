@@ -319,7 +319,8 @@ Invoke the bundled CLI from \`<plugin_root>/bin/craft-cb.mjs\` (\`\${CLAUDE_PLUG
       'lifecycle.md': readSuperCodeRef('lifecycle.md'),
       'clarify.md': readSuperCodeRef('clarify.md'),
       'checks.md': readSuperCodeRef('checks.md'),
-      'standards.md': readSuperCodeRef('standards.md') },
+      'standards.md': readSuperCodeRef('standards.md'),
+      'selfverify.md': readSuperCodeRef('selfverify.md') },
     extraSkills: [
       {
         name: "craft-clarify",
