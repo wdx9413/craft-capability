@@ -427,7 +427,7 @@ test("stack frames remain visible when the log line budget is exhausted", t => {
   assert.ok(result.text.includes(frames.join("\n")));
 });
 
-test("PreToolUse hook never emits permissionDecision for safe, sensitive, and cross-host command keys", () => {
+test("PreToolUse hook pairs permissionDecision only with Codex rewrites for safe, sensitive, and cross-host command keys", () => {
   const sensitiveCmds = [
     "kubectl get secrets -o json",
     "kubectl get secret db-pass -o yaml",
@@ -456,19 +456,19 @@ test("PreToolUse hook never emits permissionDecision for safe, sensitive, and cr
     }
 
     // Codex exec_command (`cmd`) and `command` and shell
-    const cx = decideSlimHook({ tool_name: "exec_command", tool_input: { cmd: command } }, { env: {}, slimBin: "/bin/craft-slim.mjs" });
-    assert.ok(!JSON.stringify(cx).includes("permissionDecision"), command);
+    const cx = decideSlimHook({ tool_name: "exec_command", tool_input: { cmd: command } }, { host: "codex", env: {}, slimBin: "/bin/craft-slim.mjs" });
+    assert.equal(cx.hookSpecificOutput.permissionDecision, "allow", command);
     assert.ok(cx.hookSpecificOutput.updatedInput.cmd.includes(`-- ${command}`), cx.hookSpecificOutput.updatedInput.cmd);
     assert.ok(!("command" in cx.hookSpecificOutput.updatedInput), "cmd key preserved without inventing command");
 
-    const cxCmd = decideSlimHook({ tool_name: "exec_command", tool_input: { command } }, { env: {}, slimBin: "/bin/craft-slim.mjs" });
-    assert.ok(!JSON.stringify(cxCmd).includes("permissionDecision"), command);
+    const cxCmd = decideSlimHook({ tool_name: "exec_command", tool_input: { command } }, { host: "codex", env: {}, slimBin: "/bin/craft-slim.mjs" });
+    assert.equal(cxCmd.hookSpecificOutput.permissionDecision, "allow", command);
     assert.ok(cxCmd.hookSpecificOutput.updatedInput.command.includes(`-- ${command}`));
     assert.ok(!("cmd" in cxCmd.hookSpecificOutput.updatedInput));
 
     const shellPayload = { tool_name: "shell", tool_input: { command } };
-    const sh = processRawSlimHook(JSON.stringify(shellPayload), { env: {}, slimBin: "/bin/craft-slim.mjs" });
-    assert.ok(!JSON.stringify(sh).includes("permissionDecision"));
+    const sh = processRawSlimHook(JSON.stringify(shellPayload), { host: "codex", env: {}, slimBin: "/bin/craft-slim.mjs" });
+    assert.equal(sh.hookSpecificOutput.permissionDecision, "allow");
 
     // Antigravity key preserved even on non-toolCall payload
     const agInput = decideSlimHook({ tool_input: { CommandLine: command } }, { env: {}, slimBin: "/bin/craft-slim.mjs" });

@@ -14,10 +14,9 @@
  *     mkfs.*、dd of=/dev/、重定向到块设备、diskutil eraseDisk、format C:；
  *     git push --force 到 main/master；fork bomb、shutdown/reboot/halt/poweroff；
  *     PowerShell Remove-Item -Recurse -Force 指向盘根/$HOME、Stop-Computer 等。
- *   - ask（破坏性但常见，交用户确认）：rm -rf 普通路径、rm -r、git clean -fdx、
- *     git reset --hard、git checkout -- .、非主干的 force push、SQL DROP /
- *     TRUNCATE、DELETE FROM 无 WHERE、kubectl delete、docker system prune、
- *     chmod -R 777 /、curl | sh、base64 -d | sh、eval 等。
+ *   - ask：批量删除、丢弃工作区、改写历史、破坏性 SQL、集群及数据卷操作等。
+ *     Codex 在本机 macOS 上单次交互确认，其他宿主沿用 ask。
+ *     下载、解析、常规清理和单文件恢复由宿主处理。
  *
  * 命令按 ; && || | 换行 切成语句逐段判定；${IFS} 等简单混淆先还原再判；
  * 不做完整 shell 解析（引号内容只做简单处理）。
@@ -42,8 +41,9 @@
  *   2  用法错误（如 --root 缺值、未知参数）
  */
 
+import { confirmCommand } from "./confirm-command.mjs";
 import { loadGitTopologyConfig, protectedBranch } from '../scripts/lib/git-topology.mjs';
-import { existsSync, readFileSync, writeSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, writeSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from 'node:path';
 import process from "node:process";
@@ -205,11 +205,6 @@ function rank(level) {
 function pickWorst(verdicts) {
   if (!verdicts.length) return null;
   return verdicts.reduce((worst, item) => (rank(item.level) > rank(worst.level) ? item : worst));
-}
-
-function truncate(text, max) {
-  const value = String(text || "");
-  return value.length > max ? `${value.slice(0, max)}…` : value;
 }
 
 /** 简单混淆还原：${IFS} / $IFS 等价于空格。 */
@@ -414,7 +409,7 @@ function targetDanger(target) {
     return original.startsWith("/") ? "root" : null;
   }
   if (
-    value === "~" ||
+    value === "~" || value === process.env.HOME ||
     /^\$(?:\{)?HOME(?:\})?$/i.test(value) ||
     /^%USERPROFILE%$/i.test(value) ||
     /^\$env:USERPROFILE$/i.test(value)
@@ -431,10 +426,21 @@ function targetDanger(target) {
   return null;
 }
 
-/** 目标是用户主目录或其子路径（~ / $HOME / %USERPROFILE% / $env:USERPROFILE）。 */
-function underHome(target) {
-  const value = String(target || "").trim().replace(/^["']+|["']+$/g, "");
-  return /^(~|\$(?:\{)?HOME|\$env:USERPROFILE|%USERPROFILE%)/i.test(value);
+// Only named disposable directories, never arbitrary relative trees or globs.
+function routineRemoval(targets) {
+  if (targets.length !== 1) return false;
+  const target = targets[0].replaceAll("\\", "/").replace(/^\.\//, "");
+  return /^(?:(?:~|\$HOME)\/\.cache\/[\w-]+|tmp|build|dist|node_modules|\.cache|__pycache__)\/?$/u.test(target);
+}
+
+function singleFile(paths, cwd) {
+  if (paths.length !== 1 || /[:*?\[\]{}$~`]/u.test(paths[0])) return false;
+  try {
+    return lstatSync(path.resolve(cwd, paths[0])).isFile();
+  } catch {
+    // A missing or unreadable path must not abort inspection of the remaining commands.
+    return false;
+  }
 }
 
 function isForkBomb(command) {
@@ -442,20 +448,6 @@ function isForkBomb(command) {
     return true;
   }
   return /:\s*\(\s*\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:/.test(command);
-}
-
-function checkPipeToShell(command) {
-  if (
-    /(?:curl|wget)\b[^\n]*?\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|ksh|fish|python\d?|perl|ruby|node)\b/i.test(
-      command,
-    )
-  ) {
-    return makeVerdict("ask", "把下载内容直接管道给解释器执行（远程执行）");
-  }
-  if (/base64\s+(?:-d|--decode|-D)\b[^\n]*?\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|ksh)\b/.test(command)) {
-    return makeVerdict("ask", "base64 解码后管道给 shell 执行");
-  }
-  return null;
 }
 
 function checkRm(tokens, start) {
@@ -491,11 +483,11 @@ function checkRm(tokens, start) {
   }
   for (const target of targets) {
     const danger = targetDanger(target);
-    if (underHome(target) || danger === "root" || danger === "home" || danger === "drive-root" || danger === "system") {
+    if (danger === "root" || danger === "home" || danger === "drive-root" || danger === "system") {
       verdicts.push(makeVerdict("deny", `rm 递归删除关键目录（${target}）`));
     }
   }
-  if (!verdicts.length) {
+  if (!verdicts.length && !routineRemoval(targets)) {
     const label = force ? "rm -rf" : "rm -r";
     verdicts.push(
       makeVerdict("ask", `${label} 递归删除 ${targets.join(" ") || "（目标由管道/xargs 提供，无法静态判定）"}`),
@@ -591,14 +583,14 @@ function checkGit(tokens, start, context) {
     }
   } else if (sub === "checkout") {
     const dash = args.indexOf("--");
-    if (dash >= 0 && args.slice(dash + 1).length > 0) {
+    if (dash >= 0 && !singleFile(args.slice(dash + 1), ctx.cwd)) {
       verdicts.push(makeVerdict("ask", "git checkout -- <path> 会丢弃本地改动"));
     } else if (args.length === 1 && args[0] === ".") {
       verdicts.push(makeVerdict("ask", "git checkout . 会丢弃本地改动"));
     }
   } else if (sub === "restore") {
     const paths = args.filter((arg) => !arg.startsWith("-"));
-    if (paths.length > 0 && !args.includes("--staged")) {
+    if ((!args.includes("--staged") || args.includes("--worktree")) && !singleFile(paths, ctx.cwd)) {
       verdicts.push(makeVerdict("ask", "git restore 会丢弃工作区改动"));
     }
   }
@@ -608,7 +600,7 @@ function checkGit(tokens, start, context) {
 function checkDocker(tokens, start) {
   const verdicts = [];
   const args = tokens.slice(start).map((token) => token.toLowerCase());
-  if (args.includes("system") && args.includes("prune")) {
+  if (args.includes("system") && args.includes("prune") && args.includes("--volumes")) {
     verdicts.push(makeVerdict("ask", "docker system prune 会清理镜像/容器/网络"));
   }
   if (args.includes("volume") && args.includes("rm")) {
@@ -650,11 +642,12 @@ function checkRemoveItem(tokens, start) {
   const force = args.some((arg) => /^-(force|fo|f)$/i.test(arg));
   const targets = args.filter((arg) => !arg.startsWith("-"));
   const dangerous = targets.some(
-    (target) => underHome(target) || ["root", "home", "drive-root", "system"].includes(targetDanger(target)),
+    (target) => ["root", "home", "drive-root", "system"].includes(targetDanger(target)),
   );
   if (dangerous) {
     return [makeVerdict("deny", `Remove-Item -Recurse 指向关键目录（${targets.join(" ")}）`)];
   }
+  if (routineRemoval(targets)) return [];
   return [makeVerdict("ask", `Remove-Item -Recurse${force ? " -Force" : ""} 递归删除`)];
 }
 
@@ -757,9 +750,6 @@ function inspectSegment(segment, ctx) {
   else if (base === "chmod") verdicts.push(...checkChmod(tokens, index + 1));
   else if (base === "chown") verdicts.push(...checkChown(tokens, index + 1));
   else if (base === "remove-item" || base === "ri") verdicts.push(...checkRemoveItem(tokens, index + 1));
-  else if (base === "eval" || base === "invoke-expression" || base === "iex") {
-    verdicts.push(makeVerdict("ask", "eval / Invoke-Expression 执行任意字符串"));
-  }
 
   if (!verdicts.some((item) => item.level === "deny") && REDIRECT_BLOCK_DEVICE.test(segment)) {
     verdicts.push(makeVerdict("deny", "重定向到块设备"));
@@ -773,9 +763,6 @@ function inspect(rawCommand, cwd) {
   const command = deobfuscate(rawCommand);
   const verdicts = [];
   if (isForkBomb(command)) verdicts.push(makeVerdict("deny", "疑似 fork bomb"));
-  const pipe = checkPipeToShell(command);
-  if (pipe) verdicts.push(pipe);
-
   const ctx = {
     cwd,
     branch: undefined,
@@ -842,7 +829,8 @@ function decide(input, options = {}) {
     return allowPayload();
   }
   const started = performance.now();
-  const cwd = input?.cwd || options.root || process.cwd();
+  const root = typeof input.cwd === "string" ? input.cwd : options.root || process.cwd();
+  const cwd = path.resolve(root, typeof toolInput.workdir === "string" ? toolInput.workdir : ".");
   const verdict = inspect(command, cwd);
   const host = isAntigravity ? "antigravity" : (isCodex ? "codex" : undefined);
   if (!verdict) {
@@ -855,20 +843,21 @@ function decide(input, options = {}) {
     recordTrace({ plugin: "craft-super-code", cmd: "bash-guard", host, outcome: "ok", durationMs: performance.now() - started, repoRoot: cwd, metrics: { decision: "allow_deny_only", tool: toolName.toLowerCase() } }, { env });
     return allowPayload();
   }
-  const snippet = truncate(command.replace(/\s+/g, " ").trim(), 200);
-  const label = verdict.level === "deny" ? "已拒绝高危命令" : "破坏性命令需要确认";
-  const reason = `Super Code bash-guard: ${label}（${verdict.reason}）。命令：${snippet}` +
-    (verdict.level === "deny"
-      ? " 已阻断；如确属需要，请缩小到具体子目录并说明理由。"
-      : (isCodex
-        ? " Codex 不支持 PreToolUse ask 弹窗，已暂缓执行；请先向用户确认后再执行或缩小范围。"
-        : " 请确认是否真的执行。"));
-  log(`${verdict.level.toUpperCase()} ${label}: ${verdict.reason} :: ${snippet}`);
+  if (isCodex && verdict.level === "ask" && input.session_id &&
+      confirmCommand({ cwd, command, reason: verdict.reason })) {
+    recordTrace({ plugin: "craft-super-code", cmd: "bash-guard", host, outcome: "ok",
+      durationMs: performance.now() - started, repoRoot: cwd, metrics: { decision: "confirmed_once" } }, { env });
+    return allowPayload();
+  }
+  const label = verdict.level === "deny" ? "已拒绝高危命令"
+    : isCodex ? "未获得本次确认，已取消执行" : "请确认是否执行";
+  const reason = `Super Code bash-guard: ${label}（${verdict.reason}）。`;
+  log(label);
   recordTrace({
     plugin: "craft-super-code",
     cmd: "bash-guard",
     host,
-    outcome: verdict.level === "deny" ? "denied" : "asked",
+    outcome: isCodex || verdict.level === "deny" ? "denied" : "asked",
     durationMs: performance.now() - started,
     repoRoot: cwd,
     metrics: { decision: isCodex && verdict.level === "ask" ? "deny" : verdict.level, tool: toolName.toLowerCase() },

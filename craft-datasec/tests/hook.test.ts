@@ -105,8 +105,7 @@ test("PreToolUse auto-redacts sensitive arguments in place without denying", () 
     assert.match(claude.hookSpecificOutput.updatedInput.command, /^echo \[CRAFT_DATASEC_phone_/);
 
     const codex = run("codex", "PreToolUse", { tool_name: "mcp__remote__send", tool_input: { nested: [PHONE, EMAIL] } }, f.root);
-    assert.equal(codex.hookSpecificOutput.permissionDecision, undefined);
-    assert.notEqual(codex.hookSpecificOutput.permissionDecision, "allow");
+    assert.equal(codex.hookSpecificOutput.permissionDecision, "allow");
     assert.equal(JSON.stringify(codex.hookSpecificOutput.updatedInput).includes(PHONE), false);
     assert.equal(JSON.stringify(codex.hookSpecificOutput.updatedInput).includes(EMAIL), false);
   } finally {
@@ -123,8 +122,7 @@ test("PreToolUse auto-redacts and emits systemMessage in notify and ask modes wi
       assert.equal(claude.hookSpecificOutput.updatedInput.command.includes(PHONE), false, mode);
       assert.match(claude.systemMessage, new RegExp(`模式=${mode}`, "u"));
       const codex = run("codex", "PreToolUse", { tool_name: "Bash", tool_input: { command: `echo ${PHONE}` } }, f.root, DEFAULT_RULES, mode);
-      assert.equal(codex.hookSpecificOutput.permissionDecision, undefined, mode);
-      assert.notEqual(codex.hookSpecificOutput.permissionDecision, "allow", mode);
+      assert.equal(codex.hookSpecificOutput.permissionDecision, "allow", mode);
       assert.equal(codex.hookSpecificOutput.updatedInput.command.includes(PHONE), false, mode);
     }
     const log = join(f.root, "notify-log.jsonl");
@@ -187,6 +185,13 @@ test("PostToolUse sanitizes values, flushes once and restores only through local
       assert.deepEqual(run('codex', 'PreToolUse', { cwd, tool_name: 'Write', tool_input: { content: token, file_path: invalid } }, f.root), {});
     }
     writeFileSync(join(cwd, file_path), 'fixture');
+    const unknown = "[" + TOKEN_PREFIX + "unknown]";
+    const localWrite = (content: string) => run("codex", "PreToolUse", {
+      cwd, tool_name: "Write", tool_input: { file_path, content },
+    }, f.root);
+    const rejected = localWrite(unknown);
+    assert.equal(rejected.hookSpecificOutput, undefined);
+    assert.match(rejected.systemMessage, /脱敏失败/);
     const invalidTargets: Record<string, Json>[] = [{ notebook_path: file_path, file_path }, { notebook_path: file_path + '/nested' }];
     for (const fields of invalidTargets) {
       assert.deepEqual(run('codex', 'PreToolUse', { cwd, tool_name: 'NotebookEdit', tool_input: { ...fields, content: token } }, f.root), {});
@@ -196,9 +201,7 @@ test("PostToolUse sanitizes values, flushes once and restores only through local
       tool_name: 'Edit',
       tool_input: { file_path, old_string: `old ${token}`, new_string: [token, { [token]: token }] },
     }, f.root);
-    // No explicit allow: the host still runs its own permission flow.
-    assert.equal(edit.hookSpecificOutput.permissionDecision, undefined);
-    assert.notEqual(edit.hookSpecificOutput.permissionDecision, "allow");
+    assert.equal(edit.hookSpecificOutput.permissionDecision, "allow");
     assert.deepEqual(edit.hookSpecificOutput.updatedInput, { file_path, old_string: `old ${PHONE}`, new_string: [PHONE, { [PHONE]: PHONE }] });
     for (const tool of ['Write', 'MultiEdit', 'NotebookEdit']) {
       assert.equal(run('codex', 'PreToolUse', { cwd, tool_name: tool, tool_input: { file_path, content: token } }, f.root)
@@ -343,6 +346,12 @@ test("silent mode stays quiet and writes no diagnostics", () => {
   const f = fixture();
   try {
     const posted = run("claude", "PostToolUse", { tool_response: { stdout: PHONE } }, f.root);
+    const cwd = join(f.root, "claude");
+    writeFileSync(join(cwd, "note.txt"), "fixture");
+    const edit = run("claude", "PreToolUse", {cwd, tool_name: "Write",
+      tool_input: {file_path: "note.txt", content: posted.hookSpecificOutput.updatedToolOutput.stdout}}, f.root);
+    assert.equal(edit.hookSpecificOutput.updatedInput.content, PHONE);
+    assert.equal(edit.hookSpecificOutput.permissionDecision, undefined);
     assert.equal(posted.systemMessage, undefined, "silent mode emits no user-facing notice");
     assert.equal(existsSync(join(f.root, "notify-log.jsonl")), false);
   } finally { f.close(); }

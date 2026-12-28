@@ -61,7 +61,7 @@
 | `gates.requireTicketApproval` | 发布 ticket 前确认拆分 | `true` |
 | `gates.requireReview` | 合并前必须 review | `true` |
 | `gates.requireHumanMerge` | AI 不得自批自合并 | `true` |
-| `protectedPaths` | hook 拒绝写入的路径；policy 存在时 hook 以它为准，不再用内置默认值 | infra / schema / migrations / workflows |
+| `protectedPaths` | 显式设置保护路径、必需产物或简报要求后，项目路径与内置目录合并。未启用时不检查产物 | infra / schema / migrations / workflows |
 | `requiredArtifacts` | 写保护路径前必须存在的产物 | `CONSTRAINTS.md` |
 | `checks.fast` | 每次编辑后跑 | lint + typecheck |
 | `checks.full` | 任务结束跑 | test |

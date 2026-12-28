@@ -22,7 +22,7 @@
 
 可选失败事件扫描：设置 `CRAFT_DATASEC_SCAN_FAILURES=on` 后，`hook.mjs` 在 Claude 与 Codex 的 `UserPromptSubmit`、Claude 的 `PostToolUseFailure` 上扫描 `prompt` / `content` / 整个失败载荷，命中时返回 `{ systemMessage: ... }`，只报数量与规则名，**不回显任何原值、不返回 `decision`、不返回 `permissionDecision`**，并在 `notify-log.jsonl` 记录一条计数（含 `silent` 模式）。默认关闭时这两个事件在 `silent` 模式下完全不扫描，直接返回 `{}`。该开关只对**已接线或手工调用** `hook.mjs` 的事件生效；Antigravity 与 `PreInvocation` 路径不经过这段逻辑。
 
-**PreToolUse 永不返回 `permissionDecision`（含 `allow`）**：改写只通过 `updatedInput` / `overwrite` 表达，宿主保留自己的权限弹窗与审批判断（ADR-0005 第 4 条）。
+只有 Codex 的 PreToolUse 实际改写参数时，才将 `updatedInput` 与 `permissionDecision: "allow"` 一起返回。Claude 使用 `updatedInput`，Antigravity 使用 `overwrite`。未改写时不返回授权决定。 本地还原遇到未知占位符时不返回改写或授权。
 
 实际拦截和替换取决于宿主事件与模式。源入口 cli.ts，由仓库 scripts/build-cli-plugins.mjs 打包。
 

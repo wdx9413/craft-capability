@@ -14,7 +14,7 @@ date: 2026-12-26
    - `CRAFT_DATA_DIR` 用于隔离存储。环境变量和测试进程标记均不能代替摘要授权。
 2. **用户当场命令与仓库配置区分**：用户在终端里手动执行的 `craft-verify --cmd "..."` 视为用户当场授权执行该命令；`craft-verify` 自动从仓库配置推断出的命令在自动调度（如 Stop/loop）场景必须满足信任。
 3. **策略文件写入保护**：agent 工具写入 `.super-code/policy.json`、`.craft/config.yaml`、`.craft/config.json`、`.craft/datasec-rules*` 时，除有效的人工授权票据（`craft-trust approve-policy --root DIR`，TTL ≤60 分钟）外一律 `deny`。`protectedPaths` 与默认清单取并集。
-4. **Hook 不返回 `allow`**：所有 PreToolUse 插件只做改写（`updatedInput`/`overwrite`）、建议询问（`ask`）或拒绝（`deny`），绝不返回 `permissionDecision: "allow"`。宿主权限弹窗与信任决策保留给宿主。
+4. **按宿主协议改写参数**。只有 Codex 的 PreToolUse 实际改写参数时，才将 `updatedInput` 与 `permissionDecision: "allow"` 一起返回。Claude 使用 `updatedInput`，Antigravity 使用 `overwrite`。未改写时不返回授权决定。 该字段不作为其他操作的审批回执。
 5. **仓库内脚本不自动作为门禁执行**：Stop 质量门只执行插件包内自带的检查脚本，不优先执行目标仓库的 `scripts/quality-gates.mjs`。
 6. **不可信文本包壳**：任何写入模型上下文的历史记忆、仓库文本、命令 stdout/stderr 片段都使用 `<untrusted-data>` 标签包裹并附“仅作数据”的前导说明，过滤伪造的 metadata/role 行。
 7. **工作树保持干净**。信任库、loop、autopilot、rework 和交接快照存放在 `~/.craft_data/`。跨 worktree 的注册表和租约由 Git 公共元数据目录管理，恢复点使用 Git 引用。会话简报和一次性交接票据沿用 `$XDG_STATE_HOME/craft/`，缺省为 `~/.local/state/craft/`。这些操作不在项目工作树中生成状态文件。

@@ -266,13 +266,13 @@ test("shipped Super Code hook generates a usable handoff outside the source tree
   assert.equal(slimHookAg.stderr, "");
   assert.equal(JSON.parse(slimHookAg.stdout).decision, undefined);
   assert.match(JSON.parse(slimHookAg.stdout).overwrite.CommandLine, /craft-slim\.mjs" --hint diff --no-save -- git diff HEAD/);
-  const slimHookCodex = spawnSync(process.execPath, [realSlimHook], {
+  const slimHookCodex = spawnSync(process.execPath, [realSlimHook, "--host", "codex"], {
     cwd: root, input: JSON.stringify({ tool_name: "exec_command", tool_input: { cmd: "git status --short --branch" } }), encoding: "utf8",
   });
   assert.equal(slimHookCodex.status, 0, `codex slim-hook failed: ${slimHookCodex.stderr}`);
   assert.equal(slimHookCodex.stderr, "");
   assert.match(JSON.parse(slimHookCodex.stdout).hookSpecificOutput.updatedInput.cmd, /craft-slim\.mjs" --hint status --no-save -- git status --short --branch/);
-  assert.equal(JSON.parse(slimHookCodex.stdout).hookSpecificOutput.permissionDecision, undefined);
+  assert.equal(JSON.parse(slimHookCodex.stdout).hookSpecificOutput.permissionDecision, "allow");
   const slimHookClaude = spawnSync(process.execPath, [realSlimHook], {
     cwd: root, input: JSON.stringify({ tool_name: "Bash", tool_input: { command: "git status" } }), encoding: "utf8",
   });

@@ -266,7 +266,7 @@ Invoke the bundled CLI from \`<plugin_root>/bin/craft-cb.mjs\` (\`\${CLAUDE_PLUG
       hooks: {
         SessionStart: [{ hooks: [{ type: "command", command: "node \"${PLUGIN_ROOT}/bin/session-start.mjs\"", timeout: 5 }] }],
         PreToolUse: [
-          { matcher: "exec|exec_command|shell|Bash|PowerShell", hooks: [{ type: "command", command: "node \"${PLUGIN_ROOT}/bin/bash-guard.mjs\" --host codex", timeout: 10 }] },
+          { matcher: "exec|exec_command|shell|Bash|PowerShell", hooks: [{ type: "command", command: "node \"${PLUGIN_ROOT}/bin/bash-guard.mjs\" --host codex", timeout: 60 }] },
           { matcher: "apply_patch|Write|Edit|MultiEdit|NotebookEdit", hooks: [{ type: "command", command: "node \"${PLUGIN_ROOT}/bin/write-guard.mjs\" --host codex", timeout: 10 }] },
         ],
         UserPromptSubmit: contextMonitor('PLUGIN_ROOT'),

@@ -73,7 +73,9 @@ function main() {
     const plain = runHook(guard, writeEvent('src/app.ts'));
     record('non-protected write allowed', plain.json.continue === true);
 
-    // 2. Protected path denied without CONSTRAINTS.md.
+    record('no project policy needs no artifacts', runHook(guard, writeEvent('infra/main.tf')).json.continue === true);
+    write(path.join(project, '.super-code/policy.json'), JSON.stringify({ protectedPaths: ['infra/**', 'migrations/**'] }));
+    // Explicit project protection requires CONSTRAINTS.md.
     const denied = runHook(guard, writeEvent('infra/main.tf'));
     record(
       'protected path denied without required artifact',

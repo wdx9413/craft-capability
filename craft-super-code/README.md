@@ -9,6 +9,14 @@
 
 两种模式共用验证和评审标准，按实际变更补充检查。合并和发布须有明确授权。
 
+## 命令确认与写入范围
+
+下载、管道解析、单个临时或构建目录清理、恢复单个现有普通文件由宿主处理。复合命令中的其他操作仍逐段检查。执行下载内容的风险由调用方判断。
+
+批量删除、工作区重置、非保护分支强推、数据卷删除和破坏性 SQL 等需要确认。Claude 和 Antigravity 返回 `ask`。有会话标识的 macOS Codex 使用本机对话框展示工作目录和命令，选择「仅允许本次」只继续当前调用。取消、45 秒未响应、无法显示完整命令、缺少会话或不支持对话框时拒绝。保护分支强推、擦盘和自行授信等始终拒绝。以上为默认设置。
+
+项目启用保护路径、必需产物或简报要求后，写入指定目录时才检查 `CONSTRAINTS.md`。策略配置、会话归属、敏感凭据、锁文件、代码安全和通用 SQL 检查独立生效。
+
 ## 一次需求怎么完成
 
 - **需求说明**讲清用户要看到的变化、边界和验收例子。
@@ -250,7 +258,7 @@ node scripts/init-docs.mjs --root .
 | 部件 | 单独拷走能用吗 | 说明 |
 | --- | --- | --- |
 | `hooks/guard.mjs` | ✅ | 只用 Node 内置；读可选 `.super-code/policy.json` |
-| `hooks/bash-guard.mjs` | ✅ | 同上，纯命令分析 |
+| `hooks/bash-guard.mjs` | 随插件使用 | 命令分析及本机单次确认，依赖 confirm-command、Git 拓扑与 trace |
 | `hooks/bootstrap.mjs` | ✅ | 只读工作区里的交接索引，没有就不输出 |
 | `hooks/context-monitor.mjs` | 可选 | 记录压缩次数、回合和明确的任务边界 |
 | `hooks/pre-compact.mjs` | 可选 | 复用工作树检查点 |
@@ -260,7 +268,7 @@ node scripts/init-docs.mjs --root .
 | `scripts/*.mjs` | ✅ | 每个都是零依赖 CLI，可单独运行（如 `ddl-check.mjs --files a.sql`） |
 | skill | ⚠️ 需同包的 `references/` | SKILL.md 会引用共享参考文档 |
 
-所以"拷一个 hook 走"对 guard / bash-guard / bootstrap 成立；其余是"hook + 配套脚本"成对搬运。每个脚本本身都能独立跑，这一点不受影响。
+使用构建后的插件包以包含 Hook 的配套模块。
 
 ## 文档
 

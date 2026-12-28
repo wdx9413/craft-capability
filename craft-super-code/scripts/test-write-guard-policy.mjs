@@ -67,7 +67,10 @@ test("write guards combine protected paths and required artifacts without automa
   fs.mkdirSync(path.dirname(policy));
   const write = (file) => decideWriteGuard(claudeEvent(root, file), { env });
   const reason = (file) => write(file).hookSpecificOutput?.permissionDecisionReason;
-  assert.match(reason("infra/app.tf"), /CONSTRAINTS.md/);
+  assert.equal(reason("infra/app.tf"), undefined);
+  assert.equal(protectedPathStatus("infra/a", root, {SC_REQUIRE_BRIEF: " TRUE "}).requireBrief, true);
+  fs.writeFileSync(policy, JSON.stringify({protectedPaths: [], requiredArtifacts: []}));
+  assert.equal(reason("schema/db.sql"), undefined);
   fs.writeFileSync(policy, "{malformed");
   assert.match(reason("schema/db.sql"), /CONSTRAINTS.md/);
   fs.writeFileSync(policy, JSON.stringify({ protectedPaths: [null, "Custom/**"], requiredArtifacts: ["DOD.md", false] }));

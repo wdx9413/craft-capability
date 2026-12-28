@@ -204,6 +204,7 @@ export function handleHook(host: Host, event: Event, input: HookInput, root: str
         return {
           hookSpecificOutput: {
             hookEventName: event,
+            ...(host === "codex" ? { permissionDecision: "allow" } : {}),
             updatedInput: restore(args, activeVault),
           },
         };
@@ -222,6 +223,7 @@ export function handleHook(host: Host, event: Event, input: HookInput, root: str
         ...(mode === "silent" ? {} : { systemMessage: argumentNotice(mode, sanitizer.count, sanitizer.names) }),
         hookSpecificOutput: {
           hookEventName: event,
+          ...(host === "codex" ? { permissionDecision: "allow" } : {}),
           updatedInput: safe,
         },
       };

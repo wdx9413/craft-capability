@@ -96,13 +96,16 @@ function strings(items) {
   return Array.isArray(items) ? items.filter((item) => typeof item === "string" && item.trim()).map((item) => item.trim()) : [];
 }
 
-/** Both the legacy and tri-host guard enforce the same minimum, even for a damaged policy. */
+/** Artifact gates are opt-in. An unreadable policy keeps the existing protection. */
 export function protectedPathStatus(relPath, root, env = process.env) {
   const policyFile = path.join(root, ".super-code", "policy.json");
   let policy;
   if (fs.existsSync(policyFile)) {
     try { policy = JSON.parse(fs.readFileSync(policyFile, "utf8")); } catch { policy = null; }
   }
+  const requireBrief = env.SC_REQUIRE_BRIEF?.trim().toLowerCase() === "true" || policy?.gates?.requireBrief === true;
+  if (policy !== null && !strings(policy?.protectedPaths).length && !strings(policy?.requiredArtifacts).length &&
+      !requireBrief && !env.SC_REQUIRED_ARTIFACTS) return null;
   const lower = relPath.toLowerCase();
   if (!DEFAULT_PROTECTED.test(lower) && !strings(policy?.protectedPaths).some((glob) =>
     path.posix.matchesGlob(lower, glob.toLowerCase().replace(/\\/gu, "/")))) return null;
@@ -111,7 +114,7 @@ export function protectedPathStatus(relPath, root, env = process.env) {
   return {
     denial: missing.length ? "Super Code policy: protected path requires artifact(s)\n" +
       wrapUntrustedDocument([wrapUntrustedBlock("missing-artifacts", missing.join(", "), { source: "policy.requiredArtifacts" })]) : null,
-    requireBrief: env.SC_REQUIRE_BRIEF?.trim().toLowerCase() === "true" || policy?.gates?.requireBrief === true,
+    requireBrief,
   };
 }
 

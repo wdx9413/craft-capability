@@ -8,7 +8,7 @@
 
 - Hook 只包装白名单内的单条只读/检查命令（`git diff|log|status`、`rg/grep/ag`、`ls/tree`、`find`、`pytest/eslint/tsc`、测试构建类、`kubectl get|describe|logs`、`docker ps|logs|inspect`、`gh pr|issue|run`、安全 `jq`），以及安全的 `cd <safe-dir> && <单条只读命令>`。
 - 管道、重定向、子 shell、命令链、写命令一律不改写。MCP 工具输出、编辑器读文件、子代理输出不经过 Hook，不会被脱水。
-- Hook **从不返回 `permissionDecision`（包括 `"allow"`）**：改写输入不等于授权，是否放行由宿主决定。Antigravity 返回 `overwrite.CommandLine`；Claude/Codex 返回 `hookSpecificOutput.updatedInput`，并保留宿主原始字段键（`CommandLine` / `command` / `cmd`）。
+- 只有 Codex 的 PreToolUse 实际改写参数时，才将 `updatedInput` 与 `permissionDecision: "allow"` 一起返回。Claude 使用 `updatedInput`，Antigravity 使用 `overwrite`。未改写时不返回授权决定。 保留宿主原始命令字段和其他参数。
 
 ## 任务内差异
 

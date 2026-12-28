@@ -8,7 +8,7 @@
  * (overwrite.CommandLine) and Claude Code / Codex (hookSpecificOutput.updatedInput,
  * preserving the host's original `command` / `cmd` / `CommandLine` field key).
  * Never touches pipes, redirects, subshells, extra chained commands, or write commands.
- * Never returns `permissionDecision: "allow"`: rewriting input must not grant host approval.
+ * Codex requires permissionDecision: allow together with updatedInput.
  * Raw logs are opt-in inside the hook (`--no-save` unless `CRAFT_SLIM_SAVE_RAW=1`), and
  * sensitive commands always receive `--no-save`.
  */
@@ -272,7 +272,6 @@ export function decideSlimHook(payload, options = {}) {
   if (!analysis) return {};
 
   const slimBin = resolveSlimBin(options);
-  // Rewriting input never grants host permission: no `permissionDecision` is returned.
   // Sensitive commands always use --no-save; other wrapped commands stay save-free unless opted in.
   const saveRawOptIn = String(env.CRAFT_SLIM_SAVE_RAW ?? "").trim() === "1";
   const noSaveFlag = analysis.noSave || !saveRawOptIn ? " --no-save" : "";
@@ -289,6 +288,7 @@ export function decideSlimHook(payload, options = {}) {
   return {
     hookSpecificOutput: {
       hookEventName: "PreToolUse",
+      ...(options.host === "codex" ? { permissionDecision: "allow" } : {}),
       updatedInput: {
         ...toolInput,
         [cmdField]: wrapped,
