@@ -105,13 +105,16 @@ export function handleContextMonitor(input, options = {}) {
     if (compact) {
       delete counts.lastHint;
       counts.compact++;
-      // Only trust an explicit post-compaction measurement.
-      if (input.context_usage_pct >= 75 && input.context_usage_pct <= 100) counts.high = true;
     } else if (options.stop) {
       if (input.turn_id && input.turn_id === counts.lastTurn) return {};
       counts.lastTurn = input.turn_id;
       counts.turns++;
     }
+    // Trust an explicit context measurement on any event that carries it, not only
+    // post-compaction, and do not cap at 100%: a context-heavy session can pass 75%
+    // (even 200%) before any compaction, and waiting for the turn fallback lets it
+    // balloon first. Only nudges when the host actually reports high usage.
+    if (typeof input.context_usage_pct === 'number' && input.context_usage_pct >= 75) counts.high = true;
     if (options.signal) counts.signal = options.signal;
     const threshold = /^[1-9]\d{0,2}$/u.test(env.SC_ROLLOVER_AFTER) ? Number(env.SC_ROLLOVER_AFTER) : COMPACTIONS;
     const due = counts.next != null ? counts.compact >= counts.next :
@@ -126,7 +129,7 @@ export function handleContextMonitor(input, options = {}) {
     atomic(file, JSON.stringify(counts));
     if (!counts.shown) return {};
     let reason = counts.compact ? `已压缩 ${counts.compact} 次` : `已完成 ${counts.turns} 轮对话`;
-    if (counts.high) reason = '压缩后上下文占用仍较高';
+    if (counts.high) reason = '上下文占用较高';
     if (counts.signal) reason = counts.signal;
     const advice = reason + '。同一任务仍有待办时，在本轮安全停顿点自动调用 craft-rollover 准备交接，使用宿主交互选项提供「换个会话继续」「继续当前会话」「查看交接详情」。只有用户选择换会话才启动。已完成、独立新需求或正在交接时跳过。';
     if (preview) return inject(advice);

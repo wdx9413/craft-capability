@@ -120,6 +120,20 @@ test('configured threshold and completed work do not cause repeated offers',t=>{
   assert.deepEqual(hook('PostToolUse'),{});
 });
 
+test('high context usage nudges rollover on Stop before any compaction, even above 100%',t=>{
+  const {workspace,env}=setup(t);
+  const state={task:{taskId:'demo',deliveryStatus:'in_progress'}};
+  const stop=(pct,turn)=>handleContextMonitor({session_id:'ctx',cwd:workspace,hook_event_name:'Stop',turn_id:turn,context_usage_pct:pct},{env,state,stop:true});
+  // 217% on the very first Stop, zero compactions: the old <=100 cap and the
+  // post-compaction-only check both missed this; it must nudge now.
+  const high=stop(217,'t1');
+  assert.match(high.systemMessage,/上下文占用较高/);
+  assert.match(high.systemMessage,/换个会话继续/);
+  // A fresh low-usage session must not nudge prematurely.
+  const low=handleContextMonitor({session_id:'low',cwd:workspace,hook_event_name:'Stop',turn_id:'t1',context_usage_pct:40},{env,state,stop:true});
+  assert.deepEqual(low,{});
+});
+
 test('explicit switch means handoff with no second confirmation, discussion does not launch', t=>{
   const {env,workspace}=setup(t);
   const prompt = text => handleContextMonitor({cwd:workspace,session_id:'id',hook_event_name:'UserPromptSubmit',prompt:text},{env});
