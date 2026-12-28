@@ -92,6 +92,7 @@ description: 需要用 orchestrate 并行编排已有的交付项依赖图时使
 - `blockedBy` 引用必须存在且无环。
 - `pathsAllowed` 不是建议：标 done 时必须给 `--changed-files`，越界会被拒绝。
 - `maxConcurrency` 限制同时持租约的任务数；`next --limit` 可临时收窄。
+- `host` 可选（`codex | claude | antigravity | human | auto`），**开工前**指定每个任务由谁执行；未声明时继承 `--host`，再没有则为 `auto`，脚本不猜宿主。`model` 可选，必须与明确的 agent 宿主同时声明。`human` 任务由用户本人完成，列在 `spawn-plan` 的 `humanTasks`，不派给 agent。
 - 默认给每个 worker 配一个 verifier；只有纯文档/配置改动可以省。
 
 ### Step 2: 校验并初始化
@@ -119,7 +120,11 @@ node scripts/orchestrate.mjs claim --workspace <ws> --task <id> --owner <worker-
    - 依赖只有在目标与其所有 verifier 都 done 后才放行。
 5. 再跑 `next`，直到没有 runnable。
 
-失败：`record --status failed --note <原因>`，planner 决定重试、拆小或升级给人。不要静默跳过。
+失败：`record --status failed --blocked-by <原因> --note <说明>`，原因为 `capability | quota | credential | authorization | environment | other`。planner 决定重试、拆小或升级给人。不要静默跳过。
+
+- `capability`、`quota`、`environment`：告诉用户当前宿主做不了及原因。是否把任务改指给其他宿主，由用户在计划里决定。
+- `credential`、`authorization`：任务转为**人工持有**，任何 agent（包括其他宿主）都 `claim` 不了，只能由用户本人 `--owner human --resolve-block` 解除。写入门因疑似凭据拦截时，提示用户自行执行 `craft-trust approve-credential --root .` 后在原宿主继续。
+- 宿主拒绝某个操作后，**不要**把同一件事交给另一个宿主重做，也不要自行 `--resolve-block`。换执行端不改变这件事该不该做。
 
 ### Step 4: 验证与合并
 

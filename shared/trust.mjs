@@ -195,6 +195,49 @@ export function hasPolicyEditGrant(root, options = {}) {
   return start <= now && now < end && end - start <= 60 * 60_000;
 }
 
+/**
+ * Short-lived, explicit human grant letting the write guard pass content that
+ * matches a credential pattern in one project. Written by `craft-trust
+ * approve-credential` run by the user; the guard denies by default and never
+ * consults the environment for this.
+ */
+export const CREDENTIAL_WRITE_GRANT_SCHEMA = "craft.credential-write-grant.v1";
+// A grant is meant to cover one working session, not a day: an hour by default,
+// four hours at most, so a forgotten grant stops on its own.
+const MAX_GRANT_MINUTES = 60;
+const MAX_CREDENTIAL_GRANT_MINUTES = 240;
+const DEFAULT_CREDENTIAL_GRANT_MINUTES = 60;
+
+function readGrant(root, keyPrefix, schema, options, maxMinutes) {
+  const project = canonicalRoot(root);
+  const grant = readTrustStore(options).grants[`${keyPrefix}|${project}`];
+  if (grant?.schema !== schema || grant.root !== project) return false;
+  const start = Date.parse(grant.grantedAt);
+  const end = Date.parse(grant.expiresAt);
+  const now = Date.now();
+  return start <= now && now < end && end - start <= maxMinutes * 60_000;
+}
+
+export function approveCredentialWrite(root, options = {}) {
+  const minutes = Number(options.minutes ?? DEFAULT_CREDENTIAL_GRANT_MINUTES);
+  if (!Number.isInteger(minutes) || minutes < 1 || minutes > MAX_CREDENTIAL_GRANT_MINUTES) {
+    throw new Error(`--minutes must be an integer between 1 and ${MAX_CREDENTIAL_GRANT_MINUTES}`);
+  }
+  const canonRoot = canonicalRoot(root);
+  return withTrustLock(() => {
+    const store = readTrustStore(options);
+    const key = `credential-write|${canonRoot}`;
+    const now = Date.now();
+    store.grants[key] = { schema: CREDENTIAL_WRITE_GRANT_SCHEMA, root: canonRoot, grantedAt: new Date(now).toISOString(), expiresAt: new Date(now + minutes * 60_000).toISOString() };
+    writePrivateAtomic(options.file || trustStorePath(options), JSON.stringify(store, null, 2) + "\n");
+    return store.grants[key];
+  }, options);
+}
+
+export function hasCredentialWriteGrant(root, options = {}) {
+  return readGrant(root, "credential-write", CREDENTIAL_WRITE_GRANT_SCHEMA, options, MAX_CREDENTIAL_GRANT_MINUTES);
+}
+
 export const TRUST_KINDS = Object.freeze([
   "lsp",
   "craft-config",
@@ -224,6 +267,7 @@ export function cliMain(argv, inspectDigest) {
   const root = path.resolve(opt.root || process.cwd());
   if (cmd === "list") return readTrustStore();
   if (cmd === "approve-policy") return approvePolicyEdit(root, { minutes: opt.minutes });
+  if (cmd === "approve-credential") return approveCredentialWrite(root, { minutes: opt.minutes });
   if (cmd === "trust") return recordTrust(opt.kind, root, opt.digest);
   if (cmd === "revoke") return revokeTrust(opt.kind, root, opt.digest);
   if (cmd === "digest") {
@@ -232,7 +276,7 @@ export function cliMain(argv, inspectDigest) {
     if (!digest) throw new Error(`No ${kind} configuration found for this project and mode`);
     return { root: canonicalRoot(root), kind, digest, trusted: isTrusted(kind, root, digest).trusted };
   }
-  throw new Error("Usage: craft-trust list | digest --kind KIND [--mode MODE] [--check-all-scripts] | trust --kind KIND --digest sha256:... | revoke --kind KIND [--digest sha256:...] | approve-policy [--minutes 1..60] [--root DIR]");
+  throw new Error("Usage: craft-trust list | digest --kind KIND [--mode MODE] [--check-all-scripts] | trust --kind KIND --digest sha256:... | revoke --kind KIND [--digest sha256:...] | approve-policy [--minutes 1..60] [--root DIR] | approve-credential [--minutes 1..240] [--root DIR]");
 }
 
 // This module never runs a CLI on import: bundlers hoist imported modules above the

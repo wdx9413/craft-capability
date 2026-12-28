@@ -26,7 +26,7 @@ import { existsSync, readFileSync, writeSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { policyWriteDenial, protectedPathStatus, normalizeRelPath, findSecretInText, collectWriteText } from "../scripts/lib/policy-guard.mjs";
+import { credentialWriteDenial, policyWriteDenial, protectedPathStatus, normalizeRelPath, collectWriteText } from "../scripts/lib/policy-guard.mjs";
 import { wrapUntrustedBlock, wrapUntrustedDocument } from "../../shared/untrusted.mjs";
 import process from "node:process";
 
@@ -109,17 +109,15 @@ function decide(input) {
   // Secret tripwire runs on every write, not only protected paths: the floor
   // rule "不提交 secret" needs a check, and a leak in src/ is as bad as one
   // in infra/. Deliberately narrow patterns; it is a tripwire, not a scanner.
-  const secret = findSecretInText(collectWriteText(input.tool_input));
-  if (secret) {
-    log(`DENY ${toolName} ${filePath}: possible secret (${secret})`);
+  // Only the user's project grant (`craft-trust approve-credential`) passes it.
+  const credentialDenial = credentialWriteDenial(cwd, collectWriteText(input.tool_input));
+  if (credentialDenial) {
+    log(`DENY ${toolName} ${filePath}: possible secret`);
     return {
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
         permissionDecision: "deny",
-        permissionDecisionReason:
-          `Super Code guard: the write looks like it contains a secret (${secret}). ` +
-          "Use a credential reference or a redacted sample instead. " +
-          "If this is a false positive, write the file without the pattern and record an exception.",
+        permissionDecisionReason: credentialDenial,
       },
     };
   }

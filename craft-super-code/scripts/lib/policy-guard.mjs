@@ -7,7 +7,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { hasPolicyEditGrant, trustStorePath } from "../../../shared/trust.mjs";
+import { hasCredentialWriteGrant, hasPolicyEditGrant, trustStorePath } from "../../../shared/trust.mjs";
 import { wrapUntrustedBlock, wrapUntrustedDocument } from "../../../shared/untrusted.mjs";
 
 export const PROTECTED_POLICY_PATH_RE = /(?:^|\/)(\.super-code\/policy\.json|\.craft\/config\.(?:yaml|yml|json)|\.craft\/(?:datasec|security)-rules(?:[^/]*|\/.+)\.md|\.claude\/settings(?:\.local)?\.json|\.codex\/(?:config\.toml|hooks\.json)|\.agents\/hooks\.json)$/iu;
@@ -70,6 +70,18 @@ export function findSecretInText(text) {
     if (re.test(text)) return name;
   }
   return null;
+}
+
+/**
+ * Why a write carrying a credential pattern is denied, or null when the user
+ * has granted this project a live `craft-trust approve-credential` grant. The
+ * reason names the matched pattern only; it never repeats the credential.
+ */
+export function credentialWriteDenial(root, text, options = {}) {
+  const hit = findSecretInText(text);
+  if (!hit || hasCredentialWriteGrant(path.resolve(root), options)) return null;
+  return "Super Code write-guard: 写入内容疑似包含敏感凭据（" + hit +
+    "），请改用凭据引用或脱敏占位符。确需写入时，由用户本人在该项目根目录执行 craft-trust approve-credential --root . 后重试。";
 }
 
 export function collectWriteText(toolInput) {

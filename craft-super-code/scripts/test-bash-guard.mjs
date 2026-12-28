@@ -71,6 +71,15 @@ test("信任库只允许用户在终端授权，agent 可以查询摘要", () =>
   expectDecision("craft-trust approve-policy --root .", "deny");
   expectDecision('node "plugin/bin/craft-trust.mjs" trust --kind verify-commands', "deny");
   expectDecision("node shared/trust-cli.mjs approve-policy", "deny");
+  // The credential exception is the user's alone: an agent cannot grant it to itself.
+  expectDecision("craft-trust approve-credential --root .", "deny");
+  expectDecision("craft-trust approve-credential", "deny");
+  expectDecision("craft-trust approve-credential --minutes 60 --root /tmp/other-project", "deny");
+  expectDecision("node shared/trust-cli.mjs approve-credential", "deny");
+  expectDecision('node "$CLAUDE_PLUGIN_ROOT/bin/craft-trust.mjs" approve-credential --root .', "deny");
+  expectDecision("cd /tmp/p && craft-trust approve-credential", "deny");
+  expectDecision("echo y | craft-trust approve-credential", "deny");
+  expectDecision("CRAFT_DATA_DIR=/tmp/d craft-trust approve-credential", "deny");
   expectDecision("craft-trust digest --kind quality-gate", "allow");
   expectDecision('node "plugin/bin/craft-ctx.mjs" sync apply --confirm-share', 'ask');
   expectDecision('craft-ctx publish apply --confirm-share', 'ask');

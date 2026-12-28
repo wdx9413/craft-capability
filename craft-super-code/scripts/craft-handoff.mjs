@@ -17,7 +17,18 @@ import { resolveProjectAnchor } from '../../shared/project-anchor.mjs';
 import { Sanitizer, EXTENDED_RULES } from '@craft/capability-datasec/rules';
 
 const PASSTHROUGH_COMMANDS = new Set(["generate", "validate", "resume", "clear"]);
-const VALID_HOSTS = new Set(["auto", "antigravity", "claude", "codex"]);
+const VALID_HOSTS = new Set(["auto", "antigravity", "claude", "codex", "human"]);
+const HUMAN_HOST = "human";
+// What the person who takes over does themselves, in order. Nothing here hands
+// the work back to an agent: a human handoff exists because an agent must not
+// or will not do this step.
+const HUMAN_MANUAL_STEPS = Object.freeze([
+  "先只读核对：git status / git diff / 当前分支与 HEAD，确认与清单一致，旧验证结果不代表当前差异。",
+  "核对授权边界：确认清单里写明的已授权与未授权动作（如仅本地修改、未授权提交与推送）。需要新增授权时由本人显式给出，不从交接文本推定。",
+  "如阻断原因是凭据或权限类（凭据使用、身份、推送发布等）：由本人确认该凭据确已授权本项目使用，再执行对应步骤；agent 不得代为放行。",
+  "完成写入后运行清单里的验证命令，记录实际结果；未运行的检查如实标注未验证。",
+  "写 handoffs/<task-id>.md（Done / Changed / Checks / Open / Pointers），按 recordDoneArgv 回填状态。",
+]);
 
 /** Collect branch/HEAD/dirty & latest verify/coverage/review gate verdicts across multiple repos. */
 export function collectMultiRepoSummary(root, repoNames) {
@@ -158,6 +169,11 @@ export async function runRollover(options, deps = {}) {
   const sourceSession = options.fromSession || env.SC_SESSION_ID ||
     ({ codex: env.CODEX_THREAD_ID, claude: env.CLAUDE_SESSION_ID, antigravity: env.ANTIGRAVITY_CONVERSATION_ID })[targetHost] || '';
   if (!/^[a-zA-Z0-9_.:-]{0,128}$/u.test(sourceSession)) throw Error('Invalid session ID');
+  if (targetHost === HUMAN_HOST) {
+    // A person takes over: nothing is launched and no model is chosen, so these options have no meaning.
+    if (options.launch) throw Error('--launch cannot start a human takeover; the person runs the checklist themselves');
+    if (options.model) throw Error('--model is not applicable to a human takeover');
+  }
   if (options.status) return ticketStatus(env, options.status);
   if (options.accept) {
     if (options.dryRun || options.brief) throw Error('Invalid accept mode');
@@ -236,9 +252,15 @@ export async function runRollover(options, deps = {}) {
     promptText += notice;
     content += notice + '\n';
   }
-  const resumeCommands = buildResumeCommands(promptText, options.model);
+  const forHuman = targetHost === HUMAN_HOST;
+  const resumeCommands = forHuman ? {} : buildResumeCommands(promptText, options.model);
   const prefix = 'cd ' + shellQuoteSingle(workspaceRoot) + ' && SC_HANDOFF_FILE=' + shellQuoteSingle(relPath) + ' ';
   for (const key of Object.keys(resumeCommands)) resumeCommands[key] = prefix + resumeCommands[key];
+  const manualSteps = forHuman ? [...HUMAN_MANUAL_STEPS] : undefined;
+  if (forHuman) {
+    content += `\n## 人工接管\n\n本任务由用户本人接手，不转交任何 agent。阻断原因属于凭据或权限类时，只能由本人确认后继续。\n\n${HUMAN_MANUAL_STEPS.map((step, i) => `${i + 1}. ${step}`).join('\n')}\n`;
+    promptText = `请先读取 ${relPath} 交接清单，按「人工接管」一节逐条执行。本任务由用户本人接手，不转交任何 agent。`;
+  }
   const title = options.title || `Handoff rollover (${path.basename(root)})`;
   const lsAddress = env.ANTIGRAVITY_LS_ADDRESS || "";
   const csrfToken = env.ANTIGRAVITY_CSRF_TOKEN || "";
@@ -247,7 +269,7 @@ export async function runRollover(options, deps = {}) {
 
   if (options.dryRun) {
     recordTrace({ plugin: "craft-super-code", cmd: "handoff-rollover", outcome: "ok", durationMs: performance.now() - started, repoRoot: root, metrics: { mode: "dry_run", antigravity_ready: antigravityReady, repos: multiRepo.length } }, { env });
-    return { exitCode: 0, ok: true, mode: "dry_run", handoffPath: relPath, sourceSession, title, prompt: promptText, antigravityReady, resumeCommands, ...(multiRepo.length > 0 ? { multiRepo } : {}) };
+    return { exitCode: 0, ok: true, mode: "dry_run", handoffPath: relPath, sourceSession, title, prompt: promptText, antigravityReady, resumeCommands, ...(manualSteps ? { targetHost, manualSteps } : {}), ...(multiRepo.length > 0 ? { multiRepo } : {}) };
   }
 
   fs.mkdirSync(handoffDir, { recursive: true, mode: 0o700 });
@@ -306,11 +328,11 @@ export async function runRollover(options, deps = {}) {
     }
   }
 
-  recordTrace({ plugin: "craft-super-code", cmd: "handoff-rollover", host: targetHost, outcome: "ok", durationMs: performance.now() - started, repoRoot: root, metrics: { mode: "manual_resume", target_host: targetHost } }, { env });
+  recordTrace({ plugin: "craft-super-code", cmd: "handoff-rollover", host: targetHost, outcome: "ok", durationMs: performance.now() - started, repoRoot: root, metrics: { mode: forHuman ? "human_takeover" : "manual_resume", target_host: targetHost } }, { env });
   return {
     exitCode: 0,
     ok: true,
-    mode: "manual_resume",
+    mode: forHuman ? "human_takeover" : "manual_resume",
     ...context,
     targetHost,
     command: resumeCommands[targetHost],
@@ -318,13 +340,16 @@ export async function runRollover(options, deps = {}) {
     sourceSession,
     prompt: promptText,
     resumeCommands,
+    ...(manualSteps ? { manualSteps } : {}),
   };
 }
+
+const HOST_USAGE = "[--host auto|antigravity|claude|codex|human]";
 
 export async function main(argv = process.argv.slice(2), deps = {}) {
   const [cmd, ...rest] = argv;
   if (!cmd || cmd === "--help" || cmd === "-h") {
-    process.stdout.write('Usage: craft-handoff <generate|validate|resume|clear|brief|rollover> [--root DIR] [--workspace DIR] [--accept TICKET|--status TICKET] [--reason REASON] [--host auto|antigravity|claude|codex] [--from-session ID] [--title TEXT] [--model MODEL] [--data JSON] [--launch] [--dry-run] [--json]\n');
+    process.stdout.write(`Usage: craft-handoff <generate|validate|resume|clear|brief|rollover> [--root DIR] [--workspace DIR] [--accept TICKET|--status TICKET] [--reason REASON] ${HOST_USAGE} [--from-session ID] [--title TEXT] [--model MODEL] [--data JSON] [--launch] [--dry-run] [--json]\n`);
     return 0;
   }
   if (PASSTHROUGH_COMMANDS.has(cmd)) {
@@ -343,7 +368,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     return 2;
   }
   if (options.help) {
-    process.stdout.write('Usage: craft-handoff rollover [--root DIR] [--workspace DIR] [--accept TICKET|--status TICKET] [--reason manual] [--host auto|antigravity|claude|codex] [--from-session ID] [--title TEXT] [--model MODEL] [--data JSON] [--launch] [--dry-run] [--json]\n');
+    process.stdout.write(`Usage: craft-handoff rollover [--root DIR] [--workspace DIR] [--accept TICKET|--status TICKET] [--reason manual] ${HOST_USAGE} [--from-session ID] [--title TEXT] [--model MODEL] [--data JSON] [--launch] [--dry-run] [--json]\n`);
     return 0;
   }
   let result;
@@ -362,6 +387,8 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     process.stdout.write(result.content);
   } else if (result.mode === "antigravity_created") {
     process.stdout.write(`ROLLOVER_STARTED | conversation=${result.conversationId} | handoff=${result.handoffPath}\n`);
+  } else if (result.mode === "human_takeover") {
+    process.stdout.write(`ROLLOVER_READY | mode=human_takeover | handoff=${result.handoffPath}\n本任务由用户本人接手，未生成任何 agent 启动命令。\n人工步骤：\n${result.manualSteps.map((step, i) => `${i + 1}. ${step}`).join('\n')}\n`);
   } else {
     const cmdLine = result.command ? `\nRun: ${result.command}` : "";
     process.stdout.write(`ROLLOVER_READY | mode=${result.mode} | handoff=${result.handoffPath}${cmdLine}\n${result.prompt}\n`);

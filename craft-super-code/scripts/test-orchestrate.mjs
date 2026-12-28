@@ -352,6 +352,83 @@ function main() {
     record('heartbeat cannot revive an expired lease', run(['heartbeat', ...leaseArgs]).code === 1);
     record('expired lease can be reclaimed', run(['claim', ...leaseArgs]).code === 0);
 
+    // Each task names the host that should run it; a missing host inherits --host.
+    const hostPlan = writePlan(path.join(tmp, 'hosts'), {
+      goal: 'x',
+      integrationBranch: 'feature/hosts',
+      tasks: [
+        { id: 'H1', type: 'worker', host: 'codex', model: 'gpt-x', scopedGoal: 'a', acceptance: ['y'], blockedBy: [] },
+        { id: 'H2', type: 'worker', host: 'antigravity', scopedGoal: 'b', acceptance: ['y'], blockedBy: [] },
+        { id: 'H3', type: 'verifier', host: 'human', verifies: 'H1', scopedGoal: 'c', acceptance: ['y'], blockedBy: ['H1'] },
+        { id: 'H4', type: 'worker', scopedGoal: 'd', acceptance: ['y'], blockedBy: [] },
+      ],
+    });
+    record('task host and model validate', run(['validate', '--plan', hostPlan]).code === 0);
+    for (const [patch, field] of [[{ host: 'cursor' }, 'host'], [{ host: '' }, 'host'], [{ model: ' ' }, 'model'], [{ model: 7 }, 'model'],
+      [{ host: 'human', model: 'gpt-x' }, 'model'], [{ model: 'gpt-x' }, 'model']]) {
+      const invalid = writePlan(path.join(tmp, 'bad-host'), { goal: 'x', integrationBranch: 'feature/bad',
+        tasks: [{ id: 'A', type: 'worker', scopedGoal: 'x', acceptance: ['y'], blockedBy: [], ...patch }] });
+      const refused = run(['validate', '--plan', invalid]);
+      record('bad field is rejected: ' + JSON.stringify(patch), refused.code === 1 && refused.stdout.includes(`tasks[0].${field} `));
+    }
+    const hostWs = path.join(tmp, 'hosts', 'ws');
+    run(['init', '--plan', hostPlan, '--workspace', hostWs]);
+    const plan = run(['spawn-plan', '--workspace', hostWs, '--host', 'claude']);
+    record('spawn plan is valid JSON', plan.code === 0, plan.stderr);
+    const byId = Object.fromEntries(JSON.parse(plan.stdout).items.map((item) => [item.taskId, item]));
+    record('declared host wins over the --host default', byId.H1.host === 'codex' && byId.H2.host === 'antigravity');
+    record('a task without host inherits the --host default', byId.H4.host === 'claude');
+    record('declared model is passed through and not invented', byId.H1.model === 'gpt-x' && byId.H2.model === undefined && byId.H4.model === undefined);
+    record('unrunnable host tasks stay out of the plan', byId.H3 === undefined);
+    record('each item carries a handoff command for its own host', byId.H1.handoffCommand.includes("'codex'") && byId.H2.handoffCommand.includes("'antigravity'") &&
+      byId.H4.handoffCommand.includes("'claude'") && !byId.H1.handoffCommand.includes('antigravity'));
+    record('handoff arguments are passed as an argv array, not shell text', Array.isArray(byId.H1.handoffArgv) && byId.H1.handoffArgv.every((part) => typeof part === 'string'));
+    record('without --host a task that declares no host is reported as auto, never guessed', JSON.parse(run(['spawn-plan', '--workspace', hostWs]).stdout).items.every((item) => item.host === (byId[item.taskId].host === 'claude' ? 'auto' : byId[item.taskId].host)));
+    record('a human-hosted task is listed for a person, not dispatched', byId.H3 === undefined && run(['status', '--workspace', hostWs]).code === 0);
+
+    // A failure carries a structured reason; credential and authorization blocks wait for a person.
+    const blockPlan = writePlan(path.join(tmp, 'blocks'), {
+      goal: 'x', integrationBranch: 'feature/blocks',
+      tasks: [
+        { id: 'B1', type: 'worker', host: 'codex', scopedGoal: 'a', acceptance: ['y'], blockedBy: [] },
+        { id: 'B2', type: 'worker', scopedGoal: 'b', acceptance: ['y'], blockedBy: [] },
+        { id: 'B3', type: 'worker', scopedGoal: 'c', acceptance: ['y'], blockedBy: [] },
+        { id: 'B4', type: 'worker', scopedGoal: 'd', acceptance: ['y'], blockedBy: [] },
+      ],
+    });
+    const blockWs = path.join(tmp, 'blocks', 'ws');
+    run(['init', '--plan', blockPlan, '--workspace', blockWs]);
+    const block = (task, extra) => run(['record', '--workspace', blockWs, '--task', task, '--status', 'failed', '--owner', 'w', ...extra]);
+    run(['claim', '--workspace', blockWs, '--task', 'B1', '--owner', 'w']);
+    record('an unknown block reason is refused', run(['record', '--workspace', blockWs, '--task', 'B1', '--status', 'failed', '--owner', 'w', '--blocked-by', 'mood']).code === 2);
+    record('a block reason without an explanation is refused', block('B1', ['--blocked-by', 'capability']).code === 1);
+    record('a block reason is stored with its explanation', block('B1', ['--blocked-by', 'capability', '--note', 'no apply_patch here']).code === 0 &&
+      JSON.parse(fs.readFileSync(path.join(blockWs, 'state.json'), 'utf8')).tasks.B1.blockedBy?.reason === 'capability');
+    record('a reason may also be recorded on a pending task', block('B2', ['--blocked-by', 'quota', '--note', 'rate limited', '--force']).code === 0);
+    run(['claim', '--workspace', blockWs, '--task', 'B3', '--owner', 'w']);
+    record('a credential block is recorded', block('B3', ['--blocked-by', 'credential', '--note', 'asked to write a live key']).code === 0);
+    run(['claim', '--workspace', blockWs, '--task', 'B4', '--owner', 'w']);
+    record('an authorization block is recorded', block('B4', ['--blocked-by', 'authorization', '--note', 'push not approved']).code === 0);
+    const blockedState = JSON.parse(fs.readFileSync(path.join(blockWs, 'state.json'), 'utf8'));
+    const held = (task) => blockedState.tasks[task].blockedBy?.human === true;
+    record('credential and authorization blocks are flagged for a person', held('B3') && held('B4'));
+    record('other blocks are not', !held('B1') && !held('B2'));
+    for (const task of ['B3', 'B4']) {
+      record(`a ${task === 'B3' ? 'credential' : 'authorization'} block cannot be re-claimed by an agent: ` + task,
+        run(['claim', '--workspace', blockWs, '--task', task, '--owner', 'agent-2']).code === 1 &&
+          !JSON.parse(run(['next', '--workspace', blockWs]).stdout).runnable.some((item) => item.id === task));
+    }
+    record('a non-human block can be retried by an agent', run(['claim', '--workspace', blockWs, '--task', 'B1', '--owner', 'agent-2']).code === 0);
+    const forced = run(['claim', '--workspace', blockWs, '--task', 'B3', '--owner', 'agent-2', '--force']);
+    record('--force does not release a human-held block', forced.code !== 0 && forced.stderr.includes('held for a person'));
+    const waiting = JSON.parse(run(['status', '--workspace', blockWs]).stdout).needsHuman ?? [];
+    record('status lists what is waiting for a person, with the reason', JSON.stringify(waiting.map((entry) => entry.id).sort()) === JSON.stringify(['B3', 'B4']) &&
+      waiting.every((entry) => typeof entry.reason === 'string' && typeof entry.note === 'string'));
+    const resolved = run(['record', '--workspace', blockWs, '--task', 'B3', '--status', 'failed', '--owner', 'human', '--resolve-block', '--note', 'owner granted use of this key']);
+    record('a person resolves a human-held block', resolved.code === 0, resolved.stderr);
+    record('an agent cannot resolve a human-held block', run(['record', '--workspace', blockWs, '--task', 'B4', '--status', 'failed', '--owner', 'agent-9', '--resolve-block']).code === 1);
+    record('a released task is claimable again', run(['claim', '--workspace', blockWs, '--task', 'B3', '--owner', 'agent-2']).code === 0);
+
     for (const patch of [{ worktreePath: '' }, { acceptanceCommands: ['  '] }, { id: '../escape' }, { id: 'constructor' }, { id: 'a'.repeat(129) }]) {
       const invalid = writePlan(path.join(tmp, 'bad-task'), { ...goodPlan, tasks: [{ ...goodPlan.tasks[0], ...patch }] });
       record('bad task field is rejected: ' + Object.keys(patch)[0], run(['validate', '--plan', invalid]).code === 1);

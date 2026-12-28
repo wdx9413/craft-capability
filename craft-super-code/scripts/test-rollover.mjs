@@ -8,12 +8,15 @@ import { runRollover, parseRolloverArgs } from './craft-handoff.mjs';
 import { decideWriteGuard } from '../hooks/write-guard.mjs';
 import { register, checkOwner, hookTask } from './lib/continuity.mjs';
 import { handleContextMonitor } from '../hooks/context-monitor.mjs';
+import './fixtures/isolated-state.mjs';
 
 function setup(t) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'craft session-')));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
   const workspace = path.join(dir,'project');
-  const env = { XDG_STATE_HOME: dir };
+  // Handoff checklists and runtime state go under CRAFT_DATA_DIR; without it
+  // every run writes fixtures into the user's real ~/.craft_data.
+  const env = { XDG_STATE_HOME: dir, CRAFT_DATA_DIR: path.join(dir,'data') };
   const repos = ['a','b'].map(name => {
     const root = path.join(workspace,'.worktrees','task',name);
     fs.mkdirSync(root,{recursive:true});
@@ -275,4 +278,33 @@ test('a failed ticket receipt rolls back new observation markers and permits ret
   register(repos[1],{branch:'feature',owner:'new'});
   checkOwner(repos[1],'new',true,env);
   assert.throws(()=>checkOwner(repos[1],'old'),/occupied/);
+});
+
+test('a human takeover gets a checklist with explicit manual steps and no agent launch command', async t=>{
+  const {workspace,env}=setup(t);
+  // A real write, so the saved checklist can be read back; data is isolated by the fixture.
+  const taken = await runRollover({root:workspace,host:'human',fromSession:'agent-1',
+    markdown:'## 下轮目标与授权边界\n- 任务 T1 需要把一枚已获授权使用的密钥写进 dev/application-dev.yml。\n- 仅本地修改，未授权提交与推送。\n## 已完成与实证\n- 占位符引用已接好，测试通过。\n## 下一步\n- 由本人确认后写入。'},{env});
+  assert.equal(taken.ok,true);
+  assert.equal(taken.mode,'human_takeover');
+  assert.equal(taken.targetHost,'human');
+  assert.equal(taken.command,undefined,'nothing is launched for a person');
+  assert.equal(Object.keys(taken.resumeCommands).length,0,'no agent is addressed on a human handoff');
+  assert.ok(Array.isArray(taken.manualSteps) && taken.manualSteps.length>=3);
+  assert.match(taken.manualSteps.join('\n'),/git status/,'the person is told to verify the tree first');
+  assert.match(taken.manualSteps.join('\n'),/授权/,'the person is told the authorization boundary is theirs to keep');
+  assert.doesNotMatch(taken.manualSteps.join('\n'),/codex|claude|agy /i,'manual steps never hand the work to another agent');
+  const saved=fs.readFileSync(taken.handoffPath,'utf8');
+  assert.match(saved,/人工接管/);
+  assert.match(saved,/人工步骤|先只读核对/);
+  assert.match(saved,/不转交任何 agent/);
+  assert.match(saved,/由本人确认后写入/,'the author carries into the checklist');
+  // Agent hosts keep returning the launch commands they always did.
+  for (const host of ['codex','claude','antigravity']) {
+    const r=await runRollover({root:workspace,host,fromSession:'agent-1',dryRun:true,markdown:'目标：继续实现。'},{env});
+    assert.equal(typeof r.resumeCommands[host],'string',host);
+    assert.equal(r.manualSteps,undefined,host);
+  }
+  await assert.rejects(runRollover({root:workspace,host:'human',fromSession:'agent-1',dryRun:true,launch:true,markdown:'x'},{env}),/human/);
+  await assert.rejects(runRollover({root:workspace,host:'human',fromSession:'agent-1',dryRun:true,markdown:'x',model:'some-model'},{env}),/human/);
 });

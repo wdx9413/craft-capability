@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { approvePolicyEdit, digestFiles, digestValue, hasPolicyEditGrant, isTrusted, readTrustStore, recordTrust, revokeTrust, trustStorePath } from "./trust.mjs";
+import { approveCredentialWrite, approvePolicyEdit, digestFiles, digestValue, hasCredentialWriteGrant, hasPolicyEditGrant, isTrusted, readTrustStore, recordTrust, revokeTrust, trustStorePath } from "./trust.mjs";
 
 function fixture(t) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "craft-trust-"));
@@ -161,4 +161,70 @@ test("environment variables cannot grant trust, even in a test process with an i
   cli(['trust', '--kind', 'lsp', '--digest', digestValue('fixture')]);
   assert.equal(check({ dataDir }), true);
   assert.equal(isTrusted('lsp', root, digestValue('changed'), { dataDir }).trusted, false);
+});
+
+test('a credential-write grant is explicit, short-lived and scoped to one project', t => {
+  const { cli, dataDir, root } = fixture(t);
+  assert.equal(hasCredentialWriteGrant(root, { dataDir }), false);
+  assert.equal(fs.existsSync(trustStorePath({ dataDir })), false);
+  // A default grant covers a working hour; anything beyond the ceiling is refused.
+  for (const minutes of ['241', '0', 'NaN', '1.5']) {
+    assert.match(cli(['approve-credential', '--minutes', minutes], 2), /between 1 and 240/);
+  }
+  assert.equal(fs.existsSync(trustStorePath({ dataDir })), false);
+  const grant = cli(['approve-credential']);
+  assert.equal(Date.parse(grant.expiresAt) - Date.parse(grant.grantedAt), 3600000, 'default grant lasts one hour');
+  assert.equal(hasCredentialWriteGrant(root, { dataDir }), true);
+  assert.equal(hasCredentialWriteGrant(path.join(root, 'other-project'), { dataDir }), false);
+  assert.equal(hasCredentialWriteGrant(path.dirname(root), { dataDir }), false);
+  assert.equal(hasPolicyEditGrant(root, { dataDir }), false, 'a credential grant never grants policy editing');
+  const alias = path.join(path.dirname(root), 'alias');
+  fs.symlinkSync(root, alias, 'junction');
+  assert.equal(hasCredentialWriteGrant(alias, { dataDir }), true, 'a symlinked path to the same project is the same project');
+  const long = approveCredentialWrite(root, { dataDir, minutes: 240 });
+  assert.equal(Date.parse(long.expiresAt) - Date.parse(long.grantedAt), 240 * 60000);
+  t.mock.method(Date, 'now', () => Date.parse(long.expiresAt));
+  assert.equal(hasCredentialWriteGrant(root, { dataDir }), false, 'the grant expires');
+});
+
+test('a credential-write grant is still live just before it expires', t => {
+  const { cli, dataDir, root } = fixture(t);
+  const grant = cli(['approve-credential']);
+  t.mock.method(Date, 'now', () => Date.parse(grant.expiresAt) - 1000);
+  assert.equal(hasCredentialWriteGrant(root, { dataDir }), true, '59:59 into a one-hour grant it still applies');
+});
+
+test('a credential-write grant cannot be forged through the store, the clock or the environment', t => {
+  const { cli, dataDir, root } = fixture(t);
+  const options = { dataDir };
+  const file = trustStorePath(options);
+  const check = () => hasCredentialWriteGrant(root, options);
+  assert.throws(() => approveCredentialWrite(root, { ...options, minutes: 241 }), /between 1 and 240/);
+  cli(['approve-credential']);
+  const store = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const key = `credential-write|${fs.realpathSync(root)}`;
+  assert.ok(store.grants[key]);
+  for (const mutate of [
+    (g) => { g.schema = 'craft.policy-edit-grant.v1'; },
+    (g) => { g.root = path.join(root, 'other'); },
+    (g) => { g.expiresAt = new Date(Date.parse(g.grantedAt) + 5 * 3600_000).toISOString(); },
+    (g) => { g.grantedAt = new Date(Date.now() + 3600_000).toISOString(); g.expiresAt = new Date(Date.now() + 2 * 3600_000).toISOString(); },
+  ]) {
+    const damaged = JSON.parse(JSON.stringify(store));
+    mutate(damaged.grants[key]);
+    fs.writeFileSync(file, JSON.stringify(damaged));
+    assert.equal(check(), false);
+  }
+  fs.writeFileSync(file, JSON.stringify(store));
+  assert.equal(check(), true);
+  const original = { ...process.env };
+  t.after(() => { process.env = original; });
+  for (const name of ['CRAFT_TRUST_ALL', 'CRAFT_CREDENTIAL_GRANT', 'SC_CREDENTIAL_GRANT', 'SC_ALLOW_SECRETS']) process.env[name] = '1';
+  fs.writeFileSync(file, '{"schema":"craft.trust.v1","entries":{},"grants":{}}');
+  assert.equal(check(), false, 'no environment variable stands in for a grant');
+  const moved = path.join(dataDir, 'moved');
+  fs.renameSync(path.dirname(file), moved);
+  fs.symlinkSync(moved, path.dirname(file), 'junction');
+  assert.match(cli(['approve-credential'], 2), /Unsafe trust directory/, 'a symlinked store is refused before anything is written');
+  assert.equal(check(), false, 'a grant behind a symlinked store is not honoured');
 });

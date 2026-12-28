@@ -709,8 +709,8 @@ function inspectSegment(segment, ctx) {
     }
   }
 
-  if (/^(?:craft-trust(?:\.mjs)?|trust-cli\.mjs)$/u.test(base) && ["trust", "approve-policy"].includes(tokens[index + 1])) {
-    return makeVerdict("deny", "信任仓库和批准策略编辑需要用户在终端亲自授权");
+  if (/^(?:craft-trust(?:\.mjs)?|trust-cli\.mjs)$/u.test(base) && ["trust", "approve-policy", "approve-credential"].includes(tokens[index + 1])) {
+    return makeVerdict("deny", "信任仓库、批准策略编辑和放行明文凭据写入需要用户在终端亲自授权");
   }
   if (/^(?:craft-ctx(?:\.mjs)?|cli\.[jt]s)$/u.test(base)) {
     const op = tokens[index + 1];

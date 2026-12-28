@@ -26,15 +26,27 @@
     {
       "id": "T1",
       "type": "worker",
+      "host": "claude",
       "scopedGoal": "实现 X，边界是 ...",
       "pathsAllowed": ["src/x/**"],
       "acceptance": ["测试通过", "不修改 src/y/"],
       "blockedBy": []
     },
     {
+      "id": "T2",
+      "type": "worker",
+      "host": "codex",
+      "model": "<model-id>",
+      "scopedGoal": "实现 Y，边界是 ...",
+      "pathsAllowed": ["src/y/**"],
+      "acceptance": ["测试通过"],
+      "blockedBy": []
+    },
+    {
       "id": "V1",
       "type": "verifier",
       "verifies": "T1",
+      "host": "antigravity",
       "scopedGoal": "按 T1 的验收标准核对",
       "acceptance": ["逐条给出通过/不通过"],
       "blockedBy": ["T1"]
@@ -61,6 +73,9 @@
 - `pathsAllowed` 一旦声明，worker 标 done 时必须提供 `--changed-files` 且全部落在范围内。
 - `maxConcurrency` 限制同时持有租约的任务数；`next --limit` 可临时收窄。
 - `baseBranch` 与 `integrationBranch` 只用于校验和展示。脚本只读查询 Git 变更，分支操作由宿主在授权范围内执行。
+- `host` 可选，取 `codex | claude | antigravity | human | auto`，在计划里**事前**指定由谁执行。未声明时继承 `--host`；两者都没有时为 `auto`，脚本不替用户猜宿主。`human` 表示该任务由用户本人完成，不出现在派给 agent 的任务单里。
+- `model` 可选，且必须与一个明确的 agent 宿主（`codex`、`claude`、`antigravity`）同时声明；`human`、`auto` 或未声明 `host` 时带 `model` 会被 `validate` 拒绝。
+- 脚本不根据执行结果改派宿主：任务去哪个宿主只由计划决定。
 
 ## 2. 状态机与命令
 
@@ -68,7 +83,8 @@
 pending -> running (claim / record running)
 running -> done (requires existing handoff; pathsAllowed requires changed files)
 running -> failed
-failed  -> running (retry; claim)
+failed  -> running (retry; claim)      refused while the task is held for a person
+failed  -> pending (record --status failed --resolve-block --owner human)
 done    -> terminal
 ```
 
@@ -81,6 +97,8 @@ node scripts/orchestrate.mjs heartbeat --workspace <ws> --task T1 --owner worker
 node scripts/orchestrate.mjs release --workspace <ws> --task T1 --owner worker-a
 node scripts/orchestrate.mjs record --workspace <ws> --task T1 --status done --owner worker-a \
   --handoff <ws>/handoffs/T1.md --changed-files src/x/a.ts,src/x/b.ts
+node scripts/orchestrate.mjs record --workspace <ws> --task T1 --status failed --owner worker-a \
+  --blocked-by capability --note "宿主没有 apply_patch"
 node scripts/orchestrate.mjs status --workspace <ws>
 node scripts/orchestrate.mjs render --workspace <ws>
 ```
@@ -89,9 +107,31 @@ node scripts/orchestrate.mjs render --workspace <ws>
 - 状态写入使用锁文件 + 临时文件原子替换；租约过期后任务可被重新 claim。
 - `init` 记录 `--root`（默认当前目录），按各任务的 `worktreePath` 确定核验目录。`record --status done` 省略 `--root` 时沿用该目录，拒绝换用无关目录。`--force` 不能代替有效租约和非空交接文件。
 
+### 阻断原因
+
+任务因故做不下去时，用 `record --status failed --blocked-by <原因> --note <说明>` 记录结构化原因；`--blocked-by` 必须带 `--note`。`--force` 可对 pending 任务登记阻断。
+
+| 原因 | 含义 | 之后由谁处理 |
+|---|---|---|
+| `capability` | 当前宿主缺工具、能力或插件 | 用户决定：改计划把任务指给其他宿主，或修好环境后重新 `claim` |
+| `quota` | 配额、限流 | 等待后重新 `claim`，或在计划里指给其他宿主 |
+| `credential` | 需要使用凭据、以某个身份行事 | **只能由用户本人处理** |
+| `authorization` | 需要尚未获得的授权（推送、发布等） | **只能由用户本人处理** |
+| `environment` | 环境、依赖故障 | 修复后重新 `claim` |
+| `other` | 以上都不是 | planner 判断 |
+
+`credential` 与 `authorization` 的任务处于**人工持有**状态：不出现在 `next` 和 `spawn-plan`，任何 `owner` 的 `claim` 都被拒绝，换一个宿主认领同样被拒绝。只有用户本人执行下面的命令才解除，解除后任务回到 `pending`，仍然去计划指定的宿主：
+
+```bash
+node scripts/orchestrate.mjs record --workspace <ws> --task T1 --status failed --owner human \
+  --resolve-block --note "已确认该凭据授权本项目使用"
+```
+
+脚本是确定性状态机，无法核实操作者身份，`--owner human` 是约定而非认证；不要替用户执行这条命令。`status` 的 `needsHuman` 列出等待本人处理的任务及原因。
+
 ### 宿主任务单
 
-用 `craft-orchestrate next --spawn-plan --root DIR [--workspace DIR] [--host codex|claude|antigravity]` 查看可领取任务。`--limit` 不能扩大计划并发上限。`items` 提供 `worktreePath`（默认当前根）、`pathsAllowed`、`acceptance`、可选 `acceptanceCommands`、依赖、`claimArgv`、`recordDoneArgv`。先核对路径及每个任务的权限范围；验收命令仅为计划数据，不自动执行。宿主按参数数组调用，替换交接和文件占位符，不拼接成 shell 命令。
+用 `craft-orchestrate next --spawn-plan --root DIR [--workspace DIR] [--host codex|claude|antigravity|auto]` 查看可领取任务。每个任务的去向按 **任务自身的 `host` → `--host` → `auto`** 解析，结果写在 `items[].host`，`--host` 只是未声明 `host` 时的默认值。`--limit` 不能扩大计划并发上限。`items` 提供 `host`、可选 `model`、`worktreePath`（默认当前根）、`pathsAllowed`、`acceptance`、可选 `acceptanceCommands`、依赖、`claimArgv`、`recordDoneArgv`，以及指向该宿主的 `handoffArgv`（`craft-handoff rollover` 的参数数组，`<session-id>` 为占位符）和等价的 `handoffCommand`。`human` 任务放在 `humanTasks`，带步骤和回填参数，不派给任何 agent。先核对路径及每个任务的权限范围；验收命令仅为计划数据，不自动执行。宿主按参数数组调用，替换交接和文件占位符，不拼接成 shell 命令。
 
 领取后以同一 `--owner` 提交结果，过期先重新领取。`record --status done` 需要非空交接文件。指定 `--root` 为该代理的独立工作树；存在工作区差异时，`--changed-files` 必须与 Git 暂存、未暂存及未跟踪文件匹配，重命名含原路径；已提交内容仍需宿主核对提交范围。验证器和合并者分开验收。
 

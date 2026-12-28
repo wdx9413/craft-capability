@@ -16,3 +16,6 @@ export function commandDigest(root: string, kind: string, plan: unknown, files?:
 export function reviewDigest(config: { review: unknown; sourcePath: string }): string;
 export function cliMain(argv: string[], inspectDigest: (root: string, kind: string, mode: string, checkAllScripts: boolean) => string | null | undefined): unknown;
 export function hasPolicyEditGrant(root: string, options?: Record<string, unknown>): boolean;
+export const CREDENTIAL_WRITE_GRANT_SCHEMA: string;
+export function approveCredentialWrite(root: string, options?: { minutes?: number; dataDir?: string }): { expiresAt: string };
+export function hasCredentialWriteGrant(root: string, options?: Record<string, unknown>): boolean;

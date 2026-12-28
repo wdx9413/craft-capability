@@ -22,7 +22,7 @@ import { recordTrace } from "craft-common-base/trace";
 import { wrapUntrustedBlock, wrapUntrustedDocument } from "../../shared/untrusted.mjs";
 import { scanContentForSecurity } from "../scripts/lib/security-patterns.mjs";
 import { scanSqlTextForDdl } from "../scripts/ddl-check.mjs";
-import { policyWriteDenial, findSecretInText, collectWriteText, policyProtectedPathDenial, normalizeRelPath } from "../scripts/lib/policy-guard.mjs";
+import { credentialWriteDenial, policyWriteDenial, collectWriteText, policyProtectedPathDenial, normalizeRelPath } from "../scripts/lib/policy-guard.mjs";
 
 const WRITE_TOOLS = new Set(["write", "edit", "multiedit", "notebookedit", "write_file", "edit_file", "apply_patch"]);
 
@@ -152,9 +152,9 @@ export function decideWriteGuard(input, options = {}) {
     recordTrace({ plugin: "craft-super-code", cmd: "write-guard", host, outcome: "denied", durationMs: performance.now() - started, repoRoot: root, metrics: { rule: "policy_file_protected", path: rel } }, { env });
     return deny(policyDeny);
   }
-  const secretHit = findSecretInText(collectWriteText(toolInput));
-  if (secretHit) {
-    return deny(`Super Code write-guard: 写入内容疑似包含敏感凭据（${secretHit}），请改用凭据引用或脱敏占位符。`);
+  const credentialDenial = credentialWriteDenial(root, collectWriteText(toolInput), { dataDir: env.CRAFT_DATA_DIR });
+  if (credentialDenial) {
+    return deny(credentialDenial);
   }
   const protectedDeny = policyProtectedPathDenial(rel, root, env);
   if (protectedDeny) return deny(protectedDeny);
