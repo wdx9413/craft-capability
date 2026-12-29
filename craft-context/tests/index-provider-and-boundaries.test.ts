@@ -76,7 +76,7 @@ test("R4 + R11: index_dir resolves Obsidian [[slug]] wiki links with portable ${
     else process.env.CRAFT_TEST_WIKI_ROOT = prevEnv;
   });
 
-  const { project } = withPrivateConfig(t, [
+  const { project, cfgPath } = withPrivateConfig(t, [
     {
       id: "work-wiki",
       provider: "index_dir",
@@ -88,6 +88,14 @@ test("R4 + R11: index_dir resolves Obsidian [[slug]] wiki links with portable ${
     },
   ]);
 
+  const denied = await runCraftCtxAsync(["search", "限流", "--source", "work-wiki"], project);
+  assert.match(denied.output, /project_binding_required/);
+  const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+  cfg.sources[0].projectRoot = project;
+  fs.writeFileSync(cfgPath, JSON.stringify(cfg));
+  const tmpOther = fs.mkdtempSync(path.join(path.dirname(project), "other-"));
+  const wrong = await runCraftCtxAsync(["search", "限流", "--source", "work-wiki"], tmpOther);
+  assert.match(wrong.output, /wrong_project/);
   const docRes = await runCraftCtxAsync(["sources", "doctor", "--source", "work-wiki"], project);
   assert.equal(docRes.exitCode, 0, docRes.output);
   assert.equal(JSON.parse(docRes.output).sources[0].status, "ready");
@@ -131,6 +139,8 @@ test("R5: boundary-check enforces personal/work/company isolation and blocks cro
   );
   const badOverlap = await runCraftCtxAsync(["sources", "boundary-check"], clean.project);
   assert.equal(badOverlap.exitCode, 1);
+  const blocked = await runCraftCtxAsync(["search","private","--source","personal-notes"],clean.project);
+  assert.match(blocked.output,/company_isolation_violation/);
   assert.equal(JSON.parse(badOverlap.output).ok, false);
   assert.equal(JSON.parse(badOverlap.output).violations[0].code, "cross_tier_path_overlap");
 
@@ -164,7 +174,7 @@ test("R5: boundary-check enforces personal/work/company isolation and blocks cro
     JSON.stringify({
       sources: [
         { id: "personal-notes", provider: "local_dir", mode: "read_only", scope: "global", tier: "personal", root: personalDir, folder: "notes" },
-        { id: "unconfigured-env", provider: "index_dir", mode: "read_only", scope: "global", tier: "company", root: "${CRAFT_UNSET_ENV_VAR_XYZ}", folder: "wiki" },
+        { id: "unconfigured-env", provider: "index_dir", mode: "read_only", scope: "global", tier: "company", projectRoot: clean.project, root: "${CRAFT_UNSET_ENV_VAR_XYZ}", folder: "wiki" },
       ],
     }),
     { mode: 0o600 },
@@ -177,4 +187,33 @@ test("R5: boundary-check enforces personal/work/company isolation and blocks cro
   const docUnset = await runCraftCtxAsync(["sources", "doctor", "--source", "unconfigured-env"], clean.project);
   assert.equal(docUnset.exitCode, 1);
   assert.equal(JSON.parse(docUnset.output).sources[0].reason, "unresolved_portable_path_env");
+});
+
+test('personal recall filters trials, expired and malformed notes before ranking', async t => {
+  const {project, tmp, cfgPath} = withPrivateConfig(t, []);
+  const notes = path.join(tmp,'brain','notes');
+  fs.mkdirSync(notes,{recursive:true});
+  fs.writeFileSync(cfgPath,JSON.stringify({sources:[{id:'brain',provider:'local_dir',mode:'read_only',
+    tier:'personal',scope:'global',root:path.dirname(notes),folder:'notes'}]}));
+  for (const [key,due,status] of [
+    ['current',null,'~~~md\n状态：待验证\n~~~\n状态：已验证\n状态：待验证'],
+    ['comma',null,'状态：待验证，仍需复核'],['code',null,'状态：`待验证`'],
+    ['pending',null,'**状态　待验证。**'],['old','2001-01-01',''],['invalid','2031-02-29','']
+  ]) fs.writeFileSync(path.join(notes,key+'.md'), '<!-- '+JSON.stringify({
+    created:'2000-01-01',title:'check',tags:['实验'],due})+' -->\n'+status);
+  fs.mkdirSync(path.join(notes,'archive'));
+  fs.copyFileSync(path.join(notes,'current.md'),path.join(notes,'archive','old.md'));
+  fs.writeFileSync(path.join(notes,'broken.md'),'check');
+  const result = await runCraftCtxAsync(['search','check','--source','brain','--json'], project);
+  assert.deepEqual(JSON.parse(result.output).items.map((item:{document:string})=>item.document),['current.md']);
+});
+
+test('implicit work sources require a project and cannot restore into global memory', async t => {
+  const {project,tmp,cfgPath} = withPrivateConfig(t, []);
+  const source = {id:'legacy', provider:'local_dir', scope:'global', root:tmp, folder:'legacy'};
+  fs.mkdirSync(path.join(tmp,'legacy'));
+  fs.writeFileSync(cfgPath,JSON.stringify({sources:[{...source,mode:'read_only'}]}));
+  assert.match((await runCraftCtxAsync(['search','query','--source','legacy'],project)).output,/project_binding_required/);
+  fs.writeFileSync(cfgPath,JSON.stringify({sources:[{...source,mode:'mirror',projectRoot:project,include:['knowledge']}]}));
+  assert.match((await runCraftCtxAsync(['restore','plan','--source','legacy'],project)).output,/restricted_mirror_requires_local_scope/);
 });

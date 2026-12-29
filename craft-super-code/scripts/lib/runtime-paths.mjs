@@ -23,7 +23,7 @@ export function resolveRuntimeTmpDir(root = process.cwd(), options = {}) {
 
 /** Read-only fallback lookup: prefers `~/.craft_data/.../tmp/<parts>`, falls back to legacy `<root>/.craft/tmp/<parts>`. */
 export function findRuntimeFile(root, ...parts) {
-  const primary = path.join(resolveRuntimeTmpDir(root), ...parts);
+  const primary = path.join(resolveRuntimeTmpDir(root, {deferCreate:true}), ...parts);
   if (fs.existsSync(primary)) return primary;
   const legacy = path.join(path.resolve(root || process.cwd()), ".craft", "tmp", ...parts);
   return fs.existsSync(legacy) ? legacy : primary;

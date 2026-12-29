@@ -45,6 +45,9 @@ export interface RequestAttribution {
 }
 
 export interface RequestMetadata {
+  readonly inputKind?: 'separate';
+  readonly sessionKey?: string;
+  readonly turnKey?: string;
   readonly attribution?: RequestAttribution;
   readonly provider?: string;
   readonly traceId?: string;

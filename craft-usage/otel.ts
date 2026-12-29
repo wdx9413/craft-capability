@@ -45,14 +45,16 @@ export function parseOtelRecords(input: unknown): OtelUsageRecord[] {
       throw new Error('Invalid retry');
     }
     if (row.outputKind !== undefined && (host !== 'antigravity' || row.outputKind !== 'visible')) throw new Error('Invalid output kind');
+    if (row.inputKind !== undefined && (host !== 'antigravity' || row.inputKind !== 'separate')) throw new Error('Invalid input kind');
     const record: OtelUsageRecord = { host, id, at, model, usage: tokens, prompt, ...metadata,
+      ...(row.inputKind === 'separate' && { inputKind: 'separate' }),
       ...(row.outputKind === 'visible' && { outputKind: 'visible' }) };
     if ((metadata.durationMs !== undefined || metadata.startedAt || metadata.endedAt) && requestTiming(record).kind !== 'measured') {
       throw new Error('Invalid request interval');
     }
     const key = `${host}|${id}`;
     const prior = records.get(key);
-    if (prior && (prior.model !== model || prior.outputKind !== record.outputKind ||
+    if (prior && (prior.model !== model || prior.inputKind !== record.inputKind || prior.outputKind !== record.outputKind ||
         JSON.stringify(requestMetadata({ ...prior })) !== JSON.stringify(metadata) || METRIC_KEYS.some(metric => prior.usage[metric] !== tokens[metric]))) {
       throw new Error("Conflicting usage records");
     }

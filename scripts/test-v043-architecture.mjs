@@ -148,11 +148,14 @@ test("craft-coverage --coverage auto merges multi-module JaCoCo XML and warns on
   fs.mkdirSync(path.dirname(pathB), { recursive: true });
   fs.writeFileSync(pathA, xmlA, "utf8");
   fs.writeFileSync(pathB, xmlB, "utf8");
+  const fresh = runCoverageGate({ root: repo, coverage: "auto", base: "HEAD", scope: "workspace" });
+  assert.equal(fresh.exitCode, 0, fresh.text);
   // Make report B intentionally stale (older than modified source)
   fs.utimesSync(pathB, new Date(Date.now() - 60_000), new Date(Date.now() - 60_000));
 
   const res = runCoverageGate({ root: repo, coverage: "auto", base: "HEAD", scope: "workspace" });
-  assert.equal(res.exitCode, 0);
+  assert.equal(res.exitCode, 1);
+  assert.match(res.text, /^UNVERIFIED/);
   assert.equal(res.report.mergedFiles.length, 2);
   assert.equal(res.report.lines.covered, 2);
   assert.equal(res.report.lines.total, 2);
@@ -211,7 +214,9 @@ test("host-memory-sync separates Codex hot/cold layers, redacts PII, deduplicate
 
   // Cold archive is NOT in hot recall, only returned via searchSessionArchives
   assert.equal(searchHostKnowledge("Helix 8747", { currentHost: "antigravity", dataDir }).length, 0);
-  const cold = searchSessionArchives("Helix 8747", { dataDir });
+  assert.deepEqual(searchSessionArchives("Helix 8747", { dataDir }), []);
+  assert.deepEqual(searchSessionArchives("Helix 8747", { dataDir, cwd: claudeProj }), []);
+  const cold = searchSessionArchives("Helix 8747", { dataDir, allProjects: true });
   assert.equal(cold.length, 1);
   assert.equal(cold[0].threadId, "t-1");
 });
@@ -309,24 +314,31 @@ test("tri-host hook contract smoke: Codex/Claude/Antigravity schemas, same-host 
     return JSON.parse(r.stdout.trim() || "{}");
   };
 
-  // 1. craft-datasec PreToolUse on Codex rewrites input in place and NEVER returns permissionDecision (ADR-0005: hosts keep approval)
+  // 1. craft-datasec PreToolUse on Codex rewrites input in place using the paired response in ADR-0005
   const fakePhone = ["139", "0000", "1111"].join("");
   const dsCodex = runHook("craft-datasec/bin/hook.mjs", ["codex", "PreToolUse"], {
     session_id: "s-codex",
     tool_name: "exec_command",
     tool_input: { cmd: `echo ${fakePhone}` },
   });
-  assert.equal(dsCodex.hookSpecificOutput?.permissionDecision, undefined);
+  assert.equal(dsCodex.hookSpecificOutput?.permissionDecision, "allow");
+  assert.ok(!JSON.stringify(dsCodex).includes(fakePhone));
+  const unchanged = runHook("craft-datasec/bin/hook.mjs", ["codex", "PreToolUse"], {
+    session_id: "s-codex", tool_name: "exec_command", tool_input: { cmd: "echo plain" },
+  });
+  assert.equal(unchanged.hookSpecificOutput?.permissionDecision, undefined);
+  assert.equal(unchanged.hookSpecificOutput?.updatedInput, undefined);
   assert.ok(dsCodex.hookSpecificOutput?.updatedInput);
 
-  // 2. craft-slim PreToolUse on Codex wraps the command and NEVER returns permissionDecision
+  // 2. craft-slim PreToolUse on Codex pairs a real command rewrite with the same response
   const slimCodex = runHook("craft-slim/bin/craft-slim-hook.mjs", ["--host", "codex"], {
     cwd: repo,
     hook_event_name: "PreToolUse",
     tool_name: "exec_command",
     tool_input: { cmd: "git diff HEAD" },
   });
-  assert.equal(slimCodex.hookSpecificOutput?.permissionDecision, undefined);
+  assert.equal(slimCodex.hookSpecificOutput?.permissionDecision, "allow");
+  assert.notEqual(slimCodex.hookSpecificOutput?.updatedInput?.cmd, "git diff HEAD");
   assert.ok(slimCodex.hookSpecificOutput?.updatedInput);
 
   // 3. craft-context hook respects explicit codex/claude/antigravity hostHint & deduplicates same-host memory

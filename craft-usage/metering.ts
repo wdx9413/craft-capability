@@ -28,13 +28,13 @@ export function rawTokens(usage: TokenUsage) {
   };
 }
 
-export type TokenRecord = Pick<UsageRecord, 'host' | 'usage' | 'outputKind'>;
+export type TokenRecord = Pick<UsageRecord, 'host' | 'usage' | 'inputKind' | 'outputKind'>;
 
 /** Normalize before grouping. A model slug does not determine the host wire format. */
 export function normalizeTokens(record: TokenRecord) {
   const { input_tokens: input, output_tokens: output, cache_read_tokens: read,
     cache_write_tokens: write, reasoning_tokens: reasoning } = rawTokens(record.usage);
-  const separateCache = record.host === 'claude';
+  const separateCache = record.host === 'claude' || record.inputKind === 'separate';
   const totalInput = separateCache ? sum(input, read, write) : input;
   // Inclusive hosts report a cached subset. Deduct a distinct write subset only when reported.
   const cached = write === null ? read : sum(read, write);

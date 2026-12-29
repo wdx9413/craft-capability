@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { count } from './metering.ts';
 import type { RequestMetadata, UsageRecord } from './types.ts';
 
@@ -15,6 +16,10 @@ function hex(value: unknown, length: number) {
     ? value.toLowerCase() : undefined;
 }
 
+export function privateKey(value: string) {
+  return createHash('sha256').update(value).digest('hex').slice(0, 16);
+}
+
 /** Only explicit request fields are admissible. No prompt, path or turn proximity inference. */
 export function requestMetadata(row: Record<string, unknown>): RequestMetadata {
   const a = row.attribution;
@@ -29,6 +34,8 @@ export function requestMetadata(row: Record<string, unknown>): RequestMetadata {
   const endedAt = text(row.endedAt ?? row.ended_at);
   const durationMs = count(row.durationMs ?? row.duration_ms);
   return {
+    ...(hex(row.sessionKey, 16) && { sessionKey: hex(row.sessionKey, 16) }),
+    ...(hex(row.turnKey, 16) && { turnKey: hex(row.turnKey, 16) }),
     ...(task && { attribution: { task, stage: text(fields.stage) ?? 'unknown',
       agent: text(fields.agent_id ?? fields.agent) ?? 'unknown', ...(retry !== null && { retry }) } }),
     ...(provider && /^[a-z][a-z\d._-]{0,63}$/iu.test(provider) && { provider: provider.toLowerCase() }),

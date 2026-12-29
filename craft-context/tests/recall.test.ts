@@ -1,3 +1,4 @@
+import { checkRecall } from '../recall-check.ts';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -183,6 +184,11 @@ test('hook budgets include every delimiter, native prefix and only displayed IDs
   assert.deepEqual(ag(10), {});
   assert.equal(formatSearchResults(res, { budget: 300 }), '');
   const text = (value: Record<string, unknown>) => (value.injectSteps as {systemMessage:{systemMessage:string}}[])[0].systemMessage.systemMessage;
+  const pressured = text(handleContextHookPayload({ lastUserInput:'orchid', workspacePaths:[root],
+    conversationId:'pressure', context_usage_pct:70 }, undefined, 'antigravity'));
+  assert.equal(pressured.match(/<untrusted-data /gu)?.length, 1);
+  assert.ok(pressured.length <= 800);
+  assert.match(text(ag(1200, 'pressure')), /orchid second/);
   const output = text(ag(1200));
   assert.ok(output.length <= 1200);
   assert.equal(output.match(/<untrusted-data /gu)?.length, 2);
@@ -390,4 +396,74 @@ test('semantic candidates share the metadata budget and preserve lexical-only ma
   assert.deepEqual(store.search('topic24').items.map(i => i.entry.id), [entries[24].id]);
   assert.deepEqual(store.search('missingtopic').items, []);
   assert.equal(store.search('').items.length, 3);
+});
+
+test('automatic recall skips unavailable sources, refills unseen entries, and excludes historical unverified material',t=>{
+  const {root,store,note}=fixture(t);
+  for(let i=0;i<5;i++) note('orchid record '+i);
+  const invoke=()=>JSON.stringify(handleContextHookPayload({prompt:'orchid',cwd:root,session_id:'session'},undefined,'codex'));
+  const first=invoke(), second=invoke();
+  assert.match(first,/orchid record/);
+  assert.match(second,/orchid record/);
+  assert.equal(invoke(),'{}');
+  const broken=note('rarepeach');
+  fs.unlinkSync(path.join(store.tierDir('local'),broken.file));
+  assert.deepEqual(handleContextHookPayload({prompt:'rarepeach',cwd:root},undefined,'codex'),{});
+});
+
+test('recall-check grades negatives and pressure without recording impressions or disclosing text',t=>{
+  const {store,note}=fixture(t);
+  const query='flamingo';
+  const expected=note(query).id;
+  const before=store.readLocalEvents();
+  const result=checkRecall(store,[{query,expected,pressure:true},{query:'xylophone',expected:null}]);
+  assert.deepEqual(result,{positive:1,negative:1,top1:1,recall:1,falsePositiveRate:0,failed:[]});
+  assert.deepEqual(checkRecall(store,[{query,expected:null},{query,expected:'wrong'}]).failed,[1,2]);
+  assert.deepEqual(store.readLocalEvents(),before);
+  for (const invalid of [[],[{}],[{query,expected,extra:true}],[{query,expected,pressure:1}]])
+    assert.throws(()=>checkRecall(store,invalid));
+  const draft=note('document',{draft:true,verified:false,sourceSummary:'file',worktreePath:'/foreign'});
+  assert.equal(store.promote({entryId:draft.id,expectedRevision:1,confirmedByUser:true}).ok,false);
+});
+
+test('recall-check CLI exits nonzero on misses and invalid input without echoing the query',async t=>{
+  const {root,note}=fixture(t);
+  const expected=note('flamingo').id;
+  const {spawnSync}=await import('node:child_process');
+  const {fileURLToPath}=await import('node:url');
+  const run=(input:string)=>spawnSync(process.execPath,[fileURLToPath(new URL('../cli.ts',import.meta.url)),'recall-check'],
+    {cwd:root,input,encoding:'utf8'});
+  const pass=run(JSON.stringify([{query:'flamingo',expected}]));
+  assert.equal(pass.status,0,pass.stderr);
+  assert.equal(JSON.parse(pass.stdout).top1,1);
+  const failed=run(JSON.stringify([{query:'flamingo',expected:null}]));
+  assert.equal(failed.status,1);
+  assert.doesNotMatch(failed.stdout+failed.stderr,/flamingo/);
+  assert.equal(run('not JSON').status,2);
+});
+
+test('automatic retrieval distinguishes a cold library, unrelated text, prior displays and evidence gaps',t=>{
+  const {store,note}=fixture(t);
+  const seen=new Set<string>();
+  const read=(query:string)=>store.search(query,{automatic:{seen,visible:[],globalOnly:false},recordRecall:false}).automaticReason;
+  assert.equal(read('violet'),'no_active');
+  const entry=note('violet');
+  assert.equal(read('violet'),'matched');
+  assert.equal(read('xylophone'),'no_match');
+  seen.add(entry.id+'@1');
+  assert.equal(read('violet'),'seen');
+});
+
+test('oversized evidence yields one revision pointer without claiming full recall',t=>{
+  const {root,store,note}=fixture(t);
+  const entry=note('lavender '+ 'sprout '.repeat(18),{sections:{conclusion:'lavender',boundary:'scope '.repeat(19),verification:'checked '.repeat(19)}});
+  const payload={cwd:root,prompt:'lavender',session_id:'long',context_usage_pct:79};
+  const first=JSON.stringify(handleContextHookPayload(payload,undefined,'codex'));
+  assert.ok(first.includes('仅索引') && first.includes(entry.id),first);
+  assert.ok(!first.includes('scope scope') && first.length<800);
+  assert.deepEqual(handleContextHookPayload(payload,undefined,'codex'),{});
+  assert.equal(store.pipeline().events.displays,0);
+  assert.equal(store.pipeline().events.pointers,1);
+  const grade=checkRecall(store,[{query:'lavender',expected:entry.id,pressure:true}]);
+  assert.equal(grade.pointers,1);assert.equal(grade.recall,0);
 });

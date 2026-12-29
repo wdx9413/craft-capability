@@ -23,6 +23,7 @@ export interface ProjectAnchor {
 
 export interface ProjectAnchorOptions {
   dataDir?: string;
+  deferCreate?: boolean;
   homeDir?: string;
   anchor?: ProjectAnchor;
 }

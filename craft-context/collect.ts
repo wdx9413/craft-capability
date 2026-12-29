@@ -10,6 +10,10 @@ function field(value: unknown, max = 500): string {
   return value.trim();
 }
 
+function normalizeFact(value: string) {
+  return value.normalize('NFKC').toLowerCase().replace(/[\s\p{Cf}]+/gu,'').replace(/[。.!！]+$/u,'');
+}
+
 // Only the host proposes distilled facts. No transcript, target repository or permission flags.
 function prepare(row: unknown, task: string) {
   if (!row || typeof row !== 'object' || Array.isArray(row)) throw Error('invalid_item');
@@ -17,13 +21,22 @@ function prepare(row: unknown, task: string) {
   if (Object.keys(data).some(k => !['member','summary','source','boundary','verify','subject','counterexample'].includes(k))) throw Error('unknown_field');
   const member = field(data.member);
   const summary = field(data.summary, 180);
+  const verify = field(data.verify);
+  const source = field(data.source);
+  const boundary = field(data.boundary);
+  const counter = data.counterexample === undefined ? undefined : field(data.counterexample);
+  const placeholder = /^(?:已?完成|测试通过|成功|无|待补充|待验证|通过|ok|done|passed|n\/a)[。.!！]?$/iu;
+  const facts = [summary,verify,source,boundary,...(counter ? [counter] : [])];
+  const keys = facts.map(normalizeFact);
+  if (keys.some(k=>!k || placeholder.test(k)) || new Set(keys).size !== keys.length)
+    throw Error('unsafe_or_missing_field');
   if (!kinds.has(member)) throw Error('unknown_member');
   const args = member === 'notes' ? ['note','--subject',field(data.subject ?? 'note')] :
     ['upsert','--member',member,'--kind',member === 'experience' ? 'procedure' : 'rule'];
   if (member === 'notes' ? !subjects.has(args[2]) : data.subject !== undefined) throw Error('invalid_subject');
-  if (data.counterexample !== undefined) args.push('--counter-example', field(data.counterexample));
+  if (counter) args.push('--counter-example', counter);
   return [...args, '--task', task, '--scope', 'local', '--draft', '--json', '--summary', summary,
-    '--conclusion', summary, '--source', task + ' · ' + field(data.source), '--boundary', field(data.boundary), '--verify', field(data.verify)];
+    '--conclusion', summary, '--source', task + ' · ' + source, '--boundary', boundary, '--verify', verify];
 }
 
 export function collect(input: string, apply: boolean, root: string, run: Run) {
@@ -34,6 +47,9 @@ export function collect(input: string, apply: boolean, root: string, run: Run) {
   const task = field(data.task, 100);
   if (!/^[\w][\w.-]*$/u.test(task)) throw Error('invalid_task');
   const commands: string[][] = data.items.map((item: unknown) => prepare(item, task));
+  // Detect repeated conclusions before the first write, including cross-member copies.
+  const conclusions = commands.map(args=>normalizeFact(args[args.indexOf('--summary')+1]));
+  if (new Set(conclusions).size !== conclusions.length) throw Error('invalid_duplicate_conclusion');
   if (!apply) return { mode: 'plan', count: commands.length };
   const results = [];
   for (const args of commands) {

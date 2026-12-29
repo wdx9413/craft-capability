@@ -410,3 +410,132 @@ test('R3: Codex and Antigravity trigger >=75% handoff via host-adapter transcrip
   );
   assert.match(agNextPre.injectSteps[0].systemMessage.systemMessage, /上下文占用较高.*110%/);
 });
+
+test('one non-blocking checkpoint per long tool turn, with no user content in the hint',t=>{
+  const {workspace,env}=setup(t);
+  const state={task:{taskId:'demo',deliveryStatus:'in_progress'}};
+  const post=(turn,i)=>handleContextMonitor({session_id:'budget',cwd:workspace,hook_event_name:'PostToolUse',
+    turn_id:turn,tool_use_id:String(i),tool_name:'Bash',tool_input:{command:'private input'}},{env,state});
+  for(let i=1;i<50;i++) assert.deepEqual(post('first',i),{});
+  assert.deepEqual(post('first',49),{});
+  assert.deepEqual(post('next',1),{});
+  const hint=post('first',50);
+  assert.match(hint.hookSpecificOutput.additionalContext,/50/);
+  assert.doesNotMatch(JSON.stringify(hint),/private input|permissionDecision/);
+  assert.deepEqual(post('first',51),{});
+  assert.deepEqual(post('next',1),{});
+});
+
+test('turn checkpoints leave protection and missing event identities alone', t=>{
+  const {workspace,env}=setup(t);
+  const post={session_id:'test',cwd:workspace,hook_event_name:'PostToolUse',turn_id:'turn',call_id:'a'};
+  const state={};
+  assert.deepEqual(handleContextMonitor(post,{env:{...env,SC_TURN_CHECKPOINT:'off'},state}),{});
+  assert.deepEqual(handleContextMonitor({...post,call_id:null},{env,state}),{});
+  assert.deepEqual(handleContextMonitor({...post,tool_response:{exit_code:1}},{env,state}),{});
+  const dir=path.join(env.XDG_STATE_HOME,'craft','turn-checkpoints');
+  assert.ok(!fs.existsSync(dir));
+  assert.deepEqual(handleContextMonitor(post,{env,state}),{});
+  const file=path.join(dir,fs.readdirSync(dir)[0]);
+  assert.deepEqual(handleContextMonitor(post,{env:{...env,XDG_STATE_HOME:file},state}),{});
+  fs.truncateSync(file,65536);
+  assert.deepEqual(handleContextMonitor(post,{env,state}),{});
+  assert.equal(fs.statSync(file).size,65536);
+});
+
+test('native continuation waits for verified acceptance and stops loops across turns',async t=>{
+  const {workspace,env,run}=setup(t);
+  const starts=[];
+  const start=(session,done,extra={})=>runRollover({root:workspace,host:'codex',fromSession:session,
+    automatic:true,launch:true,data:JSON.stringify({goal:'fix',done,next:['verify']}),...extra},
+    {env:{...env,CODEX_THREAD_ID:session},createThread:async input=>{starts.push(input);return {id:['new','third','fourth'][starts.length-1]};}});
+  for (const item of [{finished:true},{busy:true},{fresh:true},{awaitingApproval:true}]) {
+    assert.equal((await start('old',[],{data:JSON.stringify({goal:'fix',next:['go'],...item})})).mode,'deferred');
+  }
+  assert.equal((await start('old',[],{host:'claude'})).mode,'deferred');
+  assert.equal((await start('old',[],{data:'{}'})).mode,'deferred');
+  assert.equal(starts.length,0);
+  const p=await start('old',['code']);
+  assert.equal(p.mode,'awaiting_accept');
+  assert.ok(starts[0].prompt.includes(p.ticket) && Buffer.byteLength(starts[0].prompt)<=1000);
+  assert.equal((await run('--status',p.ticket)).mode,'pending');
+  await assert.rejects(start('old',['code']),/Existing handoff/);
+  await assert.rejects(run('--root',workspace,'--accept',p.ticket,'--from-session','new','--host','claude'),/same host/);
+  const claim=(p,owner)=>runRollover({root:workspace,host:'codex',accept:p.ticket,fromSession:owner},
+    {env:{...env,CODEX_THREAD_ID:owner}});
+  await assert.rejects(claim(p,'other'),/receipt/);
+  await assert.rejects(run('--root',workspace,'--accept',p.ticket,'--from-session','new'),/receipt/);
+  await claim(p,'new');
+  assert.equal((await run('--status',p.ticket)).openAction.label,'打开新会话');
+  assert.deepEqual((await run('--status',p.ticket)).destination,{host:'codex',session:'new'});
+  assert.equal((await start('new',['code'])).reason,'no_progress');
+  assert.equal(starts.length,1);
+  const second=await start('new',['tests']);
+  await claim(second,'third');
+  const third=await start('third',['coverage']);
+  await claim(third,'fourth');
+  assert.equal((await start('fourth',['review'])).reason,'chain_limit');
+  assert.equal(starts.length,3);
+});
+
+test('pressure advice supports user, project and task modes and keeps explicit handoff available',async t=>{
+  const {workspace,env,run}=setup(t);
+  const dir=path.join(env.XDG_STATE_HOME,'craft','rollover');
+  fs.mkdirSync(dir,{recursive:true});
+  const policy=path.join(dir,'policy.json');
+  const check=(session_id,context_usage_pct,taskId)=>handleContextMonitor({session_id,context_usage_pct,cwd:workspace,
+    hook_event_name:'PostToolUse',tool_name:'Bash'},{env,state:taskId ? {task:{taskId}} : {}});
+  assert.match(check('a',60).hookSpecificOutput.additionalContext,/暂不切换/);
+  assert.deepEqual(check('a',65),{});
+  assert.match(check('a',76).hookSpecificOutput.additionalContext,/--automatic/);
+  fs.writeFileSync(policy,JSON.stringify({mode:'off',projects:{[workspace]:{mode:'suggest',tasks:{demo:{mode:'confirm'}}}}}));
+  assert.match(check('b',80).hookSpecificOutput.additionalContext,/只建议/);
+  assert.match(check('c',90,'demo').hookSpecificOutput.additionalContext,/用户确认/);
+  fs.writeFileSync(policy,'{"mode":"off"}');
+  assert.deepEqual(check('d',90),{});
+  assert.equal((await run('--root',workspace,'--from-session','old','--automatic')).mode,'off');
+  fs.writeFileSync(policy,'bad');
+  assert.match(check('e',90).hookSpecificOutput.additionalContext,/用户确认/);
+});
+
+test('explicit binding requires source, confirmation when configured and a matching destination',async t=>{
+  const {workspace,env}=setup(t);
+  const call=(session,...args)=>runRollover(parseRolloverArgs(['--root',workspace,'--host','auto',...args]),
+    {env:{...env,CODEX_THREAD_ID:session,SC_ROLLOVER_MODE:'confirm'}});
+  const result=await call('source','--automatic','--launch','--data','{"goal":"fix","next":["check"]}');
+  assert.equal(result.action,'confirm');
+  const accept=()=>call('dest','--accept',result.ticket);
+  await assert.rejects(accept(),/receipt/);
+  const bind=['--bind',result.ticket,'--destination','dest'];
+  await assert.rejects(call('source',...bind),/confirmation/);
+  await assert.rejects(call('wrong',...bind,'--confirm-user'),/receipt/);
+  assert.equal((await call('source',...bind,'--confirm-user')).mode,'awaiting_accept');
+  await assert.rejects(call('source',...bind,'--confirm-user'),/receipt/);
+  assert.equal((await accept()).mode,'accepted');
+});
+
+test('accepted lease binds context only for the new owner in the identical worktree and branch',async t=>{
+  const {repos,env,prepare,claim}=setup(t);
+  const {CraftContextStore}=await import('../../craft-context/context-cli-store.ts');
+  const store=new CraftContextStore(repos[0],{globalDir:path.join(env.CRAFT_DATA_DIR,'global')});
+  const p=await prepare();
+  assert.ok(p.contextTaskId);
+  assert.equal(store.sessionTask('old','codex'),p.contextTaskId);
+  assert.equal(store.sessionTask('new','codex'),undefined);
+  const receipt=await claim(p);
+  assert.equal(receipt.contextTaskId,p.contextTaskId);
+  assert.equal(store.sessionTask('new','codex'),p.contextTaskId);
+  assert.equal(store.sessionTask('new','claude'),undefined);
+  assert.equal(store.sessionTask('old','codex'),undefined);
+  assert.equal(store.hookBinding('old','codex',p.contextTaskId).capture,false);
+  assert.equal(store.hookBinding('new','codex','stale').capture,false);
+  assert.equal(store.hookBinding('new','codex',p.contextTaskId).task,p.contextTaskId);
+  assert.equal(store.hookBinding('','codex',p.contextTaskId).capture,false);
+  const {writeTaskState}=await import('./lib/task-state.mjs');
+  writeTaskState(repos[0],{taskId:'regression',mode:'manual',planSummary:'check receipt'});
+  assert.equal(store.sessionTask('new','codex'),undefined);
+  register(repos[0],{branch:'feature',owner:'new',host:'codex'});
+  assert.equal(store.sessionTask('new','codex'),'regression');
+  execFileSync('git',['switch','-qc','other'],{cwd:repos[0]});
+  assert.equal(store.sessionTask('new','codex'),undefined);
+});

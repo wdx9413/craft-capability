@@ -153,7 +153,7 @@ export function sources(project: string): Source[] {
     if (s.gitMode === 'commit' || s.gitMode === 'push') check(typeof s.branch === 'string' && /^[a-zA-Z0-9][\w/-]{0,99}$/u.test(s.branch), 'git_branch_required');
     if (s.gitMode === 'push') check(typeof s.remote === 'string' && idPattern.test(s.remote), 'git_remote_required');
     if (s.mode === 'publish') check(s.scope === 'local', 'project_binding_required');
-    if (s.scope === 'local') {
+    if (s.scope === 'local' || s.projectRoot !== undefined) {
       check(typeof s.projectRoot === 'string', 'project_binding_required');
       s.projectRoot = expandPortablePath(s.projectRoot, process.env, { deferMissing: true });
       check(isAbsoluteOrDeferredEnv(s.projectRoot), 'project_binding_required');
@@ -221,9 +221,19 @@ export function tencentText(doc: unknown) {
   return { text: lines.join('').trim(), version: String(doc.version) };
 }
 
+export function effectiveTier(source: Source): 'personal' | 'work' | 'company' {
+  if (source.tier) return source.tier;
+  if (source.format === 'personal_brain' || source.mode === 'curate') return 'personal';
+  return 'work';
+}
+
 /** A named source is resolved only from private configuration, never a project or document. */
 export function openSource(source: Source, project: string, transport: typeof fetch): Transport {
   const current = fs.realpathSync.native(project);
+  if (effectiveTier(source) !== 'personal') {
+    check(source.projectRoot, 'project_binding_required');
+    check(source.mode !== 'mirror' || source.scope === 'local', 'restricted_mirror_requires_local_scope');
+  }
   if (source.projectRoot) check(fs.realpathSync.native(plainPath(source.projectRoot)) === current, 'wrong_project');
   let bytes = 0;
   const observed = (text: string, version = '') => {

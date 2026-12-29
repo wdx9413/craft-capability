@@ -970,3 +970,12 @@ test('verified task expansions increase retention without copying cached logs or
   fs.writeFileSync(log, events.replace(/"at":"[^"]+"/gu, '"at":"2001-01-01T00:00:00Z"'));
   assert.match(compressOutput(raw, opts).text, /^\[craft-slim\] identical/u);
 });
+
+test('only trusted numeric pressure selects smaller default output', () => {
+  const wrap = pct => decideSlimHook({toolCall:{args:{CommandLine:'git diff HEAD'}},context_usage_pct:pct},
+    {slimBin:'/bin/craft-slim.mjs',env:{}}).overwrite.CommandLine;
+  assert.match(wrap(70), /--context-pressure /);
+  assert.doesNotMatch(wrap(69), /--context-pressure/);
+  assert.doesNotMatch(wrap('80; echo bad'), /--context-pressure/);
+  assert.equal(parseSlimArgs(['--context-pressure']).contextUsagePct,70);
+});

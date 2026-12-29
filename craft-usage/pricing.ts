@@ -191,7 +191,7 @@ export function estimateCostUsd(
   return { usd: estimatedUsd === null ? null : Number(estimatedUsd.toFixed(6)), matched };
 }
 
-export function estimateRequest(row: Pick<UsageRecord, 'host' | 'model' | 'usage' | 'outputKind'>, table: PricingTable) {
+export function estimateRequest(row: Pick<UsageRecord, 'host' | 'model' | 'usage' | 'inputKind' | 'outputKind'>, table: PricingTable) {
   const normalized = normalizeTokens(row);
   const hit = matchModelPrice(row.model, table);
   const unknown = { normalized, estimatedUsd: null, matched: hit?.key ?? null, estimateState: 'unknown' as const };
@@ -202,7 +202,7 @@ export function estimateRequest(row: Pick<UsageRecord, 'host' | 'model' | 'usage
   function charge(tokens: number | null, rate: number) {
     if (tokens !== null) micros = (micros ?? 0) + tokens * rate;
   }
-  const inclusive = row.host !== 'claude' && t.total_input_tokens !== null;
+  const inclusive = row.host !== 'claude' && row.inputKind !== 'separate' && t.total_input_tokens !== null;
   let remaining = inclusive ? t.total_input_tokens! : Infinity;
   for (const [tokens, rate] of [[t.cache_read_tokens, p.cache_read ?? p.input * 0.25],
     [t.cache_write_tokens, p.cache_write ?? p.input * 1.25]] as const) {

@@ -11,7 +11,7 @@ import { wrapUntrustedBlock, wrapUntrustedDocument } from '../shared/untrusted.m
 import { acquireLockDir, releaseLockDir, atomicWriteWithFsync } from './fs-lock.ts';
 import { curate, eligibleNotes, layout, renderMarkdown, unwrapMarkdown } from './document-layout.ts';
 import { documentsGit, recordGitFiles } from './document-git.ts';
-import { check, digest, DocumentError, indexName, maxDocs, members, object, openSource, parse, privateRoot, projectMarkdown, sources, fileName,
+import { check, digest, DocumentError, indexName, maxDocs, members, object, effectiveTier, openSource, parse, privateRoot, projectMarkdown, sources, fileName,
   planIdentity, strongEtag, type Document, type Source, type Transport } from './document-transport.ts';
 
 type Entry = { id: string; member: ContextMember; revision: number; hash: string; file?: string };
@@ -223,6 +223,24 @@ async function restore(store: CraftContextStore, source: Source, io: Transport, 
   });
 }
 
+// Match the public notebook's local-day cutoff and first explicit trial status.
+export function eligibleNote(text: string, now = new Date()): boolean {
+  const header = /^<!-- (.+) -->\r?$/u.exec(text.split('\n', 1)[0]);
+  if (!header) return false;
+  try {
+    const meta = JSON.parse(header[1]);
+    const valid = (s: unknown) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/u.test(s)
+      && new Date(s).toISOString().slice(0,10) === s;
+    const today = new Date(now.getTime() - now.getTimezoneOffset()*60000).toISOString().slice(0,10);
+    if (!valid(meta.created) || !Array.isArray(meta.tags) || Object.keys(meta).length !== 4 ||
+        ![meta.title, ...meta.tags].every(label => typeof label === 'string' && label.trim() && !/[\p{C}\p{Zl}\p{Zp}]/u.test(label)) ||
+        (meta.due !== null && (!valid(meta.due) || meta.due <= today || meta.due < meta.created))) return false;
+    if (!meta.tags.some((tag: unknown) => tag === '实验' || tag === '试验')) return true;
+    const body = text.replace(/\r\n/gu, '\n').replace(/^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}\1[ \t]*$|(?![\s\S]))/gmu, ' ');
+    return /^(?:\*\*)?状态(?:\*\*)?[ \t\u3000:：]+[*`]*([^\s*`。；，,;]+)/mu.exec(body)?.[1] !== '待验证';
+  } catch { return false; }
+}
+
 async function search(store: CraftContextStore, source: Source, io: Transport, query: string, limit: number) {
   const terms = [...new Set(query.trim().toLowerCase().split(/\s+/u).filter(Boolean))];
   check(terms.length && terms.length <= 32 && query.length <= 2048 && Number.isSafeInteger(limit) && limit >= 1 && limit <= 20, 'invalid_query_or_limit');
@@ -232,10 +250,20 @@ async function search(store: CraftContextStore, source: Source, io: Transport, q
   const byName = new Map(mirror?.rows.map(row => [fileOf(row.item), row]));
   const files = mirror ? [...byName.keys()] : await io.list();
   const classify = store.portableClassifier(source.scope);
+  const notebook = source.mode === 'read_only' && (source.id === 'brain' ||
+    (source.tier === 'personal' && source.provider === 'git' && source.folder === 'notes'));
+  const keys = new Set<string>();
   for (const name of files) {
+    if (notebook) {
+      const key = /^(?:craft\/(?:[^/]+\/)*)?([a-z0-9][a-z0-9_-]{0,63})\.md$/u.exec(name)?.[1];
+      if (!key) continue;
+      check(!keys.has(key), 'duplicate_note_key');
+      keys.add(key);
+    }
     const row = byName.get(name);
     const doc = row?.doc ?? await io.read(name);
     check(doc, 'document_unavailable');
+    if ((notebook || (source.mode === 'read_only' && source.tier === 'personal' && /^<!-- \{/u.test(doc.text))) && !eligibleNote(doc.text)) continue;
     const body = safe(doc.text);
     const title = row?.summary ?? body.split(/\r?\n/u)[0].replace(/^#+\s*/u, '');
     if (classify(row?.item.id ?? digest(name), title, row?.body ?? body) === 'forgotten') continue;
@@ -279,11 +307,6 @@ async function publish(root: string, source: Source, io: Transport, args: Option
   return { ...plan, status: 'verified' };
 }
 
-function effectiveTier(source: Source): 'personal' | 'work' | 'company' {
-  if (source.tier) return source.tier;
-  if (source.format === 'personal_brain' || source.mode === 'curate') return 'personal';
-  return 'work';
-}
 
 function canonicalDirForBoundary(rawDir: string): string {
   const abs = path.resolve(rawDir);
@@ -409,7 +432,7 @@ export async function runDocuments(argv: readonly string[], defaultRoot: string,
     const id = ['sync','publish','curate','documents-git'].includes(command) ? values.target : values.source;
     const source = all.find(s => s.id === id);
     check(source, 'unknown_source');
-    if (['sync', 'publish', 'curate', 'documents-git'].includes(command)) {
+    if (['search', 'restore', 'sync', 'publish', 'curate', 'documents-git'].includes(command)) {
       const boundary = checkKnowledgeBoundaries(all);
       check(boundary.ok, 'company_isolation_violation');
     }

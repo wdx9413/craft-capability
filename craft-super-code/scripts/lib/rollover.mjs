@@ -1,3 +1,4 @@
+import { rememberChain } from './rollover-policy.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { atomic, digest, directory } from './worktree-snapshot.mjs';
@@ -58,13 +59,49 @@ function ticketFile(env, ticket) {
 }
 
 export function issue(env, ticket, data) {
+  if (data.chain) {
+    const dir = directory(rolloverDir(env),'pending');
+    const key = path.join(dir,digest(data.sourceSession)+'.json');
+    const lock = key+'.lock';
+    fs.writeFileSync(lock,'',{flag:'wx',mode:0o600});
+    try {
+      if (fs.existsSync(key)) {
+        const previous = JSON.parse(fs.readFileSync(key,'utf8'));
+        const status = ticketStatus(env,previous.ticket);
+        if (status.mode !== 'expired') throw Error('Existing handoff: '+previous.ticket+' '+status.mode);
+      }
+      atomic(ticketFile(env,ticket),JSON.stringify({...data,expires:Date.now()+30*60_000}));
+      atomic(key,JSON.stringify({ticket}));
+      return;
+    } finally { fs.unlinkSync(lock); }
+  }
   atomic(ticketFile(env, ticket), JSON.stringify({ ...data, expires: Date.now() + 30 * 60_000 }));
+}
+
+const sessionFor = (env,host) => ({codex:env.CODEX_THREAD_ID,claude:env.CLAUDE_SESSION_ID,
+  antigravity:env.ANTIGRAVITY_CONVERSATION_ID})[host];
+
+export function bindDestination(env,ticket,destination,confirmed=false) {
+  const file = ticketFile(env,ticket);
+  const lock = file+'.lock';
+  fs.writeFileSync(lock,'',{flag:'wx',mode:0o600});
+  try {
+    const data = JSON.parse(fs.readFileSync(file,'utf8'));
+    if (!data.policy || data.expires <= Date.now() || data.expectedSession ||
+        sessionFor(env,data.targetHost) !== data.sourceSession || !data.sourceSession ||
+        destination === data.sourceSession || typeof destination !== 'string' ||
+        !/^[a-zA-Z0-9_.:-]{1,128}$/u.test(destination)) throw Error('Invalid launch receipt or source');
+    if ((data.policy === 'confirm' || data.action === 'confirm') && !confirmed) throw Error('User confirmation required');
+    atomic(file,JSON.stringify({...data,expectedSession:destination}));
+    return {exitCode:0,ok:true,mode:'awaiting_accept',ticket,destination};
+  } finally { fs.unlinkSync(lock); }
 }
 
 export function ticketStatus(env, ticket) {
   const data = JSON.parse(fs.readFileSync(ticketFile(env, ticket), 'utf8'));
   const mode = data.consumed ? 'accepted' : data.expires <= Date.now() ? 'expired' : 'pending';
-  return { exitCode: 0, ok: true, mode };
+  return { exitCode: 0, ok: true, mode, ...(data.consumed && data.destination ? {destination:data.destination,
+    openAction:{label:'打开新会话',...data.destination}} : {}) };
 }
 
 export function accept(env, ticket, cwd, owner, host) {
@@ -74,6 +111,10 @@ export function accept(env, ticket, cwd, owner, host) {
   try {
     const data = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (data.consumed || data.expires <= Date.now()) throw Error('Ticket consumed or expired');
+    if (data.targetHost === 'human') throw Error('A human checklist cannot be accepted by an agent');
+    if (data.policy && host !== data.targetHost) throw Error('Automatic handoff must stay on the same host');
+    if (data.policy && (!data.expectedSession || data.expectedSession !== owner || sessionFor(env,host) !== owner))
+      throw Error('Matching host session and launch receipt required');
     if (!owner || owner === data.sourceSession) throw Error('Requires a new session');
     if (fs.realpathSync(cwd) !== data.workspaceRoot) throw Error('Wrong workspace');
     const snapshot = rolloverPath(data.workspaceRoot, data.handoffPath);
@@ -95,13 +136,14 @@ export function accept(env, ticket, cwd, owner, host) {
             added.push(marker);
           }
         }
-        atomic(file, JSON.stringify({ consumed: true }));
+        if (data.chain) rememberChain(env,owner,data.chain);
+        atomic(file, JSON.stringify({ consumed: true, destination:{host,session:owner} }));
       } catch (error) {
         for (const marker of added) fs.rmSync(marker, {force:true});
         throw error;
       }
     });
     return { exitCode: 0, ok: true, mode: 'accepted', handoffPath: data.handoffPath,
-      repositories: data.repositories, activeRoot: data.activeRoot };
+      repositories: data.repositories, activeRoot: data.activeRoot, contextTaskId:data.contextTaskId };
   } finally { fs.unlinkSync(lock); }
 }

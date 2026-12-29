@@ -50,3 +50,23 @@ test('task net savings include repeated compression and charge for expansion', a
   assert.equal(task().optimization?.strategy, 'retain_more_context');
   assert.equal(task().net_saved_chars, null);
 });
+
+test('focus separates hosts and repository names, reports missing plugins and unlinked events honestly',async t=>{
+  const {runCraftUsage}=await import('../cli.ts');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'trace-focus-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const root=path.join(dir,'demo');
+  for (const [repoRoot,host] of [[root,'codex'],[root,'claude'],[dir,'codex']] as const)
+    recordTrace({plugin:'craft-context',cmd:'hook-recall',outcome:'skipped',durationMs:2,host,repoRoot,
+      metrics:{hit_count:0,displayed_count:0,recall_stage:'needs_review',task_bound:false}},
+      {traceDir:dir,env:{CRAFT_TRACE:'on'}});
+  const args=['trace','--focus','--trace-dir',dir,'--root',root,'--host','codex'];
+  const res=JSON.parse((await runCraftUsage([...args,'--json'])).output);
+  assert.equal(res.observedEvents,1);
+  assert.equal(res.plugins.length,6);
+  assert.equal(res.plugins[0].highlights.miss_needs_review,1);
+  assert.equal(res.plugins[0].highlights.feedback_closure_rate,'n/a');
+  assert.equal(res.plugins[1].calls,null);
+  assert.equal(res.attention.length,1);
+  assert.match((await runCraftUsage(args)).output,/\n自动召回/);
+});

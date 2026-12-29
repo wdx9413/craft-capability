@@ -26,7 +26,7 @@ function fixture(t: TestContext) {
   const store = new CraftContextStore(root);
   const config = path.join(data, 'config/context-sources.json');
   const set = (...sources: object[]) => fs.writeFileSync(config, JSON.stringify({ sources }), { mode: 0o600 });
-  const source = { id: 'private', provider: 'local_dir', root: vault, folder: 'Craft', mode: 'mirror', scope: 'global', include: ['knowledge'] };
+  const source = { id: 'private', provider: 'local_dir', root: vault, folder: 'Craft', mode: 'mirror', scope: 'global', tier: 'personal', include: ['knowledge'] };
   const save = (summary = 'Orchid workflow requires a unique event') => {
     const result = store.upsert({ member: 'knowledge', scopeTier: 'global', scopeTag: 'global/user', concept: 'rule', confirmedByUser: true,
       sourceSummary: 'document fixture', evidenceId: 'user-confirmation', verified: true, tags: [], summary,
@@ -292,7 +292,7 @@ function objectServer() {
 for (const provider of ['webdav', 'http_object']) test(`${provider} limits writes to confirmed versions, resumes interruptions and verifies deletion`, async t => {
   const { set, root, save, store } = fixture(t);
   process.env.CRAFT_DOC_FIXTURE = 'synthetic-only';
-  set({ id: 'remote', provider, endpoint: 'https://fixture.invalid/doc/', tokenEnv: 'CRAFT_DOC_FIXTURE', mode: 'mirror', scope: 'global', include: ['knowledge'] });
+  set({ id: 'remote', provider, endpoint: 'https://fixture.invalid/doc/', tokenEnv: 'CRAFT_DOC_FIXTURE', mode: 'mirror', scope: 'global', tier: 'personal', include: ['knowledge'] });
   const { request, server } = objectServer();
   const call = async (action: string, ...args: string[]) => {
     const result = await runDocuments(['sync', action, '--target', 'remote', ...args], root, request);
@@ -344,7 +344,7 @@ for (const provider of ['webdav', 'http_object']) test(`${provider} limits write
 test('prune can withdraw a verified upload even after the index failed and its source was forgotten', async t => {
   const { set, root, save, store } = fixture(t);
   process.env.CRAFT_DOC_FIXTURE = 'synthetic-only';
-  const remote = { id: 'remote', provider: 'webdav', endpoint: 'https://fixture.invalid/doc/', tokenEnv: 'CRAFT_DOC_FIXTURE', mode: 'mirror', scope: 'global', include: ['knowledge'] };
+  const remote = { id: 'remote', provider: 'webdav', endpoint: 'https://fixture.invalid/doc/', tokenEnv: 'CRAFT_DOC_FIXTURE', mode: 'mirror', scope: 'global', tier: 'personal', include: ['knowledge'] };
   set(remote);
   const { request, server } = objectServer();
   const sync = async (...args: string[]) => {
@@ -374,7 +374,7 @@ test('prune can withdraw a verified upload even after the index failed and its s
 
 test('Tencent Docs reads only permitted versioned text and stops before a denied document', async t => {
   const { root, set, run } = fixture(t);
-  const source = { id: 'qq', provider: 'tencent_docs', tokenEnv: 'CRAFT_DOC_TOKEN', clientIdEnv: 'CRAFT_DOC_CLIENT', openIdEnv: 'CRAFT_DOC_OPEN', mode: 'read_only', scope: 'global', files: ['DocId'] };
+  const source = { id: 'qq', provider: 'tencent_docs', tokenEnv: 'CRAFT_DOC_TOKEN', clientIdEnv: 'CRAFT_DOC_CLIENT', openIdEnv: 'CRAFT_DOC_OPEN', mode: 'read_only', scope: 'global', tier: 'personal', files: ['DocId'] };
   set(source);
   Object.assign(process.env, { CRAFT_DOC_TOKEN: 'token-fixture', CRAFT_DOC_CLIENT: 'client-fixture', CRAFT_DOC_OPEN: 'account-fixture' });
   assert.equal((await run('sources', 'doctor')).sources[0].status, 'configured_not_probed');
@@ -440,7 +440,7 @@ test('project-bound sources reject shared private storage, symlinks, aliases and
   }
   fs.writeFileSync(config, '{');
   assert.throws(() => sources(root), /invalid_document_json/);
-  const remote = { id: 'other', provider: 'http_object', scope: 'global', mode: 'read_only', tokenEnv: 'CRAFT_DOC_MISSING', files: ['safe.md'], endpoint: 'https://fixture.invalid/doc/' };
+  const remote = { id: 'other', provider: 'http_object', scope: 'global', tier: 'personal', mode: 'read_only', tokenEnv: 'CRAFT_DOC_MISSING', files: ['safe.md'], endpoint: 'https://fixture.invalid/doc/' };
   for (const bad of [{ endpoint: 'http://fixture.invalid/' }, { endpoint: 'https://fixture.invalid/?auth=extra' }, { files: ['../oops.md'] }, { tokenEnv: 'PATH' }]) {
     set({ ...remote, ...bad });
     assert.throws(() => sources(root));
@@ -466,7 +466,7 @@ test('an inaccessible or partial remote index never permits a write', async t =>
   save();
   process.env.CRAFT_DOC_FIXTURE = 'synthetic-only';
   for (const provider of ['http_object', 'webdav']) {
-    set({ id: 'remote', provider, endpoint: 'https://fixture.invalid/doc/', tokenEnv: 'CRAFT_DOC_FIXTURE', mode: 'mirror', scope: 'global', include: ['knowledge'] });
+    set({ id: 'remote', provider, endpoint: 'https://fixture.invalid/doc/', tokenEnv: 'CRAFT_DOC_FIXTURE', mode: 'mirror', scope: 'global', tier: 'personal', include: ['knowledge'] });
     for (const status of [403, 429, 503, 404, 200]) {
       const calls: string[] = [];
       const result = await runDocuments(['sync', 'apply', '--target', 'remote', '--plan', 'invalid', '--confirm-share'], root, async (_, init) => {

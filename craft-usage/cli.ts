@@ -8,6 +8,7 @@
  *   craft-usage trace [--days N] [--plugin all|craft-codebase|craft-super-code|craft-context|craft-datasec|craft-usage] [--root DIR] [--trace-dir DIR] [--json]
  *   craft-usage otel [--input records.json | --latest] [--days N] [--from ISO] [--to ISO] [--host all|claude|codex|antigravity] [--include-prompt]
  */
+import { summarizePressure } from './pressure.ts';
 import { outcomes, forecast, billing } from './outcomes.ts';
 import { deliveryBudget, reconcileTask } from './task.ts';
 import { findLatestSessionFile } from "./latest.ts";
@@ -122,6 +123,7 @@ export async function runCraftUsage(argv: readonly string[], env: Record<string,
   let root: string | undefined;
   let traceDir: string | undefined;
   let htmlPath: string | undefined;
+  let focus = false;
   let withGit = false;
   let enforceBudget = false;
   let json = false;
@@ -131,7 +133,7 @@ export async function runCraftUsage(argv: readonly string[], env: Record<string,
     if (arg === "--help" || arg === "-h") {
       return {
         exitCode: 0,
-        output: 'Usage: craft-usage [summary|trace|outcomes [DIR ...]|task ID [--links FILE] [--enforce-budget]|efficiency|report [--period day|week|month --from DATE --to DATE]|otel [--input FILE | --latest] [--include-prompt] [--from ISO] [--to ISO] [--days N]|diagnose|audit <session.jsonl|--latest>] [--days N] [--host all|claude|codex|antigravity] [--plugin all|craft-codebase|craft-super-code|craft-context|craft-datasec|craft-slim|craft-usage] [--root DIR] [--with-git] [--html FILE] [--json]',
+        output: 'Usage: craft-usage [summary|trace [--focus]|outcomes [DIR ...]|task ID [--links FILE] [--enforce-budget]|efficiency|report [--period day|week|month --from DATE --to DATE]|otel [--input FILE | --latest] [--include-prompt] [--from ISO] [--to ISO] [--days N]|diagnose|audit <session.jsonl|--latest>] [--days N] [--host all|claude|codex|antigravity] [--plugin all|craft-codebase|craft-super-code|craft-context|craft-datasec|craft-slim|craft-usage] [--root DIR] [--with-git] [--html FILE] [--json]',
       };
     } else if (!task && !periodReport && !otelExport && (arg === "summary" || arg === "trace" || arg === "audit")) {
       subcmd = arg;
@@ -172,6 +174,8 @@ export async function runCraftUsage(argv: readonly string[], env: Record<string,
       plugin = value as TracePlugin | "all";
     } else if (arg === "--root") {
       root = argv[++i] ?? "";
+    } else if (arg === "--focus" && subcmd==='trace') {
+      focus=true;
     } else if (arg === "--trace-dir") {
       traceDir = argv[++i] ?? "";
     } else if (arg === "--with-git") {
@@ -216,7 +220,27 @@ export async function runCraftUsage(argv: readonly string[], env: Record<string,
   }
 
   if (subcmd === "trace") {
-    const report = buildTraceHealthReport({ days, plugin, repoRoot: root ?? process.cwd(), traceDir });
+    const repoRoot=path.resolve(root || process.cwd());
+    const report = buildTraceHealthReport({ days, plugin, repoRoot, traceDir, host,
+      repoName: focus ? path.basename(repoRoot) : undefined });
+    if (focus) {
+      const names=['craft-context','craft-super-code','craft-codebase','craft-datasec','craft-slim','craft-usage'];
+      const rows=names.filter(name=>plugin==='all'||name===plugin).map(name=>{
+        const row=report.plugins.find(p=>p.plugin===name);
+        return {plugin:name,observed:Boolean(row),calls:row?.calls ?? null,errors:row?.outcomes.error ?? (row ? 0 : null),
+          p95_ms:row?.p95_ms ?? null,highlights:row?.highlights ?? null};
+      });
+      const ctx=rows.find(r=>r.plugin==='craft-context')?.highlights;
+      const notices=rows.filter(r=>r.errors).map(r=>r.plugin+' 有 '+r.errors+' 次异常，请先核对失败记录');
+      if (ctx && Number(ctx.measured_hooks)>0 && !ctx.shown_hooks)
+        notices.push('自动召回未展示条目。先用 craft-ctx pipeline --json 核对来源和范围，再用 recall-check 回放。');
+      if (ctx && Number(ctx.store_shown_hooks)>0 && !ctx.adoptions)
+        notices.push('有展示但未观察到采用。只在实际使用时绑定任务和 useId。');
+      const summary={scope:'repository_basename',host,days,observedEvents:report.total_events,plugins:rows,attention:notices.slice(0,3)};
+      return {exitCode:0,output:json ? JSON.stringify(summary,null,2) :
+        ['按目录名汇总，可能包含同名仓库。无记录不代表未启用。',...summary.attention,
+          ...rows.map(r=>r.plugin+' · '+(r.observed ? r.calls+' 次 · P95 '+r.p95_ms+' ms' : '未观测'))].join('\n')};
+    }
     return { exitCode: 0, output: json ? JSON.stringify(report, null, 2) : formatTraceHealthReport(report) };
   }
 
@@ -344,7 +368,9 @@ export async function runCraftUsage(argv: readonly string[], env: Record<string,
   const records = [...allCcRecords, ...agyUsage];
   const byModel = summarizeByModel(records, pricing);
   const costTotals = sumEstimatedUsd(byModel);
-  const estimateLabel = costTotals.total_est_usd === null ? "unpriced" : `$${costTotals.total_est_usd.toFixed(4)}`;
+  const estimateState = costTotals.total_est_usd === null ? 'unknown' : byModel.every(m => m.estimate_state === 'known') ? 'known' : 'partial';
+  const estimateLabel = costTotals.total_est_usd === null ? "unpriced" :
+    `$${costTotals.total_est_usd.toFixed(4)}${estimateState === 'partial' ? ' (partial)' : ''}`;
 
   const permissionDenied = [...logs.unavailable, ...agy.unavailable].filter((u) => /EPERM|EACCES|operation not permitted|permission denied/iu.test(u.reason));
 
@@ -356,7 +382,8 @@ export async function runCraftUsage(argv: readonly string[], env: Record<string,
     days,
     host,
     metering: summarizeMetering(records),
-    estimate_state: costTotals.total_est_usd === null ? 'unknown' : byModel.every(m => m.estimate_state === 'known') ? 'known' : 'partial',
+    pressure: summarizePressure(records),
+    estimate_state: estimateState,
     estimated_usd_total: costTotals.total_est_usd,
     unpriced_models: costTotals.unpriced_models,
     pricing_source: pricingSource,
@@ -417,6 +444,8 @@ export async function runCraftUsage(argv: readonly string[], env: Record<string,
 
   const lines = [
     `craft-usage (${days}d, host=${host}, est_usd=${estimateLabel})`,
+    `normalized input | observed=${fmtMetric(summary.metering.total_input_tokens.observed)} (${summary.metering.total_input_tokens.state}) | uncached=${fmtMetric(summary.metering.uncached_input_tokens.observed)} | cache read=${fmtMetric(summary.metering.cache_read_tokens.observed)}`,
+    `pressure | large inputs ≥150k: ${summary.pressure.largeInputs} (complete), ${summary.pressure.incompleteLargeInputs} (lower bound) | Codex turns ≥50 requests: ${summary.pressure.longTurns} (${summary.pressure.longTurnRequests} requests)`,
     `claude+codex | total: ${fmtTokens(summary.claude_codex.total)} | ctx: in=${fmtMetric(summary.claude_codex.craft_context.input_tokens)} cb: in=${fmtMetric(summary.claude_codex.craft_codebase.input_tokens)} sc: in=${fmtMetric(summary.claude_codex.craft_super_code.input_tokens)}`,
     `antigravity  | responses=${summary.antigravity.responses} | total: ${fmtTokens(summary.antigravity.total)} | ctx: in=${fmtMetric(summary.antigravity.craft_context.input_tokens)} cb: in=${fmtMetric(summary.antigravity.craft_codebase.input_tokens)} sc: in=${fmtMetric(summary.antigravity.craft_super_code.input_tokens)}`,
   ];

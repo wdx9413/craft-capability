@@ -275,7 +275,9 @@ export function decideSlimHook(payload, options = {}) {
   // Sensitive commands always use --no-save; other wrapped commands stay save-free unless opted in.
   const saveRawOptIn = String(env.CRAFT_SLIM_SAVE_RAW ?? "").trim() === "1";
   const noSaveFlag = analysis.noSave || !saveRawOptIn ? " --no-save" : "";
-  const slimCmd = `node "${slimBin}" --hint ${analysis.hint}${noSaveFlag} -- ${analysis.innerCommand}`;
+  const pct = payload.context_usage_pct;
+  const pressure = Number.isFinite(pct) && pct >= 70 ? ' --context-pressure' : '';
+  const slimCmd = `node "${slimBin}" --hint ${analysis.hint}${noSaveFlag}${pressure} -- ${analysis.innerCommand}`;
   const wrapped = analysis.cdPrefix ? `${analysis.cdPrefix} && ${slimCmd}` : slimCmd;
 
   if (isAntigravity) {

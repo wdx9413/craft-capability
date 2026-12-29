@@ -77,6 +77,16 @@ export function resolveCraftDataRoot(options = {}) {
   const preferred = options.dataDir
     || process.env.CRAFT_DATA_DIR
     || path.join(options.homeDir || os.homedir(), ".craft_data");
+  // Looking for active task state on a fresh host should not create an empty data root.
+  if (options.deferCreate) {
+    try {
+      if (!fs.lstatSync(preferred, { throwIfNoEntry: false })) {
+        const parent = path.dirname(preferred);
+        fs.accessSync(parent, fs.constants.W_OK | fs.constants.X_OK);
+        return path.join(fs.realpathSync(parent), path.basename(preferred));
+      }
+    } catch { /* preserve existing fallback selection */ }
+  }
   if (isWritableDir(preferred)) return fs.realpathSync(preferred);
   const fallback = path.join(os.tmpdir(), "craft-data");
   try { fs.mkdirSync(fallback, { recursive: true }); } catch { /* best-effort */ }

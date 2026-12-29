@@ -25,7 +25,7 @@ function fixture(t: TestContext, { history = true } = {}) {
     git('add','.gitignore');
     git('-c','user.name=Fixture','-c','user.email=test-local','-c','commit.gpgSign=false','commit','-qm','base');
   }
-  const config = { id:'brain', provider:'git', root:brain, scope:'global', mode:'curate', format:'personal_brain',
+  const config = { id:'brain', provider:'git', root:brain, tier:'personal', scope:'global', mode:'curate', format:'personal_brain',
     folder:'local/craft', publicFolder:'notes/craft', directoryTemplate:'{member}/{year}', include:['knowledge','experience','notes','memory'] };
   const set = (patch: object = {}) => fs.writeFileSync(path.join(data,'config/context-sources.json'), JSON.stringify({ sources: [{ ...config, ...patch }] }), { mode:0o600 });
   const note = { key:'orchid', title:'兰花复查', tags:['观察'], member:'experience', created:'2026-12-27', due:'2027-01-31',

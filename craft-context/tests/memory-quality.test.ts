@@ -159,6 +159,9 @@ test('retrieval alone is not display and host sessions share task-level adoption
   store.search('birch', { taskId: 'lookup' });
   assert.equal(store.effect(id)?.displayed, 0);
   process.env.SC_TASK_ID = 'one';
+  process.env.SC_SESSION_ID = 'shared';
+  assert.deepEqual(store.hookBinding('foreign','codex'),{task:undefined,capture:false});
+  assert.deepEqual(store.hookBinding('shared','codex'),{task:'one',capture:true});
   for (const host of ['claude', 'codex', 'antigravity']) {
     const payload = { prompt: 'birch', lastUserInput: 'birch', session_id: 'shared', cwd: root };
     assert.match(JSON.stringify(handleContextHookPayload(payload, undefined, host)), /birch/);

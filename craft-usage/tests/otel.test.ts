@@ -27,10 +27,15 @@ test('OTLP keeps real measured intervals, explicit parent context and provider w
   assert.equal(requestTiming({ at, endedAt: at }).kind, 'snapshot');
   for (const bad of [{ traceId: '0'.repeat(32) }, { parentSpanId: spanId }, { durationMs: -1 }, { provider: 'secret data' },
     { startedAt, endedAt: at }, { startedAt: at, endedAt: startedAt }, { attribution: { task: 't', retry: -1 } },
+    { inputKind: 'separate' }, { host: 'antigravity', inputKind: 'wrong' },
     { outputKind: 'visible' }, { host: 'antigravity', outputKind: 'wrong' }]) {
     assert.throws(() => parseOtelRecords([{ ...row, ...bad }]));
   }
   assert.throws(() => parseOtelRecords([row, { ...row, durationMs: 10 }]), /Conflicting/);
+  const planner = {...row, host:'antigravity', inputKind:'separate', usage:{...row.usage,cache_write_tokens:0}};
+  const span = JSON.parse(serializeOtel(parseOtelRecords([planner]))).resourceSpans[0].scopeSpans[0].spans[0];
+  assert.equal(attrs(span)['gen_ai.usage.input_tokens'].intValue,'11');
+  assert.throws(()=>parseOtelRecords([planner,{...planner,inputKind:undefined}]),/Conflicting/);
   const [gemini] = parseOtelRecords([{ ...row, host: 'antigravity', outputKind: 'visible', durationMs: undefined,
     startedAt, endedAt: at, provider: undefined, model: 'gemini-2.5-pro' }]);
   const geminiSpan = JSON.parse(serializeOtel([gemini])).resourceSpans[0].scopeSpans[0].spans[0];

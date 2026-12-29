@@ -45,7 +45,7 @@ test('events respect binding, tool choice, denial and compaction', (t) => {
   const submit = 'UserPromptSubmit';
   const ask = () => fire(submit, { prompt: '修复代码' }).hookSpecificOutput.additionalContext;
   assert.match(ask(), /call/u);
-  assert.doesNotMatch(ask(), /call/u);
+  assert.deepEqual(fire(submit, { prompt:'修复代码' }), {}); // suppress identical routine routing too
   fire('PostCompact', {});
   assert.match(ask(), /call/u);
   const check = (s, vars, signals = {}) => notice(root, s, 'failure', signals, vars);
@@ -67,6 +67,9 @@ test('only correction category persists, delivery refreshes scoped facts and blo
   const { root, task, fire, env } = workspace(t);
   const dir = getTaskDir(root, task.taskId);
   const correction = fire('UserPromptSubmit', { prompt: '更正：预发分支 privateMarker' });
+  const high = fire('UserPromptSubmit', { prompt: '更正：预发分支 privateMarker', context_usage_pct:88 },
+    {env:{...env,SC_ROLLOVER_MODE:'off'}});
+  assert.match(high.hookSpecificOutput.additionalContext,/纠正/u);
   assert.match(correction.hookSpecificOutput.additionalContext, /纠正/u);
   assert.doesNotMatch(fs.readFileSync(path.join(dir, 'correction.json'), 'utf8'), /privateMarker/u);
   const run = () => runDelivery(root, task.taskId);

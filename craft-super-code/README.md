@@ -9,6 +9,12 @@
 
 两种模式共用验证和评审标准，按实际变更补充检查。合并和发布须有明确授权。
 
+## 长任务提醒
+
+宿主同时提供会话、轮次和调用标识时，单轮累计 50 次常规工具成功回调后提示一次。失败、编辑、分支切换和待交接通知走原有处理逻辑。提醒不暂停任务，不替代验收。设置 `SC_TURN_CHECKPOINT=off` 可关闭。计数保存在 `$XDG_STATE_HOME/craft/turn-checkpoints`（默认 `~/.local/state/craft/turn-checkpoints`），只写标识摘要和提示标记，不记录命令或返回正文。
+
+当宿主明确给出上下文使用率达到 70% 时，craft-context 每次最多召回一条完整记录，限制在 800 字符内。craft-slim 对符合改写条件的命令使用已有的高占用压缩策略。未提供使用率时采用原预算。
+
 ## 命令确认与写入范围
 
 下载、管道解析、单个临时或构建目录清理、恢复单个现有普通文件由宿主处理。复合命令中的其他操作仍逐段检查。执行下载内容的风险由调用方判断。
@@ -93,7 +99,13 @@ Go / Rust 目前只做额外探测，不属于承诺范围。
 
 「准备交接」保存快照并展示选项。「换个会话继续」刷新快照后直接请求新会话，无需再次确认。新会话保留启动工作区，只恢复当前任务明确涉及的目录。普通新会话默认忽略共享交接索引。宿主提供原生选项和创建能力时优先使用，缺少能力时回退到文字或命令。前台聚焦由客户端决定。
 
-默认在第 3 次压缩后建议交接。可设置 SC_ROLLOVER_AFTER（1 至 999），继续后再压缩 2 次才提醒。计数跟随会话，不随工作目录或分支变化。压缩后占用仍达 75% 时可提前提醒。无压缩事件时按 40 轮估算。Codex 和 Claude Code 通过后续 PostToolUse 或 UserPromptSubmit 请求 Agent 在安全停顿点准备，若直接到 Stop 则输出文字提示。Antigravity 用 PreInvocation 提醒。SC_CONTEXT_MONITOR=off 可关闭提醒。
+有占用数据时，默认 60% 提醒整理进度，75% 请求同任务交接。也可由第 3 次压缩或无压缩时 40 轮触发。Stop 只作提示。SC_ROLLOVER_AFTER 调整压缩次数。SC_ROLLOVER_MODE 优先于任务、项目和用户配置。配置在 `$XDG_STATE_HOME/craft/rollover/policy.json`，默认状态目录为 `~/.local/state`。
+
+```json
+{"mode":"auto","maxAutomaticHandoffs":3,"projects":{"/absolute/worktree":{"mode":"confirm","tasks":{"demo":{"mode":"suggest"}}}}}
+```
+
+auto 在宿主允许时自动请求接续，confirm 先确认，suggest 只提醒，off 关闭策略触发。配置损坏、进度不变或达到连续次数上限时回到确认。手动交接仍可用。自动票据 30 分钟有效，凭来源会话绑定目标回执，目标会话核验工作区和租约后才能接管。只有接管成功才提供打开动作，按钮、前台聚焦及创建权限由宿主决定。具体命令见 [交接技能](plugin-skills/craft-rollover/SKILL.md)。
 
 ## 目录
 

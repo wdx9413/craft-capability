@@ -50,6 +50,7 @@ import { fitUntrustedBlocks } from './recall.ts';
 import { readEnvProfile, resetEnvProfile } from "../shared/project-anchor.mjs";
 import type { ConceptKind } from "craft-common-ontology";
 
+import { checkRecall } from './recall-check.ts';
 import { collect } from './collect.ts';
 import { runDocuments } from './document-sources.ts';
 
@@ -70,7 +71,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
   if (!cmd || cmd === "--help" || cmd === "-h") {
     return {
       exitCode: 0,
-      output: 'Usage: craft-ctx <collect [--apply] < batch.json|env|sync-hosts|review-unattributed|profile|review|audit-docs|search|show|upsert|note|suggest|visibility|use|resolve-use|feedback|distill|promote|effect|history|revoke|forget|check|maintain|migrate|migrate-project|learn|reconcile|review-rule|recheck|health|conflicts|workflow|rebind|explain|export|backup|import|restore|quality|sources|sync|publish|curate|documents-git> [options] [search --semantic] [--valid-from ISO]\n' +
+      output: 'Usage: craft-ctx <collect [--apply] < batch.json|env|sync-hosts|review-unattributed|profile|review|audit-docs|search|show|upsert|note|suggest|visibility|use|resolve-use|feedback|distill|promote|effect|history|revoke|forget|check|maintain|migrate|migrate-project|learn|reconcile|review-rule|recheck|health|conflicts|workflow|rebind|explain|export|backup|import|restore|pipeline|recall-check|quality|sources|sync|publish|curate|documents-git> [options] [search --semantic] [--valid-from ISO]\n' +
         'sources list|doctor|boundary-check [--source ID] · search QUERY --source ID · quality --id ID [--revision N]\n' +
         'sync plan|status|conflicts|apply --target ID [--initialize] [--prune] [--plan DIGEST --confirm-share]\n' +
         'restore plan|apply --source ID [--plan DIGEST --confirm-import] [--confirm-forget]\n' +
@@ -222,7 +223,10 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
   const taskMetric: Record<string,string> = taskId ? {
     task_hash: createHash("sha256").update(JSON.stringify([path.resolve(root), taskId])).digest("hex").slice(0, 24),
   } : {};
+  if (scopeTier !== undefined && !['local','team','global'].includes(scopeTier))
+    return {exitCode:2,output:'Invalid scope'};
   const store = new CraftContextStore(root, { globalDir });
+  if (cmd === 'pipeline') return {exitCode:0,output:JSON.stringify(store.pipeline(),null,2)};
   if (cmd === 'quality') {
     if (!id || (revision !== undefined && (!Number.isSafeInteger(revision) || revision < 1))) return { exitCode: 2, output: 'Expected --id ID [--revision N]' };
     const result = store.quality(id, revision);
@@ -374,6 +378,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
     const resolvedScopeTag = resolvedSubject === "device" ? `device/${process.platform}` : (scopeTag || store.defaultRepoScope);
     const resolvedAction = (actionRaw ?? "create") as "create" | "update" | "supersede";
     const resolvedTier: ContextScopeTier = scopeTier ?? "local";
+    if (resolvedTier === 'global' && !confirmedByUser) return {exitCode:2,output:'Explicit --confirm-user required for global content'};
     if (resolvedTier === 'team' && !confirmShare) return {exitCode:2,output:'Explicit --confirm-share required'};
     if (!isNote && member === 'memory' && !draft && !confirmedByUser && !(taskId && (expiresAt || /这次|暂时|本次|仅本轮/.test(summary + boundary))))
       return {exitCode:2,output:'Explicit --confirm-user required for durable memory'};
@@ -552,6 +557,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
   if (cmd === "promote" || (cmd === "distill" && candidateId)) {
     const resolvedAction = actionRaw ? (actionRaw as "create" | "update" | "supersede") : undefined;
     const res = store.promote({
+      confirmedByUser,
       candidateId: candidateId || undefined,
       entryId: !candidateId ? (id || positional[0] || undefined) : undefined,
       scopeTier,
@@ -762,7 +768,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
 
 const invokedDirectly = Boolean(process.argv[1]) && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
 if (invokedDirectly) {
-  if (process.argv[2] === 'collect') {
+  if (process.argv[2] === 'collect' || process.argv[2] === 'recall-check') {
     try {
       if (process.argv.length > 4 || (process.argv[3] && process.argv[3] !== '--apply')) throw Error();
       let input = '';
@@ -771,11 +777,18 @@ if (invokedDirectly) {
         input += chunk;
         if (input.length > 65536) throw Error();
       }
-      const result = collect(input, process.argv[3] === '--apply', process.cwd(), runCraftCtx);
-      console.log(JSON.stringify(result));
-      if (result.mode === 'stopped') process.exitCode = 1;
+      if (process.argv[2] === 'recall-check') {
+        if (process.argv.length !== 3) throw Error();
+        const result = checkRecall(new CraftContextStore(process.cwd()),JSON.parse(input));
+        console.log(JSON.stringify(result));
+        if (result.failed.length) process.exitCode = 1;
+      } else {
+        const result = collect(input, process.argv[3] === '--apply', process.cwd(), runCraftCtx);
+        console.log(JSON.stringify(result));
+        if (result.mode === 'stopped') process.exitCode = 1;
+      }
     } catch {
-      console.error('collect: invalid or unsafe input, or store unavailable. Check drafts before retrying.');
+      console.error(process.argv[2]+': invalid or unsafe input, or store unavailable. Check drafts before retrying.');
       process.exitCode = 2;
     }
   } else {

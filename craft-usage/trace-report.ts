@@ -86,6 +86,8 @@ function summarizeHighlights(plugin: TracePlugin, events: readonly TraceEvent[])
   }
   if (plugin === "craft-context") {
     const recalls = events.filter((e) => e.cmd === "search" || e.cmd === "hook-recall");
+    const hooks = recalls.filter(e=>e.cmd==='hook-recall');
+    const measured = hooks.filter(e=>typeof e.metrics.displayed_count==='number');
     const recallHits = recalls.filter((e) => numMetric(e, "hit_count") > 0).length;
     const feedbacks = events.filter((e) => e.cmd === "feedback" && e.outcome !== "skipped");
     const staleDemotions = feedbacks.reduce((acc, e) => acc + numMetric(e, "demoted_stale"), 0);
@@ -95,13 +97,23 @@ function summarizeHighlights(plugin: TracePlugin, events: readonly TraceEvent[])
     const conflicts = upserts.reduce((acc, e) => acc + numMetric(e, "conflict_count"), 0);
     return {
       recalls: recalls.length,
+      automatic: hooks.length,
+      measured_hooks: measured.length,
+      shown_hooks: measured.filter(e=>numMetric(e,'displayed_count')>0 || numMetric(e,'host_hit_count')>0).length,
+      store_shown_hooks: measured.filter(e=>numMetric(e,'displayed_count')>0).length,
+      host_shown_hooks: measured.filter(e=>numMetric(e,'host_hit_count')>0).length,
+      bound_hooks: hooks.filter(e=>e.metrics.task_bound===true).length,
+      unknown_binding: hooks.filter(e=>typeof e.metrics.task_bound!=='boolean').length,
+      ...Object.fromEntries(['no_active','out_of_scope','needs_review','seen','no_match','filtered','unavailable']
+        .map(stage=>['miss_'+stage,hooks.filter(e=>e.metrics.recall_stage===stage).length])),
       adoptions: events.filter(e=>e.cmd==="use" && e.outcome==="ok").length,
       effective: feedbacks.filter(e=>e.metrics.feedback_outcome==="hit" && e.outcome==="ok").length,
       misleading: feedbacks.filter(e=>e.metrics.feedback_outcome==="misleading").length,
       unknown: feedbacks.filter(e=>e.metrics.feedback_outcome==="unknown").length,
       recall_hit_rate: recalls.length ? `${Math.round((recallHits / recalls.length) * 100)}%` : "n/a",
       feedbacks: feedbacks.length,
-      feedback_closure_rate: recallHits ? `${Math.min(100, Math.round((feedbacks.length / recallHits) * 100))}%` : "n/a",
+      // Unlinked event counts cannot establish a conversion rate. Use craft-ctx quality for bound evidence.
+      feedback_closure_rate: 'n/a',
       stale_demotions: staleDemotions,
       redline_rejects: redlineRejects,
       dup_blocks: dupBlocks,
@@ -179,6 +191,8 @@ export function buildTraceHealthReport(options: {
   readonly repoRoot?: string;
   readonly traceDir?: string;
   readonly nowMs?: number;
+  readonly repoName?: string;
+  readonly host?: string;
 } = {}): TraceHealthReport {
   const days = Math.max(1, options.days ?? 7);
   const rawEvents = readTraces({
@@ -189,7 +203,9 @@ export function buildTraceHealthReport(options: {
     nowMs: options.nowMs,
   });
 
-  const events = options.plugin === "craft-slim" ? rawEvents.filter(e => String(e.plugin) === "craft-slim") : rawEvents;
+  const events = rawEvents.filter(e=>(options.plugin !== 'craft-slim' || String(e.plugin)==='craft-slim')
+    && (!options.repoName || options.repoName===e.repo)
+    && (!options.host || options.host==='all' || options.host===e.host));
   const byPlugin = new Map<TracePlugin, TraceEvent[]>();
   for (const e of events) {
     const list = byPlugin.get(e.plugin) ?? [];

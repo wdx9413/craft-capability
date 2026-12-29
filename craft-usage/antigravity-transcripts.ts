@@ -9,6 +9,7 @@
  *      `cache_read_tokens`, `cache_write_tokens`, `reasoning_tokens`, `created_at`),
  *   2) Nested `usage` / `usageMetadata` and `timestamp` / `at` fixtures.
  */
+import { privateKey } from './request-metadata.ts';
 import { taskMetadata } from './transcripts.ts';
 import { readdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -69,7 +70,7 @@ function asNum(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
-function extractUsage(raw: Record<string, unknown>): Pick<UsageRecord, 'usage' | 'outputKind'> | null {
+function extractUsage(raw: Record<string, unknown>): Pick<UsageRecord, 'usage' | 'inputKind' | 'outputKind'> | null {
   const nested = (raw.usage && typeof raw.usage === "object" ? raw.usage : raw.usageMetadata) as Record<string, unknown> | undefined;
   const src = nested && typeof nested === "object" ? nested : raw;
   const inputTokens = asNum(src.input_tokens ?? src.promptTokenCount);
@@ -85,6 +86,11 @@ function extractUsage(raw: Record<string, unknown>): Pick<UsageRecord, 'usage' |
     ...(reasoningTokens !== undefined ? { reasoning_tokens: reasoningTokens } : {}),
   };
   if (!Object.keys(usage).length) return null;
+  // Flat planner counters report fresh input alongside cache reads. Gemini
+  // usageMetadata.promptTokenCount already contains cachedContentTokenCount.
+  if (src === raw && (raw.type === 'PLANNER_RESPONSE' || raw.type === 'CHECKPOINT') && raw.input_tokens != null) {
+    return { usage, inputKind: 'separate' };
+  }
   return src.output_tokens == null && src.candidatesTokenCount != null ? { usage, outputKind: 'visible' } : { usage };
 }
 
@@ -150,6 +156,7 @@ export function parseAntigravityLines(lines: readonly string[], conversationId =
           model,
           ...usage,
           ...taskMetadata(obj),
+          ...(conversationId && { sessionKey: privateKey(conversationId) }),
           ...(bucket ? { plugin: bucket, plugins: [bucket] } : {}),
         });
       }

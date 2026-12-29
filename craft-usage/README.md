@@ -2,6 +2,18 @@
 
 summary 按宿主和模型汇总。trace --plugin craft-slim 计算含页脚的净节省，字符换算仅为估计。audit --latest [--host codex|claude|antigravity|all] [--root DIR] 根据会话头尾的事件时间选择文件，没有时间时回退到修改时间。`otel --input records.json` 或 `otel --latest [--days N]` 将 OTel GenAI 的 OTLP/HTTP JSON 写到标准输出。
 
+## 哪件事需要处理
+
+在目标目录运行 `craft-usage trace --focus --host codex --days 7`。可换为 claude 或 antigravity，加 `--json` 查看六个插件的测量数和缺失项。只显示前三个异常提示。按目录名筛选，可能混入同名目录和测试。无记录不能证明插件未启用或保护生效。只有宿主记忆展示时不会提示绑定项目经验。展示、采用、反馈不能用无关联的计数相除。
+
+## 定位长会话
+
+Codex 同时读取活动和归档目录，按响应身份去重。缺少完整输入计量时，`incompleteLargeInputs` 单列已知分量之和达到 15 万的请求，不混入完整计数。
+
+运行 `craft-usage summary --days 7 --json`。优先看 `pressure.hosts` 的分端计量。Codex 输入已含缓存读取，Claude 和 Antigravity 顶层 PLANNER_RESPONSE、CHECKPOINT 分列输入与缓存，Gemini usageMetadata 的 promptTokenCount 已含缓存。缺项时只使用 observed 作为已知下界，value 为 null。原始字段保留用于排查，不可跨端直接求和或换算成订阅额度。
+
+`pressure.sessions` 按已观察输入列出前十个会话文件，用匿名标识和首个请求时间定位。`largeInputs` 只统计总输入完整且达到 15 万的请求，分母为 measuredInputs。`longTurns` 只统计有轮次标识且至少 50 次请求的 Codex 轮次。associatedRequests 是可能重叠的插件关联请求数，不代表插件自身的额外费用。排查本机后台任务时对照运行时段和模型，不根据文件名推断任务归属。
+
 # @craft/capability-usage
 
 只读的宿主 token 用量统计能力包：从 Claude Code 与 Codex 的本地日志计算三类口径。

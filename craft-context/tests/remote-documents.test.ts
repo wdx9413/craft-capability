@@ -68,7 +68,7 @@ for (const mode of ['success','denied','nonempty','lost-create','lost-write','ed
 
 test('WebDAV explicit discovery accepts direct children only and resumes a bounded change feed', async t=>{
   const { set,run }=fixture(t);
-  const configure=(discovery:string)=>set({provider:'webdav',mode:'read_only',scope:'global',endpoint:'https://fixture.invalid/notes/',discovery});
+  const configure=(discovery:string)=>set({provider:'webdav',mode:'read_only',scope:'global',tier:'personal',endpoint:'https://fixture.invalid/notes/',discovery});
   const seen:string[]=[];
   const entry=(name:string,status:number)=>`<D:response><D:href>${name}</D:href><D:status>HTTP/1.1 ${status} Test</D:status></D:response>`;
   let body=entry('/notes/',200)+entry('/notes/guide%20one.md',200)+entry('/notes/other.jpg',200);

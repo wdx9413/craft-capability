@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Manual rollover prepares an isolated snapshot. Only explicit --launch may call Antigravity.
-import { sessionWorkspace, inventory, issue, accept, ticketStatus, rolloverPath } from './lib/rollover.mjs';
+import { automaticPlan } from './lib/rollover-policy.mjs';
+import { sessionWorkspace, inventory, issue, accept, ticketStatus, bindDestination, rolloverPath } from './lib/rollover.mjs';
 import { randomUUID } from 'node:crypto';
 import { atomic, digest } from './lib/worktree-snapshot.mjs';
 import { currentTaskId, registry, checkOwner } from './lib/continuity.mjs';
@@ -75,7 +76,11 @@ export function parseRolloverArgs(argv) {
     if (arg === "--root") args.root = argv[++i];
     else if (arg === "--workspace") args.workspace = argv[++i];
     else if (arg === "--status") args.status = argv[++i] || "invalid";
+    else if (arg === '--bind') args.bind = argv[++i] || 'invalid';
+    else if (arg === '--destination') args.destination = argv[++i];
+    else if (arg === '--confirm-user') args.confirmUser = true;
     else if (arg === "--accept") args.accept = argv[++i] || 'invalid';
+    else if (arg === '--automatic') args.automatic = true;
     else if (arg === "--reason") args.reason = argv[++i];
     else if (arg === "--host") args.host = argv[++i] || "";
     else if (arg === "--from-session") args.fromSession = argv[++i] || "";
@@ -166,6 +171,10 @@ export async function runRollover(options, deps = {}) {
     if (options.launch) throw Error('--launch cannot start a human takeover; the person runs the checklist themselves');
     if (options.model) throw Error('--model is not applicable to a human takeover');
   }
+  if ([options.bind,options.accept,options.status].filter(Boolean).length>1 ||
+      (options.bind || options.accept || options.status) && (options.launch || options.automatic || options.dryRun))
+    throw Error('Invalid accept mode or ticket operation');
+  if (options.bind) return bindDestination(env,options.bind,options.destination,options.confirmUser);
   if (options.status) return ticketStatus(env, options.status);
   if (options.accept) {
     if (options.dryRun || options.brief) throw Error('Invalid accept mode');
@@ -235,6 +244,23 @@ export async function runRollover(options, deps = {}) {
   const handoffDir = path.join(resolveProjectAnchor(workspaceRoot).worktreeDir, "handoff", scope);
   const relPath = rolloverPath(workspaceRoot, path.join(handoffDir, `${ticket}.md`));
   const hasLease = Boolean(taskId || repositories.some(r => r.taskId || r.readOnlyLease));
+  const currentHost = env.CODEX_THREAD_ID ? 'codex' : env.ANTIGRAVITY_CONVERSATION_ID ? 'antigravity' :
+    env.CLAUDE_SESSION_ID ? 'claude' : undefined;
+  const owner = {codex:env.CODEX_THREAD_ID,claude:env.CLAUDE_SESSION_ID,antigravity:env.ANTIGRAVITY_CONVERSATION_ID}[targetHost];
+  const hasGoal = typeof data.goal === 'string' && data.goal.trim();
+  const hasNext = list(data.next).some(step=>typeof step === 'string' && step.trim());
+  const progress = hasGoal && hasNext ? digest(JSON.stringify([data.done ?? [],repositories.map(r=>[r.headSha,r.diff])])) : '';
+  const plan = options.automatic && automaticPlan(env,activeRoot,sourceSession,state.taskId || taskId,progress);
+  if (plan && (plan.mode === 'off' || plan.mode === 'suggest')) {
+    return {exitCode:0,ok:true,mode:plan.mode,reason:plan.reason};
+  }
+  if (plan && (options.archiveSource || options.model || targetHost === HUMAN_HOST || currentHost !== targetHost || owner !== sourceSession ||
+      !hasGoal || !hasNext || options.markdown || options.markdownFile ||
+      state.stale || state.task?.deliveryStatus === 'completed' || state.task?.action === 'READY' ||
+      data.busy || data.awaitingApproval || data.finished || data.fresh || observed.length)) {
+    return {exitCode:0,ok:true,mode:'deferred',reason:'unsafe_or_unavailable'};
+  }
+  const chain = plan?.mode === 'auto' ? plan : undefined;
   let promptText = hasLease
     ? buildRolloverPrompt(relPath, sourceSession) +
       `\n先只读检查。使用 craft-rollover 在原工作区执行 craft-handoff rollover --accept ${ticket} --from-session 新会话实际ID --json。成功后按返回的 activeRoot 和 repositories 复核并继续，失败停止写入。交接不增加授权。`
@@ -243,6 +269,10 @@ export async function runRollover(options, deps = {}) {
     const notice = '\n返回列表中带 readOnlyLease 的子仓仅供只读核对，未移交旧任务，不可续写。';
     promptText += notice;
     content += notice + '\n';
+  }
+  if (plan) {
+    promptText = '只读开始。请在原工作区用 craft-handoff rollover --accept '+ticket+
+      ' --host '+targetHost+' --from-session 当前真实会话ID --json 接管。如启动回执尚未绑定，短暂等待后重试一次，仍失败停止。后续工具沿用返回的 contextTaskId 作 --task。按返回的 handoffPath 读取交接，核对 activeRoot、分支、差异和授权，复用证据后继续 Next。交接不增加授权。';
   }
   const forHuman = targetHost === HUMAN_HOST;
   const resumeCommands = forHuman ? {} : buildResumeCommands(promptText, options.model);
@@ -268,9 +298,22 @@ export async function runRollover(options, deps = {}) {
   const file = relPath;
   atomic(file, content);
   if (fs.readFileSync(file, 'utf8') !== content) throw Error('Handoff readback failed');
-  const context = { title, workspaceRoot, activeRoot, repositories, ticket };
-  issue(env, ticket, { ...context, sourceSession, handoffPath: relPath, hash: digest(content) });
-  if (options.launch && targetHost === 'antigravity' && antigravityReady && !hasLease) {
+  const context = { title, workspaceRoot, activeRoot, repositories, ticket,
+    contextTaskId:state.taskId || taskId || undefined,
+    ...(plan && {targetHost,chain,policy:plan.mode,reason:plan.reason,
+      action:chain && targetHost === 'codex' ? 'request_native_thread' : 'confirm',
+      choices:['换个会话继续','继续当前会话','查看交接详情']}) };
+  issue(env, ticket, { ...context, targetHost, sourceSession, handoffPath: relPath, hash: digest(content) });
+  if (chain && targetHost === 'codex' && deps.createThread && options.launch) {
+    try {
+      const result = await deps.createThread({title,prompt:promptText});
+      if (!result?.id) throw Error('No thread receipt');
+      return {...context,...bindDestination(env,ticket,result.id)};
+    } catch {
+      return {exitCode:1,ok:false,mode:'launch_unknown',ticket,message:'Check --status before retrying'};
+    }
+  }
+  if (options.launch && (!plan || chain) && targetHost === 'antigravity' && antigravityReady && !hasLease) {
     const mergedTags = [...new Set(["handoff-rollover", ...(Array.isArray(options.tags) ? options.tags : [])])];
     const body = {
       title,
@@ -294,6 +337,7 @@ export async function runRollover(options, deps = {}) {
       const conversationId = response?.conversation?.id || response?.conversation?.conversationId || '';
       if (!conversationId) throw Error('Missing conversation ID');
       const conversationLink = `conversation://${conversationId}`;
+      if (chain) return {...context,...bindDestination(env,ticket,conversationId,true)};
       let sourceArchived = false;
       if (options.archiveSource && sourceSession) {
         try {
@@ -314,17 +358,18 @@ export async function runRollover(options, deps = {}) {
       recordTrace({ plugin: "craft-super-code", cmd: "handoff-rollover", host: "antigravity", outcome: "ok", durationMs: performance.now() - started, repoRoot: root, metrics: { mode: "antigravity_created", conversation_id: conversationId, source_archived: sourceArchived } }, { env });
       return { exitCode: 0, ok: true, mode: "antigravity_created", ...context, handoffPath: relPath, sourceSession, sourceArchived, conversationId, conversationLink, prompt: promptText, resumeCommands };
     } catch (err) {
+      if (chain) return {exitCode:1,ok:false,mode:'launch_unknown',ticket,message:'Check --status before retrying'};
       const fallbackReason = err instanceof Error ? err.message : String(err);
       recordTrace({ plugin: "craft-super-code", cmd: "handoff-rollover", host: "antigravity", outcome: "skipped", durationMs: performance.now() - started, repoRoot: root, metrics: { mode: "manual_resume", fallback: fallbackReason } }, { env });
       return { exitCode: 0, ok: true, mode: 'manual_resume', ...context, targetHost, command: resumeCommands[targetHost], handoffPath: relPath, sourceSession, fallbackReason, prompt: promptText, resumeCommands };
     }
   }
 
-  recordTrace({ plugin: "craft-super-code", cmd: "handoff-rollover", host: targetHost, outcome: "ok", durationMs: performance.now() - started, repoRoot: root, metrics: { mode: forHuman ? "human_takeover" : "manual_resume", target_host: targetHost } }, { env });
+  recordTrace({ plugin: "craft-super-code", cmd: "handoff-rollover", host: targetHost, outcome: "ok", durationMs: performance.now() - started, repoRoot: root, metrics: { mode: forHuman ? 'human_takeover' : plan ? 'prepared' : 'manual_resume', target_host: targetHost } }, { env });
   return {
     exitCode: 0,
     ok: true,
-    mode: forHuman ? "human_takeover" : "manual_resume",
+    mode: forHuman ? 'human_takeover' : plan ? 'prepared' : 'manual_resume',
     ...context,
     targetHost,
     command: resumeCommands[targetHost],
@@ -341,7 +386,7 @@ const HOST_USAGE = "[--host auto|antigravity|claude|codex|human]";
 export async function main(argv = process.argv.slice(2), deps = {}) {
   const [cmd, ...rest] = argv;
   if (!cmd || cmd === "--help" || cmd === "-h") {
-    process.stdout.write(`Usage: craft-handoff <generate|validate|resume|clear|brief|rollover> [--root DIR] [--workspace DIR] [--accept TICKET|--status TICKET] [--reason REASON] ${HOST_USAGE} [--from-session ID] [--title TEXT] [--model MODEL] [--data JSON] [--launch] [--dry-run] [--json]\n`);
+    process.stdout.write(`Usage: craft-handoff <generate|validate|resume|clear|brief|rollover> [--root DIR] [--workspace DIR] [--accept TICKET|--status TICKET|--bind TICKET --destination ID [--confirm-user]] [--automatic] [--reason REASON] ${HOST_USAGE} [--from-session ID] [--title TEXT] [--model MODEL] [--data JSON] [--launch] [--dry-run] [--json]\n`);
     return 0;
   }
   if (PASSTHROUGH_COMMANDS.has(cmd)) {
@@ -360,7 +405,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     return 2;
   }
   if (options.help) {
-    process.stdout.write(`Usage: craft-handoff rollover [--root DIR] [--workspace DIR] [--accept TICKET|--status TICKET] [--reason manual] ${HOST_USAGE} [--from-session ID] [--title TEXT] [--model MODEL] [--data JSON] [--launch] [--dry-run] [--json]\n`);
+    process.stdout.write(`Usage: craft-handoff rollover [--root DIR] [--workspace DIR] [--accept TICKET|--status TICKET|--bind TICKET --destination ID [--confirm-user]] [--automatic] [--reason manual] ${HOST_USAGE} [--from-session ID] [--title TEXT] [--model MODEL] [--data JSON] [--launch] [--dry-run] [--json]\n`);
     return 0;
   }
   let result;
@@ -373,7 +418,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   } else if (!result.ok) {
     process.stderr.write(result.message + '\n');
-  } else if (options.accept || options.status) {
+  } else if (options.accept || options.status || options.automatic) {
     process.stdout.write(JSON.stringify(result) + "\n");
   } else if (options.brief) {
     process.stdout.write(result.content);

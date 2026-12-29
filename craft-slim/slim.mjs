@@ -1393,6 +1393,7 @@ export function parseSlimArgs(argv) {
     if (tok === '--failures') args.failures = true;
     else if (tok === '--strategy' || tok === '--policy') args.strategy = resolveStrategy(argv[++i] ?? '');
     else if (tok === '--cluster') args.cluster = positiveLimit(Number(argv[++i]));
+    else if (tok === '--context-pressure') args.contextUsagePct = 70;
     else if (tok === '--retry') args.retry = true;
     else if (tok === '--hint') args.hint = argv[++i] || '';
     else if (tok === "--max-lines") args.maxLines = Number(argv[++i]);

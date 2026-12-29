@@ -243,6 +243,7 @@ Invoke the bundled CLI from \`<plugin_root>/bin/craft-cb.mjs\` (\`\${CLAUDE_PLUG
       { file: "write-guard-core.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "hooks", "write-guard.mjs") },
       { file: "stop-gate-core.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "hooks", "stop-gate.mjs") },
       { file: "quality-gate.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "hooks", "quality-gate.mjs") },
+      { file: "turn-checkpoint.mjs", entry: path.join(CAP_ROOT, "craft-super-code/hooks/turn-checkpoint.mjs") },
       { file: "context-monitor-core.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "hooks", "context-monitor.mjs") },
       { file: "subagent-stop.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "hooks", "subagent-stop.mjs") },
       { dir: "scripts", file: "handoff.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "scripts", "handoff.mjs") },
@@ -370,17 +371,20 @@ Invoke the bundled CLI from \`<plugin_root>/bin/craft-cb.mjs\` (\`\${CLAUDE_PLUG
     claudeHooks: {
       hooks: {
         SessionStart: [{ hooks: [{ type: "command", command: "node \"${CLAUDE_PLUGIN_ROOT}/bin/craft-ctx-hook.mjs\" claude", timeout: 5 }] }],
+        Stop: [{ hooks: [{ type: "command", command: "node \"${CLAUDE_PLUGIN_ROOT}/bin/craft-ctx-hook.mjs\" claude", timeout: 5 }] }],
         UserPromptSubmit: [{ hooks: [{ type: "command", command: "node \"${CLAUDE_PLUGIN_ROOT}/bin/craft-ctx-hook.mjs\" claude", timeout: 5 }] }],
       },
     },
     codexHooks: {
       hooks: {
         SessionStart: [{ hooks: [{ type: "command", command: "node \"${PLUGIN_ROOT}/bin/craft-ctx-hook.mjs\" codex", timeout: 5 }] }],
+        Stop: [{ hooks: [{ type: "command", command: "node \"${PLUGIN_ROOT}/bin/craft-ctx-hook.mjs\" codex", timeout: 5 }] }],
         UserPromptSubmit: [{ hooks: [{ type: "command", command: "node \"${PLUGIN_ROOT}/bin/craft-ctx-hook.mjs\" codex", timeout: 5 }] }],
       },
     },
     antigravityHooks: {
       "craft-context-recall": {
+        Stop: [{ type: "command", command: "node ./bin/craft-ctx-hook.mjs antigravity", timeout: 5 }],
         SessionStart: [
           { type: "command", command: "node ./bin/craft-ctx-hook.mjs antigravity", timeout: 5 },
         ],
@@ -398,6 +402,7 @@ Invoke the bundled CLI from \`<plugin_root>/bin/craft-cb.mjs\` (\`\${CLAUDE_PLUG
 - **何时召回**：开工与排障先查 \`search "<keywords>" [--path <dir>] [--error <sig>] [--history] [--all-projects]\`；查外部/工作知识源（含 \`index.md\` / wiki）用 \`search "<query>" --source <ID>\`，状态与隔离校验用 \`sources list|doctor|boundary-check\`。
 - **何时沉淀**：仅在已验证排障或复盘后记录可复用结论与反例（\`upsert\` / \`note\` / \`collect [--apply]\`）；严禁写入聊天原文、明文凭据或把公司/工作知识写入个人公开库。
 - **何时晋升与同步**：\`quality --id ID\` 核对采用与反例后再 \`promote\`；\`sync / publish / restore / curate / documents-git\` 先跑 \`plan\` 或 \`diff\`，经用户确认后再 \`apply\` / \`commit\` / \`push\`。
+- 用 \`pipeline\` 查范围、缺证据、未绑定展示和实际验证。先核对草稿的来源、适用范围与反例。用户明确确认后用 promote --id ID --expected-revision N --confirm-user，经验另带任务和证据，先试用再复验。项目原文不直接升级为跨项目规则。
 - **宿主与环境**：\`sync-hosts\` 脱敏采集宿主记忆，\`env [--show|--reset]\` 管本机环境，\`audit-docs\` / \`maintain\` / \`feedback\` / \`forget\` 维护质量。`,
   },
   {
@@ -540,6 +545,7 @@ node "<plugin_root>/bin/craft-usage.mjs" audit <session.jsonl|--latest> [--html 
 \`\`\`
 
 - For cross-host comparisons use normalized \`metering\` and its completeness flags. Cache reads are part of total input. Missing counters and costs stay unknown. Snapshots without timings produce INTERNAL spans.
+- Summary JSON includes pressure by hashed session, large inputs, long Codex turns and overlapping plugin-associated requests. Use normalized metering for totals.
 - \`audit\` surfaces \`cacheBreaks\`, \`topPrompts\` (% of session tokens), \`subagentTypes\` (>1M tok/call alerts), and compaction warnings.
 - \`--with-git\` cross-references local \`git log\` (zero network) for SHA-deduplicated \`commitsWithOurWork\` and distinguishes \`?\` (git error) from \`–\` (honest zero).
 - \`--html\` writes a self-contained single-file HTML report with embedded JSON & CSV export.`,
@@ -562,6 +568,7 @@ const session = input?.session_id || input?.conversationId || env.SC_SESSION_ID 
 if (!session || env.SC_CONTEXT_MONITOR === "off" || input?.agent_id) { process.stdout.write("{}\\n"); process.exit(0); }
 if (input?.hook_event_name === "PostToolUse") {
   const interesting = (input?.tool_response?.exit_code > 0)
+    || (Number.isFinite(input.context_usage_pct) && input.context_usage_pct >= 60)
     || /^(?:Edit|Write|MultiEdit|apply_patch)$/iu.test(String(input?.tool_name || ""))
     || /^git\\s+(?:checkout|switch)\\s/u.test(String(input?.tool_input?.command || ""));
   if (!interesting) {
@@ -569,7 +576,9 @@ if (input?.hook_event_name === "PostToolUse") {
     const file = path.join(dir, createHash("sha256").update(String(session)).digest("hex") + ".json");
     let pending = false;
     try { if (fs.existsSync(file)) pending = Boolean(JSON.parse(fs.readFileSync(file, "utf8")).pending); } catch {}
-    if (!pending) { process.stdout.write("{}\\n"); process.exit(0); }
+    if (!pending) {
+      const { turnCheckpoint } = await import("./turn-checkpoint.mjs");
+      process.stdout.write(JSON.stringify(turnCheckpoint(input, session, env)) + "\\n"); process.exit(0); }
   }
 }
 const { processRawContextMonitor } = await import("./context-monitor-core.mjs");

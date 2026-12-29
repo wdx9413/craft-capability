@@ -27,6 +27,9 @@ craft-handoff rollover --root ROOT --host HOST --from-session ID \
 宿主去向在**事前**由用户确定（计划里任务的 `host`，或用户点名的 `--host`）。不要因为某个宿主拒绝了某项操作，就自行把同一件事交给另一个宿主重做：换一个执行端不会改变这件事该不该做。写入门因疑似凭据拦截时，告诉用户由其本人执行 `craft-trust approve-credential --root .`（默认 1 小时，`--minutes` 最长 240），在原宿主继续即可，无需换会话。agent 不得代为执行该命令。
 
 ## 2. 交互与切换
-- 准备完成或自动提醒时，展示目标、进度、下一步和交接路径，用原生交互选项提供「继续当前会话」「换个会话继续」「查看交接详情」；独立新需求直接开空白会话。
-- 用户选择「换个会话继续」后，Codex 支持 `create_thread` 时直接用返回的 `title` 与 `prompt` 启动一次，Antigravity 可加 `--launch`，否则展示返回的启动命令。
-- **接管新会话**：读交接快照并先核对磁盘 `git status` / `git diff` / 分支与授权边界后直接从 Next 推进；**仅当交接提示中显式要求移交受管 worktree 租约（含 `--accept TICKET`）时**，才先执行 `craft-handoff rollover --accept TICKET --from-session 当前真实会话ID --host HOST --json`。未安装命令时用同一插件的 `node "<plugin_root>/bin/craft-handoff.mjs"` 替换命令名。带 readOnlyLease 的子仓只核对，不移交。
+自动提醒时只在同任务安全停顿点执行 `craft-handoff rollover --automatic --host auto --data '{"goal":"原目标","done":["已核验的进度"],"constraints":["授权和禁区"],"next":["未完成项"]}' --json`，替换示例并带齐涉及的仓库。完成、改题、等待授权、写入或测试进行中时跳过。未安装命令时用 `node "<plugin_root>/bin/craft-handoff.mjs"`。
+- off、suggest、deferred 不启动。confirm 或宿主要求明确授权时展示「换个会话继续」「继续当前会话」「查看交接详情」。手动准备保留当前会话。
+- 允许自动启动且宿主具备创建能力时只启动一次。Codex 用原工作区和返回的 title、prompt 调用 create_thread，尊重工具对用户显式请求的要求。Antigravity 支持时在首次命令加 --launch。缺能力时展示手动接续方式，不模拟点击或自动归档。
+- 策略票据由原会话拿实际启动回执执行 `craft-handoff rollover --bind TICKET --destination 新会话ID --json`，已返回 awaiting_accept 时免绑。确认模式须用户同意后加 --confirm-user。创建结果未知时查状态，不重复创建。等待期间原会话暂停执行。
+- 新会话按提示在原工作区执行 --accept，失败不得写入。成功后核实 activeRoot、分支、差异、授权和 Next。带 readOnlyLease 的子仓只读。同一任务沿用 contextTaskId 和已采用的 useId，换题不继承。
+- 原会话用 `craft-handoff rollover --status TICKET --json` 查回执。仅 accepted 才用 openAction 展示「打开新会话」原生按钮或宿主提供的链接，缺能力就显示会话 ID。原会话停止执行。

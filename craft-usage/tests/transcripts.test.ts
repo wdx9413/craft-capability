@@ -1015,3 +1015,9 @@ test("readHostLogs rejects invalid range bounds instead of ignoring them", async
   await assert.rejects(() => readHostLogs({ claude: [root], codex: [] }, { from: "bogus" }), /usage range from must be an ISO timestamp/);
   await assert.rejects(() => readHostLogs({ claude: [root], codex: [] }, { to: "bogus" }), /usage range to must be an ISO timestamp/);
 });
+
+test("fallback requests include the file scope only for generated identifiers", () => {
+  const lines = [JSON.stringify({type:"event_msg",timestamp:"2026-12-23T00:00:00Z",
+    payload:{type:"token_count",info:{last_token_usage:{input_tokens:1}}}})];
+  assert.equal(parseCodexLines(lines,"scope").usage[0].id,"codex-tc-turn-1-scope");
+});

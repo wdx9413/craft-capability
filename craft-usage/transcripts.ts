@@ -1,7 +1,8 @@
+import { existsSync } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { count } from './metering.ts';
-import { requestMetadata as taskMetadata } from './request-metadata.ts';
+import { privateKey, requestMetadata as taskMetadata } from './request-metadata.ts';
 export { taskMetadata };
 import { join } from "node:path";
 import type {
@@ -89,7 +90,7 @@ export function resolveHostLogRoots(env: Record<string, string | undefined> = pr
   const codexBase = env.CODEX_HOME || join(homedir(), ".codex");
   return {
     claude: [join(claudeBase, "projects")],
-    codex: [join(codexBase, "sessions")],
+    codex: [join(codexBase, "sessions"), ...[join(codexBase,'archived_sessions')].filter(f=>existsSync(f))],
   };
 }
 
@@ -359,7 +360,7 @@ function turnIdOf(payload: Record<string, unknown>): string | undefined {
  * `craftTurn` flag still means "any craft_* call"; `craftCodebaseTurn` and
  * `craftBuckets` provide the distinct codebase attribution.
  */
-export function parseCodexLines(lines: readonly string[]): ParsedCodex {
+export function parseCodexLines(lines: readonly string[], sessionKey = ""): ParsedCodex {
   const records: Record<string, unknown>[] = [];
   const turnModels = new Map<string, string>();
   for (const line of lines) {
@@ -444,7 +445,7 @@ export function parseCodexLines(lines: readonly string[]): ParsedCodex {
       if (seenTokenCountSnapshots.has(snapshotSig)) continue;
       seenTokenCountSnapshots.add(snapshotSig);
       const rawModel = asString(obj.payload.model) ?? turnModels.get(turnId);
-      const id = asString(obj.payload.response_id) ?? `codex-tc-${turnId || "turn"}-${seenTokenCountSnapshots.size}`;
+      const id = asString(obj.payload.response_id) ?? `codex-tc-${turnId || "turn"}-${seenTokenCountSnapshots.size}${sessionKey ? "-" + sessionKey : ""}`;
       usage.push({
         id,
         at,
@@ -673,7 +674,7 @@ export async function readHostLogs(roots: HostLogRoots, range?: UsageRange): Pro
       for (const block of parsed.usage) {
         for (const callId of block.craftToolCallIds) craftToolIds.add(callId);
         for (const callId of block.craftCodebaseToolCallIds) craftCodebaseToolIds.add(callId);
-        if (inRange(block.at, fromMs, toMs)) claudeUsage.push(block);
+        if (inRange(block.at, fromMs, toMs)) claudeUsage.push({ ...block, sessionKey: privateKey(path) });
         else if (fromMs !== undefined && Date.parse(block.at) < fromMs) earlierClaudeIds.add(block.id);
       }
       for (const event of parsed.contextCosts) if (inRange(event.at, fromMs, toMs)) claudeContext.push(event);
@@ -702,13 +703,33 @@ export async function readHostLogs(roots: HostLogRoots, range?: UsageRange): Pro
   }
 
   const codexUsage: CodexUsageBlock[] = [];
+  const seenResponses = new Set<string>();
+  const activeCopies = new Set<string>();
   const codexInstructions: InstructionInjection[] = [];
   for (const root of roots.codex) {
     for (const path of await collectJsonlFiles(root, unavailable, "codex")) {
       const lines = await readLines(path, unavailable, "codex", fromMs);
       if (!lines) continue;
-      const parsed = parseCodexLines(lines);
-      for (const block of parsed.usage) if (inRange(block.at, fromMs, toMs)) codexUsage.push(block);
+      let nativeId: string | undefined;
+      for (const line of lines.slice(0,4)) {
+        try {
+          const meta=JSON.parse(line);
+          if (meta?.type==='session_meta' && asString(meta.payload?.id)) { nativeId=meta.payload.id; break; }
+        } catch { /* malformed lines handled by the transcript reader */ }
+      }
+      const sessionKey = privateKey(nativeId || path);
+      if (!nativeId && roots.codex.length>1) {
+        const copy=privateKey(lines.join('\n'));
+        if (root===roots.codex[0]) activeCopies.add(copy);
+        else if (activeCopies.has(copy)) continue;
+      }
+      const parsed = parseCodexLines(lines, sessionKey);
+      for (const block of parsed.usage) if (inRange(block.at, fromMs, toMs)) {
+        const identity = JSON.stringify([block.id,block.at]);
+        if (seenResponses.has(identity)) continue;
+        seenResponses.add(identity);
+        codexUsage.push({ ...block, sessionKey, turnKey: block.turnId && privateKey(block.turnId) });
+      }
       for (const instruction of parsed.instructions) {
         if (inRange(instruction.at, fromMs, toMs)) codexInstructions.push(instruction);
       }

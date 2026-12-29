@@ -63,6 +63,7 @@ test('project storage follows the git common directory and migrates only on appl
 test('two projects independently verify a portable conclusion without sharing private evidence', (t) => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'portable-'));
   t.after(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 5 }));
+  isolateRecovery(t,base);
   const summary = '回归测试应先复现故障再验证修复';
   let home = path.join(base, 'user');
   const setup = (project: string) => {
@@ -94,13 +95,43 @@ test('two projects independently verify a portable conclusion without sharing pr
     }
     if (variant === 'unreadable-global') fs.mkdirSync(path.join(store.globalDir, 'index.yaml'));
     const use = store.use({ id: entry.id, actionId: 'privateAction', taskId: `B${project}` });
-    const result = store.feedbackFromUse(use.useId!, 'hit', undefined, { evidenceId: `proofB${project}` });
+    const taskId = 'B'+project;
+    const evidenceId = 'proofB'+project;
+    const verify = () => {
+      const dir=path.join(store.runtimeTmpDir(),'tasks',taskId);
+      fs.mkdirSync(dir,{recursive:true});
+      fs.writeFileSync(path.join(dir,'verify-last.json'),JSON.stringify({
+        ...recoveryReceipt(taskId,'node --test regression.js'),ctxUseId:use.useId,evidenceId}));
+      const feedback=store.feedbackFromVerify(undefined,undefined,{taskId});
+      assert.equal(feedback.results.length,1,feedback.message);
+      const eventId=store.readLocalEvents().findLast(e=>e.type==='feedback' && e.useId===use.useId)?.eventId;
+      assert.ok(eventId);
+      return {entry:store.show(entry.id).entry,eventId};
+    };
+    const result = variant==='manual' ? store.feedbackFromUse(use.useId!, 'hit', undefined, { evidenceId }) : verify();
     if (variant === 'unreadable-global') fs.rmdirSync(path.join(store.globalDir, 'index.yaml'));
     assert.equal(result.entry?.trustState, variant === 'unknown-evidence' ? 'trial' : 'active');
     const duplicate = store.feedback(entry.id, 'hit', undefined, { taskId: 'other', evidenceId: `proofB${project}` });
     assert.equal(duplicate.skipped, true);
     return { store, entry, result };
   }
+  home = path.join(base,'revoked-proof');
+  const mixed = learn('mixed','manual');
+  const extra = mixed.store.use({id:mixed.entry.id,taskId:'C',actionId:'regression'});
+  const dirC = path.join(mixed.store.runtimeTmpDir(),'tasks','C');
+  fs.mkdirSync(dirC,{recursive:true});
+  fs.writeFileSync(path.join(dirC,'verify-last.json'),JSON.stringify({
+    ...recoveryReceipt('C','node --test regression.js'),ctxUseId:extra.useId,evidenceId:'proofC'}));
+  assert.equal(mixed.store.feedbackFromVerify(undefined,undefined,{taskId:'C'}).results.length,1);
+  const event = mixed.store.readLocalEvents().find(e=>e.type==='feedback' && e.useId===extra.useId);
+  assert.ok(event?.verification);
+  assert.equal(mixed.store.revoke(mixed.entry.id,event.eventId).entry?.trustState,'active');
+  learn('after-revocation');
+  assert.equal(setup('withdrawal-observer').search(summary).items.length,0);
+  home = path.join(base,'user');
+  learn('manual-a','manual');
+  learn('manual-b','manual');
+  assert.equal(observer.search(summary).items.length,0);
   learn('boundary', 'missing-boundary');
   learn('conclusion', 'different-conclusion');
   learn('legacy', 'unknown-evidence');
@@ -468,6 +499,7 @@ test('private reviews bind generic text and scope before independent projects ca
   const { portableRule } = await import('../portable-experience.ts');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'review-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  isolateRecovery(t,root);
   const globalDir = path.join(root, 'home');
   const project = (name: string) => {
     const dir = path.join(root, name);
@@ -521,7 +553,13 @@ test('private reviews bind generic text and scope before independent projects ca
       evidenceId: 'private-first-' + name,
       verified: true }).entry!;
     const use = store.use({ id: entry.id, taskId: 'second-' + name, actionId: 'private' });
-    assert.equal(store.feedbackFromUse(use.useId!, 'hit', undefined, { evidenceId: 'private-second-' + name }).entry?.trustState, 'active');
+    const taskId = 'second-'+name;
+    const dir = path.join(store.runtimeTmpDir(),'tasks',taskId);
+    fs.mkdirSync(dir,{recursive:true});
+    fs.writeFileSync(path.join(dir,'verify-last.json'),JSON.stringify({
+      ...recoveryReceipt(taskId,'node --test contract.js'),ctxUseId:use.useId,evidenceId:'private-second-'+name}));
+    assert.equal(store.feedbackFromVerify(undefined,undefined,{taskId}).results.length,1);
+    assert.equal(store.show(entry.id).entry?.trustState,'active');
     return { store, entry };
   };
   const replaceReview = (scope = boundary) => {

@@ -118,6 +118,15 @@ test('learn scores only adopted matching checks and retires repeated independent
   learn('adopt');
   assert.equal(current().hitCount, 0, 'same base and diff are not independent');
   write('adopt', { ctxUseId });
+  const saved=process.env;
+  try {
+    process.env={...saved,SC_TASK_ID:'adopt'};
+    for (const host of ['claude','codex','antigravity']) {
+      const stop=host==='antigravity' ? {hookEventName:'Stop',workspacePaths:[root]} : {hook_event_name:'Stop',cwd:root};
+      assert.deepEqual(handleContextHookPayload(stop,globalDir,host),{});
+    }
+    assert.equal(current().hitCount,1);
+  } finally { process.env=saved; }
   learn('adopt');
   assert.equal(current().trustState, 'active');
   const failedTest = { ...original.executed[0], status: 'fail', exitCode: 1 };

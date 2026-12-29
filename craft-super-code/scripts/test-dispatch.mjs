@@ -8,7 +8,7 @@ import { recordTrace, taskHash } from 'craft-common-base/trace';
 import { runDataSecCli } from '../../craft-datasec/cli.ts';
 import { extractErrorSignature } from './lib/log-dehydrate.mjs';
 import { sessionHealth } from './lib/session-health.mjs';
-import { writeTaskState } from './lib/task-state.mjs';
+import { readTaskState, writeTaskState } from './lib/task-state.mjs';
 import { handleContextMonitor } from '../hooks/context-monitor.mjs';
 import { dispatch, objective, promptAnalysis } from './lib/dispatch.mjs';
 import { isolatedState } from './fixtures/isolated-state.mjs';
@@ -98,6 +98,8 @@ test('bounded prompt looks up approved task facts and applies no repository comm
     session_id: 'fixture',
     prompt: '修复代码' }, { root, env, state }).hookSpecificOutput.additionalContext;
   assert.match(submit(), /repository/u);
+  assert.deepEqual(handleContextMonitor({ hook_event_name:'UserPromptSubmit', session_id:'fixture',
+    prompt:'修复代码' }, {root,env,state}), {});
   fs.writeFileSync(path.join(root, 'app.ts'), 'function load() { return 1; }');
   fs.writeFileSync(path.join(root, 'app.test.ts'), 'load();');
   assert.match(submit(), /call\/1\/1/u);
@@ -131,6 +133,7 @@ test('delivery runs selected local analyses, records observations and leaves tes
     [path.join(import.meta.dirname, 'craft-delivery.mjs'), cmd, '--json'], { cwd: root, env: { ...env, ...vars } }));
   assert.equal(invoke('session').status, 'unknown');
   writeTaskState(root, task, { approvePlan: true });
+  assert.equal(readTaskState(root).taskId, task.taskId);
   fs.writeFileSync(path.join(root, 'app.ts'), 'function load() { return 1; }');
   fs.writeFileSync(path.join(root, 'app.test.ts'), 'load(); throw Error("privateMarker");');
   const mapped = invoke('run');

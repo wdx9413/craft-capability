@@ -2,6 +2,8 @@
 // Count completed compactions and normal turns. Only a bounded transcript-tail read
 // to estimate context fullness on hosts with no usage field; never feed a context
 // warning back into a Stop decision (it only nudges, never blocks).
+import { rolloverPolicy, rolloverAdvice } from '../scripts/lib/rollover-policy.mjs';
+import { turnCheckpoint } from './turn-checkpoint.mjs';
 import { deliveryGuard } from '../scripts/lib/advance.mjs';
 import { notice, toolEvent } from '../scripts/lib/events.mjs';
 import { promptAnalysis } from '../scripts/lib/dispatch.mjs';
@@ -58,10 +60,11 @@ export function handleContextMonitor(input, options = {}) {
     const dir = rolloverDir(env);
     const file = path.join(dir, digest(session) + '.json');
     const fileExists = fs.existsSync(file);
+    const pressure = Number.isFinite(input.context_usage_pct) && input.context_usage_pct >= 60;
     // Ultra-fast exit for normal passing PostToolUse events with no pending rollover notice.
-    if (post && !event && !fileExists) return {};
+    if (post && !event && !pressure && !fileExists) return turnCheckpoint(input, session, env);
     const counts = fileExists ? JSON.parse(fs.readFileSync(file, 'utf8')) : { compact: 0, turns: 0 };
-    if (post && !counts.pending && !event) return {};
+    if (post && !counts.pending && !event && (!pressure || (counts.prepared && input.context_usage_pct < 75))) return turnCheckpoint(input, session, env);
     const root = path.resolve(options.root || input.cwd || input.workspacePaths?.[0] || process.cwd());
     const state = options.state || readTaskState(root, { taskId: env.SC_TASK_ID });
     const task = state.task;
@@ -76,7 +79,7 @@ export function handleContextMonitor(input, options = {}) {
       atomic(file, JSON.stringify(counts));
       return false;
     };
-    if (post && !counts.pending) {
+    if (post && event) {
       if (finished || !task) return {};
       const { signals } = taskSignals(root, task.taskId, { env });
       const hint = notice(root, state, event, signals, env);
@@ -108,22 +111,32 @@ export function handleContextMonitor(input, options = {}) {
           '建议核对最新差异和用户约束，收尾后可输入「准备交接」在新会话继续。';
         return preview ? inject(message) : { systemMessage: message };
       }
-      if (submit && !counts.pending) {
+      if (submit || (preview && task)) {
+        const urgent = counts.pending || pressure || preview;
         const route = discover(intent, {}, env);
-        if (!route && !/^(?:纠正|更正|correction)\s*[:：]/iu.test(intent)) return {};
+        if (!urgent && !route && !/^(?:纠正|更正|correction)\s*[:：]/iu.test(intent)) return {};
         const taskId = task?.taskId || env.SC_TASK_ID;
         const signals = taskId ? taskSignals(root, taskId, { env }).signals :
           taskSignals(root, '', { env: { ...env, CRAFT_TRACE: 'off' }, recentExpansionsOnly: true }).signals;
         const correction = finished ? '' : notice(root, state, 'prompt', signals, env, intent,
           () => deliveryGuard(root, taskId, session));
         const detail = finished || !route ? '' : promptAnalysis(root, state, signals, env, intent);
-        const additionalContext = discover(intent, signals, env) + correction +
-          (detail && !repeat(detail) ? detail : '');
-        if (!additionalContext) return {};
-        return { hookSpecificOutput: { hookEventName: input.hook_event_name, additionalContext } };
+        const guidance = discover(intent, signals, env);
+        // Suppress only identical routine suggestions. Never hide corrections or protection notices.
+        const routine = guidance===route && !correction && !signals.protection?.counts?.denials &&
+          !signals.protection?.counts?.stopRequests && env.CRAFT_DATASEC_BLOCK_SHELL!=='1' && !guidance.includes('保护');
+        const repeated = task && routine && (guidance || detail) && repeat(guidance + detail);
+        const additionalContext = (repeated && guidance === route && !correction ? '' : guidance) +
+          correction + (detail && !repeated ? detail : '');
+        if (additionalContext && (!routine || !urgent || (preview && !pressure && !counts.pending)))
+          return preview ? {injectSteps:[{systemMessage:{systemMessage:additionalContext}}]} :
+            { hookSpecificOutput: { hookEventName: input.hook_event_name, additionalContext } };
+        if (!urgent) return {};
       }
     }
     if (finished) return {};
+    const policy = rolloverPolicy(env,root,task?.taskId || env.SC_TASK_ID);
+    if (policy.mode === 'off') return post ? turnCheckpoint(input,session,env) : {};
     const { adapter, reading } = readContextUsage(input, options, env);
     const usagePct = reading.pct;
     const deltaStep = /^[1-9]\d{0,2}$/u.test(String(env.SC_ROLLOVER_DELTA_PCT || '')) ? Number(env.SC_ROLLOVER_DELTA_PCT) : DEFAULT_REWARN_DELTA_PCT;
@@ -177,6 +190,14 @@ export function handleContextMonitor(input, options = {}) {
       return {};
     }
 
+    if (Number.isFinite(usagePct) && usagePct >= 60 && usagePct < 75 && !counts.prepared &&
+        !counts.pending && !compact && policy.mode === 'auto' && !options.stop) {
+      counts.prepared = true;
+      fs.mkdirSync(dir,{recursive:true,mode:0o700});
+      atomic(file,JSON.stringify(counts));
+      const prepare = '上下文已达 60%。在现有任务记录中核对进展、证据位置和下一步，暂不切换。';
+      return preview ? inject(prepare) : {hookSpecificOutput:{hookEventName:input.hook_event_name,additionalContext:prepare}};
+    }
     if (options.signal) counts.signal = options.signal;
     const threshold = /^[1-9]\d{0,2}$/u.test(env.SC_ROLLOVER_AFTER) ? Number(env.SC_ROLLOVER_AFTER) : COMPACTIONS;
     const due = Boolean(counts.pending) || rewarnHigh || (counts.next != null
@@ -201,7 +222,7 @@ export function handleContextMonitor(input, options = {}) {
     let reason = counts.compact ? `已压缩 ${counts.compact} 次` : `已完成 ${counts.turns} 轮对话`;
     if (counts.high) reason = usagePct !== null ? `上下文占用较高（约 ${Math.round(usagePct)}%）` : '上下文占用较高';
     if (counts.signal) reason = counts.signal;
-    const advice = reason + '。同一任务仍有待办时，在本轮安全停顿点自动调用 craft-rollover 准备交接，使用宿主交互选项提供「换个会话继续」「继续当前会话」「查看交接详情」。只有用户选择换会话才启动。已完成、独立新需求或正在交接时跳过。';
+    const advice = reason + '。' + rolloverAdvice(policy.mode);
     if (preview) return inject(advice);
     if (post || submit) return { hookSpecificOutput: { hookEventName: input.hook_event_name, additionalContext: advice } };
     const action = adapter.rolloverAction();

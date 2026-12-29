@@ -119,8 +119,8 @@ export function getHeadSha(root) {
   return res.stdout.trim() || null;
 }
 
-export function getTaskDir(root, taskId) {
-  const base = resolveRuntimeTmpDir(root);
+export function getTaskDir(root, taskId, { deferCreate = false } = {}) {
+  const base = resolveRuntimeTmpDir(root, { deferCreate });
   let cursor = base;
   for (const part of ["tasks", sanitizeTaskId(taskId)]) {
     cursor = path.join(cursor, part);
@@ -214,14 +214,14 @@ export function readTaskState(root, options = {}) {
   let taskId = options.taskId ? sanitizeTaskId(options.taskId) : null;
 
   if (taskId) {
-    task = readJsonSafe(path.join(getTaskDir(resolvedRoot, taskId), "state.json"))
+    task = readJsonSafe(path.join(getTaskDir(resolvedRoot, taskId, {deferCreate:true}), "state.json"))
       || readJsonSafe(path.join(resolvedRoot, ".craft", "tmp", "tasks", taskId, "state.json"));
     if (task) source = "task";
   } else {
     const active = readJsonSafe(findRuntimeFile(resolvedRoot, "active-task.json"));
     if (active && typeof active.taskId === "string" && active.taskId.trim()) {
       taskId = sanitizeTaskId(active.taskId);
-      task = readJsonSafe(path.join(getTaskDir(resolvedRoot, taskId), "state.json"))
+      task = readJsonSafe(path.join(getTaskDir(resolvedRoot, taskId, {deferCreate:true}), "state.json"))
         || readJsonSafe(path.join(resolvedRoot, ".craft", "tmp", "tasks", taskId, "state.json"));
       if (task) source = "task";
     }

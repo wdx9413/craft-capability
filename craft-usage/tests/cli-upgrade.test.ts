@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { summarizePressure } from '../pressure.ts';
 import { runCraftUsage } from "../cli.ts";
 import { reconcileTask } from "../task.ts";
 
@@ -183,6 +184,7 @@ test("summary report exposes pricing provenance and note, and custom pricing fil
   assert.equal(out.pricing_source.source, "built-in");
   assert.match(out.pricing_note, /reference list-price estimates/i);
   assert.deepEqual(out.unpriced_models, ["gpt-5.1"]);
+  assert.match((await runCraftUsage(["summary","--host","codex"],env)).output, /est_usd=.*\(partial\)/);
 
   const customFile = path.join(dir, "my-pricing.json");
   fs.writeFileSync(customFile, JSON.stringify({ "gpt-5.1": { input: 2, output: 8, effective_from: "2026-12-01" } }));
@@ -304,4 +306,87 @@ test("otel rejects invalid input and conflicting sources without leaking content
   await reject("--input", file, "trace");
   await reject("--latest", "--include-prompt");
   assert.match((await runCraftUsage(["otel", "--help"], env)).output, /--input.*--latest.*--include-prompt/);
+});
+
+test('missing session and missing input are separate from measured zero', () => {
+  const row = {host:'codex' as const, id:'a', at:'2026-12-23T00:00:00Z', model:'unknown', usage:{}};
+  const data = summarizePressure([row,{...row, id:'b', sessionKey:'s'},{...row,id:'c',sessionKey:'t'},
+    {...row,id:'d',sessionKey:'u',usage:{input_tokens:0}}]);
+  assert.equal(data.sessions.length,3);
+  assert.equal(data.sessions[0].input,0);
+  assert.equal(data.sessions[1].input,null);
+  assert.equal(data.measuredInputs,1);
+});
+
+test('separate files without response or turn IDs do not collapse into one request', async t => {
+  const {dir,env} = makeEnv(t);
+  for (const input of [10,20]) {
+    const event = {type:'event_msg',timestamp:'2026-12-24T10:00:00Z',payload:{type:'token_count',
+      info:{last_token_usage:{input_tokens:input,output_tokens:1}}}};
+    fs.writeFileSync(path.join(dir,'sessions',input+'.jsonl'),JSON.stringify(event));
+  }
+  const data = JSON.parse((await runCraftUsage(['summary','--json'],env)).output);
+  assert.equal(data.metering.total_input_tokens.value,30);
+  assert.equal(data.pressure.sessions.length,2);
+  assert.equal(data.pressure.measuredTurnRequests,0);
+});
+
+test('summary separates planner cache, keeps Gemini inclusive and ranks private sessions', async t => {
+  const {dir,env} = makeEnv(t);
+  const at = '2026-12-24T10:00:00Z';
+  const logs = path.join(dir,'agy/brain/private-session/.system_generated/logs');
+  fs.mkdirSync(logs,{recursive:true});
+  const rows = [
+    {type:'PLANNER_RESPONSE', created_at:at, step_index:1, input_tokens:4, cache_read_tokens:90, output_tokens:3},
+    {type:'CHECKPOINT', created_at:at, step_index:3, input_tokens:1, cache_read_tokens:10, output_tokens:0},
+    {type:'PLANNER_RESPONSE', created_at:at, step_index:2, usageMetadata:{promptTokenCount:100,cachedContentTokenCount:80,candidatesTokenCount:5}},
+  ];
+  fs.writeFileSync(path.join(logs,'transcript.jsonl'),rows.map(r=>JSON.stringify(r)).join('\n'));
+  const file = path.join(dir,'sessions/demo.jsonl');
+  fs.writeFileSync(file, Array.from({length:51},(_,i)=>JSON.stringify({type:'token_usage_record',timestamp:at,
+    payload:{response_id:String(i%50),turn_id:'private-turn',session_id:'private-session',usage:{input_tokens:150000,cached_input_tokens:140000,output_tokens:5}}})).join('\n'));
+  const result = await runCraftUsage(['summary','--json'],env);
+  const data = JSON.parse(result.output);
+  assert.equal(data.metering.total_input_tokens.observed,7500205);
+  assert.equal(data.metering.total_input_tokens.state,'partial');
+  assert.equal(data.metering.uncached_input_tokens.value,500025);
+  assert.equal(data.pressure.sessions[0].requests,50);
+  assert.equal(data.pressure.largeInputs,50);
+  assert.equal(data.pressure.longTurns,1);
+  assert.equal(data.pressure.longTurnRequests,50);
+  assert.doesNotMatch(result.output,/private-session|private-turn/);
+});
+
+test('native archive inclusion counts the same response once across active and archived copies',async t=>{
+  const {dir,env,writeCodex}=makeEnv(t);
+  const archive=path.join(dir,'archived_sessions');
+  fs.mkdirSync(archive);
+  const row={id:'one',at:'2026-12-25T10:00:00Z',usage:{input_tokens:123,output_tokens:21}};
+  writeCodex([row,{...row,id:'two'}]);
+  fs.copyFileSync(path.join(dir,'sessions/rollout.jsonl'),path.join(archive,'archived.jsonl'));
+  writeCodex([row]);
+  const res=await runCraftUsage(['summary','--host','codex','--json'],env);
+  assert.equal(JSON.parse(res.output).pressure.hosts.codex.requests,2);
+});
+
+test('incomplete separate counters can establish a large input lower bound only',()=>{
+  const pressure=summarizePressure([{id:'1',model:'agy',at:'',host:'antigravity',inputKind:'separate',
+    usage:{input_tokens:30000,cache_read_tokens:140000}}]);
+  assert.equal(pressure.incompleteInputs,1);
+  assert.equal(pressure.incompleteLargeInputs,1);
+  assert.equal(pressure.measuredInputs,0);
+  assert.equal(pressure.largeInputs,0);
+});
+
+test('fallback token_count has stable identity after moving a transcript into archives',async t=>{
+  const {dir,env}=makeEnv(t);
+  fs.mkdirSync(path.join(dir,'archived_sessions'));
+  const count=JSON.stringify({type:'event_msg',timestamp:'2026-12-25T10:00:00Z',
+    payload:{type:'token_count',turn_id:'turn',info:{last_token_usage:{input_tokens:400,output_tokens:2}}}});
+  for (const prefix of ['',JSON.stringify({type:'session_meta',payload:{id:'native'}})+'\n']){
+    for (const folder of ['sessions','archived_sessions'])
+      fs.writeFileSync(path.join(dir,folder,'log.jsonl'),prefix+count);
+    const res=await runCraftUsage(['summary','--host','codex','--json'],env);
+    assert.equal(JSON.parse(res.output).pressure.hosts.codex.requests,1);
+  }
 });
