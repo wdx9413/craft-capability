@@ -13,7 +13,7 @@ import { existsSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from "node:url";
 import { recordTrace } from "craft-common-base/trace";
 import { wrapUntrustedBlock } from '../shared/untrusted.mjs';
-import { automaticBlocks, CraftContextStore, fitUntrustedBlocks, storeRecallBlock, type ContextSearchResponse } from './context-cli-store.ts';
+import { collectionPaused, automaticBlocks, CraftContextStore, fitUntrustedBlocks, storeRecallBlock, type ContextSearchResponse } from './context-cli-store.ts';
 import { hostRecallBlock, maybeThrottledHostSync, searchHostKnowledge, hostBodyHash } from './host-memory-sync.ts';
 
 export const MAX_INJECT_CHARS = 1_200;
@@ -38,13 +38,19 @@ export function handleContextHookPayload(
   hostHint?: string,
   maxInjectChars = MAX_INJECT_CHARS,
 ): Record<string, unknown> {
+  const directory = typeof payload.cwd==='string' && payload.cwd.trim() ? payload.cwd :
+    Array.isArray(payload.workspacePaths) && typeof payload.workspacePaths[0]==='string' ? payload.workspacePaths[0] : undefined;
+  const readOnly = payload.readOnly===true || collectionPaused(directory || process.cwd())
+    || Boolean(!directory && process.env.CRAFT_CTX_PRIVATE_DIRS);
+  if (Array.isArray(payload.workspacePaths) && payload.workspacePaths.length > 1 && !(typeof payload.cwd==="string" && payload.cwd.trim())) return {};
   if (payload.hook_event_name === 'SessionStart' || payload.hookEventName === 'SessionStart') {
+    if (readOnly || process.env.CRAFT_CTX_PRIVATE_DIRS) return {};
     try { maybeThrottledHostSync(); } catch { /* fail open */ }
     return {};
   }
   // The final verification may have no subsequent user turn. Never emit text or request another turn here.
   if (payload.hook_event_name === 'Stop' || payload.hookEventName === 'Stop') {
-    if (payload.agent_id || payload.stop_hook_active || process.env.CRAFT_CTX_AUTO_LEARN==='off') return {};
+    if (readOnly || payload.agent_id || payload.stop_hook_active || process.env.CRAFT_CTX_AUTO_LEARN==='off') return {};
     const cwd=payload.cwd ?? (Array.isArray(payload.workspacePaths) && payload.workspacePaths.length===1 ? payload.workspacePaths[0] : undefined);
     if (typeof cwd!=='string' || !cwd.trim()) return {};
     const session=String(payload.session_id ?? payload.sessionId ?? payload.conversationId ?? '');
@@ -71,10 +77,10 @@ export function handleContextHookPayload(
   const host = ag ? 'antigravity' : hostHint === 'codex' || (!hostHint && process.env.CODEX_THREAD_ID) ? 'codex' : 'claude';
   const prefix = ag ? '[craft-context]\n' : '';
   const started = performance.now();
-  const store = new CraftContextStore(cwd ?? process.cwd(), { globalDir });
+  const store = new CraftContextStore(cwd ?? process.cwd(), { globalDir, readOnly });
   const sessionId = String(payload.session_id ?? payload.sessionId ?? payload.conversationId ?? '');
   const {task:taskId,capture:canCapture} = cwd ? store.hookBinding(sessionId,host) : {task:undefined,capture:false};
-  const capture = canCapture ? captureForRecall(store, taskId) : 'disabled';
+  const capture = !readOnly && canCapture ? captureForRecall(store, taskId) : 'disabled';
   const events = sessionId ? store.readLocalEvents().filter(e => e.type === 'display' && e.sessionId === sessionId
     && e.host === host && e.taskId === taskId) : [];
   const seen = new Set(events.flatMap(e => (e.entries ?? []).map(row => row.id + '@' + row.revision)));
@@ -92,7 +98,7 @@ export function handleContextHookPayload(
   const budget = Math.min(maxInjectChars, pressured ? 800 : MAX_INJECT_CHARS);
   const prepared = automaticBlocks(notes,budget-prefix.length);
   const blocks = [...prepared.blocks, ...hits.map(hostRecallBlock)];
-  const trial = store.usageTrial(taskId, true);
+  const trial = readOnly ? undefined : store.usageTrial(taskId, true);
   if (trial) blocks.push(wrapUntrustedBlock('试用建议',
     '试用建议：本任务近一天展开 ' + trial.expansions + ' 次，共 ' + trial.expandedChars + ' 字符。可扩大首次读取范围，核对回读量与正确性后再决定是否保留。',
     { source: 'craft-usage' }));
@@ -103,12 +109,12 @@ export function handleContextHookPayload(
   const hostBodyHashes = hits.filter((_, i) => fitted.indices.includes(notes.length + i)).map(hit => hostBodyHash(hit.body));
   const advised = Boolean(trial) && fitted.indices.includes(blocks.length - 1);
   const text = fitted.text ? prefix + fitted.text : '';
-  if (displayed.length || hostBodyHashes.length || pointers.length) {
+  if (!readOnly && (displayed.length || hostBodyHashes.length || pointers.length)) {
     const storeBodyHashes = full.map(note=>hostBodyHash(note.body));
     store.recordDisplayEvent({ query: prompt, items: displayed, pointers, hostBodyHashes, storeBodyHashes, taskId, sessionId, host,
       truncated: notes.length > displayed.length || hits.length > hostBodyHashes.length });
   }
-  recordTrace({
+  if (!readOnly) recordTrace({
     plugin: 'craft-context', cmd: 'hook-recall', host, outcome: text ? 'ok' : 'skipped',
     durationMs: performance.now() - started, repoRoot: store.repoRoot,
     metrics: { task_bound: Boolean(taskId), recall_stage: displayed.length || hostBodyHashes.length ? 'displayed' : pointers.length ? 'pointer' :

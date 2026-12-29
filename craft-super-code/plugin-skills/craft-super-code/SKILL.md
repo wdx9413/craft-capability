@@ -8,6 +8,8 @@
 
 ## 记忆与接续
 
+单装时直接用项目工具核查来源和验证结果，保留原任务证据。有 Context 且授权记录时才走以下反馈。只有主助手向人提问，同一阻塞按任务、决定和影响合并，关键风险先暂停相关动作。可用时按 Context 的单装流程用 `attention` 查询并确认已送达的提问。可延后事项留在主动复盘里，普通成功不打断。
+
 召回仅作线索，先核实来源、范围、版本和反例。实际采用才运行 `craft-ctx use --task TASK --action ACTION --id ID --revision N`，在对应专项验证中传 `craft-verify --task-id TASK --ctx-use-id USE` 和真实测试命令，再执行 `craft-ctx feedback --from-verify --task TASK`。禁止把整批召回或无关绿测算成采用。交接时保留任务、采用编号和未核实事项，压力提醒按 craft-rollover 处理。收尾只提炼可复用且有证据的增量，按授权交给 craft-context。
 
 ## 核心纪律（自治滑块 · 最小改动 · 确定性背压）

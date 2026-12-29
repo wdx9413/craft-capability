@@ -159,3 +159,5 @@ collect 在第一条写入前检查整批候选。结论、来源、边界、验
 在实际项目目录运行 `craft-ctx sources list --json`、`craft-ctx sources boundary-check --json` 和 `craft-ctx sources doctor --source brain --json`。个人 Brain 的只读源使用 tier=personal、id=brain，指向 notes。只查根目录和 craft 子树的合法笔记，排除到期、待验证和无效头部。候选仍需回查证据。草稿使用独立的 curate 目标。
 
 迁移旧私有配置时，逐项确认归属。普通来源省略 tier 按 work 处理，工作和公司源都需在私有配置中设置 projectRoot，精确匹配获准的项目目录。global 不免除绑定，工作镜像还必须是 local。多项目分别授权和命名。project_binding_required 表示未绑定，wrong_project 表示当前目录不匹配。个人与受限目录重叠时检索和恢复也会拒绝。不得为绕过检查将公司来源标成 personal。
+
+单独使用 Context 时，参见[档案检索、只读咨询、文件核对和决定去重](standalone.md)。采集接受 archive 作为 notes 的别名。沿用原记录和修订编号。pipeline 的 fileChecks 和 fileChanges 按采用编号取最近一次有效检查，单独列出，不计入专项测试通过率。

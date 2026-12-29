@@ -408,3 +408,91 @@ test("shipped Super Code hook generates a usable handoff outside the source tree
   const reviewBundle = fs.readFileSync(path.join(dir, "bin/craft-review.mjs"), "utf8");
   assert.equal(/from\s+["']node:sqlite["']/u.test(reviewBundle), false, "craft-review.mjs must not statically import node:sqlite");
 });
+
+test('isolated Context package keeps project learning across host adapters, removal and reinstall', t => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'ctx-package-')));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const project = path.join(root,'project');
+  const other = path.join(root,'other');
+  const bundle = path.join(root,'isolated');
+  const built = path.join(root,'built');
+  buildAllCliPlugins(built,{skillsRoot:null});
+  for (const dir of [project,other]) fs.mkdirSync(dir);
+  const copy = () => fs.cpSync(path.join(built,'craft-context'),bundle,{recursive:true});
+  copy();
+  const env = {HOME:root,USERPROFILE:root,CRAFT_DATA_DIR:path.join(root,'data'),CRAFT_TRACE:'off'};
+  const run = (file,args,input={},cwd=project) => JSON.parse(execFileSync(process.execPath,
+    [path.join(bundle,'bin',file+'.mjs'),...args],{cwd,env,input:JSON.stringify(input),encoding:'utf8',timeout:10000}));
+  const ctx = (...args)=>run('craft-ctx',[...args,'--json']);
+  assert.ok(fs.existsSync(path.join(bundle,'skills/craft-context/references/standalone.md')));
+  const items = ['archive','memory','knowledge','experience'].map((member,i)=>({
+    member,summary:['日期归档决定','阅读先查目录','植物根系吸收水分','重复提交核对回执'][i],
+    source:'现场记录',boundary:'资料整理练习',verify:'核对原始记录',...(i===0?{subject:'decision'}:{})
+  }));
+  const saved = run('craft-ctx',['collect','--apply'],{task:'practice',items});
+  assert.equal(saved.mode,'draft');
+  for (const {id} of saved.results) assert.equal(ctx('show',id).entry.trustState,'draft');
+  assert.equal(ctx('archive','--subject','decision','--include-drafts').items.length,1);
+  const summary = 'orchid compare contents';
+  const {entry} = ctx('upsert','--member','experience','--kind','procedure','--scope','local',
+    '--summary',summary,'--conclusion',summary,'--boundary','originals','--verify','compare copies','--verified','--confirm-user');
+  for (const host of ['claude','codex','antigravity']) {
+    const data = host==='antigravity' ? {hookEventName:'PreInvocation',workspacePaths:[project],conversationId:host,lastUserInput:'orchid'}
+      : {hook_event_name:'UserPromptSubmit',cwd:project,session_id:host,prompt:'orchid'};
+    const hook = payload=>run('craft-ctx-hook',[host],payload);
+    assert.match(JSON.stringify(hook(data)),/orchid compare contents/);
+    assert.deepEqual(hook(data),{});
+    assert.deepEqual(hook({...data,hook_event_name:'Stop',hookEventName:'Stop'}),{});
+  }
+  assert.equal(ctx('pipeline').events.uses,0);
+  for (const file of ['left','right']) fs.writeFileSync(path.join(project,file),file);
+  const use = ctx('use','--host','codex','--session','codex','--id',entry.id,'--revision','1','--action','sort','--preserve','left','--preserve','right');
+  assert.equal(ctx('pipeline').events.linkedUses,1);
+  assert.equal(ctx('pipeline').events.unknownUses,1);
+  fs.renameSync(path.join(project,'right'),path.join(project,'copy'));
+  fs.rmSync(bundle,{recursive:true});
+  copy();
+  assert.equal(ctx('check-files','--task',use.taskId,'--use-id',use.useId,'left','copy').status,'preserved');
+  assert.equal(ctx('pipeline').events.fileChecks,1);
+  assert.equal(ctx('pipeline').events.unknownUses,0);
+  assert.equal(run('craft-ctx',['search','orchid','--json'],{},other).items.length,0);
+  assert.equal(ctx('search','fixed export replacement').items.length,0);
+  ctx('forget','--id',entry.id,'--apply');
+  assert.equal(ctx('search','orchid').items.length,0);
+});
+
+test('each independent CLI performs its core action with no sibling plugins or model configuration', t => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'craft-independent-')));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const built = path.join(root,'built');
+  buildAllCliPlugins(built,{skillsRoot:null});
+  const invoke = (name,command,args,input='')=>{
+    const home = path.join(root,name);
+    const destination = path.join(home,'plugin');
+    fs.cpSync(path.join(built,'craft-'+name),destination,{recursive:true});
+    const cwd = path.join(home,'project');
+    fs.mkdirSync(cwd);
+    fs.writeFileSync(path.join(cwd,'example.ts'),'export function summarizeReceipt() { return 1; }');
+    fs.writeFileSync(path.join(cwd,'receipt.test.mjs'),"import test from 'node:test'; import assert from 'node:assert/strict'; test('preserve both',()=>assert.equal(new Set(['left','right']).size,2));");
+    const env = {PATH:path.dirname(process.execPath),HOME:home,USERPROFILE:home,CRAFT_DATA_DIR:path.join(home,'data'),CRAFT_TRACE:'off'};
+    return spawnSync(process.execPath,[path.join(destination,'bin',command+'.mjs'),...args],
+      {cwd,env,input,encoding:'utf8',timeout:15000});
+  };
+  const inspect = (...args)=>{
+    const result=invoke(...args);
+    assert.equal(result.status,0,result.stderr || result.stdout);
+    return result.stdout;
+  };
+  assert.match(inspect('codebase','craft-cb',['outline','example.ts']),/summarizeReceipt/);
+  const usage = JSON.parse(inspect('usage','craft-usage',['summary','--json']));
+  assert.equal(usage.metering.total_input_tokens.state,'unknown');
+  const sample = ['synthetic', 'example.invalid'].join('@');
+  const masked = inspect('datasec','hook',['protect'],'contact '+sample);
+  assert.ok(masked.startsWith('contact s') && masked.includes('*') && !masked.includes(sample));
+  const slim = invoke('slim','craft-slim',['--no-save','--',process.execPath,'-e',
+    'console.error("Error: missing receipt"); process.exit(7)']);
+  assert.equal(slim.status,7,slim.stderr);
+  assert.match(slim.stdout+slim.stderr,/missing receipt/);
+  const verify = inspect('super-code','craft-verify',['--cmd','node --test','--json']);
+  assert.equal(JSON.parse(verify).executed[0].exitCode,0);
+});

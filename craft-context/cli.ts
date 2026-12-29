@@ -41,7 +41,7 @@ import {
   type ContextRelation,
   type ContextScopeTier,
   type ContextTrustState,
-  type NoteSubjectType,
+  collectionPaused, type NoteSubjectType,
 } from "./context-cli-store.ts";
 import { auditRepoInstructions, formatDocsAuditReport, validateScoutPayload } from "./context-governance.ts";
 import { formatHostRecallDocument, listUnattributed, searchHostKnowledge, searchSessionArchives, syncHostMemories, type HostSource } from "./host-memory-sync.ts";
@@ -62,6 +62,8 @@ function documentCommand(argv: readonly string[]) {
 }
 
 export async function runCraftCtxAsync(argv: readonly string[], defaultRoot = process.cwd()) {
+  if (documentCommand(argv) && (collectionPaused(defaultRoot) || argv.includes('--read-only')))
+    return {exitCode:2,output:'Read-only Context session'};
   return documentCommand(argv) ? runDocuments(argv, defaultRoot) : runCraftCtx(argv, defaultRoot);
 }
 
@@ -71,7 +73,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
   if (!cmd || cmd === "--help" || cmd === "-h") {
     return {
       exitCode: 0,
-      output: 'Usage: craft-ctx <collect [--apply] < batch.json|env|sync-hosts|review-unattributed|profile|review|audit-docs|search|show|upsert|note|suggest|visibility|use|resolve-use|feedback|distill|promote|effect|history|revoke|forget|check|maintain|migrate|migrate-project|learn|reconcile|review-rule|recheck|health|conflicts|workflow|rebind|explain|export|backup|import|restore|pipeline|recall-check|quality|sources|sync|publish|curate|documents-git> [options] [search --semantic] [--valid-from ISO]\n' +
+      output: 'Usage: craft-ctx <attention KIND --task TASK --id DECISION --action IMPACT|archive [--subject TYPE]|check-files --use-id ID --task TASK FILES...|collect [--apply] < batch.json|env|sync-hosts|review-unattributed|profile|review|audit-docs|search|show|upsert|note|suggest|visibility|use|resolve-use|feedback|distill|promote|effect|history|revoke|forget|check|maintain|migrate|migrate-project|learn|reconcile|review-rule|recheck|health|conflicts|workflow|rebind|explain|export|backup|import|restore|pipeline|recall-check|quality|sources|sync|publish|curate|documents-git> [options] [search --semantic] [--valid-from ISO]\n' +
         'sources list|doctor|boundary-check [--source ID] · search QUERY --source ID · quality --id ID [--revision N]\n' +
         'sync plan|status|conflicts|apply --target ID [--initialize] [--prune] [--plan DIGEST --confirm-share]\n' +
         'restore plan|apply --source ID [--plan DIGEST --confirm-import] [--confirm-forget]\n' +
@@ -114,6 +116,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
   let dryRun = false;
   let apply = false;
   let fromDir = "";
+  const preserve: string[] = [];
   let targetPath: string | undefined;
   let branchRef: string | undefined;
   let worktreePath: string | undefined;
@@ -151,6 +154,8 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
     if (arg === "--root") root = argv[++i] ?? "";
     else if (arg === "--global-dir") globalDir = argv[++i] ?? "";
     else if (arg === "--from") fromDir = argv[++i] ?? "";
+    else if (arg === "--read-only") continue;
+    else if (arg === "--preserve") preserve.push(argv[++i] ?? "");
     else if (arg === "--path") targetPath = argv[++i] ?? "";
     else if (arg === "--branch") branchRef = argv[++i] ?? "";
     else if (arg === "--worktree") worktreePath = argv[++i] ?? "";
@@ -217,15 +222,21 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
     else positional.push(arg);
   }
 
+  const readOnly = collectionPaused(defaultRoot) || collectionPaused(root) || argv.includes('--read-only');
+  if (readOnly && cmd && !['search','archive','show','history','profile','review','pipeline','--help','-h'].includes(cmd))
+    return {exitCode:2,output:'Read-only Context session'};
   if (dryRun && cmd !== 'migrate' && cmd !== 'sync-hosts') return { exitCode: 2, output: '--dry-run only supports migrate and sync-hosts' };
   if (semantic && cmd !== 'search') return { exitCode: 2, output: '--semantic only supports search' };
+  if (preserve.length && (cmd !== 'use' || preserve.length < 2)) return {exitCode:2,output:'Use --preserve for at least two files'};
+  if (!taskId && sessionId && (cmd === 'use' || cmd === 'check-files'))
+    taskId = 'session-' + createHash('sha256').update(JSON.stringify([hostFilter,sessionId])).digest('hex').slice(0,24);
   const started = performance.now();
   const taskMetric: Record<string,string> = taskId ? {
     task_hash: createHash("sha256").update(JSON.stringify([path.resolve(root), taskId])).digest("hex").slice(0, 24),
   } : {};
   if (scopeTier !== undefined && !['local','team','global'].includes(scopeTier))
     return {exitCode:2,output:'Invalid scope'};
-  const store = new CraftContextStore(root, { globalDir });
+  const store = new CraftContextStore(root, { globalDir, readOnly });
   if (cmd === 'pipeline') return {exitCode:0,output:JSON.stringify(store.pipeline(),null,2)};
   if (cmd === 'quality') {
     if (!id || (revision !== undefined && (!Number.isSafeInteger(revision) || revision < 1))) return { exitCode: 2, output: 'Expected --id ID [--revision N]' };
@@ -260,6 +271,15 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
       const result = store.workflow(entry, positional[0] ?? 'status', inputJson, apply);
       return { exitCode: 0, output: JSON.stringify(result) };
     }
+  if (cmd === 'archive') {
+    const current = store.profile(targetPath);
+    const drafts = includeDrafts ? store.profile(targetPath,true).items.filter(e=>e.trustState==='draft') : [];
+    const items = [...current.items,...drafts].filter(e=>e.member==='notes'
+      && (!subjectType || e.subjectType===subjectType || e.tags.includes('archive-'+subjectType))
+      && positional.every(word=>e.summary.includes(word)));
+    return {exitCode:0,output:json ? JSON.stringify({items}) : items.map(e=>
+      [e.id,e.revision,e.trustState,e.summary,e.sourceSummary].join(' · ')).join('\n')};
+  }
   if (cmd === 'profile' || cmd === 'review') {
     const view = store.profile(targetPath, cmd === 'review');
     return {exitCode:0, output:json ? JSON.stringify(view) : [
@@ -307,6 +327,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
   if (cmd === "search") {
     const query = positional.join(" ");
     const res = store.search(query, {
+      recordRecall: !readOnly, reconciled: readOnly,
       semantic,
       scopeTags,
       currentPath: targetPath,
@@ -329,7 +350,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
           fitUntrustedBlocks(historyHits.map(a => wrapUntrustedBlock(a.title.replace(/\s+/gu, ' '), a.excerpt,
             { id: a.id, source: a.sourceHost + '/archive', score: a.score })), 20_000).text,
         ].filter(Boolean).join("\n");
-    recordTrace({
+    if (!readOnly) recordTrace({
       plugin: "craft-context",
       cmd: "search",
       outcome: "ok",
@@ -374,7 +395,8 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
 
   if (cmd === "upsert" || cmd === "note") {
     const isNote = cmd === "note";
-    const resolvedSubject = isNote ? (subjectType ?? "note") : subjectType;
+    const category = isNote && subjectType && ['meeting','requirement','learning','session'].includes(subjectType) ? subjectType : undefined;
+    const resolvedSubject = category ? 'note' : isNote ? (subjectType ?? "note") : subjectType;
     const resolvedScopeTag = resolvedSubject === "device" ? `device/${process.platform}` : (scopeTag || store.defaultRepoScope);
     const resolvedAction = (actionRaw ?? "create") as "create" | "update" | "supersede";
     const resolvedTier: ContextScopeTier = scopeTier ?? "local";
@@ -389,7 +411,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
       concept: isNote ? "rule" : kind,
       scopeTier: resolvedTier,
       scopeTag: resolvedScopeTag,
-      tags: isNote ? [...new Set([...tags, resolvedSubject ?? "note"])] : tags,
+      tags: isNote ? [...new Set([...tags, ...(category ? ["archive-"+category] : []), resolvedSubject ?? "note"])] : tags,
       summary,
         expiresAt, validFrom,
       sections: { conclusion, boundary, verification: verify },
@@ -456,13 +478,22 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
       }
     }
 
+  if (cmd === 'attention') {
+    const result = store.attention(positional[0] ?? '',taskId ?? '',id ?? '',actionRaw ?? '');
+    return {exitCode:0,output:JSON.stringify(result)};
+  }
+  if (cmd === 'check-files') {
+    if (!taskId || !useId) return {exitCode:2,output:'Expected --use-id and --task or --session'};
+    const status = store.checkFiles(taskId,useId,positional);
+    return {exitCode:status==='preserved'?0:1,output:JSON.stringify({status})};
+  }
   if (cmd === "use") {
     const useEntryId = id || positional[0] || "";
     if (!useEntryId || !taskId || !actionRaw) {
       return { exitCode: 2, output: "craft-ctx use requires --id <ID> --task <taskId> --action <actionId>" };
     }
     const res = store.use({
-      id: useEntryId,
+      id: useEntryId, host:hostFilter, preserve:preserve.length ? preserve : undefined,
       taskId,
       actionId: actionRaw,
       revision: Number.isFinite(revision) ? revision : undefined,
@@ -761,7 +792,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
 
   return { exitCode: 2, output: `craft-ctx: unsupported command ${cmd}` };
   };
-  if (['profile', 'review', 'audit-docs', 'show', 'history', 'check', 'search', 'resolve-use', 'env', 'sync-hosts', 'review-unattributed'].includes(cmd)) return execute();
+  if (['archive', 'profile', 'review', 'audit-docs', 'show', 'history', 'check', 'search', 'resolve-use', 'env', 'sync-hosts', 'review-unattributed'].includes(cmd)) return execute();
   try { return dryRun ? execute() : store.withWriter(execute); }
   catch (err) { return {exitCode:1,output:"craft-ctx: " + (err as Error).message}; }
 }
@@ -770,6 +801,7 @@ const invokedDirectly = Boolean(process.argv[1]) && existsSync(process.argv[1]) 
 if (invokedDirectly) {
   if (process.argv[2] === 'collect' || process.argv[2] === 'recall-check') {
     try {
+      if (collectionPaused(process.cwd()) && process.argv[3]==='--apply') throw Error();
       if (process.argv.length > 4 || (process.argv[3] && process.argv[3] !== '--apply')) throw Error();
       let input = '';
       process.stdin.setEncoding('utf8');
@@ -779,7 +811,7 @@ if (invokedDirectly) {
       }
       if (process.argv[2] === 'recall-check') {
         if (process.argv.length !== 3) throw Error();
-        const result = checkRecall(new CraftContextStore(process.cwd()),JSON.parse(input));
+        const result = checkRecall(new CraftContextStore(process.cwd(),{readOnly:true}),JSON.parse(input));
         console.log(JSON.stringify(result));
         if (result.failed.length) process.exitCode = 1;
       } else {

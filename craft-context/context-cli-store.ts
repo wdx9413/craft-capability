@@ -347,7 +347,27 @@ export interface ContextUpsertResponse {
   readonly message: string;
 }
 
+function fileSetDigest(root: string, files: readonly string[], useId: string) {
+  if (files.length < 2 || files.length > 32) return;
+  const seen = new Set<string>();
+  const hashes = [];
+  const base = fs.realpathSync(root);
+  for (const file of files) {
+    const target = path.resolve(base, file);
+    if (!target.startsWith(base + path.sep) || collectionPaused(path.dirname(target))) return;
+    const stat = fs.lstatSync(target, {throwIfNoEntry:false});
+    if (!stat?.isFile() || fs.realpathSync(target) !== target || seen.has(target)) return;
+    seen.add(target);
+    const digest = sourceDigest(root, target);
+    if (!digest) return;
+    hashes.push(digest);
+  }
+  return createHash('sha256').update(JSON.stringify([useId, hashes.sort()])).digest('hex');
+}
+
 export interface ContextUseInput {
+  readonly host?: string;
+  readonly preserve?: readonly string[];
   readonly id: string;
   readonly taskId: string;
   readonly actionId: string;
@@ -461,7 +481,8 @@ export interface ContextLocalEvent {
   readonly visibility?: string;
   readonly storeBodyHashes?: readonly string[];
   readonly pointers?: readonly string[];
-  readonly type: 'visibility' | 'workflow' | 'recall' | 'display' | 'use' | 'feedback' | 'revoke' | 'revision';
+  readonly fileDigest?: string;
+  readonly type: 'attention' | 'file-check' | 'visibility' | 'workflow' | 'recall' | 'display' | 'use' | 'feedback' | 'revoke' | 'revision';
   readonly at: string;
   readonly recallId?: string;
   readonly useId?: string;
@@ -925,7 +946,23 @@ function parseNoteFrontmatter(raw: string): { meta: Record<string, string>; body
   return { meta, body };
 }
 
+// Only host-owned settings can disable collection. Never accept a project file as permission.
+export function collectionPaused(cwd: string) {
+  if (process.env.CRAFT_CTX_READ_ONLY === '1') return true;
+  const configured = process.env.CRAFT_CTX_PRIVATE_DIRS;
+  if (!configured) return false;
+  try {
+    const current = fs.realpathSync(cwd);
+    return configured.split(path.delimiter).some(dir => {
+      if (!path.isAbsolute(dir)) return true;
+      const rel = path.relative(fs.realpathSync(dir), current);
+      return !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep);
+    });
+  } catch { return true; }
+}
+
 export class CraftContextStore {
+  private readonly preventRepair: boolean;
   readonly repoRoot: string;
   private readonly legacyRepoId: string;
   private readonly worktreeId?: string;
@@ -942,8 +979,9 @@ export class CraftContextStore {
 
   constructor(
     repoRoot: string,
-    options: { globalDir?: string; staleFailThreshold?: number; maxItems?: number; synonymsEnabled?: boolean } = {},
+    options: { readOnly?: boolean; globalDir?: string; staleFailThreshold?: number; maxItems?: number; synonymsEnabled?: boolean } = {},
   ) {
+    this.preventRepair = Boolean(options.readOnly);
     this.repoRoot = path.resolve(repoRoot);
     for (const sub of [".craft", ".craft/context", ".craft/tmp", ".craft/tmp/tasks"]) {
       if (fs.lstatSync(path.join(this.repoRoot, sub), {throwIfNoEntry:false})?.isSymbolicLink()) throw new Error("Context directory symlink rejected");
@@ -1671,7 +1709,7 @@ export class CraftContextStore {
       for (const entry of parsed.entries) this.notePath(tier, entry);
       return { entries: parsed.entries.map(normalizeEntry), accessible: true };
     }
-    if (!recover) throw Error('Invalid portable index; repair before transfer');
+    if (this.preventRepair || !recover) throw Error('Invalid portable index; repair before transfer');
     // Index corruption recovery: preserve corrupt backup first, then deterministically rebuild from notes/*.md + local event log!
     const ts = Date.now();
     let backupPath = path.join(dir, `index.yaml.corrupt-${ts}`);
@@ -2463,6 +2501,46 @@ export class CraftContextStore {
     return { status: 'current', ...versions };
   }
 
+  // Only the lead acknowledges a delivered question. A resolution is a pointer, never permission.
+  attention(kind: string, task: string, decision: string, impact: string) {
+    if (kind === 'routine') return {route:'silent'};
+    if (kind === 'later') return {route:'review'};
+    if (!['blocked','critical','asked','asked-critical','resolved','resolved-critical'].includes(kind)
+      || ![task, decision, impact].every(v=>/^[a-zA-Z0-9_.:-]{1,128}$/u.test(v))) throw Error('Invalid attention request');
+    const key = createHash('sha256').update(JSON.stringify([task,decision,impact,kind.includes('critical')])).digest('hex');
+    const previous = this.readLocalEvents().findLast(e=>e.type==='attention' && e.evidenceId===key);
+    if (previous?.actionId==='resolved') return {route:'check-source'};
+    const state = kind.startsWith('asked') ? 'asked' : kind.startsWith('resolved') ? 'resolved' : 'reserved';
+    const now = Date.now();
+    if (state === 'reserved' && previous && (previous.actionId==='asked'
+      || now - Date.parse(previous.at) < 60_000)) return {route:'waiting'};
+    if (state==='reserved' || state!==previous?.actionId) {
+      this.appendLocalEvent({type:'attention',actionId:state,evidenceId:key,at:new Date(now).toISOString(),
+        eventId:makeShortId('evt',key+state+now)});
+    }
+    return {route:state==='reserved' ? 'ask' : state==='resolved' ? 'check-source' : 'waiting'};
+  }
+
+  checkFiles(task: string, useId: string, files: readonly string[]) {
+    const events = this.readLocalEvents();
+    const revoked = new Set(events.filter(e=>e.type==='revoke').map(e=>e.revokedEventId));
+    const live = events.filter(e=>!revoked.has(e.eventId));
+    const use = live.find(e=>e.type==='use' && e.useId===useId && e.taskId===task);
+    if (!use?.fileDigest || !use.entryId) return 'unavailable';
+    const active = this.loadAllActive().entries;
+    const entry = active.find(e=>e.id===use.entryId && e.revision===use.revision);
+    if (!entry || this.sourceCheck(active)(entry) || timeBlock(entry)) return 'unavailable';
+    const digest = fileSetDigest(this.repoRoot, files, useId);
+    if (!digest) return 'unavailable';
+    const outcome = digest === use.fileDigest ? 'hit' : 'fail';
+    const last = live.findLast(e=>e.type==='file-check' && e.useId===useId);
+    if (last?.outcome !== outcome) this.appendLocalEvent({
+      type:'file-check', taskId:task, useId, entryId:use.entryId, revision:use.revision, outcome,
+      at:new Date().toISOString(), eventId:makeShortId('evt', JSON.stringify([useId,outcome,last?.eventId]))
+    });
+    return outcome === 'hit' ? 'preserved' : 'changed';
+  }
+
   /** Record explicit adoption of a specific entry revision within a task & action. */
   use(input: ContextUseInput): ContextUseResult {
     const found = this.findEntryAcrossTiers(input.id);
@@ -2480,15 +2558,29 @@ export class CraftContextStore {
     if (!active.some((row) => row.id === input.id) || this.sourceCheck(active)(found.entry)) {
       return { ok: false, message: 'Entry or source unavailable. Review the dependency chain with explain.' };
     }
-    const useId = makeShortId("use", `${input.taskId}|${input.id}|${revision}|${input.actionId}|${nowIso}|${Math.random()}`);
-    this.appendLocalEvent({
+    const events = this.readLocalEvents();
+    const revoked = new Set(events.filter(e=>e.type==='revoke').map(e=>e.revokedEventId));
+    const prior = events.find(e => e.type === 'use' && e.entryId === input.id && e.revision === revision
+      && e.taskId === input.taskId && e.actionId === input.actionId && !revoked.has(e.eventId));
+    const useId = prior?.useId ?? makeShortId("use", `${input.taskId}|${input.id}|${revision}|${input.actionId}|${nowIso}|${Math.random()}`);
+    const fileDigest = input.preserve && fileSetDigest(this.repoRoot, input.preserve, useId);
+    if ((input.preserve && !fileDigest) || (prior && prior.fileDigest !== fileDigest))
+      return {ok:false,message:'Unavailable or conflicting file baseline'};
+    // Link only an earlier full display in this task or the same unbound host session.
+    const display = events.findLast(e=>e.type==='display' && !revoked.has(e.eventId)
+      && (e.taskId ? e.taskId===input.taskId : Boolean(input.host && input.host===e.host && input.sessionId && input.sessionId===e.sessionId))
+      && (!input.recallId || e.recallId===input.recallId) && Date.parse(e.at)<=Date.parse(nowIso)
+      && e.entries?.some(ref=>ref.id===input.id && ref.revision===revision));
+    if (!prior) this.appendLocalEvent({
+      fileDigest,
       eventId: makeShortId("evt", `use|${useId}`),
       type: "use",
       at: nowIso,
       useId,
       taskId: input.taskId,
       ...(input.sessionId ? { sessionId: input.sessionId } : {}),
-      ...(input.recallId ? { recallId: input.recallId } : {}),
+      recallId: input.recallId ?? display?.recallId,
+      host: display?.host,
       entryId: found.entry.id,
       revision,
       actionId: input.actionId,
@@ -2893,14 +2985,22 @@ export class CraftContextStore {
     const displays = live.filter(e=>e.type==='display' && (e.entries?.length || e.hostBodyHashes?.length));
     const pointers = live.reduce((n,e)=>n+(e.type==='display' ? e.pointers?.length ?? 0 : 0),0);
     const uses = live.filter(e=>e.type==='use' && e.useId && e.taskId);
+    const displayed = new Set(displays.flatMap(e=>(e.entries ?? []).map(ref=>
+      JSON.stringify([e.recallId,ref.id,ref.revision,e.taskId ?? null,e.taskId ? null : e.sessionId,e.taskId ? null : e.host]))));
+    const linkedUses = uses.filter(e=>e.recallId && (displayed.has(JSON.stringify([e.recallId,e.entryId,e.revision,e.taskId,null,null]))
+      || (e.host && e.sessionId && displayed.has(JSON.stringify([e.recallId,e.entryId,e.revision,null,e.sessionId,e.host]))))).length;
+    const checks = new Map(live.filter(e=>e.type==='file-check').map(e=>[e.useId,e.outcome]));
+    const fileChecks = uses.filter(e=>checks.get(e.useId)==='hit').length;
     const settled = live.filter(e=>e.type==='feedback');
     const verified = settled.filter(e=>e.verification && e.evidenceId && e.outcome !== 'unknown');
+    const proof = new Set(verified.map(e=>e.useId));
+    const unknownUses = uses.filter(e=>!proof.has(e.useId) && !checks.has(e.useId)).length;
     return { scopes, states, unavailable, missingProvenance,
       splitIndexes:[path.join(os.homedir(),'.craft-context'),path.join(resolveCraftDataRoot(),'global')]
         .every(dir=>fs.existsSync(path.join(dir,'index.yaml'))), missingEvidence, projectScopedGlobal, expired, portable,
       storage: this.globalDir === path.join(os.homedir(),'.craft-context') ? 'legacy' : 'configured',
-      events:{ truncatedLog, pointers, displays:displays.length, unboundDisplays:displays.filter(e=>!e.taskId).length,
-        uses:uses.length, feedback:settled.length, verified:verified.length,
+      events:{ truncatedLog, pointers, interruptions:live.filter(e=>e.type==="attention" && e.actionId==="asked").length, displays:displays.length, unboundDisplays:displays.filter(e=>!e.taskId).length,
+        uses:uses.length, linkedUses, unknownUses, fileChecks, fileChanges:uses.filter(e=>checks.get(e.useId)==='fail').length, feedback:settled.length, verified:verified.length,
         counterexamples:settled.filter(e=>e.outcome==='misleading').length,
         verifiedPassRate:verified.length ? verified.filter(e=>e.outcome==='hit').length/verified.length : null } };
   }

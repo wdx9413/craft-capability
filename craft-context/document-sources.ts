@@ -1,7 +1,7 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import { parseArgs } from 'node:util';
-import { CraftContextStore, type ContextMember, type ContextTombstone } from './context-cli-store.ts';
+import { collectionPaused, CraftContextStore, type ContextMember, type ContextTombstone } from './context-cli-store.ts';
 import { containsInstructionInjection } from './context-governance.ts';
 import { hashTombstoneText } from './shared-tombstones.ts';
 import { validInstant } from './memory-quality.ts';
@@ -410,6 +410,7 @@ export async function runDocuments(argv: readonly string[], defaultRoot: string,
     const { values, positionals } = parseArgs({ args: [...argv], options: definitions, allowPositionals: true });
     const [command, action] = positionals;
     const root = path.resolve(values.root || defaultRoot);
+    if (collectionPaused(defaultRoot) || collectionPaused(root)) return reply({status:'unavailable',reason:'read_only'},2);
     const all = sources(root);
     if (command === 'sources') {
       check(positionals.length === 2 && ['list','doctor','boundary-check'].includes(action), 'expected_list_doctor_or_boundary_check');

@@ -31,6 +31,7 @@ const USAGE = [
   "  list [--all] | recent | doctor [--days 14] | history [--task ID]",
   "  claim | resume | release [--task ID] --owner SESSION",
   "  checkpoint [--progress TEXT] [--next TEXT] [--decision TEXT] [--context IDs]",
+  "  retire --task ID [--equivalent COMMIT] [--apply] (vanished branch, preserve history)",
   "  archive --task ID (missing merged worktrees only)",
   "  recover --task ID [--snapshot HASH] [--apply --path NEW_DIR]",
   "  status   [--root DIR] [--json]",
@@ -67,7 +68,7 @@ function run(argv) {
 
   for (let i = 1; i < argv.length; i += 1) {
     const arg = argv[i];
-    if (["--owner","--task","--progress","--next","--context","--decision","--ticket","--snapshot","--days","--host","--group","--isolation"].includes(arg)) {
+    if (["--owner","--equivalent","--task","--progress","--next","--context","--decision","--ticket","--snapshot","--days","--host","--group","--isolation"].includes(arg)) {
       const value=argv[++i];
       if (!value || value.startsWith("--")) throw Error("Missing value "+arg);
       opts[arg.slice(2)]=value;
@@ -90,11 +91,12 @@ function run(argv) {
   }
 
   if (opts.dry && apply) throw Error("Cannot combine --dry-run and --apply");
+  if (opts.equivalent && cmd !== 'retire') throw Error('--equivalent requires retire');
   if (opts.dry && !["cleanup","recover"].includes(cmd)) throw Error("Unsupported --dry-run");
   if (opts.days && !/^[1-9]\d{0,3}$/u.test(opts.days)) throw Error("Invalid days");
   root=path.resolve(root);
   Object.assign(opts,{branch,topic,path:wtPath,worktreePath:wtPath,apply,demandType,repos});
-  if (["list","history","doctor","recent","checkpoint","resume","release","claim","recover","archive"].includes(cmd)) {
+  if (["list","history","doctor","recent","checkpoint","resume","release","claim","recover","archive","retire"].includes(cmd)) {
     return result(taskCommand(root,cmd,opts,listActiveWorktrees(root)));
   }
   if (cmd==="start") {

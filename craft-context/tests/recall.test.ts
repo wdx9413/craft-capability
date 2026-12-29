@@ -5,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { test, type TestContext } from 'node:test';
 import { execFileSync } from 'node:child_process';
-import { runCraftCtx } from '../cli.ts';
+import { runCraftCtx, runCraftCtxAsync } from '../cli.ts';
 import { CraftContextStore, formatSearchResults, type RetrievalPort } from '../context-cli-store.ts';
 import { LocalEmbeddingPort } from '../local-retrieval.ts';
 import { formatStoreRecallWrapped, handleContextHookPayload } from '../hook.ts';
@@ -466,4 +466,132 @@ test('oversized evidence yields one revision pointer without claiming full recal
   assert.equal(store.pipeline().events.pointers,1);
   const grade=checkRecall(store,[{query:'lavender',expected:entry.id,pressure:true}]);
   assert.equal(grade.pointers,1);assert.equal(grade.recall,0);
+});
+
+test('standalone file checks bind a specific action across sessions without treating recall as proof', t => {
+  const {root:dir, store, note} = fixture(t);
+  const root = fs.realpathSync(dir);
+  const {id} = note('同名回执核对内容', {member:'experience',concept:'procedure'});
+  const run = (...args:string[]) => runCraftCtx([...args,'--json'],root);
+  const left = write(path.join(root,'left','receipt.txt'),'original');
+  const right = write(path.join(root,'right','receipt.txt'),'another');
+  const args = ['use','--id',id,'--session','one','--action','sort','--preserve',left,'--preserve',right];
+  assert.equal(run(...args.slice(0,-2)).exitCode,2);
+  const first = run(...args);
+  assert.equal(first.exitCode,0,first.output);
+  const {useId,taskId} = JSON.parse(first.output);
+  assert.equal(JSON.parse(run(...args,'--task',taskId).output).useId,useId);
+  const check = (...files:string[]) => run('check-files','--task',taskId,'--use-id',useId,...files);
+  assert.equal(run('check-files','--task','other','--use-id',useId,left,right).exitCode,1);
+  assert.equal(check(left,left).exitCode,1);
+  assert.equal(check(left).exitCode,1);
+  assert.equal(check(left,write(path.join(root,'large'),'x'.repeat(2_000_001))).exitCode,1);
+  assert.equal(run(...args.slice(0,-1), left).exitCode,1);
+  assert.equal(check(left,root).exitCode,1);
+  assert.equal(check(left,write(path.join(root,'..','other'),'another')).exitCode,1);
+  const moved = path.join(root,'renamed.txt');
+  fs.renameSync(right,moved);
+  assert.equal(check(moved,left).exitCode,0);
+  assert.equal(check(left,moved).exitCode,0);
+  assert.equal(store.pipeline().events.fileChecks,1);
+  assert.equal(store.pipeline().events.verified,0);
+  assert.equal(store.pipeline().events.uses,1);
+  assert.equal(store.pipeline().events.linkedUses,0);
+  assert.doesNotMatch(JSON.stringify(store.readLocalEvents()),/receipt\.txt|renamed\.txt|original/);
+  write(moved,'changed');
+  assert.equal(check(left,moved).exitCode,1);
+  assert.equal(store.pipeline().events.fileChecks,0);
+});
+
+test('archive keeps legacy notes and filters meeting drafts by their original subject', t => {
+  const {root} = fixture(t);
+  const create = runCraftCtx(['note','--subject','meeting','--summary','本周选择按日期归档','--draft','--json'],root);
+  assert.equal(create.exitCode,0,create.output);
+  const archive = (...args:string[]) => JSON.parse(runCraftCtx(['archive','--json',...args],root).output).items;
+  assert.equal(archive().length,0);
+  assert.equal(archive('--include-drafts','--subject','meeting')[0].id,JSON.parse(create.output).entry.id);
+  assert.equal(archive('--include-drafts','--subject','decision').length,0);
+});
+
+test('read-only turns can recall without recording and ambiguous workspaces stay silent', t => {
+  const {root, store, note} = fixture(t);
+  note('orchid files');
+  const before = store.readLocalEvents();
+  assert.deepEqual(handleContextHookPayload({workspacePaths:[root,root+'x'],lastUserInput:'orchid'},undefined,'antigravity'),{});
+  process.env.CRAFT_CTX_READ_ONLY='1';
+  for (const host of ['claude','codex','antigravity']) {
+    const payload = {cwd:root,prompt:'orchid',lastUserInput:'orchid',session_id:'temporary'};
+    assert.match(JSON.stringify(handleContextHookPayload(payload,undefined,host)), /orchid files/);
+    assert.deepEqual(handleContextHookPayload({...payload,hook_event_name:'Stop'},undefined,host),{});
+  }
+  assert.match(runCraftCtx(['search','orchid'],root).output,/orchid files/);
+  assert.equal(runCraftCtx(['note','--summary','blocked'],root).exitCode,2);
+  assert.deepEqual(store.readLocalEvents(),before);
+});
+
+test('only the lead asks once per task, decision and impact, without authorizing work',t=>{
+  const {root,store} = fixture(t);
+  const route = (kind:string,impact='replace',task='job') => JSON.parse(runCraftCtx(
+    ['attention',kind,'--task',task,'--id','receipt','--action',impact],root).output);
+  assert.equal(route('routine').route,'silent');
+  assert.equal(route('later').route,'review');
+  assert.equal(store.readLocalEvents().length,0);
+  assert.equal(route('blocked').route,'ask');
+  assert.equal(route('blocked').route,'waiting');
+  const later = Date.now()+61_000;
+  const clock = t.mock.method(Date,'now',()=>later);
+  assert.equal(route('blocked').route,'ask');
+  clock.mock.restore();
+  assert.equal(route('asked').route,'waiting');
+  assert.equal(route('blocked').route,'waiting');
+  assert.equal(route('critical').route,'ask');
+  assert.equal(route('blocked','delete').route,'ask');
+  assert.equal(route('blocked','replace','other').route,'ask');
+  assert.equal(route('resolved').route,'check-source');
+  assert.equal(route('blocked').route,'check-source');
+  assert.equal(store.pipeline().events.interruptions,1);
+  assert.equal(runCraftCtx(['attention','critical'],root).exitCode,1);
+});
+
+test('private working directories suppress collection and index repair including subfolders',t=>{
+  const {root,store,note}=fixture(t);
+  note('orchid private');
+  const child = path.join(root,'child');
+  fs.mkdirSync(child);
+  process.env.CRAFT_CTX_PRIVATE_DIRS=root;
+  assert.equal(runCraftCtx(['note','--summary','not persistent'],child).exitCode,2);
+  const index = write(path.join(store.tierDir('local'),'index.yaml'),'corrupt');
+  assert.throws(()=>runCraftCtx(['search','orchid'],root),/Invalid portable index/);
+  assert.equal(fs.readFileSync(index,'utf8'),'corrupt');
+  process.env.CRAFT_CTX_PRIVATE_DIRS=child;
+  assert.equal(runCraftCtx(['note','--summary','allowed in parent','--draft'],root).exitCode,0);
+  process.env.CRAFT_CTX_PRIVATE_DIRS='relative';
+  assert.equal(runCraftCtx(['note','--summary','fail closed'],root).exitCode,2);
+});
+
+test('document commands enforce the selected private root before opening a connector',async t=>{
+  const {root}=fixture(t);
+  const child=path.join(root,'restricted');
+  fs.mkdirSync(child);
+  process.env.CRAFT_CTX_PRIVATE_DIRS=child;
+  for (const args of [['--root',child],['--root='+child]]) {
+    const result=await runCraftCtxAsync(['sync','apply','--target','example',...args],root);
+    assert.equal(result.exitCode,2);
+    assert.equal(JSON.parse(result.output).reason,'read_only');
+  }
+  assert.equal((await runCraftCtxAsync(['sources','list'],child)).exitCode,2);
+  process.env.CRAFT_CTX_PRIVATE_DIRS=path.join(root,'missing');
+  assert.equal(runCraftCtx(['note','--summary','unknown'],root).exitCode,2);
+});
+
+test('session-only adoption links only the matching host even for identical session IDs',t=>{
+  const {store,root,note}=fixture(t);
+  const {id}=note('orchid');
+  store.recordDisplayEvent({host:'claude',sessionId:'same',items:[{id,revision:1}],query:'orchid'});
+  const use=(host:string)=>JSON.parse(runCraftCtx(['use','--id',id,'--action','sort','--session','same','--host',host,'--json'],root).output);
+  const codex=use('codex');
+  assert.equal(store.pipeline().events.linkedUses,0);
+  const claude=use('claude');
+  assert.notEqual(codex.taskId,claude.taskId);
+  assert.equal(store.pipeline().events.linkedUses,1);
 });

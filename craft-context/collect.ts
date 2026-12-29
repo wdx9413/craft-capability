@@ -1,7 +1,7 @@
 import { admissible } from './document-sources.ts';
 
 type Run = (argv: readonly string[], root: string) => { exitCode: number; output: string };
-const subjects = new Set(['project','module','domain','service','directory','file','issue','decision','note']);
+const subjects = new Set(['meeting','requirement','learning','session','project','module','domain','service','directory','file','issue','decision','note']);
 const kinds = new Set(['knowledge','memory','experience','notes']);
 
 function field(value: unknown, max = 500): string {
@@ -19,7 +19,7 @@ function prepare(row: unknown, task: string) {
   if (!row || typeof row !== 'object' || Array.isArray(row)) throw Error('invalid_item');
   const data = row as Record<string, unknown>;
   if (Object.keys(data).some(k => !['member','summary','source','boundary','verify','subject','counterexample'].includes(k))) throw Error('unknown_field');
-  const member = field(data.member);
+  const member = data.member === 'archive' ? 'notes' : field(data.member);
   const summary = field(data.summary, 180);
   const verify = field(data.verify);
   const source = field(data.source);

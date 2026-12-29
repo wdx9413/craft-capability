@@ -225,3 +225,9 @@ node "$CODEBASE/bin/craft-cb.mjs" runtime-path trace.json --root "$PROJECT"
 遇到 inspect_artifacts 先处理对应位置，再预览并核对绑定。带 flows 的手动 run 执行映射测试时继续传入同一 --file 和当前绑定。不能丢弃已要求的文件改用 advance 或联合执行绕过。遇到 restore_context 先恢复关键证据，重新检查预算和进度。自动游标与人工检查点分开保存。联合执行仅对同一 Git 公共目录内声明的独占资源加锁，跨机器和独立克隆需另行协调。异常中断后先核对持有者，禁止自动抢锁。
 
 在已批准任务中，先核对[自动调度](dispatch.md)的运行结果。按需查看[知识](knowledge.md)、[语义影响](semantic.md)、[实验](experiment.md)和[代理协作](coordination.md)。使用 `node <plugin_root>/bin/craft-delivery.mjs session --json` 查询当前宿主的近期事件。未知状态需要另外核实。
+
+### 收起已删除分支的历史任务
+
+先用 `craft-worktree history --task ID` 和 `git worktree list` 核对工作树、租约、提交与快照。正常交付仍走 cleanup 或 archive。分支和工作树均已移除、历史记录缺少当前检查点时，运行 `craft-worktree retire --task ID` 预览。默认要求记录的提交已进入本地主分支。若仓库重写了历史，可加 `--equivalent 完整提交号`，指定主分支历史中整棵 Git 树完全相同的提交。操作前另行核对远端、未提交草稿和授权。
+
+确认后在同一命令加 `--apply`。操作只收起活动记录，保留历史和可恢复的检查点，不删除文件、分支或标记任务已验收。主分支包含某次提交不能证明当时未提交的内容已交付。

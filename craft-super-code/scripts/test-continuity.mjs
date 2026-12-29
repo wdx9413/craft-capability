@@ -266,3 +266,52 @@ test('explicit resume follows a Git worktree move only for the same owner and un
   git(other,'commit','--allow-empty','-qm','changed');
   assert.throws(()=>cli(other,'resume','--task',task.taskId,'--owner','alice'),/missing/);
 });
+
+test('retire only closes a vanished branch with matching mainline content and retains recovery history', t=>{
+  const {root,cli,git}=fixture(t);
+  const task=cli(root,'start','--topic','retire vanished','--owner','alice');
+  const wt=task.worktreePath;
+  const args=['retire','--task',task.taskId];
+  assert.throws(()=>cli(root,'retire'),/Specify --task/);
+  assert.throws(()=>cli(root,...args,'--apply'),/occupied/);
+  fs.writeFileSync(path.join(wt,'a.ts'),'next');
+  git(wt,'commit','-qam','new content');
+  const head=git(wt,'rev-parse','HEAD');
+  fs.writeFileSync(path.join(wt,'note.txt'),'retain this local draft');
+  const released=cli(wt,'release','--owner','alice');
+  assert.throws(()=>cli(root,...args,'--apply'),/worktree/);
+  fs.unlinkSync(path.join(wt,'note.txt'));
+  git(root,'worktree','remove',wt);
+  assert.throws(()=>cli(root,...args,'--apply'),/branch exists/);
+  git(root,'branch','-D',task.branch);
+  assert.throws(()=>cli(root,...args,'--apply'),/ancestor/);
+  assert.throws(()=>cli(root,...args,'--equivalent','main'),/commit/);
+  assert.throws(()=>cli(root,...args,'--equivalent',git(root,'rev-parse','HEAD')),/different/);
+  fs.writeFileSync(path.join(root,'a.ts'),'next');
+  git(root,'commit','-qam','equivalent content');
+  const proof=git(root,'rev-parse','HEAD');
+  assert.notEqual(proof,head);
+  args.push('--equivalent',proof);
+  assert.equal(cli(root,...args).applied,false);
+  assert.equal(cli(root,'list')[0].taskId,task.taskId);
+  assert.equal(cli(root,...args,'--apply').applied,true);
+  assert.deepEqual(cli(root,'list'),[]);
+  const history=cli(root,'history','--task',task.taskId);
+  assert.equal(history.retiredAgainst,proof);
+  assert.equal(history.mergedAt,undefined);
+  assert.equal(history.snapshot.id,released.snapshot.id);
+  assert.deepEqual(cli(root,'recover','--task',task.taskId).paths,['note.txt']);
+  assert.equal(git(root,'rev-parse','refs/craft/checkpoints/'+released.snapshot.id),head);
+  const restored = path.join(path.dirname(root),'restored');
+  cli(root,'recover','--task',task.taskId,'--path',restored,'--apply');
+  assert.equal(fs.readFileSync(path.join(restored,'note.txt'),'utf8'),'retain this local draft');
+});
+
+test('retire accepts an ancestor without claiming its unobserved files were merged', t=>{
+  const {root,cli,git}=fixture(t);
+  const task=cli(root,'start','--topic','old record');
+  git(root,'worktree','remove',task.worktreePath);
+  git(root,'branch','-d',task.branch);
+  assert.equal(cli(root,'retire','--task',task.taskId,'--apply').applied,true);
+  assert.ok(cli(root,'history','--task',task.taskId).archivedAt);
+});
