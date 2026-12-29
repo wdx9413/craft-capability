@@ -149,6 +149,99 @@ export function runAblationComparison(pluginsRoot, benchmark = SKILL_TRIGGER_BEN
   return { catalogSize: catalog.length, profiles: results, bloatWarnings };
 }
 
+export function auditPromptBudget(pluginsRoot, limits = {}) {
+  const alwaysOnBudgetTokens = limits.alwaysOnBudgetTokens ?? 2600;
+  const maxReferenceTokensPerPlugin = limits.maxReferenceTokensPerPlugin ?? 30000;
+  const catalog = loadBuiltSkillCatalog(pluginsRoot);
+  const byPlugin = new Map();
+
+  // Fixed hook injection ceilings (chars) that enter live context on prompt boundaries.
+  const hookInjectionCeilings = {
+    "craft-context": 1200, // MAX_INJECT_CHARS in craft-context/hook.ts
+    "craft-super-code": 420, // context-monitor rollover & discovery advice ceiling
+  };
+
+  let frontmatterChars = 0;
+  let skillBodyChars = 0;
+  let referenceChars = 0;
+  let hookInjectChars = 0;
+
+  for (const entry of catalog) {
+    frontmatterChars += entry.descChars;
+    skillBodyChars += entry.bodyChars;
+    if (!byPlugin.has(entry.plugin)) {
+      byPlugin.set(entry.plugin, {
+        plugin: entry.plugin,
+        skills: 0,
+        frontmatterChars: 0,
+        bodyChars: 0,
+        referenceChars: 0,
+        hookInjectChars: hookInjectionCeilings[entry.plugin] ?? 0,
+      });
+      hookInjectChars += hookInjectionCeilings[entry.plugin] ?? 0;
+    }
+    const bucket = byPlugin.get(entry.plugin);
+    bucket.skills += 1;
+    bucket.frontmatterChars += entry.descChars;
+    bucket.bodyChars += entry.bodyChars;
+  }
+
+  // Count on-demand references/*.md across every built plugin skill.
+  if (fs.existsSync(pluginsRoot)) {
+    for (const pluginName of fs.readdirSync(pluginsRoot).sort()) {
+      const skillsDir = path.join(pluginsRoot, pluginName, "skills");
+      if (!fs.existsSync(skillsDir)) continue;
+      let pluginRefChars = 0;
+      for (const skillName of fs.readdirSync(skillsDir).sort()) {
+        const refsDir = path.join(skillsDir, skillName, "references");
+        if (!fs.existsSync(refsDir)) continue;
+        for (const refFile of fs.readdirSync(refsDir).filter((f) => f.endsWith(".md"))) {
+          pluginRefChars += fs.readFileSync(path.join(refsDir, refFile), "utf8").length;
+        }
+      }
+      referenceChars += pluginRefChars;
+      const bucket = byPlugin.get(pluginName);
+      if (bucket) bucket.referenceChars += pluginRefChars;
+    }
+  }
+
+  const toTokens = (chars) => Math.ceil(chars / 3.5);
+  const frontmatterTokens = toTokens(frontmatterChars);
+  const hookInjectTokens = toTokens(hookInjectChars);
+  const alwaysOnTokens = frontmatterTokens + hookInjectTokens;
+  const skillBodyTokens = toTokens(skillBodyChars);
+  const referenceTokens = toTokens(referenceChars);
+  const warnings = [];
+  if (alwaysOnTokens > alwaysOnBudgetTokens) {
+    warnings.push(`always-on tokens (${alwaysOnTokens}) exceed budget (${alwaysOnBudgetTokens})`);
+  }
+  for (const bucket of byPlugin.values()) {
+    const refTok = toTokens(bucket.referenceChars);
+    if (refTok > maxReferenceTokensPerPlugin) {
+      warnings.push(`${bucket.plugin} references (${refTok}t) exceed per-plugin ceiling (${maxReferenceTokensPerPlugin}t)`);
+    }
+  }
+  return {
+    alwaysOnBudgetTokens,
+    frontmatterTokens,
+    hookInjectTokens,
+    alwaysOnTokens,
+    remainingAlwaysOnTokens: alwaysOnBudgetTokens - alwaysOnTokens,
+    skillBodyTokens,
+    referenceTokens,
+    onDemandTokens: skillBodyTokens + referenceTokens,
+    totalTokens: alwaysOnTokens + skillBodyTokens + referenceTokens,
+    plugins: [...byPlugin.values()].map((b) => ({
+      ...b,
+      frontmatterTokens: toTokens(b.frontmatterChars),
+      bodyTokens: toTokens(b.bodyChars),
+      referenceTokens: toTokens(b.referenceChars),
+      hookInjectTokens: toTokens(b.hookInjectChars),
+    })),
+    warnings,
+  };
+}
+
 /** Read-only codebase probe recommending which Craft plugins match the repository stack. */
 export function recommendPluginsForRepo(repoRoot) {
   const absRoot = path.resolve(repoRoot);

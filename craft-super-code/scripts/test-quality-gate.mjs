@@ -171,3 +171,38 @@ test("--help 输出用法文本", () => {
   assert.equal(result.status, 0);
   assert.match(result.stdout, /quality-gate\.mjs/);
 });
+
+test("Git 工作树指纹未变化时默认复用质量门缓存报告，改动文件或 --full 时重新执行", (t) => {
+  const { run, policy, project, env, trust } = fixture(t);
+  execFileSync("git", ["init", "-q", "-b", "main"], { cwd: project });
+  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t", "-c", "commit.gpgsign=false", "commit", "-qm", "init", "--allow-empty"], { cwd: project });
+  const counterFile = path.join(path.dirname(env.CRAFT_DATA_DIR), "gate-run-count.txt");
+  const counterScript = path.join(path.dirname(env.CRAFT_DATA_DIR), "bump-count.cjs");
+  fs.writeFileSync(counterScript, `const fs=require('fs');const p=${JSON.stringify(counterFile)};const n=fs.existsSync(p)?Number(fs.readFileSync(p,'utf8'))+1:1;fs.writeFileSync(p,String(n));\n`);
+  policy({ fast: [`node ${JSON.stringify(counterScript)}`] });
+  trust();
+  // First Stop executes the command once
+  assert.deepEqual(run({ extraEnv: { SC_QUALITY_GATE_MODE: "fast" } }), { continue: true });
+  assert.equal(Number(fs.readFileSync(counterFile, "utf8")), 1);
+  // Second Stop with identical workspace state hits cache (zero re-execution)
+  assert.deepEqual(run({ extraEnv: { SC_QUALITY_GATE_MODE: "fast" } }), { continue: true });
+  assert.equal(Number(fs.readFileSync(counterFile, "utf8")), 1);
+  // Explicit --full bypasses cache and re-runs
+  assert.deepEqual(run({ args: ["--full"], extraEnv: { SC_QUALITY_GATE_MODE: "fast" } }), { continue: true });
+  assert.equal(Number(fs.readFileSync(counterFile, "utf8")), 2);
+  // Editing a workspace file invalidates fingerprint and re-runs
+  fs.writeFileSync(path.join(project, "changed.txt"), "v2");
+  assert.deepEqual(run({ extraEnv: { SC_QUALITY_GATE_MODE: "fast" } }), { continue: true });
+  assert.equal(Number(fs.readFileSync(counterFile, "utf8")), 3);
+  // H1 review regression: modifying untracked file contents or staged file contents must invalidate cache
+  fs.writeFileSync(path.join(project, "changed.txt"), "v3-still-untracked");
+  assert.deepEqual(run({ extraEnv: { SC_QUALITY_GATE_MODE: "fast" } }), { continue: true });
+  assert.equal(Number(fs.readFileSync(counterFile, "utf8")), 4);
+  execFileSync("git", ["add", "changed.txt"], { cwd: project });
+  assert.deepEqual(run({ extraEnv: { SC_QUALITY_GATE_MODE: "fast" } }), { continue: true });
+  assert.equal(Number(fs.readFileSync(counterFile, "utf8")), 5);
+  fs.writeFileSync(path.join(project, "changed.txt"), "v4-restaged");
+  execFileSync("git", ["add", "changed.txt"], { cwd: project });
+  assert.deepEqual(run({ extraEnv: { SC_QUALITY_GATE_MODE: "fast" } }), { continue: true });
+  assert.equal(Number(fs.readFileSync(counterFile, "utf8")), 6);
+});

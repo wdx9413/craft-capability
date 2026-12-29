@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { buildAllCliPlugins, exportAntigravity } from "./build-cli-plugins.mjs";
-import { evaluateSkillTriggers, recommendPluginsForRepo, runAblationComparison } from "./eval-skill-triggers.mjs";
+import { auditPromptBudget, evaluateSkillTriggers, recommendPluginsForRepo, runAblationComparison } from "./eval-skill-triggers.mjs";
 
 test('MCP export is opt-in and portable exports preserve existing skill folders', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'craft-optional-'));
@@ -237,15 +237,20 @@ test("shipped Super Code hook generates a usable handoff outside the source tree
   assert.equal(ablation.profiles.find((p) => p.profile === "domain_only")?.passRate, 100);
   assert.ok((ablation.profiles.find((p) => p.profile === "full")?.passRate ?? 0) >= 94);
   assert.deepEqual(ablation.bloatWarnings, [], `skill bloat warnings: ${JSON.stringify(ablation.bloatWarnings)}`);
+  const budget = auditPromptBudget(plugins);
+  assert.deepEqual(budget.warnings, [], `prompt budget warnings: ${JSON.stringify(budget.warnings)}`);
+  assert.ok(budget.hookInjectTokens > 0 && budget.referenceTokens > 0, "budget gate must include hook injection and references");
+  assert.ok(budget.remainingAlwaysOnTokens >= 200, `expected healthy always-on budget headroom, got ${budget.remainingAlwaysOnTokens}`);
   const rec = recommendPluginsForRepo(root);
   assert.ok(rec.recommendations.some((r) => r.plugin === "craft-context"));
   const slimDir = path.join(plugins, "craft-slim");
   assert.ok(fs.existsSync(path.join(slimDir, "bin/craft-slim.mjs")));
   assert.ok(fs.existsSync(path.join(slimDir, "bin/craft-slim-hook.mjs")));
-  // Verify bundled craft-slim-hook.mjs does not inline craft-datasec CLI entry or node:sqlite
-  const slimHookSource = fs.readFileSync(path.join(slimDir, "bin/craft-slim-hook.mjs"), "utf8");
+  // Verify bundled craft-slim-hook-core.mjs does not inline craft-datasec CLI entry or node:sqlite
+  const slimHookSource = fs.readFileSync(path.join(slimDir, "bin/craft-slim-hook-core.mjs"), "utf8");
   assert.doesNotMatch(slimHookSource, /craft-datasec: expected/);
   assert.doesNotMatch(slimHookSource, /node:sqlite/);
+  assert.ok(fs.statSync(path.join(slimDir, "bin/craft-slim-hook.mjs")).size < 2500);
   // Static guard: no built plugin bundle may contain an unguarded extra invokedDirectly entry
   for (const pluginName of fs.readdirSync(plugins)) {
     const binDir = path.join(plugins, pluginName, "bin");
@@ -298,14 +303,38 @@ test("shipped Super Code hook generates a usable handoff outside the source tree
   });
   assert.equal(ctxHookRes.status, 0);
   assert.doesNotMatch(ctxHookRes.stderr, /ExperimentalWarning: SQLite/);
-  // Verify thin fast-path launchers for stop-gate.mjs and context-monitor.mjs are lightweight (<5KB)
-  assert.ok(fs.statSync(path.join(dir, "bin/stop-gate.mjs")).size < 5000);
-  assert.ok(fs.statSync(path.join(dir, "bin/context-monitor.mjs")).size < 5000);
+  // Verify thin fast-path launchers for stop-gate, context-monitor, pre-tool-dispatcher, write-guard, bash-guard (<5KB)
+  for (const thin of ["stop-gate.mjs", "context-monitor.mjs", "pre-tool-dispatcher.mjs", "write-guard.mjs", "bash-guard.mjs"]) {
+    assert.ok(fs.statSync(path.join(dir, "bin", thin)).size < 5000, `${thin} must stay lightweight`);
+  }
   const agHooks = JSON.parse(fs.readFileSync(path.join(dir, "hooks.json"), "utf8"));
   assert.ok(Array.isArray(agHooks["craft-super-code-bash-guard"]?.SessionStart));
   assert.ok(Array.isArray(agHooks["craft-super-code-bash-guard"]?.PreInvocation));
   assert.ok(Array.isArray(agHooks["craft-super-code-bash-guard"]?.Stop));
-  assert.equal(agHooks["craft-super-code-bash-guard"]?.PreToolUse?.length, 2);
+  assert.equal(agHooks["craft-super-code-bash-guard"]?.PreToolUse?.length, 1);
+  // Verify unified pre-tool-dispatcher routes safe read-only fast path, R12 shell denies, and write-guard SQLi denies
+  const dispSafe = JSON.parse(execFileSync(process.execPath, [path.join(dir, "bin/pre-tool-dispatcher.mjs")], {
+    cwd: root, env: fixtureEnv, input: JSON.stringify({ hook_event_name: "PreToolUse", cwd: root, tool_name: "Bash", tool_input: { command: "git status" } }), encoding: "utf8",
+  }));
+  assert.equal(dispSafe.continue, true);
+  const dispDenyShell = JSON.parse(execFileSync(process.execPath, [path.join(dir, "bin/pre-tool-dispatcher.mjs")], {
+    cwd: root, env: fixtureEnv, input: JSON.stringify({ hook_event_name: "PreToolUse", cwd: root, tool_name: "Bash", tool_input: { command: "echo '{}' > .super-code/policy.json" } }), encoding: "utf8",
+  }));
+  assert.equal(dispDenyShell.hookSpecificOutput?.permissionDecision, "deny");
+  const dispDenyWrite = JSON.parse(execFileSync(process.execPath, [path.join(dir, "bin/pre-tool-dispatcher.mjs"), "--host", "antigravity"], {
+    cwd: root, env: fixtureEnv, input: JSON.stringify({ hookEventName: "PreToolUse", workspacePaths: [root], toolCall: { name: "write_file", args: { Path: path.join(root, "src/dao.py"), Content: 'cur.execute(f"SELECT * FROM users WHERE id={uid}")' } } }), encoding: "utf8",
+  }));
+  assert.equal(dispDenyWrite.decision, "deny");
+  // C2 review regressions: empty command + script fallback, --output write, zsh =(proc), and standalone quality-gate.mjs
+  const dispEmptyCmdScript = JSON.parse(execFileSync(process.execPath, [path.join(dir, "bin/pre-tool-dispatcher.mjs")], {
+    cwd: root, env: fixtureEnv, input: JSON.stringify({ hook_event_name: "PreToolUse", cwd: root, tool_name: "PowerShell", tool_input: { command: "", script: "Remove-Item -Recurse -Force C:\\" } }), encoding: "utf8",
+  }));
+  assert.equal(dispEmptyCmdScript.hookSpecificOutput?.permissionDecision, "deny");
+  const dispGitOutput = JSON.parse(execFileSync(process.execPath, [path.join(dir, "bin/pre-tool-dispatcher.mjs")], {
+    cwd: root, env: fixtureEnv, input: JSON.stringify({ hook_event_name: "PreToolUse", cwd: root, tool_name: "Bash", tool_input: { command: "cat =(rm -rf /)" } }), encoding: "utf8",
+  }));
+  assert.equal(dispGitOutput.hookSpecificOutput?.permissionDecision, "deny");
+  assert.ok(fs.existsSync(path.join(dir, "bin/quality-gate.mjs")), "standalone quality-gate.mjs must be shipped for async mode");
   const sessionOut = execFileSync(process.execPath, [path.join(dir, "bin/session-start.mjs"), "antigravity"], {
     cwd: root, input: JSON.stringify({ hookEventName: "SessionStart", workspacePaths: [root] }), encoding: "utf8",
   });

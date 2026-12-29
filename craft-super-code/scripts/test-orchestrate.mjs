@@ -20,11 +20,12 @@ const script = path.join(here, 'orchestrate.mjs');
 
 class UsageError extends Error {}
 
-function run(args) {
+function run(args, env) {
   try {
     const stdout = execFileSync(process.execPath, [script, ...args], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
+      ...(env ? { env } : {}),
     });
     return { code: 0, stdout, stderr: '' };
   } catch (err) {
@@ -421,12 +422,24 @@ function main() {
     record('a non-human block can be retried by an agent', run(['claim', '--workspace', blockWs, '--task', 'B1', '--owner', 'agent-2']).code === 0);
     const forced = run(['claim', '--workspace', blockWs, '--task', 'B3', '--owner', 'agent-2', '--force']);
     record('--force does not release a human-held block', forced.code !== 0 && forced.stderr.includes('held for a person'));
+    const forceOverwrite = run(['record', '--workspace', blockWs, '--task', 'B3', '--status', 'failed', '--owner', 'agent-2', '--force', '--blocked-by', 'other', '--note', 'bypass attempt']);
+    record('record --force cannot overwrite a human-held block', forceOverwrite.code === 1 && forceOverwrite.stderr.includes('held for a person'));
     const waiting = JSON.parse(run(['status', '--workspace', blockWs]).stdout).needsHuman ?? [];
     record('status lists what is waiting for a person, with the reason', JSON.stringify(waiting.map((entry) => entry.id).sort()) === JSON.stringify(['B3', 'B4']) &&
       waiting.every((entry) => typeof entry.reason === 'string' && typeof entry.note === 'string'));
-    const resolved = run(['record', '--workspace', blockWs, '--task', 'B3', '--status', 'failed', '--owner', 'human', '--resolve-block', '--note', 'owner granted use of this key']);
-    record('a person resolves a human-held block', resolved.code === 0, resolved.stderr);
-    record('an agent cannot resolve a human-held block', run(['record', '--workspace', blockWs, '--task', 'B4', '--status', 'failed', '--owner', 'agent-9', '--resolve-block']).code === 1);
+    const unapprovedResolve = run(['record', '--workspace', blockWs, '--task', 'B3', '--status', 'failed', '--owner', 'human', '--resolve-block', '--note', 'self-claimed human']);
+    record('self-claimed --owner human without terminal authorization is refused', unapprovedResolve.code === 1 && unapprovedResolve.stderr.includes('approve-block'));
+    const trustScript = path.resolve(here, '../../shared/trust-cli.mjs');
+    const trustEnv = { ...process.env, CRAFT_DATA_DIR: path.join(tmp, 'trust-data') };
+    let grantOk = false;
+    try {
+      execFileSync(process.execPath, [trustScript, 'approve-block', '--root', blockWs], { encoding: 'utf8', env: trustEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+      grantOk = true;
+    } catch { /* recorded below */ }
+    record('user terminal approve-block grant succeeds', grantOk);
+    const resolved = run(['record', '--workspace', blockWs, '--task', 'B3', '--status', 'failed', '--owner', 'human', '--resolve-block', '--note', 'owner granted use of this key'], trustEnv);
+    record('a person with terminal grant resolves a human-held block', resolved.code === 0, resolved.stderr);
+    record('an agent cannot resolve a human-held block', run(['record', '--workspace', blockWs, '--task', 'B4', '--status', 'failed', '--owner', 'agent-9', '--resolve-block'], trustEnv).code === 1);
     record('a released task is claimable again', run(['claim', '--workspace', blockWs, '--task', 'B3', '--owner', 'agent-2']).code === 0);
 
     for (const patch of [{ worktreePath: '' }, { acceptanceCommands: ['  '] }, { id: '../escape' }, { id: 'constructor' }, { id: 'a'.repeat(129) }]) {

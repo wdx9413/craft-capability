@@ -10,7 +10,7 @@ import path from "node:path";
 import { hasCredentialWriteGrant, hasPolicyEditGrant, trustStorePath } from "../../../shared/trust.mjs";
 import { wrapUntrustedBlock, wrapUntrustedDocument } from "../../../shared/untrusted.mjs";
 
-export const PROTECTED_POLICY_PATH_RE = /(?:^|\/)(\.super-code\/policy\.json|\.craft\/config\.(?:yaml|yml|json)|\.craft\/(?:datasec|security)-rules(?:[^/]*|\/.+)\.md|\.claude\/settings(?:\.local)?\.json|\.codex\/(?:config\.toml|hooks\.json)|\.agents\/hooks\.json)$/iu;
+export const PROTECTED_POLICY_PATH_RE = /(?:^|\/)(\.super-code\/(?:policy\.json|orchestration\/state\.json)|\.craft\/config\.(?:yaml|yml|json)|\.craft\/(?:datasec|security)-rules(?:[^/]*|\/.+)\.md|\.claude\/settings(?:\.local)?\.json|\.codex\/(?:config\.toml|hooks\.json)|\.agents\/hooks\.json|orchestration\/state\.json)$/iu;
 const DEFAULT_PROTECTED = /^(?:infra|schema|migrations|\.github\/workflows)\//iu;
 
 export const SECRET_TRIPWIRE_PATTERNS = [
@@ -50,6 +50,9 @@ export function policyWriteDenial(relPath, root, options = {}) {
       const privatePath = path.relative(path.dirname(path.dirname(store)), file).split(path.sep).join('/');
       if (/^(?:config\/context-sources\.json|document-sync(?:\/.*)?)$/iu.test(privatePath)) {
         return 'Super Code 策略保护：知识连接器目标及授权回执只能由用户管理。';
+      }
+      if (/(?:^|\/)orchestration\/state\.json$/iu.test(file.replace(/\\/gu, "/"))) {
+        return "Super Code 策略保护：禁止直接修改编排状态文件 orchestration/state.json，请通过 craft-orchestrate CLI 流转状态。";
       }
       const normalized = file.replace(/\\/gu, "/");
       const match = PROTECTED_POLICY_PATH_RE.exec(normalized);

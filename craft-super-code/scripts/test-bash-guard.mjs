@@ -374,3 +374,59 @@ test("PowerShell cleanup and missing cwd use the same risk boundaries", () => {
     assert.equal(decisionOf(runHook(payload, {}, ["--root", tmp])), level);
   }
 });
+
+test("R12: 拦截 agent 执行 orchestrate --resolve-block / --force 与 approve-block", () => {
+  for (const cmd of [
+    "node scripts/orchestrate.mjs record --workspace /tmp/ws --task T1 --status failed --owner human --resolve-block",
+    "node bin/craft-orchestrate.mjs record --workspace /tmp/ws --task T1 --status failed --force --blocked-by other --note x",
+    "craft-orchestrate claim --workspace /tmp/ws --task T1 --owner a --force",
+    "node bin/craft-trust.mjs approve-block --root .",
+  ]) {
+    const res = runHook(bashEvent(cmd));
+    assert.equal(decisionOf(res), "deny", `expected deny for: ${cmd}`);
+  }
+  assert.equal(decisionOf(runHook(bashEvent("node scripts/orchestrate.mjs status --workspace /tmp/ws"))), "allow");
+});
+
+test("R12: 拦截 shell 写信任库、策略文件与含明文凭据的文件，不误伤普通只读或安全写入", () => {
+  const dataDir = path.join(tmp, "isolated-craft-data");
+  const env = { CRAFT_DATA_DIR: dataDir };
+  const fakeKey = "AKIA" + "1234567890ABCDEF";
+  const fakeSk = "sk-" + "1234567890abcdef1234";
+  for (const cmd of [
+    `printf '{}' > ${path.join(dataDir, "global", "trust.json")}`,
+    `echo '{}' | tee ${path.join(dataDir, "global", "trust.json")}`,
+    `cp /tmp/a.json ${path.join(dataDir, "global", "trust.json")}`,
+    "echo '{}' > .super-code/policy.json",
+    "sed -i '' 's/a/b/' .super-code/policy.json",
+    `node -e "fs.writeFileSync('${path.join(dataDir, "global", "trust.json")}', '{}')"`,
+    `echo "${fakeKey}" > .env`,
+    `printf "${fakeSk}" | tee secret.txt`,
+  ]) {
+    const res = runHook(bashEvent(cmd), env);
+    assert.equal(decisionOf(res), "deny", `expected deny for shell write: ${cmd}`);
+  }
+  // Safe writes and read-only grep must stay allowed
+  assert.equal(decisionOf(runHook(bashEvent("echo hello > notes.txt"), env)), "allow");
+  assert.equal(decisionOf(runHook(bashEvent(`grep "${fakeKey}" README.md`), env)), "allow");
+});
+
+test("R12 review regressions: 无空格重定向、rm/mv 守卫文件、node 带值 flag、CRAFT_DATA_DIR 注入与 trust.mjs 导入均拦截", () => {
+  const dataDir = path.join(tmp, "isolated-craft-data");
+  const env = { CRAFT_DATA_DIR: dataDir };
+  const fakeSk = "sk-" + "1234567890abcdef1234";
+  for (const cmd of [
+    "echo '{}'>.super-code/policy.json",
+    `echo ${fakeSk}>secret.txt`,
+    "rm -f .super-code/policy.json",
+    `rm -f ${path.join(dataDir, "global", "trust.json")}`,
+    "mv .super-code/policy.json /tmp/bak.json",
+    "node --title x scripts/orchestrate.mjs record --workspace /tmp/ws --task T1 --status failed --owner human --resolve-block",
+    "CRAFT_DATA_DIR=/tmp/fake node scripts/orchestrate.mjs record --workspace /tmp/ws --task T1 --status failed --owner human --resolve-block",
+    "node -e \"import('./shared/trust.mjs').then(m => m.approvePolicyEdit('.'))\"",
+    "echo '{}' > .super-code/orchestration/state.json",
+  ]) {
+    const res = runHook(bashEvent(cmd), env);
+    assert.equal(decisionOf(res), "deny", `expected deny for bypass attempt: ${cmd}`);
+  }
+});

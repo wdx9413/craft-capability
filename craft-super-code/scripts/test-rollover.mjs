@@ -337,3 +337,76 @@ test('a human takeover gets a checklist with explicit manual steps and no agent 
   await assert.rejects(runRollover({root:workspace,host:'human',fromSession:'agent-1',dryRun:true,launch:true,markdown:'x'},{env}),/human/);
   await assert.rejects(runRollover({root:workspace,host:'human',fromSession:'agent-1',dryRun:true,markdown:'x',model:'some-model'},{env}),/human/);
 });
+
+test('R3: high-usage re-triggers on +20% delta or cooldown turns and clears stale high latch after drop', t => {
+  const { workspace, env } = setup(t);
+  const state = { task: { taskId: 'demo', deliveryStatus: 'in_progress' } };
+  const stop = (pct, turn) => handleContextMonitor(
+    { session_id: 'grow', cwd: workspace, hook_event_name: 'Stop', turn_id: turn, context_usage_pct: pct },
+    { env, state, stop: true },
+  );
+  // 1) First nudge at 78%
+  assert.match(stop(78, 't1').systemMessage, /上下文占用较高.*78%/);
+  // 2) Small increment (85%, < +20%) stays quiet to avoid spam
+  assert.deepEqual(stop(85, 't2'), {});
+  // 3) +20% jump (100%) re-triggers instead of being swallowed forever by shown-once
+  assert.match(stop(100, 't3').systemMessage, /上下文占用较高.*100%/);
+  // 4) Dropping below 75% (e.g. after compaction) clears counts.high so no false alarm on subsequent low turns
+  assert.deepEqual(stop(35, 't4'), {});
+  assert.deepEqual(stop(40, 't5'), {});
+  // 5) Rising back to 80% triggers cleanly again
+  assert.match(stop(80, 't6').systemMessage, /上下文占用较高.*80%/);
+});
+
+test('R3: Codex and Antigravity trigger >=75% handoff via host-adapter transcripts without explicit context_usage_pct', t => {
+  const { workspace, env } = setup(t);
+  const state = { task: { taskId: 'demo', deliveryStatus: 'in_progress' } };
+
+  // Codex via CODEX_HOME rollout transcript
+  const codexHome = path.join(workspace, '.codex-home');
+  const codexDir = path.join(codexHome, 'sessions', '2026', '12', '29');
+  fs.mkdirSync(codexDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(codexDir, 'rollout-codex-s1.jsonl'),
+    JSON.stringify({
+      type: 'event_msg',
+      payload: { type: 'token_count', info: { model_context_window: 200_000, last_token_usage: { input_tokens: 160_000 } } },
+    }) + '\n',
+  );
+  const codexOut = handleContextMonitor(
+    { session_id: 'codex-s1', cwd: workspace, hook_event_name: 'Stop', turn_id: 'ct1' },
+    { env: { ...env, CODEX_HOME: codexHome }, state, host: 'codex', stop: true },
+  );
+  assert.match(codexOut.systemMessage, /上下文占用较高.*80%/);
+  assert.match(codexOut.systemMessage, /\$craft-rollover/);
+
+  // Antigravity via ANTIGRAVITY_DATA_DIR transcript on PreInvocation
+  const agData = path.join(workspace, '.ag-data');
+  const agLogs = path.join(agData, 'brain', 'ag-conv-1', '.system_generated', 'logs');
+  fs.mkdirSync(agLogs, { recursive: true });
+  fs.writeFileSync(
+    path.join(agLogs, 'transcript.jsonl'),
+    JSON.stringify({ input_tokens: 800_000, cache_read_tokens: 50_000, context_window_size: 1_000_000 }) + '\n',
+  );
+  const agOut = handleContextMonitor(
+    { conversationId: 'ag-conv-1', workspacePaths: [workspace], hookEventName: 'PreInvocation', invocationNum: 0, lastUserInput: '继续实现' },
+    { env: { ...env, ANTIGRAVITY_DATA_DIR: agData }, state, host: 'antigravity' },
+  );
+  assert.match(agOut.injectSteps[0].systemMessage.systemMessage, /上下文占用较高.*85%/);
+
+  // M2 review regression: Antigravity Stop defers a +20% re-warn as pending and delivers it on next PreInvocation
+  fs.writeFileSync(
+    path.join(agLogs, 'transcript.jsonl'),
+    JSON.stringify({ input_tokens: 1_050_000, cache_read_tokens: 50_000, context_window_size: 1_000_000 }) + '\n',
+  );
+  const agStopDeferred = handleContextMonitor(
+    { conversationId: 'ag-conv-1', workspacePaths: [workspace], hookEventName: 'Stop', turn_id: 'ag-t2' },
+    { env: { ...env, ANTIGRAVITY_DATA_DIR: agData }, state, host: 'antigravity', stop: true },
+  );
+  assert.deepEqual(agStopDeferred, {});
+  const agNextPre = handleContextMonitor(
+    { conversationId: 'ag-conv-1', workspacePaths: [workspace], hookEventName: 'PreInvocation', invocationNum: 0, lastUserInput: '继续下一步' },
+    { env: { ...env, ANTIGRAVITY_DATA_DIR: agData }, state, host: 'antigravity' },
+  );
+  assert.match(agNextPre.injectSteps[0].systemMessage.systemMessage, /上下文占用较高.*110%/);
+});
