@@ -17,44 +17,31 @@ import { ownerFor } from '../scripts/lib/continuity.mjs';
 
 import { parseRequest, updateBrief } from '../scripts/lib/task-brief.mjs';
 import { collectSnapshot } from '../scripts/handoff.mjs';
+import { resolveHostAdapter } from '../../shared/host-adapter.mjs';
 
 const inject = message => ({ injectSteps: [{ systemMessage: { systemMessage: '仅在本轮最终回复末尾提示，不要启动会话。' + message } }] });
 const COMPACTIONS = 3;
 const FALLBACK_TURNS = 40;
+const HIGH_USAGE_THRESHOLD_PCT = 75;
+const DEFAULT_REWARN_DELTA_PCT = 20;
+const DEFAULT_REWARN_TURNS = 8;
 
-// Claude Code hooks expose no context-usage field (only context_window capacity),
-// so estimate fullness from the transcript's most recent usage. Bounded tail read,
-// fail-open; other hosts may supply context_usage_pct directly.
-function lastUsageTokens(transcriptPath) {
-  const fd = fs.openSync(transcriptPath, 'r');
-  try {
-    const size = fs.fstatSync(fd).size;
-    const start = Math.max(0, size - 65536);
-    const buf = Buffer.alloc(size - start);
-    fs.readSync(fd, buf, 0, buf.length, start);
-    const lines = buf.toString('utf8').split('\n');
-    for (let i = lines.length - 1; i >= 0; i -= 1) {
-      const line = lines[i].trim();
-      if (!line) continue;
-      let entry; try { entry = JSON.parse(line); } catch { continue; }
-      const u = entry?.message?.usage;
-      if (u && typeof u.input_tokens === 'number') {
-        return (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0);
-      }
-    }
-    return null;
-  } finally { fs.closeSync(fd); }
-}
-
-function contextUsagePct(input, options) {
-  if (typeof input.context_usage_pct === 'number') return input.context_usage_pct;
-  if (!(options.stop || input.hook_event_name === 'PostCompact')) return null;
-  const capacity = input.context_window?.context_window_size;
-  if (!input.transcript_path || typeof capacity !== 'number' || capacity <= 0) return null;
-  try {
-    const tokens = lastUsageTokens(input.transcript_path);
-    return tokens === null ? null : (tokens / capacity) * 100;
-  } catch { return null; }
+function readContextUsage(input, options, env) {
+  const adapter = resolveHostAdapter(input, { host: options.host, env });
+  if (typeof input.context_usage_pct === 'number' && Number.isFinite(input.context_usage_pct)) {
+    return { adapter, reading: { pct: input.context_usage_pct, tokens: null, capacity: null, source: 'explicit', diagnostic: null } };
+  }
+  // Only inspect transcripts on turn boundaries (Stop / PostCompact / PreInvocation)
+  // so high-frequency PostToolUse stays O(1) without touching disk.
+  const onBoundary = Boolean(options.stop || input.hook_event_name === 'PostCompact' || (input.hookEventName === 'PreInvocation' && input.invocationNum === 0));
+  if (!onBoundary) {
+    return { adapter, reading: { pct: null, tokens: null, capacity: null, source: 'skipped', diagnostic: null } };
+  }
+  const reading = adapter.readContextUsage(input, env);
+  if (reading.diagnostic && reading.diagnostic !== 'missing_path') {
+    process.stderr.write(`[craft] context usage diagnostic (${adapter.id}/${reading.source}): ${reading.diagnostic}\n`);
+  }
+  return { adapter, reading };
 }
 
 export function handleContextMonitor(input, options = {}) {
@@ -137,41 +124,87 @@ export function handleContextMonitor(input, options = {}) {
       }
     }
     if (finished) return {};
-    if (counts.shown && !compact) return {};
+    const { adapter, reading } = readContextUsage(input, options, env);
+    const usagePct = reading.pct;
+    const deltaStep = /^[1-9]\d{0,2}$/u.test(String(env.SC_ROLLOVER_DELTA_PCT || '')) ? Number(env.SC_ROLLOVER_DELTA_PCT) : DEFAULT_REWARN_DELTA_PCT;
+    const remindTurns = /^[1-9]\d{0,2}$/u.test(String(env.SC_ROLLOVER_REMIND_TURNS || '')) ? Number(env.SC_ROLLOVER_REMIND_TURNS) : DEFAULT_REWARN_TURNS;
+
     if (compact) {
       delete counts.lastHint;
       counts.compact++;
+      // After compaction, clear stale high-usage latches unless the current reading is still >=75%.
+      if (usagePct === null || usagePct < HIGH_USAGE_THRESHOLD_PCT) {
+        delete counts.high;
+        delete counts.lastWarnedPct;
+        delete counts.lastWarnedTurn;
+      }
     } else if (options.stop) {
       if (input.turn_id && input.turn_id === counts.lastTurn) return {};
       counts.lastTurn = input.turn_id;
       counts.turns++;
     }
-    // Trust an explicit context measurement on any event; on Claude Code (no usage
-    // field) estimate it from the transcript tail. Do not cap at 100%: a context-heavy
-    // session can pass 75% (even 200%) before any compaction, and waiting for the turn
-    // fallback lets it balloon first. Only nudges on real high usage.
-    const usagePct = contextUsagePct(input, options);
-    if (usagePct !== null && usagePct >= 75) counts.high = true;
+
+    // Track real high usage and clear the latch as soon as usage drops below threshold.
+    let rewarnHigh = false;
+    if (usagePct !== null) {
+      counts.lastPct = Math.round(usagePct);
+      if (usagePct >= HIGH_USAGE_THRESHOLD_PCT) {
+        counts.high = true;
+        if (counts.shown || typeof counts.lastWarnedPct === 'number') {
+          if (typeof counts.lastWarnedPct !== 'number') {
+            // Fresh high-usage episode after previously dropping below 75%.
+            rewarnHigh = true;
+          } else {
+            const prevTurn = typeof counts.lastWarnedTurn === 'number' ? counts.lastWarnedTurn : 0;
+            if (usagePct >= counts.lastWarnedPct + deltaStep || (options.stop && counts.turns - prevTurn >= remindTurns)) {
+              rewarnHigh = true;
+            }
+          }
+        }
+      } else {
+        delete counts.high;
+        delete counts.lastWarnedPct;
+        delete counts.lastWarnedTurn;
+      }
+    }
+
+    if (counts.shown && !counts.pending && !compact && !rewarnHigh && !options.signal) {
+      // Persist cleared high-usage latch or updated turn counters before exiting early.
+      if (usagePct !== null || options.stop) {
+        fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+        atomic(file, JSON.stringify(counts));
+      }
+      return {};
+    }
+
     if (options.signal) counts.signal = options.signal;
     const threshold = /^[1-9]\d{0,2}$/u.test(env.SC_ROLLOVER_AFTER) ? Number(env.SC_ROLLOVER_AFTER) : COMPACTIONS;
-    const due = counts.next != null ? counts.compact >= counts.next :
-      counts.signal || counts.high || counts.compact >= threshold ||
-      (counts.compact === 0 && counts.turns + Number(preview) >= FALLBACK_TURNS);
+    const due = Boolean(counts.pending) || rewarnHigh || (counts.next != null
+      ? (counts.compact >= counts.next || Boolean(counts.high && counts.lastWarnedPct == null))
+      : (counts.signal || counts.high || counts.compact >= threshold ||
+        (counts.compact === 0 && counts.turns + Number(preview) >= FALLBACK_TURNS)));
     // Antigravity Stop cannot display a message without restarting the loop.
     if (preview && !due) return {};
-    counts.shown = due && !compact && !(options.stop && options.host === 'antigravity');
-    counts.pending = Boolean(due && !counts.shown);
-    if (counts.shown) counts.next = counts.compact + 2;
+    const willShow = due && !compact && !(options.stop && adapter.id === 'antigravity');
+    counts.shown = willShow || Boolean(counts.shown && !compact && !due);
+    counts.pending = Boolean(due && !willShow);
+    if (willShow) {
+      counts.next = counts.compact + 2;
+      if (counts.high) {
+        counts.lastWarnedPct = usagePct !== null ? Math.round(usagePct) : HIGH_USAGE_THRESHOLD_PCT;
+        counts.lastWarnedTurn = counts.turns;
+      }
+    }
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     atomic(file, JSON.stringify(counts));
-    if (!counts.shown) return {};
+    if (!willShow) return {};
     let reason = counts.compact ? `已压缩 ${counts.compact} 次` : `已完成 ${counts.turns} 轮对话`;
-    if (counts.high) reason = '上下文占用较高';
+    if (counts.high) reason = usagePct !== null ? `上下文占用较高（约 ${Math.round(usagePct)}%）` : '上下文占用较高';
     if (counts.signal) reason = counts.signal;
     const advice = reason + '。同一任务仍有待办时，在本轮安全停顿点自动调用 craft-rollover 准备交接，使用宿主交互选项提供「换个会话继续」「继续当前会话」「查看交接详情」。只有用户选择换会话才启动。已完成、独立新需求或正在交接时跳过。';
     if (preview) return inject(advice);
     if (post || submit) return { hookSpecificOutput: { hookEventName: input.hook_event_name, additionalContext: advice } };
-    const action = options.host === 'codex' ? '$craft-rollover' : '/craft-super-code:craft-rollover';
+    const action = adapter.rolloverAction();
     return { systemMessage: `${reason}。回复「换个会话继续」即可交接，或用 ${action} 查看详情。` };
   } catch (error) {
     process.stderr.write('[craft] context advice unavailable: ' + error.message + '\n');

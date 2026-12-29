@@ -71,7 +71,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
     return {
       exitCode: 0,
       output: 'Usage: craft-ctx <collect [--apply] < batch.json|env|sync-hosts|review-unattributed|profile|review|audit-docs|search|show|upsert|note|suggest|visibility|use|resolve-use|feedback|distill|promote|effect|history|revoke|forget|check|maintain|migrate|migrate-project|learn|reconcile|review-rule|recheck|health|conflicts|workflow|rebind|explain|export|backup|import|restore|quality|sources|sync|publish|curate|documents-git> [options] [search --semantic] [--valid-from ISO]\n' +
-        'sources list|doctor [--source ID] · search QUERY --source ID · quality --id ID [--revision N]\n' +
+        'sources list|doctor|boundary-check [--source ID] · search QUERY --source ID · quality --id ID [--revision N]\n' +
         'sync plan|status|conflicts|apply --target ID [--initialize] [--prune] [--plan DIGEST --confirm-share]\n' +
         'restore plan|apply --source ID [--plan DIGEST --confirm-import] [--confirm-forget]\n' +
         'publish plan|apply --file RELATIVE.md --target ID [--plan DIGEST --confirm-share]\n' +

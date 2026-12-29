@@ -5,10 +5,10 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { approveCredentialWrite, approvePolicyEdit, digestFiles, digestValue, hasCredentialWriteGrant, hasPolicyEditGrant, isTrusted, readTrustStore, recordTrust, revokeTrust, trustStorePath } from "./trust.mjs";
+import { approveBlockRelease, approveCredentialWrite, approvePolicyEdit, digestFiles, digestValue, hasBlockReleaseGrant, hasCredentialWriteGrant, hasPolicyEditGrant, isTrusted, readTrustStore, recordTrust, revokeTrust, trustStorePath } from "./trust.mjs";
 
 function fixture(t) {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "craft-trust-"));
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "craft-trust-")));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 }));
   const root = path.join(tmp, "repo");
   const dataDir = path.join(tmp, "data");
@@ -227,4 +227,17 @@ test('a credential-write grant cannot be forged through the store, the clock or 
   fs.symlinkSync(moved, path.dirname(file), 'junction');
   assert.match(cli(['approve-credential'], 2), /Unsafe trust directory/, 'a symlinked store is refused before anything is written');
   assert.equal(check(), false, 'a grant behind a symlinked store is not honoured');
+});
+
+test('a block-release grant is short-lived, scoped to one workspace, and rejects invalid duration', t => {
+  const { cli, dataDir, root } = fixture(t);
+  const options = { dataDir };
+  assert.equal(hasBlockReleaseGrant(root, options), false);
+  assert.throws(() => approveBlockRelease(root, { ...options, minutes: 61 }), /between 1 and 60/);
+  const grant = cli(['approve-block', '--minutes', '15']);
+  assert.equal(grant.schema, 'craft.block-release-grant.v1');
+  assert.equal(hasBlockReleaseGrant(root, options), true);
+  assert.equal(hasBlockReleaseGrant(path.dirname(root), options), false);
+  t.mock.method(Date, 'now', () => Date.parse(grant.expiresAt) + 1000);
+  assert.equal(hasBlockReleaseGrant(root, options), false);
 });

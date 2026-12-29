@@ -19,3 +19,6 @@ export function hasPolicyEditGrant(root: string, options?: Record<string, unknow
 export const CREDENTIAL_WRITE_GRANT_SCHEMA: string;
 export function approveCredentialWrite(root: string, options?: { minutes?: number; dataDir?: string }): { expiresAt: string };
 export function hasCredentialWriteGrant(root: string, options?: Record<string, unknown>): boolean;
+export const BLOCK_RELEASE_GRANT_SCHEMA: string;
+export function approveBlockRelease(root: string, options?: { minutes?: number; dataDir?: string }): { expiresAt: string };
+export function hasBlockReleaseGrant(root: string, options?: Record<string, unknown>): boolean;

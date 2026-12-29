@@ -279,6 +279,102 @@ async function publish(root: string, source: Source, io: Transport, args: Option
   return { ...plan, status: 'verified' };
 }
 
+function effectiveTier(source: Source): 'personal' | 'work' | 'company' {
+  if (source.tier) return source.tier;
+  if (source.format === 'personal_brain' || source.mode === 'curate') return 'personal';
+  return 'work';
+}
+
+function canonicalDirForBoundary(rawDir: string): string {
+  const abs = path.resolve(rawDir);
+  let ancestor = abs;
+  while (!fs.existsSync(ancestor) && path.dirname(ancestor) !== ancestor) {
+    ancestor = path.dirname(ancestor);
+  }
+  let resolved = abs;
+  try {
+    resolved = path.resolve(fs.realpathSync.native(ancestor), path.relative(ancestor, abs));
+  } catch {
+    resolved = abs;
+  }
+  return (process.platform === 'darwin' || process.platform === 'win32') ? resolved.toLowerCase() : resolved;
+}
+
+function sourceBasePath(source: Source): string | null {
+  if (!source.root || !source.folder || /\$\{[A-Z_][A-Z0-9_]*\}/u.test(source.root)) return null;
+  try {
+    const raw = source.provider === 'index_dir' && source.folder === '.'
+      ? path.resolve(source.root)
+      : path.resolve(source.root, source.folder);
+    return canonicalDirForBoundary(raw);
+  } catch {
+    return null;
+  }
+}
+
+function pathsOverlap(a: string, b: string): boolean {
+  const relAB = path.relative(a, b);
+  const relBA = path.relative(b, a);
+  const aContainsB = relAB === '' || (!path.isAbsolute(relAB) && relAB !== '..' && !relAB.startsWith('..' + path.sep));
+  const bContainsA = relBA === '' || (!path.isAbsolute(relBA) && relBA !== '..' && !relBA.startsWith('..' + path.sep));
+  return aContainsB || bContainsA;
+}
+
+/** R5 deterministic boundary check enforcing personal / work / company isolation. */
+export function checkKnowledgeBoundaries(allSources: readonly Source[]) {
+  const violations: { sourceId: string; otherSourceId?: string; code: string; detail: string }[] = [];
+  const personalDirs: { id: string; dir: string }[] = [];
+  const restrictedDirs: { id: string; tier: 'work' | 'company'; dir: string }[] = [];
+
+  for (const s of allSources) {
+    const tier = effectiveTier(s);
+    if ((tier === 'company' || tier === 'work') && (s.format === 'personal_brain' || s.mode === 'curate' || s.publicFolder)) {
+      violations.push({
+        sourceId: s.id,
+        code: 'restricted_tier_personal_export',
+        detail: `tier=${tier} source cannot use personal_brain/curate/publicFolder`,
+      });
+    }
+    const base = sourceBasePath(s);
+    if (!base) continue;
+    if (tier === 'personal') {
+      personalDirs.push({ id: s.id, dir: base });
+      // A personal Git repo root must not also host a work/company subfolder.
+      if (s.provider === 'git' && s.root && !/\$\{[A-Z_][A-Z0-9_]*\}/u.test(s.root)) {
+        personalDirs.push({ id: `${s.id}:repo-root`, dir: canonicalDirForBoundary(s.root) });
+      }
+      if (s.publicFolder && s.root && !/\$\{[A-Z_][A-Z0-9_]*\}/u.test(s.root)) {
+        personalDirs.push({ id: `${s.id}:public`, dir: canonicalDirForBoundary(path.resolve(s.root, s.publicFolder)) });
+      }
+    } else {
+      restrictedDirs.push({ id: s.id, tier, dir: base });
+      if (s.provider === 'git' && s.root && !/\$\{[A-Z_][A-Z0-9_]*\}/u.test(s.root)) {
+        restrictedDirs.push({ id: `${s.id}:repo-root`, tier, dir: canonicalDirForBoundary(s.root) });
+      }
+    }
+  }
+
+  for (const p of personalDirs) {
+    for (const r of restrictedDirs) {
+      if (pathsOverlap(p.dir, r.dir)) {
+        violations.push({
+          sourceId: r.id,
+          otherSourceId: p.id,
+          code: 'cross_tier_path_overlap',
+          detail: `${r.tier} source path overlaps personal path (${p.id})`,
+        });
+      }
+    }
+  }
+
+  return {
+    ok: violations.length === 0,
+    checked: allSources.length,
+    tiers: allSources.map((s) => ({ id: s.id, provider: s.provider, mode: s.mode, tier: effectiveTier(s) })),
+    violations,
+  };
+}
+
 const definitions = { root: { type: 'string' }, file: { type: 'string' }, source: { type: 'string' }, target: { type: 'string' }, plan: { type: 'string' },
   limit: { type: 'string' }, json: { type: 'boolean' }, initialize: { type: 'boolean' }, prune: { type: 'boolean' },
   public: { type:'boolean' }, 'confirm-personal': { type:'boolean' }, 'confirm-public': { type:'boolean' },
@@ -293,11 +389,15 @@ export async function runDocuments(argv: readonly string[], defaultRoot: string,
     const root = path.resolve(values.root || defaultRoot);
     const all = sources(root);
     if (command === 'sources') {
-      check(positionals.length === 2 && ['list','doctor'].includes(action), 'expected_list_or_doctor');
+      check(positionals.length === 2 && ['list','doctor','boundary-check'].includes(action), 'expected_list_doctor_or_boundary_check');
+      if (action === 'boundary-check') {
+        const report = checkKnowledgeBoundaries(all);
+        return reply(report, report.ok ? 0 : 1);
+      }
       const selected = values.source === undefined ? all : all.filter(s => s.id === values.source);
       check(values.source === undefined || selected.length > 0, 'unknown_source');
       const result = selected.map(s => {
-        const record = { id: s.id, provider: s.provider, scope: s.scope, mode: s.mode };
+        const record = { id: s.id, provider: s.provider, scope: s.scope, mode: s.mode, tier: effectiveTier(s) };
         if (action === 'list') return record;
         try {
           openSource(s, root, transport);
@@ -309,6 +409,10 @@ export async function runDocuments(argv: readonly string[], defaultRoot: string,
     const id = ['sync','publish','curate','documents-git'].includes(command) ? values.target : values.source;
     const source = all.find(s => s.id === id);
     check(source, 'unknown_source');
+    if (['sync', 'publish', 'curate', 'documents-git'].includes(command)) {
+      const boundary = checkKnowledgeBoundaries(all);
+      check(boundary.ok, 'company_isolation_violation');
+    }
     const io = openSource(source, root, transport);
     if (command === 'documents-git' && positionals.length === 2) {
       if (values.public) {

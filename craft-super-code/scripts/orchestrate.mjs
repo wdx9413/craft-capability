@@ -65,6 +65,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { parsePorcelainZ } from './lib/diff-fingerprint.mjs';
 import { wrapUntrustedBlock, wrapUntrustedDocument } from '../../shared/untrusted.mjs';
+import { hasBlockReleaseGrant } from '../../shared/trust.mjs';
 import { resolveRuntimeStatePath } from './lib/runtime-paths.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 
@@ -812,6 +813,12 @@ function main(argv = process.argv.slice(2)) {
           if (args.owner !== HUMAN_OWNER) throw new RefusedError(`only owner "${HUMAN_OWNER}" can release a held task`);
           if (!heldForHuman(taskState)) throw new RefusedError(`task ${task.id} is not held`);
           if (taskState.status === 'done') throw new RefusedError(`task ${task.id} is already done`);
+          const hasGrant = hasBlockReleaseGrant(workspace, { dataDir: process.env.CRAFT_DATA_DIR });
+          if (!hasGrant) {
+            throw new RefusedError(
+              `task ${task.id} requires user terminal authorization to release: run "craft-trust approve-block --root ${workspace}" in your terminal before --resolve-block`,
+            );
+          }
           taskState.blockedBy = null;
           taskState.lease = null;
           taskState.status = 'pending';
@@ -855,6 +862,12 @@ function main(argv = process.argv.slice(2)) {
           taskState.lease = null;
           taskState.note = args.note || null;
         } else {
+          if (heldForHuman(taskState)) {
+            throw new RefusedError(
+              `task ${task.id} is held for a person (${taskState.blockedBy.reason}: ${taskState.note || 'no explanation'}); ` +
+              '--force cannot overwrite a human-held block. Release it via --resolve-block after user terminal authorization.',
+            );
+          }
           if (taskState.status !== 'running' && taskState.status !== 'pending' && !args.force) {
             throw new RefusedError(`task ${task.id} must be running (or pending with --force) before it can fail`);
           }

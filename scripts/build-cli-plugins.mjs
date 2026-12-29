@@ -239,10 +239,12 @@ Invoke the bundled CLI from \`<plugin_root>/bin/craft-cb.mjs\` (\`\${CLAUDE_PLUG
       { dir: 'hooks', file: 'loop-tick-bridge.mjs', entry: path.join(CAP_ROOT, 'craft-super-code/hooks/loop-tick-bridge.mjs') },
       { dir: 'scripts', file: 'generate-docs.mjs', entry: path.join(CAP_ROOT, 'craft-super-code/scripts/generate-docs.mjs') },
       { file: 'runtime-paths.mjs', entry: path.join(CAP_ROOT, 'craft-super-code/scripts/lib/runtime-paths.mjs') },
-      { file: "bash-guard.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "hooks", "bash-guard.mjs") },
-      { file: "write-guard.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "hooks", "write-guard.mjs") },
+      { file: "bash-guard-core.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "hooks", "bash-guard.mjs") },
+      { file: "write-guard-core.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "hooks", "write-guard.mjs") },
       { file: "stop-gate-core.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "hooks", "stop-gate.mjs") },
+      { file: "quality-gate.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "hooks", "quality-gate.mjs") },
       { file: "context-monitor-core.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "hooks", "context-monitor.mjs") },
+      { file: "subagent-stop.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "hooks", "subagent-stop.mjs") },
       { dir: "scripts", file: "handoff.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "scripts", "handoff.mjs") },
       { file: "pre-compact.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "hooks", "pre-compact.mjs") },
       { file: "session-start.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "hooks", "session-start.mjs") },
@@ -251,14 +253,14 @@ Invoke the bundled CLI from \`<plugin_root>/bin/craft-cb.mjs\` (\`\${CLAUDE_PLUG
       hooks: {
         SessionStart: [{ hooks: [{ type: "command", command: "node \"${CLAUDE_PLUGIN_ROOT}/bin/session-start.mjs\"", timeout: 5 }] }],
         PreToolUse: [
-          { matcher: "Bash|PowerShell", hooks: [{ type: "command", command: "node \"${CLAUDE_PLUGIN_ROOT}/bin/bash-guard.mjs\"", timeout: 10 }] },
-          { matcher: "Write|Edit|MultiEdit|NotebookEdit", hooks: [{ type: "command", command: "node \"${CLAUDE_PLUGIN_ROOT}/bin/write-guard.mjs\"", timeout: 10 }] },
+          { matcher: "Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit", hooks: [{ type: "command", command: "node \"${CLAUDE_PLUGIN_ROOT}/bin/pre-tool-dispatcher.mjs\"", timeout: 10 }] },
         ],
         UserPromptSubmit: contextMonitor('CLAUDE_PLUGIN_ROOT'),
         PostToolUse: contextMonitor('CLAUDE_PLUGIN_ROOT', 'Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell'),
         PostToolUseFailure: contextMonitor('CLAUDE_PLUGIN_ROOT'),
         PostCompact: contextMonitor('CLAUDE_PLUGIN_ROOT'),
         PreCompact: [{ hooks: [{ type: "command", command: "node \"${CLAUDE_PLUGIN_ROOT}/bin/pre-compact.mjs\"", timeout: 15 }] }],
+        SubagentStop: [{ hooks: [{ type: "command", command: "node \"${CLAUDE_PLUGIN_ROOT}/bin/subagent-stop.mjs\"", timeout: 10 }] }],
         Stop: [{ hooks: [{ type: "command", command: "node \"${CLAUDE_PLUGIN_ROOT}/bin/stop-gate.mjs\"", timeout: 15 }] }],
       },
     },
@@ -266,8 +268,7 @@ Invoke the bundled CLI from \`<plugin_root>/bin/craft-cb.mjs\` (\`\${CLAUDE_PLUG
       hooks: {
         SessionStart: [{ hooks: [{ type: "command", command: "node \"${PLUGIN_ROOT}/bin/session-start.mjs\"", timeout: 5 }] }],
         PreToolUse: [
-          { matcher: "exec|exec_command|shell|Bash|PowerShell", hooks: [{ type: "command", command: "node \"${PLUGIN_ROOT}/bin/bash-guard.mjs\" --host codex", timeout: 60 }] },
-          { matcher: "apply_patch|Write|Edit|MultiEdit|NotebookEdit", hooks: [{ type: "command", command: "node \"${PLUGIN_ROOT}/bin/write-guard.mjs\" --host codex", timeout: 10 }] },
+          { matcher: "exec|exec_command|shell|Bash|PowerShell|apply_patch|Write|Edit|MultiEdit|NotebookEdit", hooks: [{ type: "command", command: "node \"${PLUGIN_ROOT}/bin/pre-tool-dispatcher.mjs\" --host codex", timeout: 60 }] },
         ],
         UserPromptSubmit: contextMonitor('PLUGIN_ROOT'),
         PostToolUse: contextMonitor('PLUGIN_ROOT', 'apply_patch|Write|Edit|MultiEdit|NotebookEdit|exec|exec_command|shell|Bash|PowerShell'),
@@ -286,12 +287,8 @@ Invoke the bundled CLI from \`<plugin_root>/bin/craft-cb.mjs\` (\`\${CLAUDE_PLUG
         ],
         PreToolUse: [
           {
-            matcher: "run_command",
-            hooks: [{ type: "command", command: "node ./bin/bash-guard.mjs --host antigravity", timeout: 10 }],
-          },
-          {
-            matcher: "write_file|edit_file",
-            hooks: [{ type: "command", command: "node ./bin/write-guard.mjs --host antigravity", timeout: 10 }],
+            matcher: "run_command|write_file|edit_file",
+            hooks: [{ type: "command", command: "node ./bin/pre-tool-dispatcher.mjs --host antigravity", timeout: 10 }],
           },
         ],
         Stop: [
@@ -396,18 +393,12 @@ Invoke the bundled CLI from \`<plugin_root>/bin/craft-cb.mjs\` (\`\${CLAUDE_PLUG
     references: { 'knowledge.md': fs.readFileSync(path.join(CAP_ROOT, 'craft-super-code/references/knowledge.md'), 'utf8'), 'branch-roles.md': fs.readFileSync(path.join(CAP_ROOT, 'craft-super-code/references/branch-roles.md'), 'utf8') },
     skillBody: `# craft-context
 
-跨端统一记忆总线与本机环境 CLI（\`craft-ctx\` 或 \`<plugin_root>/bin/craft-ctx.mjs\`，资产收口于 \`~/.craft_data/\`，默认简体中文）。
+跨端零 LLM 记忆与知识总线（\`craft-ctx\` / \`<plugin_root>/bin/craft-ctx.mjs\`，存储隔离于 \`~/.craft_data/\`，默认简体中文）。存·晋·用全走确定性 CLI，提示词仅定召回、沉淀与晋升门槛：
 
-## 核心用法（热知识 / 冷档案 / 本机环境）
-- 工作、学习、复盘和研发都可从已核对材料提炼记忆、知识、经验与档案。按需选取有复用价值的条目。先用 \`collect\` 从标准输入校验 JSON，获准后用 \`collect --apply\` 仅写当前项目私有草稿。示例 \`{"task":"reading","items":[{"member":"knowledge","summary":"小样本要保留反例","source":"练习笔记","boundary":"读书会","verify":"换样本复核"}]}\`。member 可选 memory、knowledge、experience、notes。notes 可带 subject 如 decision。遇重复先核对已保存编号，禁止强建。不得复制聊天、凭据或把公司材料导入公开库。
-- **查热知识**：\`search "<keywords>" [--path <dir>] [--error <sig>]\`（单仓自动穿透父工作区与 \`global\`，同源宿主自动去重）。
-- 用 \`search "<keywords>" --history\` 查同项目历史。跨项目检索需显式加 \`--all-projects\`。
-- 用 \`quality --id ID [--revision N]\` 分开看展示、采用、绑定验证与反例。写入时可用 \`--valid-from\` 指定生效日期。
-- 用 \`sources doctor [--source ID]\` 检查当前目录有权访问的私有配置，\`search QUERY --source ID\` 只读检索。外部内容只作参考。镜像用 \`sync plan --target ID\`，单篇项目文档用 \`publish plan --target ID --file PATH.md\`，恢复草稿用 \`restore plan --source ID\`。用户核对计划后才执行 apply。
-- 个人笔记用 \`curate list --target ID\` 筛选。用户在私有 curation 目录整理个人判断后，用 \`curate plan --target ID --file NAME.json\` 预览。公开须另加 --public 并逐篇确认。\`documents-git diff --target ID\` 核对文件摘要，提交、推送各需独立授权。
-- **同步宿主记忆**：\`sync-hosts [--from codex,claude] [--dry-run]\`（只读脱敏纳入 Codex & Claude 记忆）。
-- **看/重置本机环境**：\`env [--show|--reset]\`（管理 \`~/.craft_data/projects/<slug>/env.json\` 中的 JDK/Maven 参数）。
-- **排障后按需记录**：\`upsert\` / \`note\`（仅记录有复用价值的结论与反例）；用 feedback 记录采用结果，forget 撤销，review-unattributed 核对未归属记录；维护用 \`audit-docs\` / \`maintain\` / \`migrate\`。`,
+- **何时召回**：开工与排障先查 \`search "<keywords>" [--path <dir>] [--error <sig>] [--history] [--all-projects]\`；查外部/工作知识源（含 \`index.md\` / wiki）用 \`search "<query>" --source <ID>\`，状态与隔离校验用 \`sources list|doctor|boundary-check\`。
+- **何时沉淀**：仅在已验证排障或复盘后记录可复用结论与反例（\`upsert\` / \`note\` / \`collect [--apply]\`）；严禁写入聊天原文、明文凭据或把公司/工作知识写入个人公开库。
+- **何时晋升与同步**：\`quality --id ID\` 核对采用与反例后再 \`promote\`；\`sync / publish / restore / curate / documents-git\` 先跑 \`plan\` 或 \`diff\`，经用户确认后再 \`apply\` / \`commit\` / \`push\`。
+- **宿主与环境**：\`sync-hosts\` 脱敏采集宿主记忆，\`env [--show|--reset]\` 管本机环境，\`audit-docs\` / \`maintain\` / \`feedback\` / \`forget\` 维护质量。`,
   },
   {
     name: "craft-datasec",
@@ -479,7 +470,7 @@ node "<plugin_root>/bin/hook.mjs" resume
     },
     commands: [{ name: "craft-slim", file: "craft-slim.mjs", entry: path.join(CAP_ROOT, "craft-slim", "slim.mjs") }],
     extraBundles: [
-      { file: "craft-slim-hook.mjs", entry: path.join(CAP_ROOT, "craft-slim", "hook.mjs") },
+      { file: "craft-slim-hook-core.mjs", entry: path.join(CAP_ROOT, "craft-slim", "hook.mjs") },
     ],
     claudeHooks: {
       hooks: {
@@ -632,6 +623,9 @@ if (!hasWorkflow) {
       }
     } catch { needCore = true; }
   }
+  if (!needCore && (typeof input?.context_usage_pct === "number" || input?.transcript_path || (counts.turns || 0) >= 5)) {
+    needCore = true;
+  }
   if (!needCore && (input?.cwd || input?.workspacePaths?.length) && fs.existsSync(path.join(root, ".git"))) {
     const st = spawnSync("git", ["status", "--porcelain"], { cwd: root, encoding: "utf8", timeout: 3000, windowsHide: true });
     if (st.status !== 0 || String(st.stdout || "").trim()) needCore = true;
@@ -656,11 +650,110 @@ if (!hasWorkflow) {
 const { processRawStopGate } = await import("./stop-gate-core.mjs");
 process.stdout.write(JSON.stringify(processRawStopGate(raw, host ? { host } : {})) + "\\n");
 `;
-  for (const [name, content] of [["context-monitor.mjs", ctxLauncher], ["stop-gate.mjs", stopLauncher]]) {
+  const preToolDispatcher = `#!/usr/bin/env node
+const hostIdx = process.argv.indexOf("--host");
+const host = hostIdx >= 0 && process.argv[hostIdx + 1] ? process.argv[hostIdx + 1] : undefined;
+const allowOut = (isAg) => JSON.stringify(isAg ? {} : { continue: true }) + "\\n";
+if (process.stdin.isTTY) { process.stdout.write(allowOut(host === "antigravity")); process.exit(0); }
+let raw = "";
+for await (const chunk of process.stdin) raw += chunk;
+let input;
+try { input = JSON.parse(raw.trim() || "{}"); } catch { process.stdout.write(allowOut(host === "antigravity")); process.exit(0); }
+const isAg = host === "antigravity" || input?.hookEventName === "PreToolUse" || Boolean(input?.toolCall);
+const tool = String(input?.tool_name || input?.toolCall?.name || "").toLowerCase();
+const WRITE = new Set(["write", "edit", "multiedit", "notebookedit", "write_file", "edit_file", "apply_patch"]);
+const SHELL = new Set(["bash", "powershell", "run_command", "exec", "exec_command", "shell"]);
+if (WRITE.has(tool)) {
+  if (String(process.env.SC_WRITE_GUARD || "").trim().toLowerCase() === "off") { process.stdout.write(allowOut(isAg)); process.exit(0); }
+  const { processRawWriteGuard } = await import("./write-guard-core.mjs");
+  process.stdout.write(JSON.stringify(processRawWriteGuard(raw, host ? { host } : {})) + "\\n");
+  process.exit(0);
+}
+if (SHELL.has(tool)) {
+  if (String(process.env.SC_BASH_GUARD || "").trim().toLowerCase() === "off") { process.stdout.write(allowOut(isAg)); process.exit(0); }
+  const ti = input?.tool_input || input?.toolCall?.args || {};
+  const cmd = [ti.command, ti.CommandLine, ti.cmd, ti.script].find((v) => typeof v === "string" && v.trim())?.trim() || "";
+  // Zero-import fast path for clearly safe single read-only inspection commands (no redirects/pipes/chains/subshells/proc-subst/writers).
+  const safeReadOnly = !cmd || (
+    !/[|><;&\`\\n\\r]|\\$\\(|=\\(|\\$\\{IFS\\}|\\$IFS|--output(?:=|\\s|$)|--pre(?:=|\\s|$)|--ext-diff\\b/u.test(cmd)
+    && (
+      /^(?:ls|pwd|which|whoami|date|uname|wc|head|tail|cat|rg|ag)(?:\\s|$)/u.test(cmd)
+      || /^git\\s+(?:status|diff|log|show|rev-parse|describe)(?:\\s|$)/u.test(cmd)
+      || /^git\\s+branch(?:\\s+(?:--show-current|--list|-a|-r|--all|--remotes))*$/u.test(cmd)
+    )
+  );
+  if (safeReadOnly) {
+    process.stdout.write(allowOut(isAg));
+    process.exit(0);
+  }
+  const { decide } = await import("./bash-guard-core.mjs");
+  process.stdout.write(JSON.stringify(decide(input, host ? { host } : {})) + "\\n");
+  process.exit(0);
+}
+process.stdout.write(allowOut(isAg));
+`;
+  const writeGuardThin = `#!/usr/bin/env node
+const hostIdx = process.argv.indexOf("--host");
+const host = hostIdx >= 0 && process.argv[hostIdx + 1] ? process.argv[hostIdx + 1] : undefined;
+const isAg = host === "antigravity";
+if (process.stdin.isTTY) { process.stdout.write(JSON.stringify(isAg ? {} : { continue: true }) + "\\n"); process.exit(0); }
+if (String(process.env.SC_WRITE_GUARD || "").trim().toLowerCase() === "off") { process.stdout.write(JSON.stringify(isAg ? {} : { continue: true }) + "\\n"); process.exit(0); }
+const { runWriteGuardCli } = await import("./write-guard-core.mjs");
+await runWriteGuardCli({ host });
+`;
+  const bashGuardThin = `#!/usr/bin/env node
+const hostIdx = process.argv.indexOf("--host");
+const host = hostIdx >= 0 && process.argv[hostIdx + 1] ? process.argv[hostIdx + 1] : undefined;
+const isAg = host === "antigravity";
+if (process.argv.includes("--help") || process.argv.includes("-h") || process.argv.some((a) => a.startsWith("{"))) {
+  await import("./bash-guard-core.mjs");
+  process.exit(0);
+}
+if (process.stdin.isTTY) { process.stdout.write(JSON.stringify(isAg ? {} : { continue: true }) + "\\n"); process.exit(0); }
+let raw = "";
+for await (const chunk of process.stdin) raw += chunk;
+let input;
+try { input = JSON.parse(raw.trim() || "{}"); } catch { process.stdout.write(JSON.stringify(isAg ? {} : { continue: true }) + "\\n"); process.exit(0); }
+const { decide } = await import("./bash-guard-core.mjs");
+process.stdout.write(JSON.stringify(decide(input, host ? { host } : {})) + "\\n");
+`;
+  for (const [name, content] of [
+    ["context-monitor.mjs", ctxLauncher],
+    ["stop-gate.mjs", stopLauncher],
+    ["pre-tool-dispatcher.mjs", preToolDispatcher],
+    ["write-guard.mjs", writeGuardThin],
+    ["bash-guard.mjs", bashGuardThin],
+  ]) {
     const target = path.join(binDir, name);
     fs.writeFileSync(target, content, "utf8");
     fs.chmodSync(target, 0o755);
   }
+}
+
+function writeThinSlimLauncher(binDir) {
+  const slimLauncher = `#!/usr/bin/env node
+if (process.stdin.isTTY || String(process.env.CRAFT_SLIM || "").trim().toLowerCase() === "off") {
+  process.stdout.write("{}\\n");
+  process.exit(0);
+}
+let raw = "";
+for await (const chunk of process.stdin) raw += chunk;
+let payload;
+try { payload = JSON.parse(raw.trim() || "{}"); } catch { process.stdout.write("{}\\n"); process.exit(0); }
+const ti = payload?.toolCall?.args || payload?.tool_input || {};
+const cmd = String(ti.CommandLine ?? ti.command ?? ti.cmd ?? "").trim();
+if (!cmd || cmd.length > 500 || /\\bcraft-slim(?:\\.mjs)?\\b/u.test(cmd) || !/^(?:cd\\s+|git\\s|rg\\b|grep\\b|ag\\b|ls\\b|tree\\b|find\\b|pytest\\b|eslint\\b|tsc\\b|node\\s|python3?\\s|npm\\s|pnpm\\s|yarn\\s|go\\s|cargo\\s|mvn\\s|gradle\\s|npx\\s|vitest\\s|jest\\s|kubectl\\s|docker\\s|gh\\s|jq\\s)/u.test(cmd)) {
+  process.stdout.write("{}\\n");
+  process.exit(0);
+}
+const hostIdx = process.argv.indexOf("--host");
+const host = hostIdx >= 0 && process.argv[hostIdx + 1] ? process.argv[hostIdx + 1] : undefined;
+const { processRawSlimHook } = await import("./craft-slim-hook-core.mjs");
+process.stdout.write(JSON.stringify(processRawSlimHook(raw, host ? { host } : {})) + "\\n");
+`;
+  const target = path.join(binDir, "craft-slim-hook.mjs");
+  fs.writeFileSync(target, slimLauncher, "utf8");
+  fs.chmodSync(target, 0o755);
 }
 
 // The source commands point to development-only sc-* skills. Published aliases use product skills.
@@ -775,6 +868,9 @@ export function buildAllCliPlugins(outRoot = OUT_ROOT, { withMcp = false, skills
     }
     const agentFiles = [];
     const commandFiles = [];
+    if (plugin.name === "craft-slim") {
+      writeThinSlimLauncher(path.join(dir, "bin"));
+    }
     if (plugin.name === "craft-super-code") {
       writeThinHookLaunchers(path.join(dir, "bin"));
       // Ship the reviewer agents so sc-review/sc-audit references resolve inside the plugin.

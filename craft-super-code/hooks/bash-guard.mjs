@@ -43,10 +43,13 @@
 
 import { confirmCommand } from "./confirm-command.mjs";
 import { loadGitTopologyConfig, protectedBranch } from '../scripts/lib/git-topology.mjs';
-import { existsSync, lstatSync, readFileSync, writeSync } from "node:fs";
+import { credentialWriteDenial, policyWriteDenial, policyProtectedPathDenial, normalizeRelPath } from "../scripts/lib/policy-guard.mjs";
+import { existsSync, lstatSync, readFileSync, realpathSync, writeSync } from "node:fs";
 import { spawnSync } from "node:child_process";
+import os from "node:os";
 import path from 'node:path';
 import process from "node:process";
+import { fileURLToPath } from "node:url";
 import { recordTrace } from "craft-common-base/trace";
 
 const STDIN_TIMEOUT_MS = 5000;
@@ -332,7 +335,10 @@ function commandIndex(tokens) {
           scriptIdx++;
         }
       }
-      if (/^(?:craft-trust|trust-cli|craft-ctx)\.mjs$/u.test(baseName(tokens[scriptIdx])) || /(?:^|[\\/])craft-context[\\/]cli\.[jt]s$/iu.test(tokens[scriptIdx])) return scriptIdx;
+      if (
+        /^(?:craft-trust|trust-cli|craft-ctx|craft-orchestrate|orchestrate)\.mjs$/u.test(baseName(tokens[scriptIdx]))
+        || /(?:^|[\\/])craft-context[\\/]cli\.[jt]s$/iu.test(tokens[scriptIdx])
+      ) return scriptIdx;
       if (scriptIdx < tokens.length && /(?:^|[\\/])(?:craft-)?slim(?:\.mjs)?$/i.test(tokens[scriptIdx])) {
         const sep = tokens.indexOf("--", scriptIdx + 1);
         if (sep !== -1 && sep + 1 < tokens.length) {
@@ -691,6 +697,257 @@ function shellInline(tokens, index) {
   return "";
 }
 
+const SENSITIVE_INLINE_FILE_RE = /(?:^|[^a-z0-9_])(?:trust\.(?:json|mjs)|policy\.json|context-sources\.json|settings(?:\.local)?\.json|config\.toml|hooks\.json|document-sync|orchestration\/state\.json|(?:datasec|security)-rules[^"'`\s]*\.md|\.craft\/config\.(?:yaml|yml|json))/iu;
+const INLINE_WRITE_OP_RE = /\b(?:writeFile(?:Sync)?|writeSync|openSync|appendFile(?:Sync)?|createWriteStream|rename(?:Sync)?|copyFile(?:Sync)?|cpSync|linkSync|symlinkSync|unlink(?:Sync)?|rm(?:Sync)?|truncate(?:Sync)?|open\s*\(|write_text|write_bytes|Path\s*\(|dump\s*\(|shutil\.(?:copy|move)|os\.(?:replace|remove|unlink)|approvePolicyEdit|approveBlockRelease|approveCredentialWrite|recordTrust)\b/u;
+const SCRIPT_RUNTIMES = new Set(["node", "python", "python3", "python2", "ruby", "perl", "php"]);
+
+function expandShellPath(raw, env = process.env) {
+  let value = String(raw || "").trim().replace(/^["']+|["']+$/gu, "");
+  if (!value) return "";
+  const home = env.HOME || env.USERPROFILE || os.homedir();
+  if (value === "~") value = home;
+  else if (value.startsWith("~/") || value.startsWith("~\\")) value = path.join(home, value.slice(2));
+  value = value.replace(/\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))/gu, (match, braced, bare) => {
+    const key = braced || bare;
+    if (key === "HOME" || key === "USERPROFILE") return home;
+    return typeof env[key] === "string" && env[key].length > 0 ? env[key] : match;
+  });
+  return value;
+}
+
+function isDiscardRedirTarget(target) {
+  return !target || target === "/dev/null" || target === "NUL" || target === "nul" || /^&\d+$/u.test(target) || target === "-";
+}
+
+/**
+ * Scan unquoted characters of `segment` to extract ALL output redirection targets
+ * including attached forms with no preceding whitespace (`echo '{}'>policy.json`,
+ * `3>>file`, `&>file`, `<>file`).
+ */
+function extractRedirectTargets(segment) {
+  const targets = [];
+  const src = String(segment || "");
+  let quote = null;
+  for (let i = 0; i < src.length; i += 1) {
+    const ch = src[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (ch === "\\" && i + 1 < src.length) {
+      i += 1;
+      continue;
+    }
+    // Check redirection operators: >, >>, >|, &>, &>>, <> (optionally preceded by fd digits)
+    const isAmpRedir = ch === "&" && src[i + 1] === ">";
+    const isReadWriteRedir = ch === "<" && src[i + 1] === ">";
+    const isOutRedir = ch === ">";
+    if (!isAmpRedir && !isReadWriteRedir && !isOutRedir) continue;
+    let pos = i + (isAmpRedir || isReadWriteRedir ? 2 : 1);
+    if (src[pos] === ">" || src[pos] === "|") pos += 1;
+    // Skip >&1 / >&2 fd duplications
+    if (src[pos] === "&" && /\d/u.test(src[pos + 1] || "")) {
+      i = pos + 1;
+      continue;
+    }
+    while (pos < src.length && /[ \t]/u.test(src[pos])) pos += 1;
+    if (pos >= src.length) break;
+    let target = "";
+    let tq = null;
+    while (pos < src.length) {
+      const c = src[pos];
+      if (tq) {
+        if (c === tq) tq = null;
+        else target += c;
+        pos += 1;
+        continue;
+      }
+      if (c === "'" || c === '"') {
+        tq = c;
+        pos += 1;
+        continue;
+      }
+      if (c === "\\" && pos + 1 < src.length) {
+        target += src[pos + 1];
+        pos += 2;
+        continue;
+      }
+      if (/[\s;|&<>]/u.test(c)) break;
+      target += c;
+      pos += 1;
+    }
+    if (target && !isDiscardRedirTarget(target)) targets.push(target);
+    i = pos - 1;
+  }
+  return targets;
+}
+
+function stripRedirectTokens(tokens) {
+  const out = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (/^(?:\d*>>?|\d*>\||&>>?|<>|<|<<|<<<)$/u.test(tok)) {
+      i++;
+      continue;
+    }
+    if (/^(?:\d*>>?|\d*>\||&>>?|<>|<).+$/u.test(tok)) continue;
+    out.push(tok);
+  }
+  return out;
+}
+
+function extractInlineScript(tokens, index) {
+  const args = tokens.slice(index + 1);
+  for (let i = 0; i < args.length; i++) {
+    const flag = args[i];
+    if (/^(?:-e|-p|-c|--eval|--print)$/iu.test(flag) && args[i + 1]) return args[i + 1];
+    if (/^--eval=(.+)$/iu.test(flag)) return flag.slice("--eval=".length);
+  }
+  return "";
+}
+
+function checkShellWrites(segment, tokens, index, base, ctx) {
+  const env = ctx.env || process.env;
+  const verdicts = [];
+  const rawTargets = [...extractRedirectTargets(segment)];
+  const cmdTokens = stripRedirectTokens(tokens.slice(index + 1));
+
+  if (base === "tee" || base === "rm" || base === "unlink") {
+    let flagsDone = false;
+    for (const arg of cmdTokens) {
+      if (!flagsDone && arg === "--") { flagsDone = true; continue; }
+      if (!flagsDone && arg.startsWith("-") && arg !== "-") continue;
+      if (!isDiscardRedirTarget(arg)) rawTargets.push(arg);
+    }
+  } else if (base === "cp" || base === "mv" || base === "install" || base === "ln") {
+    let targetDir = "";
+    const positionals = [];
+    for (let i = 0; i < cmdTokens.length; i++) {
+      const arg = cmdTokens[i];
+      if (arg === "-t" || arg === "--target-directory") {
+        targetDir = cmdTokens[++i] || "";
+        continue;
+      }
+      if (arg.startsWith("--target-directory=")) {
+        targetDir = arg.slice("--target-directory=".length);
+        continue;
+      }
+      if (arg === "--") {
+        positionals.push(...cmdTokens.slice(i + 1));
+        break;
+      }
+      if (arg.startsWith("-")) continue;
+      positionals.push(arg);
+    }
+    if (base === "mv") {
+      // Moving a protected policy/trust/state file away also removes its protection.
+      for (const src of positionals.slice(0, targetDir ? positionals.length : -1)) {
+        if (!isDiscardRedirTarget(src)) rawTargets.push(src);
+      }
+    }
+    if (targetDir) {
+      for (const src of positionals) rawTargets.push(path.join(targetDir, path.basename(src)));
+      rawTargets.push(targetDir);
+    } else if (positionals.length >= 2) {
+      const dest = positionals[positionals.length - 1];
+      rawTargets.push(dest);
+      const expandedDest = expandShellPath(dest, env);
+      try {
+        if (existsSync(path.resolve(ctx.cwd, expandedDest)) && lstatSync(path.resolve(ctx.cwd, expandedDest)).isDirectory()) {
+          for (const src of positionals.slice(0, -1)) rawTargets.push(path.join(dest, path.basename(src)));
+        }
+      } catch { /* ignore stat errors */ }
+    }
+  } else if (base === "sed" || base === "perl") {
+    const inPlace = cmdTokens.some((arg) => /^-i(?:\S*)?$|^--in-place(?:=.*)?$/u.test(arg));
+    if (inPlace) {
+      let skipNext = false;
+      const positionals = [];
+      for (const arg of cmdTokens) {
+        if (skipNext) { skipNext = false; continue; }
+        if (arg === "-e" || arg === "-f") { skipNext = true; continue; }
+        if (arg.startsWith("-")) continue;
+        positionals.push(arg);
+      }
+      const hasExprFlag = cmdTokens.some((arg) => arg === "-e" || arg === "-f");
+      const files = hasExprFlag ? positionals : positionals.slice(1);
+      rawTargets.push(...files);
+    }
+  } else if (base === "dd") {
+    for (const arg of cmdTokens) {
+      if (/^of=/iu.test(arg) && !/^of=\/dev\//iu.test(arg)) rawTargets.push(arg.slice(3));
+    }
+  }
+
+  let inlineWrites = false;
+  if (SCRIPT_RUNTIMES.has(base)) {
+    const inlineCode = extractInlineScript(tokens, index);
+    const hasStdinScript = /<<|<<</u.test(segment) || cmdTokens.includes("-");
+    const codeSurface = inlineCode || (hasStdinScript ? (ctx.rawCommand || segment) : "");
+    if (codeSurface && (INLINE_WRITE_OP_RE.test(codeSurface) || (hasStdinScript && SENSITIVE_INLINE_FILE_RE.test(codeSurface)))) {
+      inlineWrites = true;
+      if (SENSITIVE_INLINE_FILE_RE.test(codeSurface) || /\b(?:approvePolicyEdit|approveBlockRelease|approveCredentialWrite|recordTrust)\b/u.test(codeSurface)) {
+        verdicts.push(makeVerdict("deny", "禁止通过内联/stdin 脚本改写守卫策略、信任库或编排状态"));
+      }
+    }
+  }
+
+  const dataDir = env.CRAFT_DATA_DIR;
+  for (const rawTarget of rawTargets) {
+    const expanded = expandShellPath(rawTarget, env);
+    if (!expanded || isDiscardRedirTarget(expanded)) continue;
+    const policyDeny = policyWriteDenial(expanded, ctx.cwd, { dataDir });
+    if (policyDeny) {
+      verdicts.push(makeVerdict("deny", policyDeny));
+      continue;
+    }
+    const rel = normalizeRelPath(expanded, ctx.cwd);
+    const protectedDeny = policyProtectedPathDenial(rel, ctx.cwd, env);
+    if (protectedDeny) verdicts.push(makeVerdict("deny", protectedDeny));
+  }
+
+  if (rawTargets.length > 0 || inlineWrites) {
+    const textToScan = ctx.rawCommand || segment;
+    const credDeny = credentialWriteDenial(ctx.cwd, textToScan, { dataDir });
+    if (credDeny) verdicts.push(makeVerdict("deny", credDeny));
+  }
+
+  return verdicts;
+}
+
+function checkProtectedCliTokens(tokens) {
+  const hasDataDirOverride = tokens.some((tok) => /^CRAFT_DATA_DIR=/u.test(tok));
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tokBase = baseName(tokens[i]);
+    if (/^(?:craft-trust(?:\.mjs)?|trust-cli\.mjs)$/u.test(tokBase)) {
+      const rest = tokens.slice(i + 1);
+      if (hasDataDirOverride) {
+        return makeVerdict("deny", "禁止 agent 覆写 CRAFT_DATA_DIR 调用 craft-trust");
+      }
+      if (rest.some((arg) => ["trust", "approve-policy", "approve-credential", "approve-block"].includes(arg))) {
+        return makeVerdict("deny", "信任仓库、批准策略编辑、放行明文凭据写入和解除人工持有门需要用户在终端亲自授权");
+      }
+    }
+    if (/^(?:craft-orchestrate(?:\.mjs)?|orchestrate\.mjs)$/u.test(tokBase)) {
+      const rest = tokens.slice(i + 1);
+      if (hasDataDirOverride) {
+        return makeVerdict("deny", "禁止 agent 覆写 CRAFT_DATA_DIR 调用 orchestrate 绕过信任库授权");
+      }
+      if (rest.includes("--resolve-block")) {
+        return makeVerdict("deny", "解除人工持有任务门禁（--resolve-block）需要用户在终端亲自授权并执行");
+      }
+      if ((rest.includes("record") || rest.includes("claim")) && rest.includes("--force")) {
+        return makeVerdict("deny", "禁止 agent 对编排任务使用 --force 覆盖状态或人工持有门");
+      }
+    }
+  }
+  return null;
+}
+
 function inspectSegment(segment, ctx) {
   const tokens = tokenize(segment);
   if (!tokens.length) return null;
@@ -704,14 +961,14 @@ function inspectSegment(segment, ctx) {
   if (SHELLS.has(base)) {
     const inner = shellInline(tokens, index);
     if (inner.trim()) {
-      const nested = inspect(inner, ctx.cwd);
+      const nested = inspect(inner, ctx.cwd, ctx.env);
       if (nested) verdicts.push(nested);
     }
   }
 
-  if (/^(?:craft-trust(?:\.mjs)?|trust-cli\.mjs)$/u.test(base) && ["trust", "approve-policy", "approve-credential"].includes(tokens[index + 1])) {
-    return makeVerdict("deny", "信任仓库、批准策略编辑和放行明文凭据写入需要用户在终端亲自授权");
-  }
+  const protectedCli = checkProtectedCliTokens(tokens);
+  if (protectedCli) return protectedCli;
+  verdicts.push(...checkShellWrites(segment, tokens, index, base, ctx));
   if (/^(?:craft-ctx(?:\.mjs)?|cli\.[jt]s)$/u.test(base)) {
     const op = tokens[index + 1];
     const args = tokens.slice(index + 2);
@@ -758,13 +1015,59 @@ function inspectSegment(segment, ctx) {
   return pickWorst(verdicts);
 }
 
+/** Extract unquoted command/process substitutions ($(...), =(...), <(...), >(...), `...`) for recursive inspection. */
+function extractSubstitutions(command) {
+  const subs = [];
+  const src = String(command || "");
+  let singleQuoted = false;
+  for (let i = 0; i < src.length; i += 1) {
+    const ch = src[i];
+    if (ch === "'" && (i === 0 || src[i - 1] !== "\\")) {
+      singleQuoted = !singleQuoted;
+      continue;
+    }
+    if (singleQuoted) continue;
+    if (ch === "`") {
+      const end = src.indexOf("`", i + 1);
+      if (end > i + 1) {
+        subs.push(src.slice(i + 1, end));
+        i = end;
+      }
+      continue;
+    }
+    if ((ch === "$" || ch === "=" || ch === "<" || ch === ">") && src[i + 1] === "(") {
+      let depth = 1;
+      let j = i + 2;
+      while (j < src.length && depth > 0) {
+        if (src[j] === "(") depth += 1;
+        else if (src[j] === ")") depth -= 1;
+        j += 1;
+      }
+      if (depth === 0) {
+        subs.push(src.slice(i + 2, j - 1));
+        i = j - 1;
+      }
+    }
+  }
+  return subs;
+}
+
 /** 核心判定：返回最严重的 verdict，或 null（安全）。 */
-function inspect(rawCommand, cwd) {
+export function inspect(rawCommand, cwd, env = process.env, depth = 0) {
   const command = deobfuscate(rawCommand);
   const verdicts = [];
   if (isForkBomb(command)) verdicts.push(makeVerdict("deny", "疑似 fork bomb"));
+  if (depth < 4) {
+    for (const sub of extractSubstitutions(command)) {
+      if (!sub.trim()) continue;
+      const nested = inspect(sub, cwd, env, depth + 1);
+      if (nested) verdicts.push(nested);
+    }
+  }
   const ctx = {
     cwd,
+    env,
+    rawCommand: command,
     branch: undefined,
     sqlClient: false,
     branchOf() {
@@ -799,7 +1102,7 @@ function commandOf(toolInput, toolName) {
   return "";
 }
 
-function decide(input, options = {}) {
+export function decide(input, options = {}) {
   const env = options.env || process.env;
   const isAntigravity = options.host === "antigravity" || input?.hookEventName === "PreToolUse" || Boolean(input?.toolCall);
   const isCodex = !isAntigravity && (
@@ -831,7 +1134,7 @@ function decide(input, options = {}) {
   const started = performance.now();
   const root = typeof input.cwd === "string" ? input.cwd : options.root || process.cwd();
   const cwd = path.resolve(root, typeof toolInput.workdir === "string" ? toolInput.workdir : ".");
-  const verdict = inspect(command, cwd);
+  const verdict = inspect(command, cwd, env);
   const host = isAntigravity ? "antigravity" : (isCodex ? "codex" : undefined);
   if (!verdict) {
     log(`${toolName}: 命令安全，放行`);
@@ -898,4 +1201,11 @@ async function main() {
   }
 }
 
-main();
+const invokedDirectly =
+  Boolean(process.argv[1])
+  && existsSync(process.argv[1])
+  && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)
+  && path.basename(process.argv[1]) === "bash-guard.mjs";
+if (invokedDirectly) {
+  main();
+}

@@ -14,6 +14,7 @@ import { main as legacyHandoffMain, collectSnapshot, VALID_REASONS } from './han
 import { readTaskState } from './lib/task-state.mjs';
 import { handoffChecks, updateBrief } from './lib/task-brief.mjs';
 import { resolveProjectAnchor } from '../../shared/project-anchor.mjs';
+import { buildAllResumeCommands } from '../../shared/host-adapter.mjs';
 import { Sanitizer, EXTENDED_RULES } from '@craft/capability-datasec/rules';
 
 const PASSTHROUGH_COMMANDS = new Set(["generate", "validate", "resume", "clear"]);
@@ -115,16 +116,7 @@ function shellQuoteSingle(text) {
 }
 
 export function buildResumeCommands(promptText, model = "") {
-  const oneLine = promptText.replace(/\n+/gu, " ");
-  const quoted = shellQuoteSingle(oneLine);
-  const agModel = model ? ` --model ${shellQuoteSingle(model)}` : "";
-  const clModel = model ? ` --model ${shellQuoteSingle(model)}` : "";
-  const cxModel = model ? ` -m ${shellQuoteSingle(model)}` : "";
-  return {
-    antigravity: `agy${agModel} -i ${quoted}`,
-    claude: `claude${clModel} ${quoted}`,
-    codex: `codex${cxModel} ${quoted}`,
-  };
+  return buildAllResumeCommands(promptText, model);
 }
 
 function buildRichMarkdownHandoff({ root, snapshot, multiRepo, focus, skills, markdown }) {
