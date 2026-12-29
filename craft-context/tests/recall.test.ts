@@ -6,6 +6,7 @@ import os from 'node:os';
 import { test, type TestContext } from 'node:test';
 import { execFileSync } from 'node:child_process';
 import { runCraftCtx, runCraftCtxAsync } from '../cli.ts';
+import { collect } from '../collect.ts';
 import { CraftContextStore, formatSearchResults, type RetrievalPort } from '../context-cli-store.ts';
 import { LocalEmbeddingPort } from '../local-retrieval.ts';
 import { formatStoreRecallWrapped, handleContextHookPayload } from '../hook.ts';
@@ -382,7 +383,84 @@ test('merged task handoff decisions stay bound to the archived task or its gate'
   assert.deepEqual(store.distill(undefined, 'b').candidates, []);
 });
 
+test('body-only retrieval survives an unrelated insertion beyond the vector budget', t => {
+  const { root, store, note } = fixture(t);
+  const entry = note('audit', { sections: { conclusion: 'audit', boundary: 'xenolith', verification: '核对触发边界' } });
+  for (let i = 1; i < 24; i++) note('unrelated' + i);
+  const query = 'xenolith';
+  const find = () => store.search(query, { recordRecall: false }).items.map(item => item.entry.id);
+  assert.deepEqual(find(), [entry.id]);
+  note('irrelevant');
+  assert.deepEqual(find(), [entry.id]);
+  assert.match(JSON.stringify(handleContextHookPayload({ cwd: root, prompt: query })), /xenolith/);
+  assert.deepEqual(checkRecall(store, [{ query, expected: entry.id }]).failed, []);
+});
+
+test('searches and displays alone do not penalize this revision or the next', t => {
+  const { store, note } = fixture(t);
+  const entry = note('elderberry');
+  const score = () => store.search('elderberry', { recordRecall: false }).items[0].score;
+  const original = score();
+  for (let i = 0; i < 10; i++) store.search('elderberry', { taskId: 'query' });
+  assert.equal(store.quality(entry.id)?.displayed, 0);
+  assert.equal(score(), original);
+  for (let i = 0; i < 10; i++) store.recordDisplayEvent({query: 'elderberry', items: [{id: entry.id, revision: 1}], taskId: 'display-' + i});
+  assert.equal(store.quality(entry.id)?.displayed, 10);
+  assert.equal(score(), original);
+  assert.deepEqual(store.maintain({ apply: true }).demotedIds, []);
+  const update = note('elderberry', { action: 'update', targetId: entry.id, expectedRevision: 1 });
+  assert.equal(update.revision, 2);
+  assert.equal(store.quality(entry.id)?.displayed, 0);
+  assert.equal(score(), original);
+  assert.deepEqual(store.maintain({ apply: true }).demotedIds, []);
+  store.feedback(entry.id, 'fail', undefined, { taskId: 'failure', evidenceId: 'failed-test' });
+  assert.ok(score() < original);
+});
+
+test('collect allows incidental overlap across members and stops on a repeated conclusion', t => {
+  const { root, store } = fixture(t);
+  const records = [
+    { member: 'memory', summary: '讨论前先给出问题清单', source: '读书会约定', boundary: '本组', verify: '下次听取反馈' },
+    { member: 'knowledge', summary: '每份借阅记录都有独立编号', source: '借阅说明', boundary: '馆内', verify: '核对样例' },
+    { member: 'experience', summary: '重试前查旧回执', source: '练习记录', boundary: '重复申请', verify: '模拟超时', counterexample: '首次申请没有回执' },
+    { member: 'notes', subject: 'decision', summary: '按日期整理讲义', source: '会议纪要', boundary: '本学期', verify: '检查归档目录' },
+  ];
+  const save = (items: unknown[]) => collect(JSON.stringify({ task: 'reading', items }), true, root, runCraftCtx);
+  const created = save(records);
+  assert.equal(created.mode, 'draft');
+  assert.deepEqual(created.results!.map(row => store.show(row.id).entry?.member), records.map(row => row.member));
+  const repeated = save([{...records[0], member: 'experience', summary: '讨论前先给出问题清单。'}]);
+  assert.equal(repeated.mode, 'stopped');
+  assert.deepEqual(repeated.results![0].similar, [created.results![0].id]);
+});
+
+test('automatic scanning prioritizes metadata and reports a partial search without limiting explicit lookup', t => {
+  const { store, note } = fixture(t);
+  const other = note('calendar', { sections: { conclusion: 'calendar', boundary: 'xenolith', verification: 'read' } });
+  const exact = note('sapphire');
+  const automatic = { seen: new Set<string>(), visible: [], globalOnly: false };
+  let ticks = 0;
+  const clock = t.mock.method(performance, 'now', () => ticks++ * 1000);
+  const partial = store.search('sapphire', { automatic, recordRecall: false });
+  assert.deepEqual(partial.items.map(row => row.entry.id), [exact.id]);
+  assert.equal(partial.scanTruncated, true);
+  clock.mock.mockImplementation(() => ticks++ * 10000);
+  const skipped = store.search('xenolith', { automatic, recordRecall: false });
+  assert.equal(skipped.automaticReason, 'scan_budget');
+  assert.equal(skipped.scanTruncated, true);
+  assert.equal(store.search('xenolith').items[0].entry.id, other.id);
+  const grade = checkRecall(store, [{ query: 'xenolith', expected: null }, { query: 'sapphire', expected: exact.id }]);
+  assert.deepEqual(grade.failed, [1, 2]);
+  assert.deepEqual(grade.incomplete, [1, 2]);
+  assert.equal(grade.falsePositiveRate, null);
+  assert.equal(grade.recall, null);
+  clock.mock.restore();
+  write(path.join(store.tierDir('local'), other.file), 'xenolith'.repeat(8192));
+  assert.equal(store.search('xenolith', { automatic, recordRecall: false }).scanTruncated, true);
+});
+
 test('semantic candidates share the metadata budget and preserve lexical-only matches', async t => {
+  // Only the vector provider's candidate metadata is capped. Lexical hits survive outside that pool.
   const { store, note } = fixture(t);
   const entries = Array.from({ length: 25 }, (_, i) => note('topic' + i));
   const result = await store.searchAsync('topic23', { semantic: true, retrievalPort: {

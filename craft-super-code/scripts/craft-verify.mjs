@@ -13,6 +13,8 @@
  *   3 — Circuit breaker open (3 consecutive failures of the same error hash)
  */
 import { collectAssertions } from './lib/assertion-evidence.mjs';
+import { collectionPaused, recoveryHeadline, rememberVerification } from '../../craft-context/verification-receipts.ts';
+import { acquireLockDir, atomicWriteWithFsync, releaseLockDir } from '../../craft-context/fs-lock.ts';
 import { Sanitizer, EXTENDED_RULES } from '@craft/capability-datasec/rules';
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -245,7 +247,12 @@ export function readActiveContextSession(repoRoot, taskId) {
 const MAX_CTX_DRAFTS = 20;
 
 function persistVerifyOutcome(repoRoot, outcome, taskId = null) {
-  const receipt = recordTaskEvidence(repoRoot, 'verify', outcome, { taskId });
+  const paused = collectionPaused(process.cwd()) || collectionPaused(repoRoot);
+  const receipt = recordTaskEvidence(repoRoot, 'verify', paused ? {...outcome,ctxSessionIds:[],ctxUseId:undefined} : outcome, { taskId });
+  if (taskId && (receipt.ctxUseId || receipt.recovery) && process.env.CRAFT_CTX_AUTO_LEARN !== 'off' && !paused) {
+    try { rememberVerification(getTaskDir(repoRoot, taskId), receipt); }
+    catch { process.stderr.write('Context verification queue unavailable. Review the current result before rerunning.\n'); }
+  }
   recordAttempt(repoRoot, taskId, receipt);
   return receipt;
 }
@@ -319,14 +326,17 @@ function appendRecoveryDraft(repoRoot, failureEntry, command, nowIso, taskId) {
     command: clean.text(command),
     file: failureEntry.file,
     errorType: failureEntry.errorType,
-    headline: clean.text(failureEntry.headline || "unknown"),
+    headline: recoveryHeadline(failureEntry.headline || "unknown"),
     strikes: failureEntry.strikes,
   };
-  const existing = fs.existsSync(draftsPath)
-    ? fs.readFileSync(draftsPath, "utf8").split(/\r?\n/u).filter((l) => l.trim())
-    : [];
-  const next = [...existing.slice(-(MAX_CTX_DRAFTS - 1)), JSON.stringify(draft)];
-  fs.writeFileSync(draftsPath, `${next.join("\n")}\n`, "utf8");
+  const lock = acquireLockDir(path.join(tmpDir,'.context-writer.lock'));
+  try {
+    const info = fs.lstatSync(draftsPath,{throwIfNoEntry:false});
+    if (info && (!info.isFile() || info.size > 256*1024)) throw Error('Invalid recovery drafts');
+    const existing = info ? fs.readFileSync(draftsPath, "utf8").split(/\r?\n/u).filter((l) => l.trim()) : [];
+    const next = [...existing.slice(-(MAX_CTX_DRAFTS - 1)), JSON.stringify(draft)];
+    atomicWriteWithFsync(draftsPath, `${next.join("\n")}\n`);
+  } finally { releaseLockDir(lock); }
   return draft;
 }
 
@@ -823,8 +833,17 @@ export function runVerify(options, deps = {}) {
     }
   }
   const recovered = isolated ? [] : recordBreakerPass(breakerRoot, proof.executed);
-  const [capturedDraft] = recovered.map(({ failure, command }) => appendRecoveryDraft(repoRoot, failure, command, nowIso, taskId));
-  const recovery = recovered.length === 1 ? { evidenceId: capturedDraft.evidenceId,
+  let capturedDraft;
+  if (recovered.length && process.env.CRAFT_CTX_AUTO_LEARN !== 'off'
+      && !collectionPaused(process.cwd()) && !collectionPaused(repoRoot)) {
+    try {
+      for (const {failure,command} of recovered) {
+        const draft = appendRecoveryDraft(repoRoot, failure, command, nowIso, taskId);
+        capturedDraft ??= draft;
+      }
+    } catch { process.stderr.write('Recovery draft unavailable. Review the current result before rerunning.\n'); }
+  }
+  const recovery = capturedDraft && recovered.length === 1 ? { evidenceId: capturedDraft.evidenceId,
     commandHash: recovered[0].failure.commandHash, caseIds: recovered[0].failure.caseIds } : undefined;
   saveOutcome(repoRoot, {
     at: nowIso,

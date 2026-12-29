@@ -18,6 +18,51 @@ export function timeBlock(entry: Pick<ContextIndexEntry, 'validFrom' | 'expiresA
 // Count independent tasks, not actions, host sessions or retries. A reported hit
 // is still compatible with `effect`, but only a bound test receipt verifies it.
 export function memoryQuality(events: readonly ContextLocalEvent[], id: string, revision: number) {
+  return scoreRevision(events, id, revision, new Set());
+}
+
+// A task gets one vote per outcome. Keep its original place in the sequence when
+// a later action takes over a revoked vote. A supplemental-only hit never votes.
+export function scoredFeedback(events: readonly ContextLocalEvent[], revoked: ReadonlySet<string>) {
+  const votes = new Map<string, ContextLocalEvent | undefined>();
+  for (const event of events) {
+    if (event.type !== 'feedback') continue;
+    const key = event.taskId ? JSON.stringify([event.entryId, event.revision, event.taskId, event.outcome]) : event.eventId;
+    if (votes.get(key)) continue;
+    if (!event.supplemental) {
+      votes.delete(key);
+      votes.set(key, undefined);
+    }
+    if (votes.has(key) && !revoked.has(event.eventId)) votes.set(key, event);
+  }
+  return [...votes.values()].filter((event): event is ContextLocalEvent => !!event);
+}
+
+// Group once so the worktree summary and an individual revision use exactly the same rules.
+export function pipelineQuality(live: readonly ContextLocalEvent[]) {
+  const groups = new Map<string, ContextLocalEvent[]>();
+  for (const event of live) {
+    if (!event.entryId || !event.revision || (event.type !== 'use' && event.type !== 'feedback')) continue;
+    const key = JSON.stringify([event.entryId, event.revision]);
+    const group = groups.get(key);
+    if (group) group.push(event);
+    else groups.set(key, [event]);
+  }
+  const settledUses = new Set<string>();
+  let adopted = 0, verified = 0, verifiedPass = 0, failed = 0;
+  for (const group of groups.values()) {
+    const result = scoreRevision(group, group[0].entryId!, group[0].revision!, settledUses);
+    adopted += result.adopted;
+    verified += result.verified;
+    verifiedPass += result.verifiedPass;
+    failed += result.failed;
+  }
+  return { settledUses, totals: { adopted, verified, verifiedPass, failed,
+    verificationRate: adopted ? verified / adopted : null,
+    verifiedPassRate: verified ? verifiedPass / verified : null } };
+}
+
+function scoreRevision(events: readonly ContextLocalEvent[], id: string, revision: number, settledUses: Set<string>) {
   const revoked = new Set(events.filter(e => e.type === 'revoke' && e.entryId === id).map(e => e.revokedEventId));
   const recalled = new Set<string>(), displayed = new Set<string>(), hosts = new Set<string>();
   const uses = new Map<string, string>(), evidence = new Map<string, string>();
@@ -44,14 +89,15 @@ export function memoryQuality(events: readonly ContextLocalEvent[], id: string, 
     if (type !== 'feedback') continue;
     if (event.outcome === 'misleading') counterExamples.add(taskId || evidenceId || event.counterExample || event.eventId);
     if (!taskId || !useId || uses.get(useId) !== taskId) continue;
-    if (event.outcome === 'misleading') failed.add(taskId);
+    if (event.outcome === 'misleading') { failed.add(taskId); settledUses.add(useId); continue; }
     if (!evidenceId || evidenceId === useId || (evidence.has(evidenceId) && evidence.get(evidenceId) !== taskId)) continue;
-    if (event.outcome === 'unknown') continue;
+    if (event.outcome !== 'hit' && event.outcome !== 'fail') continue;
     evidence.set(evidenceId, taskId);
     if (event.outcome === 'hit') successful.add(taskId);
-    if (event.outcome === 'fail') failed.add(taskId);
+    else { failed.add(taskId); settledUses.add(useId); }
     if (event.verification) {
       verified.add(taskId);
+      settledUses.add(useId);
       if (event.outcome === 'fail') verifiedFail.add(taskId);
       if (event.verification === 'assertions') assertions.add(taskId);
     }

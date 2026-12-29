@@ -581,7 +581,7 @@ test("Storage resilience & governance: optimistic revision conflict, index corru
     assert.ok(conflictCand.conflictIds.length >= 1);
     const blockTeamCand = store.promote({ candidateId: conflictCand.candidateId, scopeTier: "team" });
     assert.equal(blockTeamCand.status, "confirmation_required");
-    const pausedConflict = store.promote({ candidateId: conflictCand.candidateId, scopeTier: "local" });
+    const pausedConflict = store.promote({ candidateId: conflictCand.candidateId, scopeTier: "local", confirmedByUser: true });
     assert.equal(pausedConflict.status, "conflict_paused");
 
     // 5. Index corruption backup & deterministic rebuild from notes/*.md + local event log
@@ -603,7 +603,7 @@ test("Storage resilience & governance: optimistic revision conflict, index corru
       "utf8",
     );
     const candForget = store.distill().candidates.find((c) => c.summary.includes(secretPhrase))!;
-    const promotedForget = store.promote({ candidateId: candForget.candidateId, scopeTier: "local" }).entry!;
+    const promotedForget = store.promote({ candidateId: candForget.candidateId, scopeTier: "local", confirmedByUser: true }).entry!;
     const derivedForget = store.upsert({
       member: "notes", confirmedByUser: true, concept: "rule", scopeTier: "local", scopeTag: store.defaultRepoScope,
       tags: ["release"], summary: "派生发布窗口提醒",

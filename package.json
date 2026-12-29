@@ -14,7 +14,7 @@
     "test:e2e:legacy": "node ../.tools/verify-craft-coverage.mjs",
     "typecheck:usage": "pnpm --filter @craft/capability-usage typecheck",
     "build:plugins": "node scripts/build-cli-plugins.mjs",
-    "test:plugins": "node --test scripts/test-cli-plugins.mjs",
+    "test:plugins": "node --test scripts/test-cli-plugins.mjs scripts/test-native-memory.mjs scripts/test-context-cycle.mjs",
     "test:slim": "node --test craft-slim/test-*.mjs"
   },
   "engines": {

@@ -21,7 +21,11 @@ Hook 只展示完整的 `<untrusted-data>` 区块，最多 3 条。提示语、�
 
 `craft-ctx search bird --semantic --json` 可匹配带有 `flamingo` 的笔记。本地实现对已知词向量求和归一化，将余弦相似度至少为 0.25 的结果与词法分数合并。它不加载仓库脚本，不联网。程序接口 `searchAsync` 也接受 `craft-common-base/retrieval-port` 的 `retrievalPort`。JSON 的 `retrieval_mode` 为 `semantic` 或 `lexical`。未配置字典或读取失败会退回 BM25，并给出 `semantic_fallback_reason`，分别为 `provider_unconfigured` 或 `provider_unavailable`。
 
-在能力仓库根目录用 `node --experimental-strip-types scripts/eval-context-memory.mjs` 跑隔离评测。无记忆组总返回空集，纯 BM25 组检索全部原始记录，只追加组限制项目，带撤销组调用实际存储与宿主同步接口。12 个合成查询包括正例、负例、撤销后重放和跨项目探针。准确率按返回集合与预期一致的查询数计算，误召回率和泄露率分别按包含任一错误条目和任一外项目条目的查询数计算，分母均为全部查询。带撤销组必须全对且零泄露。这组数据仅用于本地回归。
+在能力仓库根目录用 `node --experimental-strip-types scripts/eval-context-memory.mjs` 跑隔离评测。无记忆组总返回空集，纯 BM25 组检索全部原始记录，只追加组限制项目，带撤销组调用实际存储与宿主同步接口。19 个合成查询包括正例、负例、撤销后重放和跨项目探针。准确率按返回集合与预期一致的查询数计算，误召回率和泄露率分别按包含任一错误条目和任一外项目条目的查询数计算，分母均为全部查询。带撤销组必须全对且零泄露。这组数据仅用于本地回归。
+
+自动提示优先检查置顶项、恢复经验和摘要或标签命中项，扫描预算为 1.5 秒，单条文件超过 16 KiB 时跳过。截断会记录 `scan_truncated`，回放评测把对应序号列入 `incomplete` 和 `failed`，不计入命中率和误触发率。显式词法检索会检查所有合格正文。仅重复搜索或未采纳提示不会使有效记录过期。
+
+在能力仓库根目录用 `node --test scripts/test-context-cycle.mjs` 构建临时插件并跑跨宿主接续测试。它使用独立的 Git 仓库和本机临时目录，实际执行 CLI、测试命令和 Hook，宿主事件由测试构造。
 
 ## 档案与复核
 
@@ -53,9 +57,13 @@ craft-ctx note --subject domain --path docs/domain/order.md --summary '退款请
 
 三个宿主注册 Stop。仅处理明确绑定的当前任务，要求有对应的验证回执及采用编号或失败恢复标记。沿用原有来源、行为断言和重复验证检查。缺少任务、凭据不符或禁用自动学习时保持静默，不读取当前对话内容，不要求用户再聊一轮。没有触发 Stop 时下次提示仍可补处理。设置 `CRAFT_CTX_AUTO_LEARN=off` 关闭自动学习。
 
+同一任务连续跑验证时，`craft-verify` 将已绑定采用或确认从失败恢复的回执摘要放入任务目录的 `ctx-verifications.json`。只保留最近 24 小时内至多 20 条、合计至多 256 KiB，不复制测试命令、路径或失败原文。处理完成后移除。已撤销证据不会因旧回执重放而恢复。超过容量或时间后可能缺证，请重新核实，勿自动补报成功。
+
 ### 怎么判断有没有用
 
 `craft-ctx pipeline --json` 汇总当前可见索引和当前工作树日志。区分项目范围的全局存档、跨项目规则、缺来源、无绑定展示、实际采用和验证。无有效验证时通过率为空。splitIndexes 表示新旧默认索引并存，先核对目录再决定是否迁移，不自动混读。
+
+`localMembers` 按四类统计本机项目索引，含草稿和已被替代的记录。`unboundProjectRecords` 仅汇总全局索引中缺少仓库标识的旧项目记录，不自动认领。加 `--task TASK` 时，`pending` 只列该任务尚未结算的采用，其他指标仍是工作树汇总。`events.adopted`、`verified` 和 `verifiedPass` 按条目、修订和任务去重，重复运行只算一次。后来核实的误导反例会抵消原先的通过，撤销反例后重新计算。人工报告的成功不能充当测试回执。
 
 `craft-ctx recall-check < cases.json` 回放自动检索及展示预算，不写展示或采用记录。每批最多 100 条，正例写期望编号，负例用 null，pressure 模拟高占用。返回首位命中率、展示命中率、负例误触发率和失败序号（从 1 开始）。未模拟宿主记忆、历史已读或真实业务效果。建议保留改写问法、近似但不适用的条件和跨仓同名反例。
 
@@ -80,15 +88,15 @@ craft-ctx review-rule --summary 接口测试应检查异常分支 --boundary 隔
 
 ## 在第二个任务验证经验
 
-将 ctx 替换为 node 加已安装的 bin/craft-ctx.mjs 的路径。示例中的 ID 用上一步返回值替换。
+下面假设首个任务已生成试用经验。将 ctx 替换为 node 加已安装的 bin/craft-ctx.mjs 路径，按真实场景替换编号、修订和原专项测试命令。
 
 ```sh
-ctx distill --task A --json
-ctx promote --candidate CANDIDATE --scope local --task A --conclusion "工作区摘要包含新增文件内容" --boundary "工作区验收" --verify "变更同一路径内容后复测通过"
 ctx search "新增文件摘要" --task B
 ctx use --task B --action digest-test --id ENTRY --revision 1
-ctx feedback --use-id USE --task B --outcome hit --evidence-id TEST_RESULT
-ctx promote --id ENTRY
+craft-verify --mode test --anti-gaming --task-id B --ctx-use-id USE --cmd "node --test digest.test.js"
+ctx learn --task B
+ctx pipeline --task B --read-only
+ctx quality --id ENTRY --revision 1 --read-only
 ctx history ENTRY
 ```
 
@@ -150,7 +158,7 @@ craft-ctx history --id "$ENTRY" --json
 
 ## 写入和召回质量
 
-collect 在第一条写入前检查整批候选。结论、来源、边界、验证方法和可选反例要分别提供信息，空话、复制粘贴或批内重复结论会被拒绝。通过只是进入本机草稿。
+collect 在第一条写入前检查整批候选。结论、来源、边界、验证方法和可选反例要分别提供信息，空话、复制粘贴或批内重复结论会被拒绝。通过只是进入本机草稿。可选字段 `derivesFrom` 引用有效本地来源的编号，来源修订后需重新核实。`counterexample` 描述已知例外，实际误导另用 `feedback` 报告。
 
 自动召回优先放完整条目。首项连单独展示都超过预算时，只展示合格的摘要、编号和修订提示。先用 craft-ctx show 核对适用条件和反例。pipeline 的 pointers 单独统计线索，recall-check 不把线索算作完整命中。自动展示不代表用户采用或任务验收通过。
 

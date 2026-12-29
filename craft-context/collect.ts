@@ -1,4 +1,5 @@
 import { admissible } from './document-sources.ts';
+import { normalizeFact } from './context-cli-store.ts';
 
 type Run = (argv: readonly string[], root: string) => { exitCode: number; output: string };
 const subjects = new Set(['meeting','requirement','learning','session','project','module','domain','service','directory','file','issue','decision','note']);
@@ -10,15 +11,11 @@ function field(value: unknown, max = 500): string {
   return value.trim();
 }
 
-function normalizeFact(value: string) {
-  return value.normalize('NFKC').toLowerCase().replace(/[\s\p{Cf}]+/gu,'').replace(/[。.!！]+$/u,'');
-}
-
 // Only the host proposes distilled facts. No transcript, target repository or permission flags.
 function prepare(row: unknown, task: string) {
   if (!row || typeof row !== 'object' || Array.isArray(row)) throw Error('invalid_item');
   const data = row as Record<string, unknown>;
-  if (Object.keys(data).some(k => !['member','summary','source','boundary','verify','subject','counterexample'].includes(k))) throw Error('unknown_field');
+  if (Object.keys(data).some(k => !['member','summary','source','boundary','verify','subject','counterexample','derivesFrom'].includes(k))) throw Error('unknown_field');
   const member = data.member === 'archive' ? 'notes' : field(data.member);
   const summary = field(data.summary, 180);
   const verify = field(data.verify);
@@ -34,9 +31,15 @@ function prepare(row: unknown, task: string) {
   const args = member === 'notes' ? ['note','--subject',field(data.subject ?? 'note')] :
     ['upsert','--member',member,'--kind',member === 'experience' ? 'procedure' : 'rule'];
   if (member === 'notes' ? !subjects.has(args[2]) : data.subject !== undefined) throw Error('invalid_subject');
-  if (counter) args.push('--counter-example', counter);
+  if (data.derivesFrom !== undefined) {
+    const parent = field(data.derivesFrom, 128);
+    if (!/^[\w][\w.-]*$/u.test(parent) || parent.includes('..')) throw Error('invalid_origin');
+    args.push('--derives-from', parent);
+  }
+  // A known exception describes applicability. Only feedback reports an actual misleading use.
+  const applicability = counter ? `${boundary}（不适用情形：${counter}）` : boundary;
   return [...args, '--task', task, '--scope', 'local', '--draft', '--json', '--summary', summary,
-    '--conclusion', summary, '--source', task + ' · ' + source, '--boundary', boundary, '--verify', verify];
+    '--conclusion', summary, '--source', task + ' · ' + source, '--boundary', applicability, '--verify', verify];
 }
 
 export function collect(input: string, apply: boolean, root: string, run: Run) {

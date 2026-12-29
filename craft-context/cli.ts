@@ -223,7 +223,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
   }
 
   const readOnly = collectionPaused(defaultRoot) || collectionPaused(root) || argv.includes('--read-only');
-  if (readOnly && cmd && !['search','archive','show','history','profile','review','pipeline','--help','-h'].includes(cmd))
+  if (readOnly && cmd && !['search','archive','show','history','profile','review','pipeline','quality','--help','-h'].includes(cmd))
     return {exitCode:2,output:'Read-only Context session'};
   if (dryRun && cmd !== 'migrate' && cmd !== 'sync-hosts') return { exitCode: 2, output: '--dry-run only supports migrate and sync-hosts' };
   if (semantic && cmd !== 'search') return { exitCode: 2, output: '--semantic only supports search' };
@@ -238,7 +238,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
   if (scopeTier !== undefined && !['local','team','global'].includes(scopeTier))
     return {exitCode:2,output:'Invalid scope'};
   const store = new CraftContextStore(root, { globalDir, readOnly });
-  if (cmd === 'pipeline') return {exitCode:0,output:JSON.stringify(store.pipeline(),null,2)};
+  if (cmd === 'pipeline') return {exitCode:0,output:JSON.stringify(store.pipeline(taskId),null,2)};
   if (cmd === 'quality') {
     if (!id || (revision !== undefined && (!Number.isSafeInteger(revision) || revision < 1))) return { exitCode: 2, output: 'Expected --id ID [--revision N]' };
     const result = store.quality(id, revision);
@@ -275,8 +275,9 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
   if (cmd === 'archive') {
     const current = store.profile(targetPath);
     const drafts = includeDrafts ? store.profile(targetPath,true).items.filter(e=>e.trustState==='draft') : [];
-    const items = [...current.items,...drafts].filter(e=>e.member==='notes'
-      && (!subjectType || e.subjectType===subjectType || e.tags.includes('archive-'+subjectType))
+    const items = [...current.items,...drafts].filter(e=>(
+      (e.member==='notes' && (!subjectType || e.subjectType===subjectType || e.tags.includes('archive-'+subjectType)))
+      || (e.member==='knowledge' && e.concept==='decision' && (!subjectType || subjectType==='decision')))
       && positional.every(word=>e.summary.includes(word)));
     return {exitCode:0,output:json ? JSON.stringify({items}) : items.map(e=>
       [e.id,e.revision,e.trustState,e.summary,e.sourceSummary].join(' · ')).join('\n')};
@@ -516,15 +517,10 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
   if (cmd === "feedback") {
     if (fromVerify) {
       const res = store.feedbackFromVerify(undefined, onlyIds, { taskId });
-      const demotedCount = res.results.filter((r) => r.demoted).length;
-      recordTrace({
-        plugin: "craft-context",
-        cmd: "feedback",
-        outcome: res.skipped ? "skipped" : (demotedCount > 0 ? "stale" : "ok"),
-        durationMs: performance.now() - started,
-        repoRoot: root,
-        metrics: { ...taskMetric, from_verify: true,
-          ...(res.scoredUse && res.scoredOutcome && {use_ref:ref(res.scoredUse),feedback_outcome:res.scoredOutcome}), count: res.results.length, demoted_stale: demotedCount },
+      if (!res.ok || res.skipped) recordTrace({
+        plugin: 'craft-context', cmd: 'feedback', taskId, repoRoot: root,
+        outcome: res.ok ? 'skipped' : 'fail', durationMs: performance.now() - started,
+        metrics: { ...taskMetric, from_verify: true, count: res.results.length },
       });
       return { exitCode: res.ok ? 0 : 1, output: json ? JSON.stringify(res, null, 2) : res.message };
     }

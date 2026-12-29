@@ -7,7 +7,7 @@ import { CraftContextStore, formatSearchResults, type ContextUpsertInput } from 
 import { handleContextHookPayload } from '../hook.ts';
 import { hashTombstoneText } from '../shared-tombstones.ts';
 import { runCraftCtx } from '../cli.ts';
-import { memoryQuality } from '../memory-quality.ts';
+import { memoryQuality, scoredFeedback } from '../memory-quality.ts';
 
 test('quality explains anonymous displays, neutral outcomes, independent failures and reused evidence in an older ledger', () => {
   const common = { entryId: 'birch', revision: 1, at: '2026-01-01T00:00:00Z' };
@@ -196,6 +196,77 @@ test('retrieval alone is not display and host sessions share task-level adoption
   assert.equal(store.quality(id, 2), undefined);
 });
 
+test('separate actions settle independently, with one task score until its last verification is revoked', t => {
+  const {store, save, verify} = fixture(t);
+  const {id} = save().entry!;
+  const taskId = 'retry';
+  const [first, second] = ['inspect','repair'].map(actionId=>store.use({id,taskId,actionId}).useId!);
+  const pending = () => store.pipeline(taskId).pending?.map(row=>row.useId);
+  const check = (useId:string) => verify(taskId,useId,{evidenceId:'proof-'+useId});
+  assert.equal(check(first).skipped,false);
+  assert.deepEqual(pending(),[second]);
+  assert.equal(check(second).skipped,false);
+  assert.equal(check(second).skipped,true);
+  assert.deepEqual(pending(),[]);
+  const [one,two] = store.history(id).feedbacks;
+  assert.deepEqual(scoredFeedback(store.readLocalEvents(),new Set()),[one]);
+  assert.deepEqual(scoredFeedback(store.readLocalEvents(),new Set([one.eventId])),[two]);
+  assert.deepEqual(scoredFeedback([two],new Set()),[]);
+  assert.equal(store.history(id).feedbacks.length,2);
+  assert.equal(store.pipeline().events.verifiedPass,1);
+  assert.equal(store.show(id).entry?.hitCount,1);
+  assert.equal(store.revoke(id,one.eventId).entry?.hitCount,1);
+  assert.deepEqual(store.show(id).entry?.evidenceRefs?.filter(ref=>ref.taskId===taskId).map(ref=>ref.evidenceId),['proof-'+second]);
+  assert.equal(check(first).skipped,true);
+  assert.deepEqual(pending(),[first]);
+  assert.equal(store.quality(id)?.verifiedPass,1);
+  fs.writeFileSync(path.join(store.tierDir('local'),'index.yaml'),'broken');
+  assert.equal(store.show(id).entry?.hitCount,1);
+  assert.equal(store.revoke(id,two.eventId).entry?.hitCount,0);
+  assert.deepEqual(pending(),[first,second]);
+  assert.equal(store.pipeline().events.verifiedPass,0);
+});
+
+test('promotion does not strand a second action already bound to that trial', t => {
+  const {store, save, verify} = fixture(t);
+  const {id} = save({trustState:'trial',taskId:'origin',evidenceId:'original'}).entry!;
+  const taskId = 'repeat';
+  const [first, second] = ['inspect','repair'].map(actionId=>store.use({id,taskId,actionId}).useId!);
+  assert.equal(verify(taskId,first,{evidenceId:'check-one'}).skipped,false);
+  assert.equal(store.show(id).entry?.revision,2);
+  assert.equal(verify(taskId,second,{evidenceId:'check-two'}).skipped,false);
+  assert.deepEqual(store.pipeline(taskId).pending,[]);
+  assert.equal(store.quality(id,1)?.verifiedPass,1);
+  assert.equal(store.quality(id,2)?.verifiedPass,0);
+  const [one,two] = store.history(id).feedbacks;
+  assert.equal(store.revoke(id,one.eventId).entry?.trustState,'active');
+  assert.equal(store.revoke(id,two.eventId).entry?.trustState,'trial');
+});
+
+test('a later pass settles its action but cannot cancel a failure or advance trial evidence', t => {
+  const {store, save, verify} = fixture(t);
+  const {id} = save({trustState:'trial',taskId:'origin',evidenceId:'original'}).entry!;
+  const taskId = 'repeat';
+  const [first, second, third] = ['inspect','repeat','recover'].map(actionId=>store.use({id,taskId,actionId}).useId!);
+  const failure = (useId:string) => store.feedbackFromUse(useId,'fail',undefined,{evidenceId:'proof-'+useId});
+  const one = failure(first);
+  const two = failure(second);
+  assert.ok(two.eventId);
+  assert.equal(failure(second).skipped,true);
+  assert.equal(verify(taskId,third).skipped,false);
+  assert.deepEqual(store.pipeline(taskId).pending,[]);
+  assert.equal(store.quality(id)?.verifiedPass,0);
+  assert.equal(store.quality(id)?.failed,1);
+  const result = store.show(id).entry!;
+  assert.equal(result.hitCount,0);
+  assert.equal(result.failCount,1);
+  assert.equal(result.consecutiveFails,1);
+  assert.equal(result.trustState,'trial');
+  assert.deepEqual(result.evidenceRefs?.map(ref=>ref.evidenceId),['original']);
+  assert.equal(store.revoke(id,one.eventId).entry?.failCount,1);
+  assert.equal(store.revoke(id,two.eventId).entry?.failCount,0);
+});
+
 test('legacy feedback, failures and revoked counterexamples remain separated from bound assertions', t => {
   const { store, save, verify } = fixture(t);
   const { id } = save().entry!;
@@ -323,4 +394,64 @@ test('case suggestions bind action, task, revision, evidence and revocation', as
   assert.deepEqual(suggestCases([use,{...fail,revision:2},{...fail,verification:undefined},{...fail,taskId:'other'}]),[]);
   assert.deepEqual(suggestCases([use,fail,{...base,type:'revoke',eventId:'r',revokedEventId:'u'}]),[]);
   assert.equal(suggestCases([use,{...fail,outcome:'misleading',verification:undefined}])[0].kind,'counterexample');
+});
+
+test('pipeline scores the final outcome of each adopted task and revision, including late corrections', t => {
+  const { store, save, verify, root } = fixture(t);
+  const {id} = save().entry!;
+  const use = store.use({id,taskId:'apply',actionId:'check'}).useId!;
+  assert.equal(verify('apply',use).skipped,false);
+  const report = () => store.pipeline().events;
+  assert.equal(report().verifiedPassRate,1);
+  const negative = store.feedbackFromUse(use, 'misleading', undefined, {counterExample:'a repeat produced two receipts'});
+  assert.equal(report().verifiedPassRate,0);
+  assert.equal(report().verifiedPassRate,store.quality(id)?.verifiedPassRate);
+  assert.equal(report().unknownUses,0);
+  assert.equal(store.pipeline().cases[0].kind,'counterexample');
+  assert.equal(store.revoke(id,negative.eventId).ok,true);
+  assert.equal(report().verifiedPassRate,1);
+  assert.equal(store.pipeline().cases[0].kind,'success');
+  const other = save({summary:'independent lookup',forceNew:true}).entry!;
+  const second=store.use({id:other.id,taskId:'pending',actionId:'inspect'}).useId!;
+  assert.equal(store.feedbackFromUse(second,'misleading',undefined,{counterExample:'invalid lookup'}).ok,true);
+  assert.equal(report().verified,1);
+  assert.equal(report().unknownUses,0);
+  assert.equal(runCraftCtx(['quality','--read-only','--id',id],root).exitCode,0);
+});
+
+test('pipeline ignores orphaned verification and counts a new revision separately',t=>{
+  const {store,save,verify}=fixture(t);
+  const {id}=save().entry!;
+  const use=store.use({id,taskId:'one',actionId:'test'}).useId!;
+  assert.equal(verify('one',use).skipped,false);
+  const log=path.join(store.runtimeTmpDir(),'context-events.jsonl');
+  const proof=store.history(id).feedbacks[0];
+  fs.appendFileSync(log,JSON.stringify({...proof,eventId:'orphan',revision:3})+'\n');
+  fs.appendFileSync(log,JSON.stringify({...proof,eventId:'duplicate'})+'\n');
+  assert.equal(store.pipeline().events.verified,1);
+  const next=save({action:'update',targetId:id,expectedRevision:1,summary:'fresh method'}).entry!;
+  assert.equal(next.revision,2);
+  const follow=store.use({id,taskId:'two',actionId:'test'}).useId!;
+  assert.equal(verify('two',follow).skipped,false);
+  assert.equal(store.pipeline().events.verified,2);
+});
+
+test('pipeline separates local assets, unresolved adoptions and unbound historical inventory', t => {
+  const {store,root,save}=fixture(t);
+  const active=save().entry!;
+  const taskId='fresh';
+  const use=store.use({id:active.id,taskId,actionId:'retry'}).useId!;
+  store.use({id:active.id,taskId:'other', actionId:'inspect'});
+  save({member:'memory',summary:'brief answers',draft:true,forceNew:true});
+  const report=(...args:string[])=>JSON.parse(runCraftCtx(['pipeline','--read-only',...args],root).output);
+  assert.deepEqual(report().localMembers,{knowledge:0,memory:1,experience:1,notes:0});
+  assert.equal(report().pending,undefined);
+  assert.equal(save({scopeTag:'project/elsewhere',scopeTier:'global',forceNew:true}).ok,true);
+  const scoped=report('--task',taskId);
+  assert.equal(scoped.unboundProjectRecords,1);
+  assert.deepEqual(scoped.pending,[{id:active.id,revision:1,useId:use}]);
+  assert.doesNotMatch(JSON.stringify(scoped),/elsewhere|birch|brief answers/);
+  assert.equal(store.feedbackFromUse(use,'misleading',undefined,{counterExample:'wrong operation'}).ok,true);
+  assert.deepEqual(report('--task',taskId).pending,[]);
+  assert.equal(report().events.unknownUses,1);
 });

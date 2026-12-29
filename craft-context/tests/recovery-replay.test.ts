@@ -37,6 +37,16 @@ test('a second task must adopt and verify a different change with the recovered 
   const trial = store.learn('repair')!;
   assert.equal(trial.trustState, 'trial');
   assert.equal(store.learn('repair'), undefined);
+  const recall = (prompt: string) => JSON.stringify(handleContextHookPayload({ prompt, cwd: root }, path.join(home, 'local'), 'codex'));
+  for (const prompt of ['文件归档', '请把讲义按日期归档', '其他测试失败', 'another.test.js', 'ReferenceError']) {
+    assert.equal(recall(prompt), '{}', prompt);
+    assert.deepEqual(store.search(prompt).items, [], prompt);
+  }
+  for (const prompt of ['twice.test.js', 'private double', 'AssertionError', '回归验证']) {
+    assert.ok(recall(prompt).includes(trial.id), prompt);
+    assert.deepEqual(store.search(prompt).items.map(item => item.entry.id), [trial.id], prompt);
+  }
+  assert.doesNotMatch(recall('twice.test.js'), /private double|twice\.test\.js/);
   const adopt = (taskId: string) => store.use({ id: trial.id, taskId, actionId: 'retest' }).useId!;
   const settle = (taskId: string) => store.feedbackFromVerify(undefined, undefined, { taskId });
   const useId = adopt('other');
@@ -173,6 +183,36 @@ test('learn scores only adopted matching checks and retires repeated independent
   assert.doesNotMatch(JSON.stringify(store.history(trial.id)), /private-test|private-logic|private assertion/u);
 });
 
+test('independent recoveries with a shared template keep separate matching evidence', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'distinct-recovery-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  isolateRecovery(t, root);
+  execFileSync('git', ['init', '-q', root]);
+  const store = new CraftContextStore(root);
+  const tmp = store.runtimeTmpDir();
+  const learn = (taskId: string, file: string, errorType: string) => {
+    const command = 'node --test ' + file + '.test.js';
+    const run = recoveryReceipt(taskId, command);
+    const dir = path.join(tmp, 'tasks', taskId);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'verify-last.json'), JSON.stringify(run));
+    fs.appendFileSync(path.join(tmp, 'ctx-drafts.jsonl'), JSON.stringify({ taskId, command, file: file + '.js',
+      errorType, headline: 'private ' + file, at: run.at, evidenceId: run.recovery.evidenceId }) + '\n');
+    return store.learn(taskId);
+  };
+  const quantity = learn('first', 'quantity', 'AssertionError')!;
+  const payment = learn('second', 'payment', 'TypeError')!;
+  assert.ok(quantity && payment);
+  assert.equal(learn('retry', 'quantity', 'AssertionError'), undefined);
+  const ids = (query: string) => store.search(query).items.map(row => row.entry.id);
+  assert.deepEqual(ids('再次检查 src/quantity.test.js'), [quantity.id]);
+  assert.deepEqual(ids('payment.js'), [payment.id]);
+  assert.deepEqual(ids('类型错误'), [payment.id]);
+  assert.deepEqual(ids('AssertionError'), [quantity.id]);
+  assert.deepEqual(ids('请把讲义按日期归档'), []);
+  assert.doesNotMatch(JSON.stringify([quantity, payment]), /quantity|payment|private|node --test/u);
+});
+
 test('legacy recovery entries without an original target stay readable and cannot acquire active status', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'legacy-recovery-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -269,7 +309,9 @@ test('host reconciles each task independently, skips unchanged inputs and expose
   delete process.env.CRAFT_CTX_AUTO_PROMOTE;
   fs.writeFileSync(other, '{');
   assert.equal(run().exitCode, 1);
-  assert.doesNotThrow(hook);
+  const beforeMalformed = store.pipeline().events.feedback;
+  hook();
+  assert.equal(store.pipeline().events.feedback, beforeMalformed);
   fs.writeFileSync(other, 'x'.repeat(262145));
   assert.equal(check().capture, 'unavailable');
   delete process.env.SC_TASK_ID;

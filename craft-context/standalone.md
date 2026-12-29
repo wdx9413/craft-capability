@@ -2,6 +2,17 @@
 
 读写沿用用户已授权的身份、目录和来源。只读回合用 `search 关键词 --read-only`。在宿主启动前设置 `CRAFT_CTX_READ_ONLY=1`，Context 的提示与结束 Hook 会跳过采集、展示记录和自动同步。已有本地历史仍可查询。用环境变量 `CRAFT_CTX_PRIVATE_DIRS` 指定暂停采集的工作目录及其子目录，多个绝对路径用系统路径分隔符分开。配置期间停用会话启动时的全局同步。目录缺失时按只读处理。此设置按命令工作目录判断，不能识别从其他目录粘贴的正文。切换开关不删除历史，也不能控制其他插件。
 
+## 把一次工作接到下一次
+
+在目标项目目录执行命令。父目录有多个仓库时，先明确选择一个，CLI 可传 `--root 仓库目录`。宿主可在启动前设置 `CRAFT_CTX_HOOK_ROOT`，值须为当前目录或非 Git 工作区下直接子仓库的真实绝对路径，且仓库有自己的 `.git` 目录。选错目录时 Hook 保持静默。工作树请直接从工作树内启动，勿设置这个变量。
+
+1. 先查 `search 关键词 --read-only`，按 `show ID` 核实依据、范围、修订和反例。看到建议不等于采用。
+2. 确实照着做才执行 `craft-ctx use --task TASK --id ID --revision N --action ACTION --json`。保留返回的 `useId`。同一项目换客户端后，沿用原任务编号，用 `craft-ctx pipeline --task TASK --read-only` 的 `pending` 找回还没有验证结果的采用编号。
+3. 有 Super Code 时，在对应验证上执行 `craft-verify --mode test --anti-gaming --task-id TASK --ctx-use-id USE --cmd "node --test example.test.js"`，将示例替换成真实专项测试。任务结束或下次提示时自动回填。宿主未接入时可以用 `craft-ctx learn --task TASK` 补处理。只查原修订的效果用 `craft-ctx quality --id ID --revision N --read-only`。
+4. 核实建议导致误判后，用 `craft-ctx feedback --use-id USE --outcome misleading --counter-example 具体场景`。回查 `history ID` 和 `review`，核对派生内容。确认修正方法和证据后，可用 `upsert --member experience --kind procedure --action supersede --target ID --expected-revision N --trust-state trial`，同时提供结论、边界、验证方法、来源、任务和证据。仅在用户确认且完成核验后传 `--confirm-user --verified`。旧记录保留反例，新方法需另一个任务实际采用并验证。
+
+工作结束时，只将有复用价值的偏好、事实、做法或决定提炼成 `collect` 输入。`items` 中每项填写 `member`（memory、knowledge、experience、notes）、`summary`、`source`、`boundary` 和 `verify`。决定加 `subject` 为 decision。可通过 `derivesFrom` 引用已生效的本地记录。`counterexample` 写已知不适用情形。先预览，获准后 `collect --apply` 存本机草稿，逐条复核后再按授权晋升。
+
 ## 追溯决定
 
 用 `archive 关键词 --subject decision --json` 查有效项目档案，再按编号用 `history ID` 查当时的决定、依据和后续更正。会议、需求、学习和会话分别用 meeting、requirement、learning、session。需要核查草稿时加 `--include-drafts`。会话历史另查 `search 关键词 --history`。来源缺失时保留未知。对话中的一次要求只用于本次。

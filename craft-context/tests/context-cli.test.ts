@@ -695,12 +695,12 @@ test("craft-ctx fixes same-repo false-positive dedup, supports --from-verify/--i
       assert.equal(errSearchEmptyFlag.exitCode, 0);
       assert.ok(store.search("").items.length >= 1);
 
-      // Zero-hit impression decay & unused_impressions maintenance demotion
+      // A lookup does not report adoption or rejection.
       for (let k = 0; k < 10; k += 1) {
         store.search("WAL 锁表", { limit: 3 });
       }
       const mImp = store.maintain({ apply: false });
-      assert.ok(mImp.staleCandidates.some((c) => c.id === localSame.entry!.id && c.reason === "unused_impressions"));
+      assert.ok(!mImp.staleCandidates.some((c) => c.id === localSame.entry!.id));
 
       // Distill empty -> handoff without Decisions -> drafts + handoff Decisions
       const cleanDistillRoot = fs.mkdtempSync(path.join(os.tmpdir(), "craft-distill-empty-"));

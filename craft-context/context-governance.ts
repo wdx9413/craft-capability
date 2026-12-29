@@ -42,7 +42,7 @@ export function assessDistillCandidate(input: {
   readonly detail?: string;
   readonly hasCommandEvidence?: boolean;
 }): DistillAssessment {
-  if (input.source === "verify_draft" && input.hasCommandEvidence !== false) {
+  if (input.source === "verify_draft" && input.hasCommandEvidence === true) {
     return {
       stage: "knowledge",
       confidence: "high",
