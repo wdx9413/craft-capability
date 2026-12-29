@@ -1,0 +1,21 @@
+craft-context/skill-body.md
+  s_fd7118dc2c103f::t_f4189d95e18b94 9
+scripts/test-context-cycle.mjs
+  s_fd7118dc2c103f::t_2ac4f09bb5a49f 21-22
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.10",
+  "base_commit_sha": "f792665a2cfff5d6d6fe5893a6501e46ad68c638",
+  "prompts": {},
+  "sessions": {
+    "s_fd7118dc2c103f": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c1bf-8253-7693-9f2c-523bc34e5947",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "weidongxuan <weidongxuan@didiglobal.com>"
+    }
+  }
+}
