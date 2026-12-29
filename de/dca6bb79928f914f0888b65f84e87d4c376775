@@ -1,0 +1,71 @@
+craft-super-code/scripts/craft-handoff.mjs
+  s_6d4a148ee65d2e::t_2e72879d1682be 17,119
+craft-context/tests/index-provider-and-boundaries.test.ts
+  s_6d4a148ee65d2e::t_e4e5d46f4a811d 1-180
+shared/trust.mjs
+  s_6d4a148ee65d2e::t_e9d37e743f5386 205,211,243-267,298,307
+scripts/eval-skill-triggers.mjs
+  s_6d4a148ee65d2e::t_e7c5b62dd4af17 152-244
+craft-super-code/scripts/test-bash-guard.mjs
+  s_6d4a148ee65d2e::t_ede4b261d1e463 377-432
+craft-super-code/hooks/quality-gate.mjs
+  s_6d4a148ee65d2e::t_62c2a139877c27 3-4,12,16-19,21-55,68,83-104,106-114,116,124,137
+scripts/build-cli-plugins.mjs
+  s_6d4a148ee65d2e::t_b42cf23307949b 242-243,245,247,256,263,271,290-291,396,398-401,473,626-628,653-726,733-758,871-873
+craft-super-code/scripts/lib/policy-guard.mjs
+  s_6d4a148ee65d2e::t_75fdeb0a48aebe 13,54-56
+shared/host-adapter.mjs
+  s_6d4a148ee65d2e::t_f03914f19873e5 1-353
+craft-super-code/hooks/subagent-stop.mjs
+  s_6d4a148ee65d2e::t_45bf74cddb51ce 18
+scripts/test-cli-plugins.mjs
+  s_6d4a148ee65d2e::t_673f6e75254d50 8,240-243,249-250,253,306-309,314-337
+craft-context/cli.ts
+  s_6d4a148ee65d2e::t_72f16a0ac53d03 74
+craft-super-code/plugin-skills/craft-super-code/SKILL.md
+  s_6d4a148ee65d2e::t_ff824a2914f07c 3,5-17,19-22
+craft-super-code/scripts/test-subagent-stop.mjs
+  s_6d4a148ee65d2e::t_530a5338230444 1-72
+craft-super-code/scripts/orchestrate.mjs
+  s_6d4a148ee65d2e::t_feb2876c08956c 68,816-821,865-870
+craft-super-code/hooks/context-monitor.mjs
+  s_6d4a148ee65d2e::t_90f7678aac392c 20,25-27,29-44,127-131,135-140,146-179,182-185,188-197,200,202,207
+craft-super-code/scripts/test-rollover.mjs
+  s_6d4a148ee65d2e::t_b36610f0d386c6 340-412
+craft-context/index-provider.ts
+  s_6d4a148ee65d2e::t_9dd43812994df2 1-246
+craft-context/document-transport.ts
+  s_6d4a148ee65d2e::t_81e29479a133b8 8,31,33,35,59-78,80-82,88,125,131-138,156-160,166-170,227,234,236,263-269,287
+craft-super-code/hooks/bash-guard.mjs
+  s_6d4a148ee65d2e::t_4c19a6a8f6c1b4 46-47,49,52,338-341,700-950,964,969-971,1018-1054,1056,1060-1066,1069-1070,1105,1137,1204-1211
+craft-super-code/scripts/test-quality-gate.mjs
+  s_6d4a148ee65d2e::t_3be1118969bfd2 174-208
+shared/trust.test.mjs
+  s_6d4a148ee65d2e::t_db237e79440332 8,11,231-243
+shared/trust.d.mts
+  s_6d4a148ee65d2e::t_3079348b9e4040 22-24
+craft-super-code/scripts/test-orchestrate.mjs
+  s_6d4a148ee65d2e::t_c3c2ede43fa135 23,28,425-426,430-442
+shared/host-adapter.d.mts
+  s_6d4a148ee65d2e::t_f6df664debbc06 1-29
+shared/host-adapter.test.mjs
+  s_6d4a148ee65d2e::t_df9d9ad8243d4a 1-121
+craft-context/document-sources.ts
+  s_6d4a148ee65d2e::t_080f35acd42dc2 282-377,392-396,400,412-415
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.10",
+  "base_commit_sha": "dedca6bb79928f914f0888b65f84e87d4c376775",
+  "prompts": {},
+  "sessions": {
+    "s_6d4a148ee65d2e": {
+      "agent_id": {
+        "tool": "antigravity",
+        "id": "b9b02824-6098-41ba-8c15-2155c6a1a377",
+        "model": "gemini-4-neon-high"
+      },
+      "human_author": "weidongxuan <weidongxuan@didiglobal.com>"
+    }
+  }
+}
