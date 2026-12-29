@@ -10,6 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { classifyChangedFiles, computeTargetFingerprint } from "./diff-fingerprint.mjs";
 import { findRuntimeFile, resolveRuntimeTmpDir } from "./runtime-paths.mjs";
+import { settleTaskContext } from './context-settlement.mjs';
 
 // Compare counts before rounding for display. Divide last so 161/250 meets 64.4%.
 export function meetsThreshold(covered, total, threshold) {
@@ -397,6 +398,7 @@ export function updateDeliveryStatus(root, deliveryStatus, options = {}) {
   const legacy = readJsonSafe(legacyPath);
   if (legacy && (!stateInfo.taskId || !legacy.taskId || legacy.taskId === stateInfo.taskId)) {
     writeJsonAtomic(path.join(tmpDir, 'task-gate.json'), { ...legacy, deliveryStatus, updatedAt: nowIso });
+    if (deliveryStatus === 'completed') settleTaskContext(resolvedRoot, stateInfo.taskId, process.env.SC_SESSION_ID);
   }
   return nextTask;
 }

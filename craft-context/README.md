@@ -27,6 +27,8 @@ Hook 只展示完整的 `<untrusted-data>` 区块，最多 3 条。提示语、�
 
 在能力仓库根目录用 `node --test scripts/test-context-cycle.mjs` 构建临时插件并跑跨宿主接续测试。它使用独立的 Git 仓库和本机临时目录，实际执行 CLI、测试命令和 Hook，宿主事件由测试构造。
 
+已授权记录时，`search 关键词 --task TASK` 和任务内自动展示都可以关联后续 `use`。`pipeline` 的 `events.adoptionRate` 按任务、条目和修订去重，计算其中有明确采用的比例。只读检索和没有任务编号的展示不进入分母。没有可计算的样本时返回 null。`linkedSearchUses` 统计关联主动检索的动作数。采用后尚未验证的结果保持未知。
+
 ## 档案与复核
 
 用 `craft-ctx profile [--path src/billing] [--json]` 查看项目资料和记录，用 `craft-ctx review` 查看待复核项。两者默认输出 Markdown。用 `show ID`、`history ID` 和 `explain ID` 核实正文、修订和阻断原因。路径筛选匹配文件或子树。项目视图不列个人全局记录和临时任务偏好。
@@ -39,6 +41,8 @@ craft-ctx note --subject domain --path docs/domain/order.md --summary '退款请
 对象可选 project、module、domain、service、directory、file、device、issue、decision、note。未指定时保存普通笔记。未核实的内容保留为私有草稿。未获明确用户确认时，知识、经验和已验证笔记默认要求摘要与结论相同，且是项目来源中的原文。派生知识可引用同结论的活动来源。证据核验后的内部经验晋升沿用独立流程。文件摘要只证明来源未变。派生关系用 `--derives-from ID`，来源修订后逐级复核。相似内容优先用 `--action update --target ID --expected-revision N`。用户明确确认持久偏好或设备信息后才可传 `--confirm-user`，用户同意团队共享后才可传 `--confirm-share`。这些参数记录调用方声明，不能证明身份。不要对临时要求使用持久偏好确认。
 
 ## 迁移已有私有索引
+
+从旧库导入、缺少仓库身份的知识，可用 `craft-ctx review-legacy --read-only` 按原目录筛选。路径匹配只用于定位，须核对现有项目来源后逐条确认。详见[复核旧知识](standalone.md#复核旧知识)。
 
 已有 `.craft/context/local` 时继续读取旧目录。在各工作树分别用 `craft-ctx migrate-project` 预览条目和文件数量，再加 `--apply` 复制、逐文件校验并原子切换。目标已存在时合并可兼容的条目和遗忘记录，从合并索引中剔除任一方已遗忘的条目。新笔记先在临时目录校验，再发布到目标路径。索引或同路径内容冲突、源目录含未索引笔记或校验失败时停止。原目录作为只读快照保留。回退前先备份新数据，核对迁移后的新增、修订和遗忘记录，禁止直接恢复旧快照。中途退出后可再次预览，遇到文件冲突时先核对并备份两份正文，处理差异后再迁移。
 
@@ -56,6 +60,8 @@ craft-ctx note --subject domain --path docs/domain/order.md --summary '退款请
 ### 回合结束时自动回填
 
 三个宿主注册 Stop。仅处理明确绑定的当前任务，要求有对应的验证回执及采用编号或失败恢复标记。沿用原有来源、行为断言和重复验证检查。缺少任务、凭据不符或禁用自动学习时保持静默，不读取当前对话内容，不要求用户再聊一轮。没有触发 Stop 时下次提示仍可补处理。设置 `CRAFT_CTX_AUTO_LEARN=off` 关闭自动学习。
+
+受 Super Code 管理的任务还会在验收通过、释放或切换工作树时补处理已有回执。重复处理不会增加验证次数。采用时记录计划和分支的摘要，只有当前任务、采用动作和验证回执一致时才记分。任务编号沿用但计划已换时，旧动作保留在历史中。
 
 同一任务连续跑验证时，`craft-verify` 将已绑定采用或确认从失败恢复的回执摘要放入任务目录的 `ctx-verifications.json`。只保留最近 24 小时内至多 20 条、合计至多 256 KiB，不复制测试命令、路径或失败原文。处理完成后移除。已撤销证据不会因旧回执重放而恢复。超过容量或时间后可能缺证，请重新核实，勿自动补报成功。
 

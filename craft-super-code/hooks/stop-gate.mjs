@@ -64,7 +64,7 @@ export function decideStopGate(input, options = {}) {
 
   let managed;
   if (shouldTrack && (input?.cwd || input?.workspacePaths?.length || options.root)) {
-    try { managed = hookTask(root, input, 'stop', env); } catch (error) { process.stderr.write('[craft] checkpoint failed: ' + error.message + '\n'); }
+    try { managed = hookTask(root, input, 'stop', env, [], host); } catch (error) { process.stderr.write('[craft] checkpoint failed: ' + error.message + '\n'); }
   }
   let signal;
   if (shouldTrack && session && !input.agent_id && env.SC_CONTINUITY !== 'off') {

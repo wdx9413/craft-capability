@@ -51,10 +51,12 @@ import { readEnvProfile, resetEnvProfile } from "../shared/project-anchor.mjs";
 import type { ConceptKind } from "craft-common-ontology";
 
 import { checkRecall } from './recall-check.ts';
+import { projectSearchPath, selectContextProject } from './project-selection.ts';
 import { collect } from './collect.ts';
 import { runDocuments } from './document-sources.ts';
 
 const VALID_OUTCOMES = new Set<ContextFeedbackOutcome>(["hit", "fail", "misleading", "unknown"]);
+const directoryCommands = new Set(['env', 'sync-hosts', 'review-unattributed', 'audit-docs', 'validate-scout']);
 
 function documentCommand(argv: readonly string[]) {
   return ['sources', 'sync', 'publish', 'curate', 'documents-git'].includes(argv[0]) || (argv[0] === 'search' && argv.some(x => x === '--source' || x.startsWith('--source='))) ||
@@ -73,7 +75,8 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
   if (!cmd || cmd === "--help" || cmd === "-h") {
     return {
       exitCode: 0,
-      output: 'Usage: craft-ctx <attention KIND --task TASK --id DECISION --action IMPACT|archive [--subject TYPE]|check-files --use-id ID --task TASK FILES...|collect [--apply] < batch.json|env|sync-hosts|review-unattributed|profile|review|audit-docs|search|show|upsert|note|suggest|visibility|use|resolve-use|feedback|distill|promote|effect|history|revoke|forget|check|maintain|migrate|migrate-project|learn|reconcile|review-rule|recheck|health|conflicts|workflow|rebind|explain|export|backup|import|restore|pipeline|recall-check|quality|sources|sync|publish|curate|documents-git> [options] [search --semantic] [--valid-from ISO]\n' +
+      output: 'Usage: craft-ctx <attention KIND --task TASK --id DECISION --action IMPACT|archive [--subject TYPE]|check-files --use-id ID --task TASK FILES...|collect [--apply] < batch.json|env|sync-hosts|review-unattributed|review-legacy|profile|review|audit-docs|search|show|upsert|note|suggest|visibility|use|resolve-use|feedback|distill|promote|effect|history|revoke|forget|check|maintain|migrate|migrate-project|learn|reconcile|review-rule|recheck|health|conflicts|workflow|rebind|explain|export|backup|import|restore|pipeline|recall-check|quality|sources|sync|publish|curate|documents-git> [options] [search --semantic] [--valid-from ISO]\n' +
+        'review-legacy [--id ID --path FILE --summary QUOTE] [--apply --plan DIGEST --confirm-user]\n' +
         'sources list|doctor|boundary-check [--source ID] · search QUERY --source ID · quality --id ID [--revision N]\n' +
         'sync plan|status|conflicts|apply --target ID [--initialize] [--prune] [--plan DIGEST --confirm-share]\n' +
         'restore plan|apply --source ID [--plan DIGEST --confirm-import] [--confirm-forget]\n' +
@@ -83,7 +86,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
     };
   }
 
-  let root = defaultRoot;
+  let explicitRoot: string | undefined;
   let globalDir: string | undefined;
   let json = false;
   let limit: number | undefined;
@@ -105,6 +108,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
   let forceNew = false;
   let id = "";
   let useId = "";
+  let legacyPlan: string | undefined;
   let candidateId = "";
   let rejectId = "";
   let eventId: string | undefined;
@@ -151,8 +155,9 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
 
   for (let i = 1; i < argv.length; i += 1) {
     const arg = argv[i]!;
-    if (arg === "--root") root = argv[++i] ?? "";
+    if (arg === '--root') explicitRoot = argv[++i] ?? '';
     else if (arg === "--global-dir") globalDir = argv[++i] ?? "";
+    else if (cmd === 'review-legacy' && arg === '--plan') legacyPlan = argv[++i];
     else if (arg === "--from") fromDir = argv[++i] ?? "";
     else if (arg === "--read-only") continue;
     else if (arg === "--preserve") preserve.push(argv[++i] ?? "");
@@ -222,8 +227,12 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
     else positional.push(arg);
   }
 
-  const readOnly = collectionPaused(defaultRoot) || collectionPaused(root) || argv.includes('--read-only');
-  if (readOnly && cmd && !['search','archive','show','history','profile','review','pipeline','quality','--help','-h'].includes(cmd))
+  const directory = explicitRoot ?? defaultRoot;
+  const root = directoryCommands.has(cmd) ? directory
+    : selectContextProject(directory, explicitRoot === undefined ? process.env.CRAFT_CTX_HOOK_ROOT : undefined);
+  if (!root) return { exitCode: 2, output: 'Cannot verify Context project. Check --root and Git environment.' };
+  const readOnly = collectionPaused(defaultRoot) || collectionPaused(directory) || collectionPaused(root) || argv.includes('--read-only');
+  if (readOnly && cmd && !(cmd === 'review-legacy' && !apply) && !['search', 'archive', 'show', 'history', 'profile', 'review', 'pipeline', 'quality', '--help', '-h'].includes(cmd))
     return {exitCode:2,output:'Read-only Context session'};
   if (dryRun && cmd !== 'migrate' && cmd !== 'sync-hosts') return { exitCode: 2, output: '--dry-run only supports migrate and sync-hosts' };
   if (semantic && cmd !== 'search') return { exitCode: 2, output: '--semantic only supports search' };
@@ -238,6 +247,15 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
   if (scopeTier !== undefined && !['local','team','global'].includes(scopeTier))
     return {exitCode:2,output:'Invalid scope'};
   const store = new CraftContextStore(root, { globalDir, readOnly });
+  if (cmd === 'review-legacy') {
+    if (positional.length || (scopeTier && scopeTier !== 'local')) return { exitCode: 2, output: 'Expected a local review' };
+    const review = () => store.reviewLegacy({ id, path: targetPath, summary, apply, plan: legacyPlan, confirmed: confirmedByUser });
+    try {
+      return { exitCode: 0, output: JSON.stringify(apply ? store.withWriter(review) : review()) };
+    } catch (err) {
+      return { exitCode: 1, output: JSON.stringify({ status: 'blocked', reason: (err as NodeJS.ErrnoException).code ? 'Source unavailable' : (err as Error).message }) };
+    }
+  }
   if (cmd === 'pipeline') return {exitCode:0,output:JSON.stringify(store.pipeline(taskId),null,2)};
   if (cmd === 'quality') {
     if (!id || (revision !== undefined && (!Number.isSafeInteger(revision) || revision < 1))) return { exitCode: 2, output: 'Expected --id ID [--revision N]' };
@@ -332,7 +350,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
       recordRecall: !readOnly, reconciled: readOnly,
       semantic,
       scopeTags,
-      currentPath: targetPath,
+        currentPath: targetPath ?? projectSearchPath(root, directory),
       limit,
       allProjects,
       includeDrafts,
@@ -800,8 +818,15 @@ const invokedDirectly = Boolean(process.argv[1]) && existsSync(process.argv[1]) 
 if (invokedDirectly) {
   if (process.argv[2] === 'collect' || process.argv[2] === 'recall-check') {
     try {
-      if (collectionPaused(process.cwd()) && process.argv[3]==='--apply') throw Error();
-      if (process.argv.length > 4 || (process.argv[3] && process.argv[3] !== '--apply')) throw Error();
+      const args = process.argv.slice(3);
+      const flag = args.indexOf('--root');
+      const explicit = flag < 0 ? undefined : args.splice(flag, 2)[1];
+      if (flag >= 0 && (!explicit || explicit.startsWith('-'))) throw Error();
+      const directory = explicit ?? process.cwd();
+      const root = selectContextProject(directory, explicit === undefined ? process.env.CRAFT_CTX_HOOK_ROOT : undefined);
+      if (!root || args.length > 1 || (args.length && args[0] !== '--apply')) throw Error();
+      const apply = args[0] === '--apply';
+      if (apply && (collectionPaused(process.cwd()) || collectionPaused(directory) || collectionPaused(root))) throw Error();
       let input = '';
       process.stdin.setEncoding('utf8');
       for await (const chunk of process.stdin) {
@@ -809,12 +834,12 @@ if (invokedDirectly) {
         if (input.length > 65536) throw Error();
       }
       if (process.argv[2] === 'recall-check') {
-        if (process.argv.length !== 3) throw Error();
-        const result = checkRecall(new CraftContextStore(process.cwd(),{readOnly:true}),JSON.parse(input));
+        if (apply) throw Error();
+        const result = checkRecall(new CraftContextStore(root, { readOnly: true }), JSON.parse(input));
         console.log(JSON.stringify(result));
         if (result.failed.length) process.exitCode = 1;
       } else {
-        const result = collect(input, process.argv[3] === '--apply', process.cwd(), runCraftCtx);
+        const result = collect(input, apply, root, (argv) => runCraftCtx([...argv, '--root', root]));
         console.log(JSON.stringify(result));
         if (result.mode === 'stopped') process.exitCode = 1;
       }

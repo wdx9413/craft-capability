@@ -88,6 +88,60 @@ test('an exception describes scope while observed counterexamples suspend and re
   assert.equal(store.revoke(id, stale.eventId).entry?.trustState, 'trial');
 });
 
+test('feedback cannot activate unconfirmed preferences or experience drafts', (t) => {
+  const { store, save, cli } = fixture(t);
+  for (const member of ['memory', 'experience']) {
+    const summary = member === 'memory' ? '汇报优先使用中文' : '重试前查旧回执';
+    const id = save({ member, summary }).results![0].id;
+    const narrow = cli('feedback', '--id', id, '--outcome', 'hit', '--narrow-boundary', '仅在正式场景');
+    assert.equal(narrow.skipped, true);
+    assert.equal(store.feedback(id, 'misleading').skipped, true);
+    assert.equal(store.revoke(id).ok, false);
+    assert.equal(store.show(id).entry?.trustState, 'draft');
+    assert.deepEqual(store.search(summary).items, []);
+    assert.equal(cli('promote', '--id', id, '--expected-revision', '1').status, 'confirmation_required');
+  }
+});
+
+test('narrowing a suspended trial requires fresh adoption and retains the historical counterexample', (t) => {
+  const { store, save, approve, cli } = fixture(t);
+  const id = save().results![0].id;
+  const trial = approve(id).entry;
+  const hit = (task: string, proof: string) => cli('feedback', '--id', id, '--outcome', 'hit', '--task', task, '--evidence-id', proof);
+  assert.equal(hit('other', 'self-report').skipped, true);
+  const pause = store.feedback(id, 'misleading', undefined, { counterExample: '申请已关闭' });
+  assert.equal(pause.entry?.trustState, 'paused');
+  assert.equal(store.feedback(id, 'hit', undefined, { narrowBoundary: ' 重复申请。' }).skipped, true);
+  assert.equal(store.show(id).entry?.trustState, 'paused');
+  const narrowed = cli('feedback', '--id', id, '--outcome', 'hit', '--task', 'repair', '--evidence-id', 'edit',
+    '--narrow-boundary', '仅在申请仍有效时');
+  assert.equal(narrowed.entry.trustState, 'trial');
+  assert.deepEqual(narrowed.entry.evidenceRefs, trial.evidenceRefs);
+  assert.equal(narrowed.entry.counterExamples[0].revision, trial.revision);
+  assert.equal(store.promote({ entryId: id }).status, 'insufficient_evidence');
+  const adopt = (taskId: string) => store.use({ id, taskId, actionId: 'check' }).useId!;
+  assert.equal(store.feedbackFromUse(adopt('reading'), 'hit', undefined, { evidenceId: 'retry' }).skipped, true);
+  assert.equal(store.feedbackFromUse(adopt('other'), 'hit', undefined, { evidenceId: 'new-proof' }).entry?.trustState, 'active');
+  assert.equal(store.quality(id, trial.revision)?.counterExamples, 1);
+  assert.equal(store.quality(id)?.counterExamples, 0);
+});
+
+test('editing or superseding a trial cannot replace independent adoption with a requested active state', (t) => {
+  const { save, approve, cli, store } = fixture(t);
+  const id = save().results![0].id;
+  const update = (action = 'update') => cli('upsert', '--member', 'experience', '--kind', 'procedure', '--verified', '--confirm-user',
+    '--summary', '重试前查旧回执', '--conclusion', '重试前查旧回执', '--boundary', '仅重复申请', '--verify', '模拟重试',
+    '--action', action, '--target', id, '--trust-state', 'active', '--task', 'reading', '--evidence-id', 'edited');
+  assert.equal(approve(id).entry.trustState, 'trial');
+  assert.equal(update().entry.trustState, 'trial');
+  store.feedback(id, 'misleading', undefined, { counterExample: '协议变更' });
+  assert.equal(update().entry.trustState, 'trial');
+  const replacement = update('supersede').entry;
+  assert.equal(replacement.trustState, 'trial');
+  const use = store.use({ id: replacement.id, taskId: 'next', actionId: 'retry' });
+  assert.equal(store.feedbackFromUse(use.useId!, 'hit', undefined, { evidenceId: 'verified' }).entry?.trustState, 'active');
+});
+
 test('verified source quotes and their derivations can be recalled until the source changes', t => {
   const { store, root, cli } = fixture(t);
   const text = '重复申请应检查旧回执';

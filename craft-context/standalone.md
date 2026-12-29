@@ -4,14 +4,22 @@
 
 ## 把一次工作接到下一次
 
-在目标项目目录执行命令。父目录有多个仓库时，先明确选择一个，CLI 可传 `--root 仓库目录`。宿主可在启动前设置 `CRAFT_CTX_HOOK_ROOT`，值须为当前目录或非 Git 工作区下直接子仓库的真实绝对路径，且仓库有自己的 `.git` 目录。选错目录时 Hook 保持静默。工作树请直接从工作树内启动，勿设置这个变量。
+在仓库或工作树内启动时，Hook 和项目命令会从子目录找到当前工作树根目录。从非 Git 父目录启动时，可先把 `CRAFT_CTX_HOOK_ROOT` 设为一个直接子仓库的真实绝对路径，该子仓库须有独立的 `.git` 目录。在关联工作树内，这个变量只能指向该工作树自身。选错项目时 Hook 保持静默，项目命令会提示检查目录。命令行显式指定的 `--root 仓库目录` 优先，`collect` 和 `recall-check` 也支持它。
 
-1. 先查 `search 关键词 --read-only`，按 `show ID` 核实依据、范围、修订和反例。看到建议不等于采用。
+1. 只读时查 `search 关键词 --read-only`。已获准记录且有任务编号时用 `search 关键词 --task TASK`，按 `show ID` 核实依据、范围、修订和反例。看到建议不等于采用。
 2. 确实照着做才执行 `craft-ctx use --task TASK --id ID --revision N --action ACTION --json`。保留返回的 `useId`。同一项目换客户端后，沿用原任务编号，用 `craft-ctx pipeline --task TASK --read-only` 的 `pending` 找回还没有验证结果的采用编号。
 3. 有 Super Code 时，在对应验证上执行 `craft-verify --mode test --anti-gaming --task-id TASK --ctx-use-id USE --cmd "node --test example.test.js"`，将示例替换成真实专项测试。任务结束或下次提示时自动回填。宿主未接入时可以用 `craft-ctx learn --task TASK` 补处理。只查原修订的效果用 `craft-ctx quality --id ID --revision N --read-only`。
 4. 核实建议导致误判后，用 `craft-ctx feedback --use-id USE --outcome misleading --counter-example 具体场景`。回查 `history ID` 和 `review`，核对派生内容。确认修正方法和证据后，可用 `upsert --member experience --kind procedure --action supersede --target ID --expected-revision N --trust-state trial`，同时提供结论、边界、验证方法、来源、任务和证据。仅在用户确认且完成核验后传 `--confirm-user --verified`。旧记录保留反例，新方法需另一个任务实际采用并验证。
 
 工作结束时，只将有复用价值的偏好、事实、做法或决定提炼成 `collect` 输入。`items` 中每项填写 `member`（memory、knowledge、experience、notes）、`summary`、`source`、`boundary` 和 `verify`。决定加 `subject` 为 decision。可通过 `derivesFrom` 引用已生效的本地记录。`counterexample` 写已知不适用情形。先预览，获准后 `collect --apply` 存本机草稿，逐条复核后再按授权晋升。
+
+切换客户端时，用原 `useId` 接续。原动作缺少展示关联时，可按原任务、条目、修订和动作重试 `use`，补上实际展示的 `--host HOST --session SESSION`。只关联采用前的记录，已有身份不能替换。计划或分支变更后，重新核对是否适用，实际采用后再取新编号。
+
+## 复核旧知识
+
+在原仓库目录运行 `craft-ctx review-legacy --read-only`。只列出路径匹配的旧知识编号、修订和状态，不输出正文。跳过 inactive，已处理的 reviewed 先看已有记录。对 needs_source 逐条核实当前依据。
+
+在获准查阅的原资料和当前项目文件中找到相同结论后，用 `craft-ctx review-legacy --id ID --path docs/guide.md --summary '与两份资料一致的短引文'` 预览。引文至少含 8 个有效字符，最长 120 字符。用户确认后沿用原参数并加 `--apply --plan DIGEST --confirm-user`，其中 DIGEST 取自预览结果。它只创建一份本机草稿，保留历史原件。按草稿流程另行复核和晋升。没有可靠原文时保持待核实。
 
 ## 追溯决定
 

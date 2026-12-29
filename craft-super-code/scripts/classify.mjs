@@ -24,6 +24,7 @@ import { lifecyclePlan } from './lib/lifecycle.mjs';
 import { implementationFiles } from './lib/progress.mjs';
 import { productStatus } from './lib/delivery.mjs';
 import {currentTaskId} from './lib/continuity.mjs';
+import { settleTaskContext } from './lib/context-settlement.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { recordTrace } from 'craft-common-base/trace';
@@ -618,7 +619,14 @@ function persistTaskGate(root, report, options) {
       if (samePlan) {
         const status = report.action === 'READY' ? 'passed' : report.action === 'STOP_BREAKER'
           ? 'handed_off' : report.action === 'REPAIR' ? 'failed' : 'pending';
-        updateDeliveryStatus(root, status, { taskId: report.taskId });
+        const saved = updateDeliveryStatus(root, status, { taskId: report.taskId });
+        // Only the explicit acceptance gate establishes READY. A passive Stop
+        // can also write "passed" while running read-only or in a child agent.
+        if (report.action === 'READY' && saved?.deliveryStatus === 'passed') {
+          const owner = process.env.SC_SESSION_ID || process.env.CODEX_THREAD_ID ||
+            process.env.CLAUDE_SESSION_ID || process.env.ANTIGRAVITY_CONVERSATION_ID;
+          settleTaskContext(root, report.taskId, owner);
+        }
         report.deliveryStatus = status;
       }
       return;

@@ -21,6 +21,7 @@ import { fileURLToPath } from "node:url";
 
 const CAP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const CONTEXT_SKILL_BODY = fs.readFileSync(path.join(CAP_ROOT, 'craft-context', 'skill-body.md'), 'utf8').trim();
+const CONTEXT_SETTLEMENT_ENTRY = path.join(CAP_ROOT, 'craft-super-code', 'scripts', 'settle-context.mjs');
 const DOCTOR_ENTRY = path.resolve(CAP_ROOT, '../craft-common/craft-common-base/doctor.mjs');
 const OUT_ROOT = path.join(CAP_ROOT, "dist", "plugins");
 const { version: VERSION } = JSON.parse(fs.readFileSync(path.join(CAP_ROOT, 'package.json'), 'utf8'));
@@ -243,6 +244,7 @@ Invoke the bundled CLI from \`<plugin_root>/bin/craft-cb.mjs\` (\`\${CLAUDE_PLUG
       { file: "bash-guard-core.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "hooks", "bash-guard.mjs") },
       { file: "write-guard-core.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "hooks", "write-guard.mjs") },
       { file: "stop-gate-core.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "hooks", "stop-gate.mjs") },
+      { file: 'settle-context.mjs', entry: CONTEXT_SETTLEMENT_ENTRY },
       { file: "quality-gate.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "hooks", "quality-gate.mjs") },
       { file: "turn-checkpoint.mjs", entry: path.join(CAP_ROOT, "craft-super-code/hooks/turn-checkpoint.mjs") },
       { file: "context-monitor-core.mjs", entry: path.join(CAP_ROOT, "craft-super-code", "hooks", "context-monitor.mjs") },

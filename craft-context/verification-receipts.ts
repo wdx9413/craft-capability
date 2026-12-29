@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { EXTENDED_RULES, Sanitizer } from '@craft/capability-datasec/rules';
@@ -19,7 +20,7 @@ export function recoveryHeadline(headline:string) {
 }
 
 export function recurrenceKey(file:string, errorType:string, headline:string) {
-  const title = recoveryHeadline(headline).replace(/"/gu, "'").trim().slice(0, 100);
+  const title = recoveryHeadline(headline).replaceAll('"', "'").trim().slice(0, 100);
   return 'failure_' + hash(JSON.stringify([file, errorType, title])).slice(0,12);
 }
 
@@ -38,11 +39,54 @@ export function collectionPaused(cwd: string) {
   } catch { return true; }
 }
 
-export interface PendingVerification extends VerifyReceipt {
+export interface TaskScope {
+  branchDigest?: string;
+  planDigest?: string;
+}
+
+export interface PendingVerification extends VerifyReceipt, TaskScope {
   at: string;
   taskId: string;
   failureKey?: string;
   runKey: string;
+}
+
+function scope(run: VerifyReceipt) {
+  return {
+    ...(run.branch && { branchDigest: hash(run.branch) }),
+    ...(run.planHash !== undefined || run.planVersion !== undefined
+      ? { planDigest: hash(JSON.stringify([run.planHash, run.planVersion])) } : {}),
+  };
+}
+
+export function sameScope(a: TaskScope, b: TaskScope) {
+  return a.planDigest === b.planDigest && a.branchDigest === b.branchDigest;
+}
+
+// Store only digests. Reusing a task name across plans must not reuse its actions.
+export function currentTaskScope(root: string, dir: string, taskId: string): TaskScope | undefined {
+  try {
+    const git = spawnSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: root,
+      encoding: 'utf8',
+      timeout: 1000,
+      env: Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))) });
+    const branch = git.status === 0 ? git.stdout.trim() : undefined;
+    const file = path.join(dir, 'state.json');
+    const info = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (!info) return scope({ branch });
+    if (!info.isFile() || info.size > 2 * 1024 * 1024) return;
+    const state = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (state.taskId === taskId && typeof state.planHash === 'string' && state.planHash &&
+        Number.isSafeInteger(state.planVersion) && branch && state.branch === branch) return scope(state);
+  } catch { /* unreadable task state cannot authorize learning */ }
+}
+
+export function matchesTaskScope(root: string, dir: string, taskId: string, run: VerifyReceipt, queued?: PendingVerification, use?: TaskScope) {
+  const current = currentTaskScope(root, dir, taskId);
+  if (!current || (use && !sameScope(current, use))) return false;
+  const receipt = queued ?? scope(run);
+  // Standalone tasks can have legacy receipts without branch metadata.
+  return (!receipt.planDigest && !current.planDigest && !receipt.branchDigest) || sameScope(current, receipt);
 }
 
 // Project before writing. Never copy invocation text, failure excerpts, paths or arbitrary runner fields.
@@ -57,7 +101,16 @@ function project(run:VerifyReceipt): PendingVerification | undefined {
          : status!=='fail' || exitCode!==1 || !signature?.file || !signature.errorType || !signature.headline) return;
   const runKey = 'verify_' + hash(JSON.stringify([at,diffHash,testCommands])).slice(0,12);
   return {
-    taskId, ctxUseId, at, runKey, ok, status, exitCode, antiGaming, mutatedDuringRun,
+    taskId,
+    ctxUseId,
+    at,
+    runKey,
+    ok,
+    status,
+    exitCode,
+    antiGaming,
+    mutatedDuringRun,
+    ...scope(run),
     diffHash, beforeDigest, afterDigest, implementationDigest, baseSha,
     checks:{tests:checks?.tests,behavior:checks?.behavior},
     ...(ok ? {testCommands:commands.map(hash)} : {commands:commands.map(hash),

@@ -585,7 +585,8 @@ test('PostCompact counts are isolated and advisory only at normal Stop', async t
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rollover-advice-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const env = { XDG_STATE_HOME: root };
-  const input = { cwd: root, session_id: 'example', context_usage_pct: 95 };
+  // Isolate the compaction counter from the independent high-usage trigger.
+  const input = { cwd: root, session_id: 'example', context_usage_pct: 40 };
   const options = { env, host: 'codex' };
   const compact = { cwd: root, session_id: input.session_id, hook_event_name: 'PostCompact' };
   const stop = () => decideStopGate(input, options);
@@ -599,17 +600,19 @@ test('PostCompact counts are isolated and advisory only at normal Stop', async t
   assert.deepEqual(handleContextMonitor(input, { ...options, state: { task: { mode: 'auto', deliveryStatus: 'passed' } }, stop: true }), {});
   const advice = stop();
   const pending = { ...options, state: { task: { mode: 'manual', deliveryStatus: 'passed' } }, stop: true };
-  assert.match(handleAdviceForPending(), /仍较高/);
+  assert.match(handleAdviceForPending(), /上下文占用较高.*95%.*换个会话继续/);
   function handleAdviceForPending() {
     const event = { ...compact, session_id: 'pending', context_usage_pct: 80 };
     handleContextMonitor(event, options);
-    return handleContextMonitor({ ...input, session_id: 'pending' }, pending).systemMessage;
+    return handleContextMonitor({ ...input, session_id: 'pending', context_usage_pct: 95 }, pending).systemMessage;
   }
   assert.equal(advice.continue, true);
   assert.match(advice.systemMessage, /3 次.*\$craft-rollover/);
   assert.deepEqual(stop(), { continue: true });
   assert.deepEqual(handleContextMonitor({ ...compact, session_id: 'high', context_usage_pct: 80 }, options), {});
-  assert.match(decideStopGate({ ...input, session_id: 'high' }, { env }).systemMessage, /仍较高.*craft-super-code:craft-rollover/);
+  const high = { ...input, session_id: 'high', context_usage_pct: 95 };
+  assert.match(decideStopGate(high, { env, host: 'claude' }).systemMessage, /上下文占用较高.*95%.*craft-super-code:craft-rollover/);
+  assert.deepEqual(decideStopGate(high, { env, host: 'claude' }), { continue: true });
   assert.deepEqual(handleContextMonitor({ ...input, agent_id: 'sub' }, options), {});
   assert.deepEqual(handleContextMonitor(compact, { env: { SC_CONTEXT_MONITOR: 'off' } }), {});
   assert.deepEqual(handleContextMonitor(input, options), {});
@@ -617,9 +620,10 @@ test('PostCompact counts are isolated and advisory only at normal Stop', async t
   assert.deepEqual(processRawContextMonitor(''), {});
   assert.deepEqual(handleContextMonitor(compact, { env: { XDG_STATE_HOME: import.meta.filename } }), {});
   for (const stdin of [{ isTTY: true }, Readable.from(['{}'])]) {
-    let out = '';
-    await runContextMonitorCli({ stdin, stdout: { write: s => { out += s; } } });
-    assert.equal(out, '{}\n');
+    const output = [];
+    await runContextMonitorCli({ stdin, stdout: { write: (chunk) => output.push(chunk) } });
+    assert.equal(output.length, 1);
+    assert.equal(output[0], '{}\n');
   }
 });
 
@@ -637,7 +641,9 @@ test('without compaction events only unique completed turns count', t => {
     }
     if (host === 'antigravity') {
       assert.deepEqual(handleContextMonitor({ ...pre, invocationNum: 1 }, { env }), {});
-      assert.match(handleContextMonitor(pre, { env }).injectSteps[0].systemMessage.systemMessage, /准备交接/);
+      const reminder = handleContextMonitor(pre, { env }).injectSteps[0].systemMessage.systemMessage;
+      assert.match(reminder, /不要启动会话.*已完成 39 轮对话/);
+      assert.match(reminder, /换个会话继续.*继续当前会话.*查看交接详情/);
       assert.deepEqual(handleContextMonitor(pre, { env }), {});
       assert.deepEqual(decideStopGate({ cwd: root, conversationId: host }, { env, host }), {});
     } else {

@@ -13,6 +13,7 @@ test('the packaged learning cycle survives a host switch, overwritten receipt an
   const plugins = path.join(home, 'plugins');
   const built = buildAllCliPlugins(plugins, { skillsRoot: null });
   assert.equal(built.length, 6);
+  assert.ok(fs.statSync(path.join(plugins, 'craft-super-code', 'bin', 'settle-context.mjs')).isFile());
   const guide = fs.readFileSync(path.join(plugins,'craft-context','skills','craft-context','SKILL.md'),'utf8');
   assert.match(guide,/use --task TASK .*--revision N/);
   assert.match(guide,/--ctx-use-id USE/);
@@ -30,6 +31,7 @@ test('the packaged learning cycle survives a host switch, overwritten receipt an
     return JSON.parse(result.stdout);
   }
   const ctx = (...args) => run('craft-ctx',[...args,'--json']);
+  assert.deepEqual(ctx('review-legacy', '--read-only').items, []);
   const hook = (host,task,prompt) => {
     const session = host+'-session';
     const input = host === 'antigravity'
@@ -118,4 +120,10 @@ test('the packaged learning cycle survives a host switch, overwritten receipt an
   }
   assert.equal(ctx('archive','--subject','decision').items[0].id,drafts[3].id);
   assert.deepEqual(ctx('pipeline').localMembers,{memory:1,knowledge:1,experience:3,notes:1});
+  const lookup = ctx('search', batch.items[1].summary, '--task', 'browse');
+  assert.ok(lookup.recallId);
+  const read = ctx('use', '--id', drafts[1].id, '--task', 'browse', '--action', 'check');
+  assert.equal(read.recallId, lookup.recallId);
+  assert.equal(ctx('pipeline').events.linkedSearchUses, 1);
+  assert.equal(ctx('pipeline', '--task', 'browse').pending[0].useId, read.useId);
 });

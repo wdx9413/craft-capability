@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { git, directory, atomic, digest, capture, recover, sensitive } from './worktree-snapshot.mjs';
 import { resolveRuntimeTmpDir } from './runtime-paths.mjs';
+import { settleTaskContext } from './context-settlement.mjs';
 
 const now = () => new Date().toISOString();
 const text = (value) => (sensitive(String(value)) ? '[redacted]' : String(value || '').replace(/[\r\n\x00-\x1f]+/gu, ' ').trim().slice(0, 320));
@@ -275,7 +276,7 @@ export function checkOwner(root, owner, renew = false, env = process.env) {
   }
 }
 
-export function hookTask(root, input, kind, env = process.env, protectedBranches = []) {
+export function hookTask(root, input, kind, env = process.env, protectedBranches = [], hostHint) {
   if (env.SC_CONTINUITY === 'off' || !fs.existsSync(path.join(root, '.git'))) return;
   const branch = branchOf(root);
   if (!branch || protectedBranches.includes(branch)) return;
@@ -287,13 +288,21 @@ export function hookTask(root, input, kind, env = process.env, protectedBranches
     if (!fs.existsSync(task.worktreePath) || canon(task.worktreePath) !== wt) throw Error('Worktree path changed; check doctor');
     task.worktreePath = wt;
     checkObservation(env, owner, root, task);
-    const host = env.CODEX_HOME ? 'codex' : 'cli';
-    update(task, { owner, host: input?.hookEventName ? 'antigravity' : host });
+    // A hook must not silently transfer a live lease to a different host
+    // that happens to reuse the same session ID. Check before renewing it.
+    let host = hostHint;
+    if (!host && input?.hookEventName) host = 'antigravity';
+    if (!host && (env.CLAUDE_PLUGIN_ROOT || env.CLAUDECODE || env.CLAUDE_SESSION_ID)) host = 'claude';
+    if (!host && (env.CODEX_HOME || env.CODEX_THREAD_ID)) host = 'codex';
+    const existing = task.lease?.key === ownerKey(owner) && Date.parse(task.lease.until) > Date.now();
+    if (existing && host && task.lease.host !== 'cli' && task.lease.host !== host) return;
+    update(task, { owner, host: host || (existing && task.lease.host) || 'cli' });
     if (kind === 'open' || env.SC_SNAPSHOT === 'off') {
       observe(root, task);
       event(task, kind);
     } else checkpoint(root, dir, task, kind);
     if (!tasks.includes(task)) tasks.push(task);
+    if (kind === 'stop') settleTaskContext(wt, task.gateId, owner, { env, input, managed: task });
     return task;
   });
 }
@@ -414,11 +423,15 @@ export function taskCommand(root, cmd, opts, state) {
     }
     if (cmd === 'checkpoint' || cmd === 'release') {
       checkpoint(root, dir, task, cmd);
-      if (cmd === 'release') delete task.lease;
+      if (cmd === 'release') {
+        settleTaskContext(task.worktreePath, task.gateId, opts.owner, { managed: task });
+        delete task.lease;
+      }
     } else {
       if (current && current !== task && cmd === 'resume') {
         update(current, { owner: opts.owner });
         checkpoint(root, dir, current, 'switch');
+        settleTaskContext(current.worktreePath, current.gateId, opts.owner, { managed: current });
         delete current.lease;
       }
       observe(root, task);

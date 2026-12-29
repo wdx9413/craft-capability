@@ -9,13 +9,13 @@
  * hashes to the local event log (NEVER mutating team files).
  * Always fails open (`{}`) so a hook error never blocks a user prompt.
  */
-import { existsSync, realpathSync, lstatSync } from 'node:fs';
-import path from 'node:path';
+import { existsSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from "node:url";
 import { createHash } from 'node:crypto';
 import { recordTrace } from "craft-common-base/trace";
 import { wrapUntrustedBlock } from '../shared/untrusted.mjs';
-import { computeRepoIdentity, collectionPaused, automaticBlocks, CraftContextStore, fitUntrustedBlocks, storeRecallBlock, type ContextSearchResponse } from './context-cli-store.ts';
+import { collectionPaused, automaticBlocks, CraftContextStore, fitUntrustedBlocks, storeRecallBlock, type ContextSearchResponse } from './context-cli-store.ts';
+import { projectSearchPath, selectContextProject } from './project-selection.ts';
 import { hostRecallBlock, maybeThrottledHostSync, searchHostKnowledge, hostBodyHash } from './host-memory-sync.ts';
 
 export const MAX_INJECT_CHARS = 1_200;
@@ -34,18 +34,6 @@ function captureForRecall(store: CraftContextStore, taskId?: string) {
   try { return store.capturePending(taskId); } catch { return 'unavailable'; }
 }
 
-// Only a host-selected, direct Git child may supply a parent workspace's context.
-// Never select by prompt text, a repository file or the last active sibling.
-function selectedProject(directory: string | undefined, target: string) {
-  if (!directory || !path.isAbsolute(target)) return;
-  try {
-    const parent = realpathSync(directory);
-    if (realpathSync(target) !== target || !lstatSync(path.join(target, '.git')).isDirectory()) return;
-    if (target !== parent && (path.dirname(target) !== parent || computeRepoIdentity(parent).gitCommonDir)) return;
-    if (computeRepoIdentity(target).gitCommonDir === path.join(target, '.git')) return target;
-  } catch { /* A moved or missing project is not a fallback to the workspace. */ }
-}
-
 export function handleContextHookPayload(
   payload: Record<string, unknown>,
   globalDir?: string,
@@ -55,8 +43,8 @@ export function handleContextHookPayload(
   const directory = typeof payload.cwd==='string' && payload.cwd.trim() ? payload.cwd :
     Array.isArray(payload.workspacePaths) && typeof payload.workspacePaths[0]==='string' ? payload.workspacePaths[0] : undefined;
   const target = process.env.CRAFT_CTX_HOOK_ROOT;
-  const selected = target === undefined ? undefined : selectedProject(directory, target);
-  if (target !== undefined && !selected) return {};
+  const selected = directory ? selectContextProject(directory, target) : undefined;
+  if ((directory || target !== undefined) && !selected) return {};
   const readOnly = payload.readOnly===true || collectionPaused(directory || process.cwd())
     || Boolean(selected && collectionPaused(selected))
     || Boolean(!directory && process.env.CRAFT_CTX_PRIVATE_DIRS);
@@ -68,16 +56,20 @@ export function handleContextHookPayload(
   }
   // The final verification may have no subsequent user turn. Never emit text or request another turn here.
   if (payload.hook_event_name === 'Stop' || payload.hookEventName === 'Stop') {
-    if (readOnly || payload.agent_id || payload.stop_hook_active || process.env.CRAFT_CTX_AUTO_LEARN==='off') return {};
-    const cwd=selected ?? payload.cwd ?? (Array.isArray(payload.workspacePaths) && payload.workspacePaths.length===1 ? payload.workspacePaths[0] : undefined);
-    if (typeof cwd!=='string' || !cwd.trim()) return {};
+    if (!selected || readOnly || payload.agent_id || payload.stop_hook_active || payload.stopHookActive || process.env.CRAFT_CTX_AUTO_LEARN === 'off') return {};
     const session=String(payload.session_id ?? payload.sessionId ?? payload.conversationId ?? '');
     if (!session && !process.env.SC_TASK_ID) return {};
     try {
-      const store=new CraftContextStore(cwd,{globalDir});
+      const store = new CraftContextStore(selected, { globalDir });
       const host=hostHint || (payload.hookEventName ? 'antigravity' : process.env.CODEX_THREAD_ID ? 'codex' : 'claude');
       const {task}=store.hookBinding(session,host);
       if (task) store.captureAtStop(task);
+      else if (directory && realpathSync(directory) !== selected) {
+        // Super Code's Stop may run outside the selected repo and never observe
+        // this gate. Limit the fallback to the owner's existing task queue.
+        const queued = store.sessionTask(session, host, 'queued');
+        if (queued) store.settleVerifications(queued);
+      }
     } catch { /* A missing or stale receipt must not block Stop. */ }
     return {};
   }
@@ -89,9 +81,7 @@ export function handleContextHookPayload(
   const raw = ag ? payload.lastUserInput : payload.prompt;
   if (typeof raw !== 'string' || !raw.trim()) return {};
   const prompt = raw.trim();
-  const workspace = ag && Array.isArray(payload.workspacePaths) ? payload.workspacePaths[0] : undefined;
-  const cwd = selected ?? (typeof payload.cwd === 'string' && payload.cwd.trim() ? payload.cwd
-    : typeof workspace === 'string' && workspace.trim() ? workspace : undefined);
+  const cwd = selected;
   const host = ag ? 'antigravity' : hostHint === 'codex' || (!hostHint && process.env.CODEX_THREAD_ID) ? 'codex' : 'claude';
   const prefix = ag ? '[craft-context]\n' : '';
   const started = performance.now();
@@ -105,7 +95,12 @@ export function handleContextHookPayload(
   for (const event of events) for (const pointer of event.pointers ?? []) seen.add(pointer);
   const hostSeen = new Set(events.flatMap(e => [...(e.hostBodyHashes ?? []), ...(e.storeBodyHashes ?? [])]));
   const visible = [payload.nativeMemory, payload.projectRules].filter((s): s is string => typeof s === 'string');
-  const res = store.search(prompt, { currentPath: cwd, limit: 3, recordRecall: false, reconciled: true, taskId,
+  const currentPath = cwd && directory ? projectSearchPath(cwd, directory) : undefined;
+  const res = store.search(prompt, { currentPath,
+    limit: 3,
+    recordRecall: false,
+    reconciled: true,
+    taskId,
     automatic: {seen, visible, globalOnly: !cwd} });
   const notes = res.items.filter(({entry,body}) => !seen.has(entry.id + '@' + (entry.revision ?? 1))
     && !hostSeen.has(hostBodyHash(body)));
