@@ -399,9 +399,9 @@ Invoke the bundled CLI from \`<plugin_root>/bin/craft-cb.mjs\` (\`\${CLAUDE_PLUG
 
 跨端零 LLM 记忆与知识总线（\`craft-ctx\` / \`<plugin_root>/bin/craft-ctx.mjs\`，存储隔离于 \`~/.craft_data/\`，默认简体中文）。存·晋·用全走确定性 CLI，提示词仅定召回、沉淀与晋升门槛：
 
-- **何时召回**：开工与排障先查 \`search "<keywords>" [--path <dir>] [--error <sig>] [--history] [--all-projects]\`；查外部/工作知识源（含 \`index.md\` / wiki）用 \`search "<query>" --source <ID>\`，状态与隔离校验用 \`sources list|doctor|boundary-check\`。
+- **何时召回**：开工与排障先查 \`search "<keywords>" [--path <dir>] [--error <sig>] [--history] [--all-projects]\`；查外部/工作知识源（含 \`index.md\` / wiki）用 \`search "<query>" --source <ID>\`，用 \`sources list\` 查看来源，\`sources doctor --source <ID>\` 诊断，\`sources boundary-check\` 检查隔离。
 - **何时沉淀**：仅在已验证排障或复盘后记录可复用结论与反例（\`upsert\` / \`note\` / \`collect [--apply]\`）；严禁写入聊天原文、明文凭据或把公司/工作知识写入个人公开库。
-- **何时晋升与同步**：\`quality --id ID\` 核对采用与反例后再 \`promote\`；\`sync / publish / restore / curate / documents-git\` 先跑 \`plan\` 或 \`diff\`，经用户确认后再 \`apply\` / \`commit\` / \`push\`。
+- **何时晋升与同步**：先用 \`migrate-project\` 预览旧项目迁移，整理前用 \`curate plan --target <ID>\` 查看候选。\`quality --id ID\` 核对采用与反例后再 \`promote\`；\`sync / publish / restore / documents-git\` 先跑 \`plan\` 或 \`diff\`，经用户确认后再 \`apply\` / \`commit\` / \`push\`。
 - 用 \`pipeline\` 查范围、缺证据、未绑定展示和实际验证。先核对草稿的来源、适用范围与反例。用户明确确认后用 promote --id ID --expected-revision N --confirm-user，经验另带任务和证据，先试用再复验。项目原文不直接升级为跨项目规则。
 - **宿主与环境**：\`sync-hosts\` 脱敏采集宿主记忆，\`env [--show|--reset]\` 管本机环境，\`audit-docs\` / \`maintain\` / \`feedback\` / \`forget\` 维护质量。`,
   },
