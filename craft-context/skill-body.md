@@ -6,6 +6,7 @@
 - 只有实际采用建议才用 `use --task TASK --id ID --revision N --action ACTION`，验证时将返回的 useId 交给 `craft-verify --ctx-use-id USE`。用 `pipeline --task TASK` 查未结算采用，`quality --id ID --revision N` 查验证结果。未知保留未知，确认误导才用 `feedback --use-id USE --outcome misleading --counter-example 反例`。
 - 研发、工作、阅读、个人试验和复盘结束时，按价值提炼记忆、知识、经验和档案。用 `collect` 预览，获准后用 `collect --apply` 存本机草稿。`review` 核对依据、适用范围和反例。用户明确确认后才用 `promote --id ID --expected-revision N --confirm-user`，经验另带任务和证据，先试用再复验。接续、文件核对和纠错见 [单装流程](references/standalone.md)。
 - 禁止记录聊天原文和明文凭据。公司知识不得进入个人公开库。旧项目索引用 `migrate-project` 预览，缺归属的历史知识用 `review-legacy --read-only` 查线索，只在核对当前原文并获准后存本机草稿。整理先 `curate plan --target ID`。同步、发布、恢复和文档 Git 操作先看计划或差异，应用、提交、推送分别核对授权。
+- 外部来源异常时用 `sources doctor --source ID` 排查。获准修订已有条目时用 `upsert --action update --target ID --expected-revision N`，同时提供结论、边界和验证依据。
 - `sync-hosts` 脱敏采集宿主记忆，`env` 管本机环境，`audit-docs`、`maintain`、`forget` 维护质量。
 
 可将下列示例改成真实的脱敏结论，先经标准输入交给 `collect` 校验。
