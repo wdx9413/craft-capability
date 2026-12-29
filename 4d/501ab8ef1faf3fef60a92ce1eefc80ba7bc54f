@@ -1,0 +1,89 @@
+craft-context/collect.ts
+  s_1f2e89ce597bcf::t_61c906717349d9 2
+  s_c34e588d51ed4b::t_9e353f759392ed 18,34-40,42
+craft-super-code/scripts/craft-verify.mjs
+  s_c5eefbdc2e89e4::t_1140f39471d159 17,251-255,332-339,836,839-846
+  s_fd7118dc2c103f::t_6e3b2bc4f97193 16,250,329,837-838
+craft-context/tests/recovery-replay.test.ts
+  s_1f2e89ce597bcf::t_be909632db45d5 40-49,186-215
+  s_fd7118dc2c103f::t_4cb186af1e7d07 312-314
+craft-context/tests/recall.test.ts
+  s_1f2e89ce597bcf::t_86d4e6a616eab7 9,386-461
+  s_fd7118dc2c103f::t_56ad4b1271cf45 463
+scripts/build-cli-plugins.mjs
+  s_fd7118dc2c103f::t_55b24511b1e0ef 397
+craft-context/tests/context-cli.test.ts
+  s_1f2e89ce597bcf::t_85affe86c2102d 698,703
+craft-context/hook.ts
+  s_fd7118dc2c103f::t_855d3ec3f77d4f 141-142
+scripts/test-context-cycle.mjs
+  s_fd7118dc2c103f::t_9a4cbafc4ec1aa 14-19,85-103,120
+craft-context/verification-receipts.ts
+  s_c5eefbdc2e89e4::t_490fe35f5f3fbf 1-13,21,23-96,103-105,109-117
+  s_fd7118dc2c103f::t_757d8e47dd5dd0 14-20,22,97-102,106-108
+craft-context/tests/verification-receipts.test.ts
+  s_c5eefbdc2e89e4::t_cc2982e165d462 1-25,27,30-48,51,56-90,100-127,130-152,198-206,208-216,218-219,223-228
+  s_fd7118dc2c103f::t_34883591d675c3 26,28-29,49-50,52-55,91-99,128-129,153-197,207,217,220-222
+craft-context/memory-quality.ts
+  s_c34e588d51ed4b::t_0558c580285ce2 24-40
+craft-context/tests/promotion-rules.test.ts
+  s_c34e588d51ed4b::t_f527900ff1278e 1-177
+package.json
+  s_fd7118dc2c103f::t_f29c1ea288cc2a 17
+craft-context/context-governance.ts
+  s_c34e588d51ed4b::t_81547303c4db02 45
+craft-context/tests/memory-quality.test.ts
+  s_c34e588d51ed4b::t_1fade776a53520 10,199-269
+craft-context/recall-check.ts
+  s_1f2e89ce597bcf::t_32116b4f0c26c3 7,17,19-24,38-39
+craft-context/cli.ts
+  s_c34e588d51ed4b::t_38e1fefd3bd116 278-280
+  s_c5eefbdc2e89e4::t_ce159e2367377b 520-523
+craft-context/context-cli-store.ts
+  s_1f2e89ce597bcf::t_808abb7d9efd3d 97-102,281-282,320,601-604,655,696-721,735-738,957-958,961,2054,2132-2133,2138-2142,2145,2151-2163,2186,2189-2190,2197-2199,2222,2238,2258,2269,2303,2305,2607,2612-2616,2619,2764-2769,4307,4662-4665,4678-4679
+  s_c34e588d51ed4b::t_5677303b8497da 1,170-172,192,495,520,726-729,839-840,1620,1647-1648,1846-1847,1868,2563-2564,2648-2655,2657,2673,2688,2716,2723-2724,2784-2785,2843,2933,3188-3190,3335-3337,3339-3341,3356-3357,3552-3555,3567-3568,3591,3603,3617,3627,3889-3890,3893-3915,3944-3947,4289-4292,4667,4713-4714,4750-4751,4768-4783,4785-4789,4796,4799-4802,4808,4812,4815-4817,4863,4868,4979-4980,5032-5040,5059-5066,5083,5173-5175
+  s_c5eefbdc2e89e4::t_5ce39342aca98c 23,25-26,627,630,637,3239-3244,3294-3295,3297,3329-3330,3332,3354,3359,3362-3363,3365-3366,3373-3375,3413-3421,4571-4573,4588,4593,4620-4623,4626,4630,4632,4634-4638,4640,4642-4646,4648-4649,4651,4657,4666
+  s_fd7118dc2c103f::t_6195bf993a5ac7 24,3227-3238,3338,3342,3606,3609-3610,3621-3622,4624-4625,4627-4629,4631,4633
+craft-context/tests/self-evolution-v031.test.ts
+  s_c34e588d51ed4b::t_66e7386e7cee75 584,606
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.10",
+  "base_commit_sha": "4d501ab8ef1faf3fef60a92ce1eefc80ba7bc54f",
+  "prompts": {},
+  "sessions": {
+    "s_1f2e89ce597bcf": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c1c1-05b5-74b3-987b-936db9a552af",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "weidongxuan <weidongxuan@didiglobal.com>"
+    },
+    "s_c34e588d51ed4b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c1c0-f2e9-7a00-9211-50f1a5a0cb87",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "weidongxuan <weidongxuan@didiglobal.com>"
+    },
+    "s_c5eefbdc2e89e4": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c1c0-de6c-7c52-a021-f3c47e05ec34",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "weidongxuan <weidongxuan@didiglobal.com>"
+    },
+    "s_fd7118dc2c103f": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c1bf-8253-7693-9f2c-523bc34e5947",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "weidongxuan <weidongxuan@didiglobal.com>"
+    }
+  }
+}
