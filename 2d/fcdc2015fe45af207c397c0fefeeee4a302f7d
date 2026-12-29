@@ -1,0 +1,79 @@
+craft-context/cli.ts
+  s_09c26057bd5913::t_d252edcdb337fc 234,506
+craft-context/context-cli-store.ts
+  s_09c26057bd5913::t_e1ce40181a7ab6 426-427,3346
+craft-context/memory-quality.ts
+  s_09c26057bd5913::t_8472ca47bf6a2d 86,89-95
+craft-context/tests/memory-quality.test.ts
+  s_09c26057bd5913::t_e15fb79c5b8847 319-320,326
+craft-datasec/cli.ts
+  s_09c26057bd5913::t_3f213e3eea8439 277,325
+craft-super-code/hooks/session-start.mjs
+  s_09c26057bd5913::t_74e17c5aa99df2 146
+craft-super-code/hooks/stop-gate.mjs
+  s_09c26057bd5913::t_3bd20680517eb9 85-88,144-152
+craft-super-code/plugin-skills/craft-clarify/SKILL.md
+  s_09c26057bd5913::t_a3306f9615d9db 18
+craft-super-code/plugin-skills/craft-product-qa/SKILL.md
+  s_09c26057bd5913::t_0ba01ec4dc1467 8-12
+craft-super-code/plugin-skills/craft-super-code/SKILL.md
+  s_09c26057bd5913::t_34288c7af3aa8d 15-19,42
+craft-super-code/references/checks.md
+  s_09c26057bd5913::t_c15e3cdf77b420 41-52
+craft-super-code/scripts/classify.mjs
+  s_09c26057bd5913::t_23aced39758ad3 783-784
+craft-super-code/scripts/craft-delivery.mjs
+  s_09c26057bd5913::t_272694fc31a03c 52-54,76-94,97-116,118-138,150-163,215
+craft-super-code/scripts/craft-verify.mjs
+  s_09c26057bd5913::t_fee348eba0d1ab 876-878
+craft-super-code/scripts/lib/delivery-plan.mjs
+  s_09c26057bd5913::t_27314831d32bf8 40-43
+craft-super-code/scripts/lib/evidence-integrity.mjs
+  s_09c26057bd5913::t_a8ce388810c1ca 34-39
+craft-super-code/scripts/lib/handoff-check.mjs
+  s_09c26057bd5913::t_0dbf43c94fa6e7 10,22-23,33-36
+craft-super-code/scripts/lib/tool-cli.mjs
+  s_09c26057bd5913::t_72f6af9850e074 31-33
+craft-super-code/scripts/test-delivery-plan.mjs
+  s_09c26057bd5913::t_fb6c66e39dc02f 113-116
+craft-super-code/scripts/test-delivery.mjs
+  s_09c26057bd5913::t_d011624ec30863 1088-1089,1101-1102,1125-1126,1135-1154
+craft-super-code/scripts/test-evidence-integrity.mjs
+  s_09c26057bd5913::t_17b2baf0b1c4ea 37-43
+craft-super-code/scripts/test-handoff-check.mjs
+  s_09c26057bd5913::t_fa84f15406c0dd 14,21-22,29,31-33
+craft-usage/README.md
+  s_09c26057bd5913::t_3cbba3267a4b80 158,162-163,168,170,172-177
+craft-usage/behavior.ts
+  s_09c26057bd5913::t_8457a9cd655bf0 1-5,8,17-18,25,36-38,41-42,51,53,71,73,75,82-84,89,91
+craft-usage/cli.ts
+  s_09c26057bd5913::t_11880cd9f8a209 99-100,102,104,106,108-109
+craft-usage/tests/session-audit.test.ts
+  s_09c26057bd5913::t_c03fcaba9c29ef 212-213,237,240-267
+craft-usage/tests/timeline.test.ts
+  s_09c26057bd5913::t_a7b8d04c6bae6b 20-21,66-67,76,80,89,93,105-106,108,115-116,118,127-128,139-140,152-153,155,163-175
+craft-usage/timeline.ts
+  s_09c26057bd5913::t_adeaa1bf6b5957 2-5,8-9,11-13,16-18,20-23,25,27-33,36-43,52-54,56,58-59,61-62,64-77,79-88,90,93-144,146-149,153-161,163,165-168,171-173,177-184,186-187,190-192
+scripts/build-cli-plugins.mjs
+  s_09c26057bd5913::t_4df6a0f759bd3c 545,627
+scripts/test-cli-plugins.mjs
+  s_09c26057bd5913::t_6ce43988d60bfd 351-353
+shared/browser-observation.mts
+  s_09c26057bd5913::t_185f2f1dafea6b 1-7,10-15,20-24,32-33,36-44,47-48
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.10",
+  "base_commit_sha": "2dfcdc2015fe45af207c397c0fefeeee4a302f7d",
+  "prompts": {},
+  "sessions": {
+    "s_09c26057bd5913": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c10e-da5c-7103-812b-b6f46c40a3b4",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "weidongxuan <weidongxuan@didiglobal.com>"
+    }
+  }
+}
