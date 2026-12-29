@@ -28,6 +28,9 @@ export async function runTool(name, strings, flags, handler) {
     process.exitCode = error.exitCode ?? (error.code?.startsWith("ERR_PARSE_ARGS") ? 2 : 3);
     process.stderr.write(name + ": " + error.message + "\n");
   }
+  // Do not count a successfully recorded observation again as a generic CLI event.
+  if (name === 'delivery' && result?.recorded === true &&
+      (result.runId || result.observation || result.decisionId)) return;
   recordTrace({ plugin: "craft-super-code", cmd: name, outcome: process.exitCode ? "error" : "ok",
     repoRoot: root,
     durationMs: performance.now() - start,

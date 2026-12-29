@@ -33,3 +33,11 @@ test('QA must distinguish actual observations, evidence and individual scenarios
   assert.throws(() => validateObservations([{ ...sample, observed: sample.evidence }]), /验收/);
   validateObservations([{ ...sample, result: 'blocked', evidence: '待验证' }]);
 });
+
+test('graded acceptance cannot substitute a script for a live workflow', () => {
+  const row = {item:'[L4] online', result:'pass',observed:'original action completed',evidence:'browser receipt'};
+  for (const level of [undefined,'L2','L3','L8']) assert.throws(()=>validateObservations([{...row,level}]));
+  validateObservations([{...row,level:'L4'}]);
+  validateObservations([{...row,result:'blocked'}]);
+  assert.throws(()=>validateObservations([{...row,level:'L5',observed:'未部署，脚本通过'}]));
+});

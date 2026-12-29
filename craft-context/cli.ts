@@ -231,6 +231,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
   if (!taskId && sessionId && (cmd === 'use' || cmd === 'check-files'))
     taskId = 'session-' + createHash('sha256').update(JSON.stringify([hostFilter,sessionId])).digest('hex').slice(0,24);
   const started = performance.now();
+  const ref = (id:string) => createHash('sha256').update(id).digest('hex');
   const taskMetric: Record<string,string> = taskId ? {
     task_hash: createHash("sha256").update(JSON.stringify([path.resolve(root), taskId])).digest("hex").slice(0, 24),
   } : {};
@@ -502,11 +503,12 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
     });
     recordTrace({
       plugin: "craft-context",
-      cmd: "use",
+      cmd: "use", sessionId, taskId,
       outcome: res.ok ? "ok" : "fail",
       durationMs: performance.now() - started,
       repoRoot: root,
-      metrics: { ...taskMetric, adopted: res.ok },
+      metrics: { ...taskMetric, adopted: res.ok, ...(res.useId && {use_ref:ref(res.useId)}),
+        ...(res.recallId && {recall_ref:ref(res.recallId)}) },
     });
     return { exitCode: res.ok ? 0 : 1, output: json ? JSON.stringify(res, null, 2) : res.message };
   }
@@ -521,7 +523,8 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
         outcome: res.skipped ? "skipped" : (demotedCount > 0 ? "stale" : "ok"),
         durationMs: performance.now() - started,
         repoRoot: root,
-        metrics: { ...taskMetric, from_verify: true, count: res.results.length, demoted_stale: demotedCount },
+        metrics: { ...taskMetric, from_verify: true,
+          ...(res.scoredUse && res.scoredOutcome && {use_ref:ref(res.scoredUse),feedback_outcome:res.scoredOutcome}), count: res.results.length, demoted_stale: demotedCount },
       });
       return { exitCode: res.ok ? 0 : 1, output: json ? JSON.stringify(res, null, 2) : res.message };
     }
@@ -542,7 +545,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
         outcome: !res.ok ? "fail" : res.skipped ? "skipped" : (res.demoted ? "stale" : "ok"),
         durationMs: performance.now() - started,
         repoRoot: root,
-        metrics: { ...taskMetric, from_use: true, feedback_outcome: outcome, paused: Boolean(res.paused), demoted_stale: res.demoted ? 1 : 0 },
+        metrics: { ...taskMetric, use_ref:ref(useId), from_use: true, feedback_outcome: outcome, paused: Boolean(res.paused), demoted_stale: res.demoted ? 1 : 0 },
       });
       return { exitCode: res.ok ? 0 : 1, output: json ? JSON.stringify(res, null, 2) : res.message };
     }

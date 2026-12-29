@@ -8,6 +8,8 @@
  *   craft-usage trace [--days N] [--plugin all|craft-codebase|craft-super-code|craft-context|craft-datasec|craft-usage] [--root DIR] [--trace-dir DIR] [--json]
  *   craft-usage otel [--input records.json | --latest] [--days N] [--from ISO] [--to ISO] [--host all|claude|codex|antigravity] [--include-prompt]
  */
+import { timeline, traceExport } from './timeline.ts';
+import { reviewSessions } from './behavior.ts';
 import { summarizePressure } from './pressure.ts';
 import { outcomes, forecast, billing } from './outcomes.ts';
 import { deliveryBudget, reconcileTask } from './task.ts';
@@ -92,6 +94,19 @@ function fmtTokens(t: MetricTotals): string {
 }
 
 export async function runCraftUsage(argv: readonly string[], env: Record<string, string | undefined> = process.env): Promise<{ exitCode: number; output: string }> {
+  if (argv[0] === 'timeline') {
+    try {
+      if (argv.length<2 || argv.length>3) throw Error();
+      return {exitCode:0,output:JSON.stringify(traceExport(timeline(Number(argv[1]),env),argv[2]))};
+    } catch { return {exitCode:2,output:'Expected timeline HOURS (1–720) [quality|cases|otel]'}; }
+  }
+  if (argv[0] === 'review') {
+    try {
+      return { exitCode: 0, output: JSON.stringify(await reviewSessions(Number(argv[1]), argv.slice(2))) };
+    } catch {
+      return { exitCode: 2, output: 'Expected review HOURS SESSION.jsonl [...] within file and size limits' };
+    }
+  }
   if (argv[0] === 'outcomes' || argv[0] === 'billing') {
     try {
       const report = outcomes(argv.length > 1 ? argv.slice(1) : [process.cwd()]);
@@ -133,7 +148,7 @@ export async function runCraftUsage(argv: readonly string[], env: Record<string,
     if (arg === "--help" || arg === "-h") {
       return {
         exitCode: 0,
-        output: 'Usage: craft-usage [summary|trace [--focus]|outcomes [DIR ...]|task ID [--links FILE] [--enforce-budget]|efficiency|report [--period day|week|month --from DATE --to DATE]|otel [--input FILE | --latest] [--include-prompt] [--from ISO] [--to ISO] [--days N]|diagnose|audit <session.jsonl|--latest>] [--days N] [--host all|claude|codex|antigravity] [--plugin all|craft-codebase|craft-super-code|craft-context|craft-datasec|craft-slim|craft-usage] [--root DIR] [--with-git] [--html FILE] [--json]',
+        output: 'Usage: craft-usage [summary|timeline HOURS|trace [--focus]|outcomes [DIR ...]|task ID [--links FILE] [--enforce-budget]|efficiency|report [--period day|week|month --from DATE --to DATE]|otel [--input FILE | --latest] [--include-prompt] [--from ISO] [--to ISO] [--days N]|diagnose|audit <session.jsonl|--latest>] [--days N] [--host all|claude|codex|antigravity] [--plugin all|craft-codebase|craft-super-code|craft-context|craft-datasec|craft-slim|craft-usage] [--root DIR] [--with-git] [--html FILE] [--json]',
       };
     } else if (!task && !periodReport && !otelExport && (arg === "summary" || arg === "trace" || arg === "audit")) {
       subcmd = arg;

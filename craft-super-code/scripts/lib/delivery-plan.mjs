@@ -37,6 +37,10 @@ export function assess(items) {
   const signatures = new Map();
   const notices = new Set();
   for (const { id, goal, scenarios, files, needs, check } of items) {
+    if (/(?:新增|新建|引入).{0,12}(?:页面|模块|入口|规则库|插件|平台)/u.test(goal)) {
+      notices.add(`${id} 核实已有能力、配置和数据能否复用，说明新增概念的必要性。`);
+    }
+    if (/跳转|绕开|绕过|改用其他/u.test(goal)) notices.add(`${id} 从原入口验收用户目标，确认是否允许改变操作路径。`);
     if (scenarios.length > 1) notices.add(`${id} 含多个场景，确认能否独立验收并分别交付。`);
     if ([goal, check].some((value) => /^(?:todo|待定|待补充|通过)$/iu.test(value.trim()))) {
       notices.add(`${id} 请写明可观察结果、实际入口和失败条件。`);

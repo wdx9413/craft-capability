@@ -873,7 +873,10 @@ export function runVerify(options, deps = {}) {
     outcome: "ok",
     durationMs: totalDurationMs,
     repoRoot,
-    metrics: { ...taskMetric, mode: options.mode, commands: commands.length, ctx_session_active: activeCtxIds.length > 0, draft_captured: Boolean(capturedDraft) },
+    metrics: { ...taskMetric,
+      ...(afterFp.ok && evidenceMeta.diffHash && {artifact_ref:createHash('sha256').update(evidenceMeta.diffHash).digest('hex')}),
+      ...(options.ctxUseId && checks.behavior === 'pass' && {use_ref:createHash('sha256').update(options.ctxUseId).digest('hex')}),
+      mode: options.mode, commands: commands.length, ctx_session_active: activeCtxIds.length > 0, draft_captured: Boolean(capturedDraft) },
   });
   return {
     exitCode: 0,

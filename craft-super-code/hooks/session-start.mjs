@@ -143,7 +143,7 @@ export function handleSessionStart(payload, hostHint, nowMs = Date.now()) {
   }
   recordTrace({
     plugin: "craft-super-code",
-    cmd: "session-start",
+    cmd: "session-start", sessionId: session,
     host: isAntigravity ? "antigravity" : undefined,
     outcome: summary ? "ok" : "skipped",
     durationMs: performance.now() - started,

@@ -1066,3 +1066,89 @@ test('host limits checkpoint before mapped tests and never treat missing meterin
   process.env.SC_TOKEN_LIMIT = '-1';
   cli('run', null, 'dev', 2);
 });
+
+test('runtime observations require the same deployment and never authorize release', t => {
+  const {cli} = fixture(t);
+  const status = () => cli('status',null,'dev',3).followUp;
+  const record = (stage, patch={}) => ({stage,target:'sample',result:'pass',evidence:'checked '+stage,...patch});
+  const chain = ['deployment','runtime','reproduction','followUp'].map(stage => record(stage));
+  assert.equal(status().state,'unobserved');
+  cli('observe',chain,'ops');
+  assert.equal(status().state,'reported');
+  assert.equal(status().authorized,false);
+  cli('observe',[record('deployment')],'ops');
+  assert.deepEqual(status().missing,['runtime','reproduction','followUp']);
+  cli('observe',[record('runtime',{target:'elsewhere'})],'ops');
+  assert.equal(status().state,'mixed-targets');
+  cli('observe',[record('runtime',{result:'fail'})],'ops');
+  assert.equal(status().state,'failed');
+  cli('observe',[record('runtime',{result:'paused'})],'ops');
+  assert.equal(status().state,'paused');
+  cli('observe',[record('runtime',{level:'L9'})],'ops',2);
+});
+
+test('snapshot hides content and binds checked dependencies, scope and session', t => {
+  const {cli,write}=fixture(t);
+  const snapshot=()=>cli('snapshot',null,'someone',0,['--file','app.mjs']);
+  const first=snapshot();
+  assert.doesNotMatch(JSON.stringify(first),/someone|app\.mjs|switch/);
+  assert.equal(first.followUp,'unobserved');
+  assert.equal(first.files.length,2);
+  assert.deepEqual(snapshot().basis,first.basis);
+  write('app.mjs','export default 42;');
+  assert.notEqual(snapshot().basis,first.basis);
+  cli('snapshot',null,'someone',2,['--file','../escape']);
+});
+
+test('artifact CLI checks original reference, stale dependencies cannot certify themselves', t=>{
+  const {cli,write}=fixture(t);
+  const file='.super-code/test.json';
+  const before='.super-code/before.json';
+  write(file,'UPDATE sample SET flag=1 WHERE id IN (1,2)');
+  write(before,JSON.stringify({template:'UPDATE sample SET flag=1 WHERE id IN ({{ids}})',ids:['2','1'],count:2}));
+  const options=['--before',before,'--file',file];
+  assert.equal(cli('check-artifact',null,'qa',0,options).missing,0);
+  write(file,'UPDATE sample SET flag=1 WHERE id IN (1,3)');
+  assert.equal(cli('check-artifact',null,'qa',1,options).extra,1);
+  cli('check-artifact',null,'qa',2);
+  write(before,'null');
+  cli('snapshot',null,'qa',2,options);
+  const first=cli('snapshot',null,'qa',0,['--file',file]);
+  write(before,JSON.stringify(first));
+  assert.equal(cli('snapshot',null,'qa',0,options).stale,false);
+  write(file,'environment changed');
+  const stale=cli('snapshot',null,'qa',3,options);
+  assert.equal(stale.stale,true);
+  write(before,JSON.stringify(stale));
+  assert.equal(cli('snapshot',null,'qa',3,options).accepted,false);
+  assert.equal(cli('snapshot',null,'qa').followUp,'unobserved');
+});
+
+test('a target mismatch and missing verification cannot reset each other forever', async t => {
+  const {root}=fixture(t);
+  const {decideStopGate}=await import('../hooks/stop-gate.mjs');
+  const input={cwd:root,last_assistant_message:'预计修改 2 行\n~~~sql\nUPDATE sample SET flag=1 WHERE id IN (1,1);\n~~~'};
+  const env={...process.env,SC_STOP_GATE:'on',SC_MAX_REWORK_ROUNDS:'2',SC_CONTINUITY:'off',SC_TASK_ID:'task'};
+  const outcomes=Array.from({length:6},()=>decideStopGate(input,{root,env}));
+  assert.equal(outcomes.filter(r=>r.decision==='block').length,2);
+  assert.match(outcomes.at(-1).systemMessage,/清单/);
+});
+
+test('timeline links actual delivery receipts to the verified artifact, not actor labels',t=>{
+  const {cli,row,observation,verify}=fixture(t,fs.realpathSync(os.tmpdir()));
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'delivery-traces-'));
+  const prior=process.env;
+  process.env={...prior,CRAFT_TRACE_DIR:dir,CRAFT_TRACE_HOST:'codex',CODEX_THREAD_ID:'thread',
+    SC_SESSION_ID:'thread',SC_TASK_ID:'task',CRAFT_RUN_ID:'round',CRAFT_ENV_DIGEST:'f'.repeat(64)};
+  t.after(()=>{process.env=prior;fs.rmSync(dir,{recursive:true,force:true});});
+  cli('map',[row]);
+  assert.equal(verify().exitCode,0);
+  cli('qa',[observation],'qa');
+  const stages=['deployment','runtime','reproduction','followUp'];
+  cli('observe',stages.map(stage=>({stage,target:'demo',result:'pass',evidence:'checked '+stage})),'ops');
+  const report=()=>JSON.parse(execFileSync(process.execPath,[path.resolve(import.meta.dirname,'../../craft-usage/cli.ts'),'timeline','1'],{encoding:'utf8'}));
+  const first=report();
+  assert.equal(first.quality.chains,1,JSON.stringify(first.runs.map(r=>r.rows.map(x=>[x.cmd,x.artifact]))));
+  cli('observe',[{stage:'deployment',target:'demo',result:'pass',evidence:'changed'}],'ops');
+  assert.equal(report().quality.chains,0);
+});

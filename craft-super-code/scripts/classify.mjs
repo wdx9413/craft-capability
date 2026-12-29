@@ -780,8 +780,8 @@ export function main(argv = process.argv.slice(2)) {
   }
   recordTrace({
     plugin: 'craft-super-code',
-    cmd: 'classify',
-    outcome: 'ok',
+    cmd: 'classify', taskId: report.taskId,
+    outcome: report.ok ? 'ok' : 'fail',
     durationMs: performance.now() - started,
     repoRoot: root,
     metrics: {

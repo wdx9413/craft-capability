@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { ContextIndexEntry, ContextLocalEvent } from './context-cli-store.ts';
 
 // Date.parse accepts numbers and silently rolls invalid calendar days into the next month.
@@ -63,4 +64,32 @@ export function memoryQuality(events: readonly ContextLocalEvent[], id: string, 
     revoked: revokedCount, unknown: adopted.size - verifiedPass - failed.size,
     verificationRate: adopted.size ? verified.size / adopted.size : null,
     verifiedPassRate: verified.size ? verifiedPass / verified.size : null };
+}
+
+// Stable local pointers, never executable examples or automatic endorsements.
+export function suggestCases(events: readonly ContextLocalEvent[]) {
+  const revoked = new Set(events.filter(e => e.type === 'revoke').map(e => e.revokedEventId));
+  const uses = new Map<string, ContextLocalEvent>();
+  const receipts = new Map<string,string>();
+  const priority = {success:0, regression:1, counterexample:2};
+  const cases = new Map<string, {kind:keyof typeof priority; source:string}>();
+  for (const e of events) {
+    if (revoked.has(e.eventId) || !e.useId || !e.taskId || !e.entryId || !e.revision) continue;
+    if (e.type === 'use' && e.actionId) uses.set(e.useId,e);
+    const use = uses.get(e.useId);
+    if (e.type !== 'feedback' || !use || e.entryId !== use.entryId || e.taskId !== use.taskId || e.revision !== use.revision) continue;
+    const source = createHash('sha256').update(JSON.stringify([e.taskId,e.entryId,e.revision])).digest('hex');
+    if (e.outcome !== 'misleading') {
+      if (!e.verification || !e.evidenceId || e.evidenceId === e.useId || !['fail','hit'].includes(e.outcome ?? '')) continue;
+      if (receipts.has(e.evidenceId) && receipts.get(e.evidenceId) !== e.taskId) continue;
+      receipts.set(e.evidenceId,e.taskId);
+    }
+    const kind = e.outcome === 'misleading' ? 'counterexample' : e.outcome === 'fail' ? 'regression' : 'success';
+    const prior = cases.get(source);
+    if (!prior || priority[kind] >= priority[prior.kind]) {
+      const evidence = [source, kind, e.eventId, e.evidenceId];
+      cases.set(source, {kind, source:createHash('sha256').update(JSON.stringify(evidence)).digest('hex')});
+    }
+  }
+  return [...cases.values()];
 }

@@ -142,14 +142,14 @@ export function decideWriteGuard(input, options = {}) {
   // Redline 1: Do not hand-edit lockfiles, vendor, or build artifacts.
   if (String(env.SC_ALLOW_GENERATED || "") !== "1" && GENERATED_PATTERNS.some((re) => re.test(rel))) {
     const reason = `Super Code write-guard: 禁止手改生成文件/锁文件/构建产物（${rel}）。请改源码并通过包管理器或构建脚本更新，或在明确授权后设置 SC_ALLOW_GENERATED=1。`;
-    recordTrace({ plugin: "craft-super-code", cmd: "write-guard", host, outcome: "denied", durationMs: performance.now() - started, repoRoot: root, metrics: { rule: "generated_file", path: rel } }, { env });
+    recordTrace({ plugin: "craft-super-code", cmd: "write-guard", sessionId: input?.session_id || input?.sessionId || input?.conversationId, host, outcome: "denied", durationMs: performance.now() - started, repoRoot: root, metrics: { rule: "generated_file", path: rel } }, { env });
     return deny(reason);
   }
 
   // Redline 1.5: Protect guard policy/config files from unauthorized self-modification by the agent.
   const policyDeny = policyWriteDenial(rel, root, { dataDir: env.CRAFT_DATA_DIR });
   if (policyDeny) {
-    recordTrace({ plugin: "craft-super-code", cmd: "write-guard", host, outcome: "denied", durationMs: performance.now() - started, repoRoot: root, metrics: { rule: "policy_file_protected", path: rel } }, { env });
+    recordTrace({ plugin: "craft-super-code", cmd: "write-guard", sessionId: input?.session_id || input?.sessionId || input?.conversationId, host, outcome: "denied", durationMs: performance.now() - started, repoRoot: root, metrics: { rule: "policy_file_protected", path: rel } }, { env });
     return deny(policyDeny);
   }
   const credentialDenial = credentialWriteDenial(root, collectWriteText(toolInput), { dataDir: env.CRAFT_DATA_DIR });
@@ -188,7 +188,7 @@ export function decideWriteGuard(input, options = {}) {
     }
     if (gate && !state.stale && !state.effectiveApproved && (gate.gate === "plan" || state.source === "task")) {
       const reason = `Super Code write-guard: 当前任务处于 WAIT_PLAN 人工门禁，尚未获得用户批准，禁止编辑 ${rel}。请先向用户呈现计划，获批后执行 craft-classify --gate plan --approve-plan 再修改。`;
-      recordTrace({ plugin: "craft-super-code", cmd: "write-guard", host, outcome: "denied", durationMs: performance.now() - started, repoRoot: root, metrics: { rule: "unapproved_plan_gate", path: rel } }, { env });
+      recordTrace({ plugin: "craft-super-code", cmd: "write-guard", sessionId: input?.session_id || input?.sessionId || input?.conversationId, host, outcome: "denied", durationMs: performance.now() - started, repoRoot: root, metrics: { rule: "unapproved_plan_gate", path: rel } }, { env });
       return deny(reason);
     }
   }
@@ -209,7 +209,7 @@ export function decideWriteGuard(input, options = {}) {
         recordTrace(
           {
             plugin: "craft-super-code",
-            cmd: "write-guard",
+            cmd: "write-guard", sessionId: input?.session_id || input?.sessionId || input?.conversationId,
             host,
             outcome: "denied",
             durationMs: performance.now() - started,
@@ -234,7 +234,7 @@ export function decideWriteGuard(input, options = {}) {
           recordTrace(
             {
               plugin: "craft-super-code",
-              cmd: "write-guard",
+              cmd: "write-guard", sessionId: input?.session_id || input?.sessionId || input?.conversationId,
               host,
               outcome: "denied",
               durationMs: performance.now() - started,
@@ -249,7 +249,7 @@ export function decideWriteGuard(input, options = {}) {
     }
   }
 
-  recordTrace({ plugin: "craft-super-code", cmd: "write-guard", host, outcome: "ok", durationMs: performance.now() - started, repoRoot: root, metrics: { decision: "allow" } }, { env });
+  recordTrace({ plugin: "craft-super-code", cmd: "write-guard", sessionId: input?.session_id || input?.sessionId || input?.conversationId, host, outcome: "ok", durationMs: performance.now() - started, repoRoot: root, metrics: { decision: "allow" } }, { env });
   return allow();
 }
 

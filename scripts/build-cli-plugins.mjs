@@ -542,6 +542,7 @@ node "<plugin_root>/bin/craft-usage.mjs" [summary] [--days 7] [--host all|claude
 node "<plugin_root>/bin/craft-usage.mjs" task TASK_ID [--host all|claude|codex|antigravity] [--json]
 node "<plugin_root>/bin/craft-usage.mjs" trace [--days 7] [--plugin all|craft-codebase|craft-super-code|craft-context|craft-datasec|craft-slim|craft-usage] [--json]
 node "<plugin_root>/bin/craft-usage.mjs" otel [--input records.json|--latest] [--days 7]
+node "<plugin_root>/bin/craft-usage.mjs" review HOURS SESSION.jsonl [...]
 node "<plugin_root>/bin/craft-usage.mjs" audit <session.jsonl|--latest> [--html session-audit.html] [--json]
 \`\`\`
 
@@ -623,7 +624,7 @@ if (!hasWorkflow) {
   const rFile = sHash ? path.join(rDir, sHash + ".json") : "";
   const bFile = sHash ? path.join(rDir, "briefs", sHash + ".md") : "";
   let counts = { compact: 0, turns: 0 };
-  let needCore = Boolean(bFile && fs.existsSync(bFile));
+  let needCore = Boolean(bFile && fs.existsSync(bFile)) || /(?:\\x60{3}|~~~)/u.test(input?.last_assistant_message ?? input?.lastAssistantMessage ?? '');
   if (!needCore && rFile && fs.existsSync(rFile)) {
     try {
       counts = JSON.parse(fs.readFileSync(rFile, "utf8"));

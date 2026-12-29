@@ -67,6 +67,18 @@ function verified(root, data, verify, managed) {
         row.tests, verify)));
 }
 
+const downstream = ['deployment', 'runtime', 'reproduction', 'followUp'];
+function followUp(observations) {
+  const rows = downstream.map(stage => observations[stage]).filter(Boolean);
+  const missing = downstream.filter(stage => observations[stage]?.result !== 'pass');
+  const mixed = new Set(rows.map(row => row.target)).size > 1;
+  const state = !rows.length ? 'unobserved' : mixed ? 'mixed-targets'
+    : rows.some(row => row.result === 'fail') ? 'failed'
+    : rows.some(row => row.result === 'paused') ? 'paused'
+    : missing.length ? 'pending' : 'reported';
+  return { state, missing, authorized: false };
+}
+
 export function productStatus(root, taskId, fp) {
   const { data, items, verify, review, evidence, managed } = load(root, taskId, fp);
   const tested = Boolean(verified(root, data, verify, managed));
@@ -87,7 +99,7 @@ export function productStatus(root, taskId, fp) {
   };
   const observations = data.observations ?? {};
   for (const [stage, entry] of Object.entries(observations)) stages[stage] = 'reported:' + entry.result;
-  return { stages, observations, verification, ready: rows.every(r => r.qa?.result === 'pass'), author: data.author, reviewer: data.reviewer, rows };
+  return { stages, observations, followUp: followUp(observations), verification, ready: rows.every(r => r.qa?.result === 'pass'), author: data.author, reviewer: data.reviewer, rows };
 }
 
 function checkMap(root, fp, rows) {
@@ -123,10 +135,17 @@ export function recordDelivery(root, taskId, action, actor, rows, findings = [],
   if (action === 'observe') {
     requireInput(new Set(rows.map(row => row.stage)).size === rows.length, 'Duplicate observation');
     data.observations ??= {};
+    const changed = new Set(rows.map(r => r.stage));
+    for (const [index, stage] of downstream.entries()) {
+      if (!changed.has(stage) && (downstream.slice(0, index).some(key => changed.has(key))
+        || changed.has('configuration') || changed.has('migration'))) delete data.observations[stage];
+    }
     for (const row of rows) {
-      requireInput(['push', 'merge', 'configuration', 'migration', 'deployment', 'runtime'].includes(row.stage) &&
-        ['pass', 'fail', 'blocked', 'unknown', 'not-run'].includes(row.result), 'Invalid observation');
+      requireInput(['push', 'merge', 'configuration', 'migration', ...downstream].includes(row.stage) &&
+        ['pass', 'fail', 'blocked', 'unknown', 'not-run', 'paused'].includes(row.result)
+        && (row.level === undefined || ['L0','L1','L2','L3','L4','L5'].includes(row.level)), 'Invalid observation');
       data.observations[row.stage] = {
+        level: row.level ?? null,
         result: row.result,
         target: concise(row.target),
         evidence: concise(row.evidence),
@@ -164,9 +183,9 @@ export function recordDelivery(root, taskId, action, actor, rows, findings = [],
       requireInput(verified(root, data, verify, managed), 'Run anti-gaming verification naming each mapped test first');
       data.qa = rows.map(r => {
         requireInput(['pass', 'fail', 'blocked'].includes(r.result), 'Invalid QA result');
-        return { item: r.item, result: r.result, observed: concise(r.observed), evidence: concise(r.evidence) };
+        return { item: r.item, ...(r.level !== undefined ? {level:concise(r.level)} : {}), result: r.result, observed: concise(r.observed), evidence: concise(r.evidence) };
       });
-      if (managed) validateObservations(data.qa);
+      if (managed || items.some(item=>/^\[L[0-5]\]/u.test(item))) validateObservations(data.qa);
       data.reviewer = who;
       data.verification = hash([evidence, data.qa, data.reviewer]);
     } else {

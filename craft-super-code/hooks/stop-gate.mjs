@@ -14,6 +14,7 @@
  *   - Escape hatch: `SC_STOP_GATE=off`. Always fails open on unexpected errors.
  */
 
+import { contradiction } from '../scripts/lib/handoff-check.mjs';
 import { productStatus } from '../scripts/lib/delivery.mjs';
 import { briefFile, updateBrief } from '../scripts/lib/task-brief.mjs';
 import { collectSnapshot } from '../scripts/handoff.mjs';
@@ -81,12 +82,16 @@ export function decideStopGate(input, options = {}) {
     updateDeliveryStatus(root, 'handed_off', identity);
     return isAntigravity ? { reason:paused.text } : { ...allow(), systemMessage:paused.text };
   }
+  const artifactWarning = contradiction(input?.last_assistant_message ?? input?.lastAssistantMessage)
+    ? '交付内容可能与目标清单或数量冲突。核对原始清单并直接修正命令，无法核实时移除可执行内容并说明缺口。'
+    : undefined;
+  const warn = () => isAntigravity ? { reason:artifactWarning } : { ...allow(), systemMessage:artifactWarning };
   // 2) Active bounded loop -> advance tick and continue.
   const loopTick = tickLoop(root);
   if (loopTick.action === "continue") {
     const goalData = wrapUntrustedBlock("loop goal", loopTick.state.prompt, { source: "loop-state" }, 1200);
     const reason = `Super Code stop-gate: 有界循环迭代 ${loopTick.state.iteration}/${loopTick.state.maxIterations} 进行中。\n${wrapUntrustedDocument([goalData])}\n请继续推进未完成项，完成后运行 craft-loop.mjs done --evidence ... 或 --verify-cmd ...。`;
-    recordTrace({ plugin: "craft-super-code", cmd: "stop-gate", host, outcome: "denied", durationMs: performance.now() - started, repoRoot: root, metrics: { reason: "loop_continue", iteration: loopTick.state.iteration } }, { env });
+    recordTrace({ plugin: "craft-super-code", cmd: "stop-gate", sessionId: input?.session_id || input?.sessionId || input?.conversationId, host, outcome: "denied", durationMs: performance.now() - started, repoRoot: root, metrics: { reason: "loop_continue", iteration: loopTick.state.iteration } }, { env });
     return block(reason);
   }
 
@@ -126,7 +131,7 @@ export function decideStopGate(input, options = {}) {
         return "请运行 craft-delivery.mjs 推进当前交付阶段";
       };
       const reason = reasons[issue.reason] || issue.reason;
-      recordTrace({ plugin: "craft-super-code", cmd: "stop-gate", host, outcome: "denied",
+      recordTrace({ plugin: "craft-super-code", cmd: "stop-gate", sessionId: input?.session_id || input?.sessionId || input?.conversationId, host, outcome: "denied",
         durationMs: performance.now() - started, repoRoot: root, metrics: { reason: issue.reason } }, { env });
       const suggestion = signal ? ` ${signal}。可先准备交接，保留未通过的检查。` : '';
       return block(`Super Code [AUTO-FIX]: ${reason}。${autoFixAction(issue.name, issue.reason)}。${suggestion}`);
@@ -136,13 +141,21 @@ export function decideStopGate(input, options = {}) {
       (state.task?.acceptanceItems?.length && !productStatus(root, state.taskId, report.fingerprint).ready));
     const status = pending ? 'pending' : report.deliveryStatus;
     updateDeliveryStatus(root, issue ? 'handed_off' : status, identity);
-    if (issue) return allow();
+    if (issue) return artifactWarning ? warn() : allow();
+  }
+  // Only one rework key can consume the budget per turn.
+  if (artifactWarning) {
+    const active = input.stop_hook_active ?? input.stopHookActive;
+    if (active !== true && (state.exists ? bumpTaskReworkCounter(root,'artifact',maxRework,identity) : active === false)) {
+      return block(artifactWarning);
+    }
+    return warn();
   }
   clearTaskReworkCounter(root, identity);
-  recordTrace({ plugin: "craft-super-code", cmd: "stop-gate", host, outcome: "ok", durationMs: performance.now() - started, repoRoot: root, metrics: { decision: "allow" } }, { env });
+  recordTrace({ plugin: "craft-super-code", cmd: "stop-gate", sessionId: input?.session_id || input?.sessionId || input?.conversationId, host, outcome: "ok", durationMs: performance.now() - started, repoRoot: root, metrics: { decision: "allow" } }, { env });
   const advice = handleContextMonitor(input, { root, host, env, state, signal, stop: true });
   if (quality?.systemMessage) {
-    const message = [quality.systemMessage, advice?.systemMessage].filter(Boolean).join("\n");
+    const message = [quality?.systemMessage, advice?.systemMessage].filter(Boolean).join("\n");
     return isAntigravity ? { reason: message } : { ...allow(), ...advice, systemMessage: message };
   }
   return { ...allow(), ...advice };

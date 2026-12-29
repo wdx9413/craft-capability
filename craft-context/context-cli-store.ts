@@ -1,3 +1,4 @@
+import { suggestCases } from "./memory-quality.ts";
 /**
  * Unified lightweight CLI store for `craft-ctx`.
  *
@@ -378,6 +379,7 @@ export interface ContextUseInput {
 }
 
 export interface ContextUseResult {
+  readonly recallId?: string;
   readonly ok: boolean;
   readonly useId?: string;
   readonly entryId?: string;
@@ -421,6 +423,8 @@ export interface ContextFeedbackResult {
 }
 
 export interface SessionFeedbackResult {
+  readonly scoredUse?: string;
+  readonly scoredOutcome?: string;
   readonly ok: boolean;
   readonly skipped: boolean;
   readonly results: readonly { id: string; ok: boolean; demoted: boolean; paused?: boolean; skipped?: boolean; message: string }[];
@@ -2588,6 +2592,7 @@ export class CraftContextStore {
     return {
       ok: true,
       useId,
+      recallId: prior?.recallId ?? input.recallId ?? display?.recallId,
       entryId: found.entry.id,
       revision,
       taskId: input.taskId,
@@ -2995,7 +3000,7 @@ export class CraftContextStore {
     const verified = settled.filter(e=>e.verification && e.evidenceId && e.outcome !== 'unknown');
     const proof = new Set(verified.map(e=>e.useId));
     const unknownUses = uses.filter(e=>!proof.has(e.useId) && !checks.has(e.useId)).length;
-    return { scopes, states, unavailable, missingProvenance,
+    return { scopes, states, unavailable, missingProvenance, cases:suggestCases(events),
       splitIndexes:[path.join(os.homedir(),'.craft-context'),path.join(resolveCraftDataRoot(),'global')]
         .every(dir=>fs.existsSync(path.join(dir,'index.yaml'))), missingEvidence, projectScopedGlobal, expired, portable,
       storage: this.globalDir === path.join(os.homedir(),'.craft-context') ? 'legacy' : 'configured',
@@ -3338,7 +3343,8 @@ export class CraftContextStore {
 
     const skippedAll = results.every((r) => r.skipped === true);
     const ok = results.every((r) => r.ok);
-    return { ok, skipped: skippedAll, results, message: results.map((r) => r.message).join("\n") };
+    return { ok, skipped: skippedAll, results,
+      ...(ok && !skippedAll && { scoredUse:use.useId, scoredOutcome:outcome }), message: results.map((r) => r.message).join("\n") };
   }
 
   reviewPortable(summary: string, boundary: string, revised: string, confirmation: string, apply: boolean) {

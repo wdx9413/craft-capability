@@ -348,6 +348,9 @@ test("shipped Super Code hook generates a usable handoff outside the source tree
     cwd: root, env: fixtureEnv, input: JSON.stringify({ cwd: root, ...payload }), encoding: 'utf8',
   }));
   for (const host of ['codex', 'claude']) {
+    assert.equal(hook('stop-gate', { stop_hook_active:false,
+      last_assistant_message:'预计修改 2 行\n~~~sql\nUPDATE sample SET active=0 WHERE id IN (1,1);\n~~~'
+    }, ['--host',host]).decision, 'block');
     const session_id = host + '-fixture';
     for (let i = 0; i < 3; i++) assert.deepEqual(hook('context-monitor', { session_id, hook_event_name: 'PostCompact' }), {});
     const advice = hook('stop-gate', { session_id, context_usage_pct: 85 }, ['--host', host]);

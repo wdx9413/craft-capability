@@ -109,3 +109,8 @@ test('referenced test evidence must match before unlocking dependent work', () =
   assert.equal(step().next.status, 'unverified');
   assert.deepEqual(step().progress.waiting, ['c']);
 });
+
+test('new concepts and rerouting require a reuse and original entry check', () => {
+  assert.match(assess([{...a,goal:'新增规则库入口'}]).join(), /复用/);
+  assert.match(assess([{...a,goal:'跳转至后台'}]).join(), /原入口/);
+});

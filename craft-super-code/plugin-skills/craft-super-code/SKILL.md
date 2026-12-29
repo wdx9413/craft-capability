@@ -12,6 +12,14 @@
 
 召回仅作线索，先核实来源、范围、版本和反例。实际采用才运行 `craft-ctx use --task TASK --action ACTION --id ID --revision N`，在对应专项验证中传 `craft-verify --task-id TASK --ctx-use-id USE` 和真实测试命令，再执行 `craft-ctx feedback --from-verify --task TASK`。禁止把整批召回或无关绿测算成采用。交接时保留任务、采用编号和未核实事项，压力提醒按 craft-rollover 处理。收尾只提炼可复用且有证据的增量，按授权交给 craft-context。
 
+## 浏览器操作
+
+默认使用 ego-lite（ego-browser），遵循用户和项目明确的入口要求。先运行 `ego-browser skill`。CLI 受阻只回退 ego-browser MCP，不擅自换浏览器。复用当前任务空间和登录态，写后回读。按 references/checks.md 分别记录工具、登录、页面和业务结果。
+
+## 任务追踪
+
+受管任务按 references/checks.md 的受管任务追踪流程传播任务、会话、执行轮次与环境摘要。显式区分重试和跨端接续。出现关键取舍、纠正、验收及后续观察时登记可核验事实。缺少身份不补造，用户关闭追踪时不得重启。
+
 ## 核心纪律（自治滑块 · 最小改动 · 确定性背压）
 1. **按风险选自治与隔离**：
    - **低风险小改（≤2 文件且 ≤80 行、无安全/SQL/DDL/核心契约变更）**：直接实施并验证；须有同轮真实行为证据，文件少不自动免检。
@@ -30,3 +38,5 @@
 - 流程与隔离：`craft-classify.mjs`、`craft-worktree.mjs`、`craft-delivery.mjs`、`craft-handoff.mjs`、`craft-loop.mjs`（done 需 `--evidence` 或 `--verify-cmd`）
 - 验证与安全：`craft-verify.mjs`、`craft-coverage.mjs`、`craft-review.mjs`、`craft-security.mjs`、`craft-ddl-check.mjs`、`craft-trust.mjs digest`
 - 配套技能：`craft-clarify`、`craft-code-review`、`craft-security`、`craft-product-qa`、`craft-rollover`；参考 `references/`（`standards.md`、`selfverify.md`、`checks.md`、`lifecycle.md`、`branch-roles.md`）。Codex 首次安装后运行 `/hooks`。
+
+交付前逐项回查原目标和反例。可复制的批量 SQL 和命令先按 references/checks.md 用 craft-delivery check-artifact 与独立来源比对。已知错误直接修正。只汇报实质进展、风险、必要决定和结果，明确部署、实际生效与复验缺口。

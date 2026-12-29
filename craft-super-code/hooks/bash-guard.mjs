@@ -1138,17 +1138,17 @@ export function decide(input, options = {}) {
   const host = isAntigravity ? "antigravity" : (isCodex ? "codex" : undefined);
   if (!verdict) {
     log(`${toolName}: 命令安全，放行`);
-    recordTrace({ plugin: "craft-super-code", cmd: "bash-guard", host, outcome: "ok", durationMs: performance.now() - started, repoRoot: cwd, metrics: { decision: "allow", tool: toolName.toLowerCase() } }, { env });
+    recordTrace({ plugin: "craft-super-code", cmd: "bash-guard", sessionId: input?.session_id || input?.sessionId || input?.conversationId, host, outcome: "ok", durationMs: performance.now() - started, repoRoot: cwd, metrics: { decision: "allow", tool: toolName.toLowerCase() } }, { env });
     return allowPayload();
   }
   if (verdict.level === "ask" && mode === "deny-only") {
     log(`SC_BASH_GUARD=deny-only：ask 降级放行（${verdict.reason}）`);
-    recordTrace({ plugin: "craft-super-code", cmd: "bash-guard", host, outcome: "ok", durationMs: performance.now() - started, repoRoot: cwd, metrics: { decision: "allow_deny_only", tool: toolName.toLowerCase() } }, { env });
+    recordTrace({ plugin: "craft-super-code", cmd: "bash-guard", sessionId: input?.session_id || input?.sessionId || input?.conversationId, host, outcome: "ok", durationMs: performance.now() - started, repoRoot: cwd, metrics: { decision: "allow_deny_only", tool: toolName.toLowerCase() } }, { env });
     return allowPayload();
   }
   if (isCodex && verdict.level === "ask" && input.session_id &&
       confirmCommand({ cwd, command, reason: verdict.reason })) {
-    recordTrace({ plugin: "craft-super-code", cmd: "bash-guard", host, outcome: "ok",
+    recordTrace({ plugin: "craft-super-code", cmd: "bash-guard", sessionId: input?.session_id || input?.sessionId || input?.conversationId, host, outcome: "ok",
       durationMs: performance.now() - started, repoRoot: cwd, metrics: { decision: "confirmed_once" } }, { env });
     return allowPayload();
   }
@@ -1158,7 +1158,7 @@ export function decide(input, options = {}) {
   log(label);
   recordTrace({
     plugin: "craft-super-code",
-    cmd: "bash-guard",
+    cmd: "bash-guard", sessionId: input?.session_id || input?.sessionId || input?.conversationId,
     host,
     outcome: isCodex || verdict.level === "deny" ? "denied" : "asked",
     durationMs: performance.now() - started,

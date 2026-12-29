@@ -31,6 +31,12 @@ export function validateObservations(rows) {
   const seen = new Set();
   for (const row of rows) {
     if (row.result !== 'pass') continue;
+    const minimum = /^\[(L[0-5])\]/u.exec(row.item)?.[1];
+    if (minimum) {
+      requireInput(typeof row.level === 'string' && /^L[0-5]$/u.test(row.level) && row.level >= minimum,
+        '验收证据未达到原场景要求');
+      if (minimum >= 'L4') requireInput(!/未部署|未实测|待验证|尚未生效/u.test(row.observed), '实际验收尚未完成');
+    }
     const actual = normalize(row.observed);
     const proof = normalize(row.evidence);
     const key = JSON.stringify([actual, proof]);

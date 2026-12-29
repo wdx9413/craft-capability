@@ -274,6 +274,7 @@ export function runDataSecCli(args: readonly string[], raw: string, env: NodeJS.
         plugin: "craft-datasec",
         cmd: event,
         host: "antigravity",
+        sessionId: String(parsed.conversationId ?? ""),
         outcome: "ok",
         durationMs: performance.now() - started,
         repoRoot,
@@ -321,6 +322,7 @@ export function runDataSecCli(args: readonly string[], raw: string, env: NodeJS.
       host,
       outcome: "ok",
       repoRoot: repoRoot ?? process.cwd(),
+      sessionId: String(input.session_id ?? ""),
       durationMs: performance.now() - started,
       metrics: {
         session_hash: sessionMetric(repoRoot, input.session_id),

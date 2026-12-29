@@ -11,6 +11,7 @@
  */
 import { existsSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from "node:url";
+import { createHash } from 'node:crypto';
 import { recordTrace } from "craft-common-base/trace";
 import { wrapUntrustedBlock } from '../shared/untrusted.mjs';
 import { collectionPaused, automaticBlocks, CraftContextStore, fitUntrustedBlocks, storeRecallBlock, type ContextSearchResponse } from './context-cli-store.ts';
@@ -109,15 +110,16 @@ export function handleContextHookPayload(
   const hostBodyHashes = hits.filter((_, i) => fitted.indices.includes(notes.length + i)).map(hit => hostBodyHash(hit.body));
   const advised = Boolean(trial) && fitted.indices.includes(blocks.length - 1);
   const text = fitted.text ? prefix + fitted.text : '';
+  let recall: string | null = null;
   if (!readOnly && (displayed.length || hostBodyHashes.length || pointers.length)) {
     const storeBodyHashes = full.map(note=>hostBodyHash(note.body));
-    store.recordDisplayEvent({ query: prompt, items: displayed, pointers, hostBodyHashes, storeBodyHashes, taskId, sessionId, host,
+    recall = store.recordDisplayEvent({ query: prompt, items: displayed, pointers, hostBodyHashes, storeBodyHashes, taskId, sessionId, host,
       truncated: notes.length > displayed.length || hits.length > hostBodyHashes.length });
   }
   if (!readOnly) recordTrace({
-    plugin: 'craft-context', cmd: 'hook-recall', host, outcome: text ? 'ok' : 'skipped',
+    plugin: 'craft-context', cmd: 'hook-recall', host, sessionId, taskId:taskId ?? null, outcome: text ? 'ok' : 'skipped',
     durationMs: performance.now() - started, repoRoot: store.repoRoot,
-    metrics: { task_bound: Boolean(taskId), recall_stage: displayed.length || hostBodyHashes.length ? 'displayed' : pointers.length ? 'pointer' :
+    metrics: { ...(recall && {recall_ref:createHash('sha256').update(recall).digest('hex')}), task_bound: Boolean(taskId), recall_stage: displayed.length || hostBodyHashes.length ? 'displayed' : pointers.length ? 'pointer' :
         !res.globalAccessible ? 'unavailable' : res.items.length || hits.length ? 'filtered' : res.automaticReason ?? 'unknown',
       expansion_advice: advised, capture, hit_count: res.items.length, host_hit_count: hostBodyHashes.length,
       pointer_count: pointers.length, displayed_count: displayed.length, displayed_ids: displayed.map(d => d.id + '@r' + d.revision),

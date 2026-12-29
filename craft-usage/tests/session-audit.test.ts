@@ -201,3 +201,67 @@ test('read evidence uses UTF-8 responses, preserves changed content and excludes
     assert.match(formatSessionAudit(partial), /rate=unknown/u);
   }
 });
+
+test('review separates hosts, times, user intent and evidence without exposing session content', async t => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(),'session-'));
+  t.after(()=>fs.rmSync(tmp,{recursive:true,force:true}));
+  const timestamp = new Date(Date.now()-1000).toISOString();
+  const write = (name:string, rows:unknown[]) => {
+    const file=path.join(tmp,name+'.jsonl');
+    fs.writeFileSync(file,rows.map(r=>JSON.stringify(r)).join('\n')+'\n{');
+    return file;
+  };
+  const message = (role:string,text:string) => ({type:'response_item',timestamp,
+    payload:{type:'message',role,phase:'commentary',content:[{text}]}});
+  const c=write('codex',[message('user','为什么这样做 private-fixture'),message('assistant','正在检查'),
+    message('user','还没做完吗'),message('user','再增加一个入口'),
+    {...message('user','我说的是另一个'),timestamp:'2000-01-01T00:00:00Z'}]);
+  const l=write('claude',[{type:'user',message:{content:'我说的是另一个'},timestamp},
+    {type:'user',message:{content:[{type:'tool_result',content:'为什么'}]},timestamp}]);
+  const a=write('agy',[{type:'USER_INPUT',content:'<USER_REQUEST>在什么分支</USER_REQUEST>',created_at:timestamp},
+    {type:'ERROR_MESSAGE',created_at:timestamp}]);
+  const agent=write('agent',[{type:'session_meta',payload:{source:{subagent:{}}}},message('user','为什么')]);
+  const result=await runCraftUsage(['review','10',c,l,a,c,agent]);
+  assert.equal(result.exitCode,0);
+  assert.doesNotMatch(result.output,/fixture|为什么|session-/);
+  const report=JSON.parse(result.output);
+  assert.equal(report.hosts.codex.progress,1);
+  assert.equal(report.hosts.codex.users,3);
+  assert.equal(report.hosts.codex.explanation,1);
+  assert.equal(report.hosts.codex.scopeChange,1);
+  assert.equal(report.hosts.claude.correction,1);
+  assert.equal(report.hosts.claude.users,1);
+  assert.equal(report.hosts.antigravity.errors,1);
+  assert.equal(report.hosts.antigravity.boundary,1);
+  assert.equal(report.interruptions,null);
+  assert.equal(report.excludedAgents,1);
+  assert.equal(report.malformed,3);
+  for(const args of [['review','0',c],['review','1'],['review','1',tmp]]) assert.equal((await runCraftUsage(args)).exitCode,2);
+});
+
+test('review counts mirrored transcripts once and separates child work and missing time',async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'review-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const session=(id:string, name:string)=>{
+    const folder=path.join(dir,id,'.system_generated','logs');
+    fs.mkdirSync(folder,{recursive:true});
+    const file=path.join(folder,name+'.jsonl');
+    const created_at=new Date().toISOString();
+    const messages=['有必要吗？','好','普通反馈'].map(content=>({type:'USER_INPUT',created_at,content}));
+    const reply={type:'PLANNER_RESPONSE',created_at,content:'需要确认吗？'};
+    fs.writeFileSync(file,[...messages,reply,reply,{type:'USER_INPUT'},{}].map(r=>JSON.stringify(r)).join('\n'));
+    return file;
+  };
+  const parent=session('abc','transcript');
+  const children=path.join(dir,'abc','.system_generated','subagents');
+  fs.mkdirSync(children);
+  fs.writeFileSync(path.join(children,'def.json'),'{}');
+  const data=await runCraftUsage(['review','10',parent,session('abc','transcript_full'),session('def','transcript')]);
+  const report=JSON.parse(data.output);
+  assert.equal(report.excludedAgents,1);
+  assert.equal(report.missingTime,1);
+  assert.equal(report.hosts.antigravity.sessions,1);
+  assert.equal(report.hosts.antigravity.complexity,1);
+  assert.equal(report.hosts.antigravity.answers,2);
+  assert.equal(report.hosts.antigravity.repeatedQuestions,1);
+});

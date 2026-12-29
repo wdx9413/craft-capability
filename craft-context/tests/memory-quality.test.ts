@@ -307,3 +307,20 @@ test('experience and derived knowledge respect a half-open applicability window 
   assert.deepEqual(search(from + 60_000), []);
   assert.ok(store.explain(id, 'birch', { nowMs: from + 60_000 }).reasons.includes('expired'));
 });
+
+test('case suggestions bind action, task, revision, evidence and revocation', async () => {
+  const {suggestCases}=await import('../memory-quality.ts');
+  const base={entryId:'private-entry',revision:1,taskId:'task',at:'2026-01-01',useId:'use'};
+  const use={...base,type:'use' as const,eventId:'u',actionId:'compare'};
+  const fail={...base,type:'feedback' as const,eventId:'f',verification:'tests' as const,evidenceId:'test-run',outcome:'fail' as const};
+  const keep={...fail,eventId:'k',outcome:'hit' as const,evidenceId:'new-run'};
+  assert.equal(suggestCases([use,keep])[0].kind,'success');
+  const cases=suggestCases([use,fail,fail,keep]);
+  assert.notEqual(cases[0].source,suggestCases([use,keep])[0].source);
+  assert.equal(cases.length,1);
+  assert.equal(cases[0].kind,'regression');
+  assert.doesNotMatch(JSON.stringify(cases),/private-entry|test-run/);
+  assert.deepEqual(suggestCases([use,{...fail,revision:2},{...fail,verification:undefined},{...fail,taskId:'other'}]),[]);
+  assert.deepEqual(suggestCases([use,fail,{...base,type:'revoke',eventId:'r',revokedEventId:'u'}]),[]);
+  assert.equal(suggestCases([use,{...fail,outcome:'misleading',verification:undefined}])[0].kind,'counterexample');
+});

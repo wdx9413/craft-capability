@@ -142,3 +142,36 @@ Set SC_TASK_ID consistently for Slim, Context and Verify in one repository. `cra
 `craft-usage audit SESSION.jsonl --json` 的 readEvidence 汇总 read、read_file、readfile 请求。按调用标识关联响应，仅比较工具名和参数相同的相邻两次成功读取。返回文本摘要相同才将本次 UTF-8 字节计入 unchangedBytes。bytes 是可计量响应字节总数。请求不完整、调用标识重复、报错、空响应、截断或总量为零时，rate 为 null。只输出计数，不输出路径、参数、正文或内容摘要。
 
 这项统计无法识别 Shell 内的隐式读取或不同请求的局部重叠。将结果用于配对评测时，仅在 rate 可用、会话范围与本次尝试一致且未重复计量时填入 read_bytes 和 unchanged_reread_bytes。
+
+### 复盘已选择的会话
+
+运行 `node craft-usage/cli.ts review 10 SESSION.jsonl [...]`。按事件时间读取最近 10 小时，最多 512 文件、合计 512 MiB，限本机获准范围。选取每个会话一个完整日志，避免分片重复，同批提供 Antigravity 主会话便于排除子代理。缺时间、损坏行、排除的子代理分别统计。只输出计数和时间窗，不输出原文与路径。
+
+中文短语匹配是待复核的线索。相同问句只在单个日志内比较，进度消息单列。缺报告不能当成零打断或零漏报。禁止由此自动改偏好或提升经验等级。
+
+## 任务时间线与评测候选
+
+在获准查看本机插件运行统计的环境使用这些命令。它们读取当前用户的共享插件事件和当前工作目录的回退事件，不扫描原始会话。时间窗口为整数小时，范围 1 到 720。导出前切到仓库外的私有目录，使用仅本人可读的文件权限。以下文件名应为新文件。
+
+```sh
+umask 077
+craft-usage timeline 10 quality
+craft-usage timeline 10 > timeline.json
+craft-usage timeline 10 cases > cases.json
+craft-usage timeline 10 otel > plugin-spans.json
+```
+
+- quality 包含事件总数、已关联任务数（按事件计）、有轮次的事件数、按会话区间补充关联的事件数、轮次数、环境一致的轮次数、跨插件轮次数、计量及费用完整的轮次数和完整观察链路数。重复、不可读与损坏按读取文件统计，无法确定时间的坏行不能归入精确时间窗。缺测不能视为零成本或成功。显式归属和区间归属都只用于诊断。
+- timeline.json 可在 Workbench 评测面板的「任务时间线」导入。任务哈希与执行轮次组成一组。未区分轮次的旧事件仍可查看，但不进入效果漏斗或完整链路。相同展示摘要、采用摘要与成功反馈用于核对记忆使用。计数单位不同，不能直接当作转化率。相同执行中重复登记计量会使该项显示缺测。
+- cases.json 可直接传给 Eval 的 delivery-study improve。候选来源是事件、任务、执行轮次和问题类别的联合摘要。在 timeline.json 的 rows 中按 candidate 回查。需先核对任务和预期再构造正反例与独立样本。缺测、损坏或冲突需先查原因。失败反馈、未关联采用的反馈不生成误导反例。未绑定运行的旧事件不能追溯补造训练样本。
+- otel 只向标准输出写本地 OTLP JSON，包含已绑定任务且有跨度标识的插件操作。使用事件记录时间作为结束时间，耗时反推开始时间。已有请求级导出仍用 craft-usage otel。通过 CRAFT_TRACEPARENT 传递标准的 00 格式父上下文，无父上下文时保留独立跨度。插件和模型请求没有共同上下文时不能假定它们有父子关系。
+
+任务开始、关键取舍和结束按 Super Code 的 references/checks.md 登记。环境摘要只反映调用者提供的六项信息。不同工作树通过明确的 CRAFT_TASK_GROUP 和相同 SC_TASK_ID 关联，跨端保留真实宿主、会话及其各自的环境。重试必须更换 CRAFT_RUN_ID。已结束的轮次拒绝后续事件，冲突区间不再推断归属。无运行标识时保留缺测。总事件包括未受管的独立操作，不能直接作为合规率分母。
+
+查看完整链路需要同一轮次和一致的非空环境摘要。验证、验收、部署、运行、原问题复验和后续观察应指向同一份产物，四次观察目标相同、结果为通过且顺序完整。重新验证或重新部署使旧的下游结果失效。链路仅为运行记录，不签发验收凭据。
+
+### 浏览器验收
+
+`craft-usage timeline 10 quality` 的 browser 仅统计登记的有效观测。observed 包含六种互斥结果，分别是工具阻塞 toolBlocked、需要登录 loginRequired、页面未就绪 pageUnavailable、结果未确认 unconfirmed、回读匹配 matched 和回读不符 mismatch。fallback 与 reused 是通道和认证的独立计数，可与结果重叠。未知耗时不按零毫秒计，OTLP 用 craft.timing=observation 表示瞬时记录。
+
+登记方式见 Super Code 的 references/checks.md。无登记不能推断浏览器未使用。仅绑定任务和执行轮次的实际回读不符生成 browser-mismatch 回归候选。无效枚举或矛盾结果计入异常。来源由操作者声明，不能替代原页面证据和独立验收。
