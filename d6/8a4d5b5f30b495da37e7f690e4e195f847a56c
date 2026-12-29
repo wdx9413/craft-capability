@@ -1,0 +1,25 @@
+craft-super-code/plugin-skills/craft-rollover/SKILL.md
+  s_3d9d8c0811abd1::t_7197a91d11a431 30-35
+craft-super-code/README.md
+  s_3d9d8c0811abd1::t_0d9e30ca98e690 102-108
+craft-context/README.md
+  s_3d9d8c0811abd1::t_e19acca31ab0b4 45-64
+craft-usage/README.md
+  s_3d9d8c0811abd1::t_ae62cc5dcb5083 5-8,11-12
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.10",
+  "base_commit_sha": "d68a4d5b5f30b495da37e7f690e4e195f847a56c",
+  "prompts": {},
+  "sessions": {
+    "s_3d9d8c0811abd1": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2bfb4-0e67-7352-8f1f-406a456adf08",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "weidongxuan <weidongxuan@didiglobal.com>"
+    }
+  }
+}
