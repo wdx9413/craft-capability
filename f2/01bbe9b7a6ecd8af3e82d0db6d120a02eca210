@@ -1,0 +1,19 @@
+package.json
+  s_6d4a148ee65d2e::t_795018c3f6e5a5 3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.10",
+  "base_commit_sha": "f201bbe9b7a6ecd8af3e82d0db6d120a02eca210",
+  "prompts": {},
+  "sessions": {
+    "s_6d4a148ee65d2e": {
+      "agent_id": {
+        "tool": "antigravity",
+        "id": "b9b02824-6098-41ba-8c15-2155c6a1a377",
+        "model": "gemini-4-neon-high"
+      },
+      "human_author": "weidongxuan <weidongxuan@didiglobal.com>"
+    }
+  }
+}
