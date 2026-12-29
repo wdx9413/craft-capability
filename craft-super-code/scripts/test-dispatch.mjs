@@ -143,7 +143,7 @@ test('delivery runs selected local analyses, records observations and leaves tes
   assert.equal(mapped.analysis.experiment.status, 'absent');
   assert.ok(mapped.impact.business.focus.used > 0);
   assert.doesNotMatch(JSON.stringify(mapped), /privateMarker/u);
-  const traces = fs.readdirSync(env.CRAFT_TRACE_DIR).flatMap((file) =>
+  const traces = fs.readdirSync(env.CRAFT_TRACE_DIR).filter((file) => file.endsWith('.jsonl')).sort().flatMap((file) =>
     fs.readFileSync(path.join(env.CRAFT_TRACE_DIR, file), 'utf8').trim().split('\n').map(JSON.parse));
   assert.deepEqual(traces.at(-1).metrics.local_analyses, mapped.analysis.performed);
   const disabled = invoke('run', { CRAFT_TASK_PROVIDERS: JSON.stringify({ usage: false, impact: false, recall: false }) });
