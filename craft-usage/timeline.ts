@@ -29,27 +29,43 @@ function project(e:TraceEvent) {
     recall:hex(m.recall_ref),use:hex(m.use_ref),decision,
     stage:tag(m.stage,[...stages,'configuration','migration','merge','push']),target:hex(m.target_ref),
     result:tag(m.result,['pass','fail','blocked','unknown','paused','not-run']),
-    feedback:tag(m.feedback_outcome,['hit','fail','misleading','unknown']),
+    fromVerify:m.from_verify===true, feedback:tag(m.feedback_outcome,['hit','fail','misleading','unknown']),
     cost:typeof m.cost_usd==='number' && Number.isFinite(m.cost_usd) && m.cost_usd>=0 ? m.cost_usd : null,
     tokens:typeof m.measured_tokens==='number' && Number.isSafeInteger(m.measured_tokens) && m.measured_tokens>=0 ? m.measured_tokens : null};
 }
 type Row=ReturnType<typeof project>;
 
+// The same managed task may resume on another host. Only exact evidence
+// references within that task and goal can span runs.
+function learningCounts(rows:Row[]) {
+  const displayed=new Set<string>(), adopted=new Set<string>(), verified=new Set<string>();
+  const feedback=new Set<string>(), settled=new Set<string>(), misleading=new Set<string>();
+  for(const row of rows) {
+    const ok=row.outcome==='ok', context=row.plugin==='craft-context';
+    if(context && ok && (row.cmd==='hook-recall'||row.cmd==='search') && row.shown && row.recall)
+      displayed.add(row.recall);
+    if(!row.use) continue;
+    if(context && ok && row.cmd==='use' && row.recall && displayed.has(row.recall)) adopted.add(row.use);
+    if(!adopted.has(row.use)) continue;
+    if(row.plugin==='craft-super-code' && row.cmd==='verify' && ok) verified.add(row.use);
+    if(context && row.cmd==='feedback' && row.feedback && (ok || row.outcome==='stale')) {
+      feedback.add(row.use);
+      if(row.feedback==='misleading') misleading.add(row.use);
+      if(ok && row.fromVerify && row.feedback==='hit' && verified.has(row.use)) settled.add(row.use);
+    }
+  }
+  return {displayed:displayed.size,adopted:adopted.size,verified:verified.size,feedback:feedback.size,
+    settled:settled.size,misleading:misleading.size};
+}
+
 function summarize(task:string,run:string|null,rows:Row[]) {
-  const displayed=new Set<string>(), adopted=new Set<string>(), verified=new Set<string>(), feedback=new Set<string>();
   const observed = new Map<string,Row>();
   let accepted:string|null=null;
   let tested:string|null=null;
   for(const row of rows) {
     const ok=row.outcome==='ok';
-    if (row.plugin==='craft-context' && ok) {
-      if(row.cmd==='hook-recall' && row.shown && row.recall) displayed.add(row.recall);
-      if(row.cmd==='use' && row.recall && displayed.has(row.recall) && row.use) adopted.add(row.use);
-      if(row.cmd==='feedback' && row.use && adopted.has(row.use) && row.feedback) feedback.add(row.use);
-    }
     if(row.plugin!=='craft-super-code') continue;
     if(row.cmd==='verify') {
-      if(ok && row.use && adopted.has(row.use)) verified.add(row.use);
       tested=ok ? row.artifact : null;
     }
     if(['map','retire','classify'].includes(row.cmd)) tested=null;
@@ -66,7 +82,8 @@ function summarize(task:string,run:string|null,rows:Row[]) {
   }
   const environments=new Set(rows.filter(r=>r.cmd!=='trace-end').map(r=>r.environment));
   const stable=Boolean(run && environments.size===1 && !environments.has(null));
-  const funnel=run ? {displayed:displayed.size,adopted:adopted.size,verified:verified.size,feedback:feedback.size} : null;
+  const {displayed,adopted,verified,feedback}=learningCounts(rows);
+  const funnel=run ? {displayed,adopted,verified,feedback} : null;
   const metered=rows.filter(r=>r.cmd==='measure' && r.plugin==='craft-super-code');
   return {task,run,stable,funnel,plugins:new Set(rows.map(r=>r.plugin).filter(Boolean)).size,
     costUsd:run && metered.length===1 ? metered[0]!.cost : null,
@@ -84,6 +101,7 @@ export function timeline(hours:number,env:NodeJS.ProcessEnv,nowMs=Date.now()) {
   const closed=new Set<string>();
   const intervals=new Map<string,{task:string;run:string;until:number;environment:string;traceId:string}>();
   const groups=new Map<string,Row[]>();
+  const work=new Map<string,{task:string;goal:string|null;runs:Set<string>;rows:Row[]}>();
   const uses=new Set<string>();
   const cases=new Map<string,{source:string;kind:string;reason:string}>();
   let attributed=0,bound=0, conflicts=0,withRun=0, sessionOnly=0;
@@ -131,15 +149,26 @@ export function timeline(hours:number,env:NodeJS.ProcessEnv,nowMs=Date.now()) {
       if(e.link?.session) sessionOnly++;
       continue;
     }
-    bound++;
-    if(run) withRun++;
     const key=task+(run??'');
     const rows=groups.get(key)??[];
+    if(run && rows.length && rows[0]!.goal!==row.goal) {
+      conflicts++;
+      continue;
+    }
+    bound++;
+    if(run) withRun++;
     rows.push(row);
     groups.set(key,rows);
-    if(row.plugin==='craft-context' && row.cmd==='use' && row.outcome==='ok' && row.use) uses.add(key+row.use);
+    const identity=task+(row.goal ? 'goal'+row.goal : 'run'+run);
+    if(run) {
+      const item=work.get(identity)??{task,goal:row.goal,runs:new Set<string>(),rows:[] as Row[]};
+      item.runs.add(run);
+      item.rows.push(row);
+      work.set(identity,item);
+    }
+    if(run && row.plugin==='craft-context' && row.cmd==='use' && row.outcome==='ok' && row.use) uses.add(identity+row.use);
     const misleading=row.plugin==='craft-context' && row.cmd==='feedback' && row.feedback==='misleading'
-      && (row.outcome==='ok' || row.outcome==='stale') && row.use && uses.has(key+row.use);
+      && (row.outcome==='ok' || row.outcome==='stale') && row.use && uses.has(identity+row.use);
     const delivery=row.plugin==='craft-super-code';
     const mismatch=row.browser?.readback==='mismatch' && row.outcome==='fail';
     const reason=mismatch ? 'browser-mismatch' : misleading ? 'misleading' : delivery && row.decision?.reason==='correction' && row.outcome==='ok' ? 'correction':
@@ -159,11 +188,18 @@ export function timeline(hours:number,env:NodeJS.ProcessEnv,nowMs=Date.now()) {
     pageUnavailable:observations.filter(o=>o.readback==='page-unavailable').length,
     unconfirmed:observations.filter(o=>o.readback==='unconfirmed').length,
     matched:observations.filter(o=>o.readback==='matched').length};
-  const quality={browser,runs:measured.length,stable:measured.filter(r=>r.stable).length,
+  const learning=learningCounts([]);
+  const goals=[];
+  for(const {task,goal,runs,rows} of work.values()) {
+    const counts=learningCounts(rows);
+    for(const key of Object.keys(counts) as (keyof typeof counts)[]) learning[key]+=counts[key];
+    if(goal) goals.push({goal,task,runs:runs.size,...counts});
+  }
+  const quality={learning,browser,runs:measured.length,stable:measured.filter(r=>r.stable).length,
     billed:measured.filter(r=>r.costUsd!==null).length,metered:measured.filter(r=>r.measuredTokens!==null).length,
     ...diagnostics,total:events.length,bound,attributed,withRun,sessionOnly,conflicts,
     multiPlugin:runs.filter(r=>r.run && r.plugins>1).length,chains:runs.filter(r=>r.chainObserved).length};
-  return {format:'craft.timeline',from,to:nowMs,quality,runs,cases:[...cases.values()],
+  return {format:'craft.timeline',from,to:nowMs,quality,runs,goals,cases:[...cases.values()],
     events:{truncatedLog:Boolean(conflicts || diagnostics.malformed || diagnostics.unavailable)},advisory:true};
 }
 

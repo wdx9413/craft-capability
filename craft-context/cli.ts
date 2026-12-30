@@ -35,7 +35,7 @@ import { createHash } from "node:crypto";
 import { recordTrace } from "craft-common-base/trace";
 import {
   CraftContextStore,
-  formatSearchResults,
+  formatSearchResults, storeRecallBlock,
   type ContextFeedbackOutcome,
   type ContextMember,
   type ContextRelation,
@@ -361,22 +361,27 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
     });
     const hostHits = searchHostKnowledge(query, { cwd: root, currentHost: hostFilter || undefined, limit: limit ?? 3, excludeBodies: res.items.map(i => i.body) });
     const historyHits = includeHistory ? searchSessionArchives(query, { cwd: root, limit: limit ?? 5, allProjects }) : [];
+    const display = !json && res.items.length ? fitUntrustedBlocks(res.items.map(storeRecallBlock), 20_000) : null;
+    const displayed = display?.fitted ?? res.items.length;
     const output = json
       ? JSON.stringify({ ...res, ...(hostHits.length ? { hostKnowledge: hostHits } : {}), ...(includeHistory ? { sessionArchives: historyHits } : {}) }, null, 2)
       : [
           semantic ? ['retrieval_mode=' + res.retrieval_mode, res.semanticFallbackReason].filter(Boolean).join(' ') : '',
-          formatSearchResults(res),
+          display?.text ?? formatSearchResults(res),
           formatHostRecallDocument(hostHits),
           fitUntrustedBlocks(historyHits.map(a => wrapUntrustedBlock(a.title.replace(/\s+/gu, ' '), a.excerpt,
             { id: a.id, source: a.sourceHost + '/archive', score: a.score })), 20_000).text,
         ].filter(Boolean).join("\n");
     if (!readOnly) recordTrace({
       plugin: "craft-context",
-      cmd: "search",
+      cmd: "search", taskId,
       outcome: "ok",
       durationMs: performance.now() - started,
       repoRoot: root,
       metrics: { ...taskMetric,
+        // A search receipt covers all hits. A partial display cannot prove which hit was used.
+        displayed_count: displayed,
+        ...(res.recallId && displayed===res.items.length && {recall_ref:ref(res.recallId)}),
         hit_count: res.items.length,
         top_score: res.items[0]?.score ?? 0,
 

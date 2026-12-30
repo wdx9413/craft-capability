@@ -173,3 +173,28 @@ test('contradictory browser evidence is excluded from both metrics and regressio
   assert.equal(report.cases.length,0);
   assert.equal(report.events.truncatedLog,true);
 });
+
+test('goal joins linked adoptions across hosts once, never across tasks or other goals',t=>{
+  const {emit,read}=fixture(t);
+  const start={CRAFT_GOAL_ID:'private-goal'};
+  const resume={...start,CRAFT_RUN_ID:'second',CRAFT_TRACE_HOST:'claude'};
+  const recall_ref='a'.repeat(64),use_ref='b'.repeat(64);
+  emit('search',{recall_ref,displayed_count:1},'ok','craft-context',start);
+  emit('use',{recall_ref,use_ref},'ok','craft-context',start);
+  for(const other of [{SC_TASK_ID:'foreign'},{CRAFT_GOAL_ID:'unrelated',CRAFT_RUN_ID:'other'},{CRAFT_RUN_ID:''}])
+    emit('verify',{use_ref},'ok','craft-super-code',{...resume,...other});
+  emit('verify',{use_ref},'ok','craft-super-code',{CRAFT_GOAL_ID:'different'});
+  const partial=read();
+  assert.equal(partial.quality.learning.verified,0);
+  assert.equal(partial.runs[0]!.funnel!.verified,0);
+  assert.ok(partial.quality.conflicts>0);
+  for(const CRAFT_TRACE_HOST of ['claude','antigravity'])
+    emit('verify',{use_ref},'ok','craft-super-code',{...resume,CRAFT_TRACE_HOST});
+  emit('feedback',{use_ref,feedback_outcome:'hit',from_verify:true},'ok','craft-context',resume);
+  emit('feedback',{use_ref,feedback_outcome:'misleading'},'stale','craft-context',resume);
+  const report=read();
+  assert.deepEqual(report.quality.learning,{displayed:1,adopted:1,verified:1,feedback:1,settled:1,misleading:1});
+  assert.equal(report.goals.find(g=>g.adopted)?.runs,2);
+  assert.equal(report.cases[0]?.reason,'misleading');
+  assert.doesNotMatch(JSON.stringify(report),/private-/);
+});

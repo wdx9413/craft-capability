@@ -62,7 +62,15 @@ test('Stop and the next prompt settle overwritten recoveries and distinct adopti
     sections:{conclusion:summary,boundary:'本地',verification:'断言'},confirmedByUser:true,tags:[],forceNew:true
   }).entry!.id)];
   const task='check';
-  const uses = ids.map(id=>store.use({id,actionId:'retest',taskId:task}).useId!);
+  Object.assign(process.env,{CRAFT_GOAL_ID:'shared-work',CRAFT_RUN_ID:'first',CRAFT_TRACE_HOST:'codex',
+    CRAFT_TRACE_DIR:path.join(home,'traces')});
+  const cli=(...args:string[])=>runCraftCtx([...args,'--task',task,'--global-dir',globalDir,'--json'],root);
+  const search=cli('search','边界输入验证');
+  const adoption=cli('use','--id',ids[1]!,'--action','retest','--recall-id',JSON.parse(search.output).recallId);
+  assert.equal(adoption.exitCode,0,adoption.output);
+  const uses = ids.map((id,index)=>index===1 ? JSON.parse(adoption.output).useId as string
+    : store.use({id,actionId:'retest',taskId:task}).useId!);
+  Object.assign(process.env,{CRAFT_RUN_ID:'second',CRAFT_TRACE_HOST:'claude'});
   change('x + x');
   for (const use of uses) verify(task,0,use);
   const manual = runCraftCtx(['feedback','--task',task,'--from-verify','--json','--global-dir',globalDir],root);
@@ -79,6 +87,10 @@ test('Stop and the next prompt settle overwritten recoveries and distinct adopti
   assert.equal(store.show(recovered.id).entry?.trustState,'active');
   const scores = readTraces({repoRoot:root,days:1}).filter(e=>e.cmd==='feedback' && e.metrics.feedback_outcome==='hit');
   assert.deepEqual(scores.map(e=>e.metrics.use_ref).sort(),uses.map(id=>createHash('sha256').update(id).digest('hex')).sort());
+  const usage=path.resolve(import.meta.dirname,'../../craft-usage/cli.ts');
+  const report=JSON.parse(execFileSync(process.execPath,[usage,'timeline','1'],{cwd:root,encoding:'utf8'}));
+  assert.equal(report.quality.learning.settled,1,JSON.stringify(report.quality));
+  assert.equal(report.goals.find((row:{settled:number})=>row.settled)?.runs,2);
   process.env.CRAFT_CTX_PRIVATE_DIRS=root;
   const draft = path.join(store.runtimeTmpDir(),'ctx-drafts.jsonl');
   const before=fs.readFileSync(draft,'utf8');
@@ -225,4 +237,44 @@ test('the bounded task queue retries interruptions and rejects unrelated or unsa
   fs.unlinkSync(file);
   fs.symlinkSync('ignored',file);
   assert.throws(()=>rememberVerification(dir,row),/Invalid verification queue/);
+});
+
+test('CLI search and adoption retain their hashed evidence across handoff',t=>{
+  const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'context-link-')));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  isolateRecovery(t,root);
+  Object.assign(process.env,{HOME:root,CRAFT_TRACE:'on',CRAFT_TRACE_DIR:path.join(root,'traces'),
+    CRAFT_GOAL_ID:'work',CRAFT_RUN_ID:'first',CRAFT_TRACE_HOST:'codex'});
+  execFileSync('git',['init','-q',root]);
+  const globalDir=path.join(root,'global');
+  const store=new CraftContextStore(root,{globalDir});
+  const id=store.upsert({member:'knowledge',concept:'rule',scopeTier:'local',scopeTag:store.defaultRepoScope,
+    summary:'kestrel',verified:true,sections:{conclusion:'kestrel',boundary:'local',verification:'check'},
+    confirmedByUser:true,tags:[]}).entry!.id;
+  const cli=(...args:string[])=>runCraftCtx([...args,'--json','--global-dir',globalDir],root);
+  const search=cli('search','kestrel','--task','link');
+  const recall=JSON.parse(search.output).recallId;
+  assert.ok(recall);
+  const use=(task:string)=>cli('use','--action','check','--task',task,'--id',id,'--recall-id',recall);
+  assert.equal(use('wrong').exitCode,1);
+  assert.equal(use('link').exitCode,0);
+  cli('search','kestrel','--task','link','--read-only');
+  const rows=readTraces({repoRoot:root,days:1}).filter(e=>e.outcome==='ok'&&['search','use'].includes(e.cmd));
+  assert.equal(rows.length,2);
+  assert.equal(rows[0]!.metrics.recall_ref,createHash('sha256').update(recall).digest('hex'));
+  assert.equal(rows[0]!.metrics.displayed_count,1);
+  assert.equal(rows[0]!.metrics.recall_ref,rows[1]!.metrics.recall_ref);
+  assert.ok(rows[0]!.link?.goal && rows[0]!.link.run);
+  // Simulate imported entries that exceed the combined display budget. Local upserts intentionally limit note length.
+  const example=store.search('kestrel',{taskId:'link'});
+  t.mock.method(CraftContextStore.prototype,'search',()=>({...example,
+    items:Array.from({length:5},(_,i)=>({...example.items[0]!,body:('quartz'+i+' ').repeat(600)}))}));
+  const text=runCraftCtx(['search','quartz','--task','link','--global-dir',globalDir],root);
+  assert.equal(text.exitCode,0);
+  assert.match(text.output,/quartz3/);
+  assert.doesNotMatch(text.output,/quartz4/);
+  const last=readTraces({repoRoot:root,days:1}).filter(e=>e.cmd==='search').at(-1)!;
+  assert.equal(last.metrics.hit_count,5);
+  assert.equal(last.metrics.displayed_count,4);
+  assert.equal(last.metrics.recall_ref,undefined);
 });
