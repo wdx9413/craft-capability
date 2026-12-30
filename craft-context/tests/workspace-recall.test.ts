@@ -281,3 +281,28 @@ test('automatic and manual retrieval keep the current folder inside the verified
   assert.match(JSON.stringify(handleContextHookPayload({ cwd: sub, prompt: query, sessionId: 'cc' }, undefined, 'claude')), /folder reminder/);
   assert.equal(store.pipeline().events.displays, 2);
 });
+
+test('CRAFT_WORKBENCH_TASK_ID stays decoupled from SC_TASK_ID across codex, claude, and antigravity hooks', (t) => {
+  const { root, store } = workspaceFixture(t);
+  const prevWorkbench = process.env.CRAFT_WORKBENCH_TASK_ID;
+  const prevTask = process.env.SC_TASK_ID;
+  const prevSession = process.env.SC_SESSION_ID;
+  t.after(() => {
+    if (prevWorkbench === undefined) delete process.env.CRAFT_WORKBENCH_TASK_ID; else process.env.CRAFT_WORKBENCH_TASK_ID = prevWorkbench;
+    if (prevTask === undefined) delete process.env.SC_TASK_ID; else process.env.SC_TASK_ID = prevTask;
+    if (prevSession === undefined) delete process.env.SC_SESSION_ID; else process.env.SC_SESSION_ID = prevSession;
+  });
+  delete process.env.SC_TASK_ID;
+  delete process.env.SC_SESSION_ID;
+  process.env.CRAFT_WORKBENCH_TASK_ID = 'wb-work-uuid-1234';
+  // Without SC_TASK_ID pollution, Workbench-launched sessions bind cleanly across all three hosts.
+  for (const host of ['codex', 'claude', 'antigravity'] as const) {
+    assert.deepEqual(store.hookBinding(`sess-${host}`, host), { task: undefined, capture: true });
+  }
+  // A foreign SC_TASK_ID without a matching SC_SESSION_ID is still rejected.
+  process.env.SC_TASK_ID = 'wb-work-uuid-1234';
+  for (const host of ['codex', 'claude', 'antigravity'] as const) {
+    assert.deepEqual(store.hookBinding(`sess-${host}`, host), { task: undefined, capture: false });
+  }
+  assert.equal(store.repoRoot, root);
+});
