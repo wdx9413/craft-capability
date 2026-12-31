@@ -1,0 +1,19 @@
+craft-context/tests/index-provider-and-boundaries.test.ts
+  s_a9dab985d971eb::t_c291822cb2b0d2 201
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.10",
+  "base_commit_sha": "4ca395a7c9094b31d8633e3665054d73fd2d8373",
+  "prompts": {},
+  "sessions": {
+    "s_a9dab985d971eb": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c85c-5b9b-72c1-b64a-86ac92404ab7",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "weidongxuan <weidongxuan@didiglobal.com>"
+    }
+  }
+}
