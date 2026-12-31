@@ -616,6 +616,14 @@ function portableText(summary: string, body: string) {
     && !text.includes('[' + TOKEN_PREFIX) && !/\[REDACTED(?:_|\])/u.test(text) && sanitizeNoteText(text) === text;
 }
 
+// The CLI resolves the project root, while a host may preserve a path such
+// as /var on macOS. Keep the recorded path and compare existing directories.
+function sameWorktree(root: string, value: string): boolean {
+  const resolved = path.resolve(root, value);
+  if (resolved === root) return true;
+  try { return fs.realpathSync(resolved) === fs.realpathSync(root); } catch { return false; }
+}
+
 function sourceDigest(root: string, target: string): string | undefined {
   try {
     const base = fs.realpathSync(root);
@@ -1930,7 +1938,7 @@ export class CraftContextStore {
       (!e.scopeTag.startsWith('device/') || tags.has(e.scopeTag.toLowerCase())) &&
       e.scopeTier !== 'global' && !e.memoryTask &&
       !['archive','hide'].includes(hidden.get(e.id+'@'+e.revision) || '') &&
-      (!e.worktreePath || path.resolve(this.repoRoot,e.worktreePath) === this.repoRoot);
+      (!e.worktreePath || sameWorktree(this.repoRoot, e.worktreePath));
     });
     const check = this.sourceCheck(local);
     const prefix = path.resolve(this.repoRoot, target || '.');
@@ -1967,7 +1975,7 @@ export class CraftContextStore {
       if (checked.has(entry.id)) return checked.get(entry.id)!;
       checked.set(entry.id, entry.id);
       if (entry.worktreePath
-          && path.resolve(this.repoRoot, entry.worktreePath) !== this.repoRoot) return entry.id;
+          && !sameWorktree(this.repoRoot, entry.worktreePath)) return entry.id;
       if (entry.sourceDigest && entry.targetPath
           && sourceDigest(this.repoRoot, entry.targetPath) !== entry.sourceDigest) return entry.id;
       for (const relation of entry.relations ?? []) {
@@ -2175,7 +2183,7 @@ export class CraftContextStore {
       readOnly: Boolean(options.automatic),
     });
     const entries = active.filter((entry) => (!entry.worktreePath
-      || path.resolve(this.repoRoot, entry.worktreePath) === this.repoRoot)
+      || sameWorktree(this.repoRoot, entry.worktreePath))
       && (!entry.scopeTag.startsWith('device/') || activeScopeTags.has(entry.scopeTag.toLowerCase()))
       && (!entry.memoryTask || entry.memoryTask === options.taskId)
       && !timeBlock(entry, nowMs));
@@ -4528,7 +4536,7 @@ export class CraftContextStore {
         seenSummaryKeys.add(summaryKey);
 
         const inWorktree = !entry.worktreePath
-          || path.resolve(this.repoRoot, entry.worktreePath) === this.repoRoot;
+          || sameWorktree(this.repoRoot, entry.worktreePath);
         if (!candidate && inWorktree && tier !== 'global' && entry.targetPath) {
           const absTarget = path.resolve(this.repoRoot, entry.targetPath);
           const relCheck = path.relative(this.repoRoot, absTarget);
@@ -4771,6 +4779,7 @@ export class CraftContextStore {
     const inputs = [...(this.sharedTasks ? [this.sharedTasks] : []), this.inputPath('diagnose-ledger.json', taskId),
       this.inputPath('ctx-drafts.jsonl', taskId, true), this.inputPath('ctx-corrections.jsonl', taskId, true),
       ...(handoff ? [handoff] : [])];
+    const queueIndex = inputs.length;
     if (taskId) inputs.push(path.join(target,VERIFICATION_QUEUE), this.inputPath('verify-last.json', taskId));
     const files = inputs.map(file => fs.lstatSync(file, { throwIfNoEntry: false }));
     if (!files.some(Boolean)) return 'empty';
@@ -4785,14 +4794,20 @@ export class CraftContextStore {
 
     // A workspace-wide distillation timestamp can hide another task's older receipt.
     const cursor = path.join(target, 'ctx-capture.json');
-    const key = hashNormalizedText(JSON.stringify([process.env.CRAFT_CTX_AUTO_PROMOTE, inputs,
+    const fingerprint = () => hashNormalizedText(JSON.stringify([process.env.CRAFT_CTX_AUTO_PROMOTE, inputs,
       files.map(f => f && [f.ino, f.size, f.ctimeMs, f.mtimeMs])]));
+    const key = fingerprint();
     const stat = fs.lstatSync(cursor, { throwIfNoEntry: false });
     if (stat?.isFile() && stat.size < 256 && fs.readFileSync(cursor, 'utf8') === JSON.stringify(key)
         && fs.existsSync(this.distillStatePath())) return 'unchanged';
     return this.withWriter(() => {
       const trial = this.learn(taskId);
-      atomicWriteFileSync(cursor, JSON.stringify(key));
+      // Acknowledgement removes a drained queue. Never checkpoint new receipts
+      // or other files that a producer may have changed while we were learning.
+      if (taskId && files[queueIndex] && !fs.lstatSync(inputs[queueIndex], { throwIfNoEntry: false })) {
+        files[queueIndex] = undefined;
+      }
+      atomicWriteFileSync(cursor, JSON.stringify(fingerprint()));
       return trial ? 'trial' : 'processed';
     });
   }

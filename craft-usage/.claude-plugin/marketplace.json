@@ -9,8 +9,8 @@
       "name": "craft-usage",
       "source": "./",
       "description": "Read-only token usage, cost estimation, and plugin trace health CLI (craft-usage) across Claude Code, Codex, and Google Antigravity.",
-      "version": "0.53.0"
+      "version": "0.54.0"
     }
   ],
-  "version": "0.53.0"
+  "version": "0.54.0"
 }

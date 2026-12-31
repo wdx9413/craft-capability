@@ -6,7 +6,7 @@
 
 | 插件 | 入口 | 用途 |
 | --- | --- | --- |
-| craft-context | craft-ctx | 跨端记忆总线（`Knowledge` 热知识、`SessionArchive` 冷档案、`EnvProfile` 本机环境）与 `sync-hosts` / `env` |
+| craft-context | craft-ctx | 统一管理记忆、知识、经验和档案，核对来源、修订和采用反馈。宿主同步和本机环境用 `sync-hosts` / `env` |
 | craft-super-code | craft-classify、craft-verify、craft-coverage、craft-review、craft-worktree、craft-handoff | 默认增量验证、本机环境自学习、多模块覆盖率合并、一步工作树、安全/DDL 门禁与反过度设计澄清 |
 | craft-codebase | craft-cb | 符号级切片、依赖、调用影响面与热点扫描（索引隔离于 `~/.craft_data/`） |
 | craft-slim | craft-slim | 命令输出脱水压缩，保留关键错误与退出码（原文缓存隔离于 `~/.craft_data/`） |

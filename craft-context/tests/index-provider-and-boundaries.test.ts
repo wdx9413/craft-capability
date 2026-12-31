@@ -198,6 +198,7 @@ test('personal recall filters trials, expired and malformed notes before ranking
   for (const [key,due,status] of [
     ['current',null,'~~~md\n状态：待验证\n~~~\n状态：已验证\n状态：待验证'],
     ['comma',null,'状态：待验证，仍需复核'],['code',null,'状态：`待验证`'],
+    ['list',null,'- **状态**：待验证（补样本）'],['indent',null,'  状态：待验证。'],['period',null,'状态：待验证.'],
     ['pending',null,'**状态　待验证。**'],['old','2001-01-01',''],['invalid','2031-02-29','']
   ]) fs.writeFileSync(path.join(notes,key+'.md'), '<!-- '+JSON.stringify({
     created:'2000-01-01',title:'check',tags:['实验'],due})+' -->\n'+status);

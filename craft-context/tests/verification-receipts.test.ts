@@ -153,12 +153,15 @@ test('a later check cannot hide an attributed failure or reinstate revoked feedb
   const data = fs.readFileSync(queue,'utf8');
   assert.doesNotMatch(data,/sensitive|private assertion|AssertionError/);
   store.captureAtStop(task);
+  assert.equal(fs.existsSync(queue), false);
+  assert.equal(store.capturePending(task), 'unchanged');
   const history = store.history(entry.id);
   assert.equal(history.entry?.failCount,1);
   assert.equal(history.feedbacks[0].outcome,'fail');
   assert.equal(store.revoke(entry.id,history.feedbacks[0].eventId).ok,true);
   fs.writeFileSync(queue,data);
-  store.capturePending(task);
+  assert.equal(store.capturePending(task), 'processed');
+  assert.equal(store.capturePending(task), 'unchanged');
   assert.equal(store.show(entry.id).entry?.failCount,0);
 });
 

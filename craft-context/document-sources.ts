@@ -237,7 +237,7 @@ export function eligibleNote(text: string, now = new Date()): boolean {
         (meta.due !== null && (!valid(meta.due) || meta.due <= today || meta.due < meta.created))) return false;
     if (!meta.tags.some((tag: unknown) => tag === '实验' || tag === '试验')) return true;
     const body = text.replace(/\r\n/gu, '\n').replace(/^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}\1[ \t]*$|(?![\s\S]))/gmu, ' ');
-    return /^(?:\*\*)?状态(?:\*\*)?[ \t\u3000:：]+[*`]*([^\s*`。；，,;]+)/mu.exec(body)?.[1] !== '待验证';
+    return /^ {0,3}(?:[-+*][ \t]+)?(?:\*\*)?状态(?:\*\*)?[ \t\u3000:：]+[*`]*([^\s*`。；，,;.（(]+)/mu.exec(body)?.[1] !== '待验证';
   } catch { return false; }
 }
 

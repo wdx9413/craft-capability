@@ -1,6 +1,6 @@
 {
   "name": "craft-super-code",
-  "version": "0.53.0",
+  "version": "0.54.0",
   "description": "Auto mode by default with explicit manual gate option, pre-plan craft-clarify, risk-based checks, 4-language log-dehydrating verification (craft-verify), 3-strike circuit breaker, isolated cross-model review (craft-review), and optional safety hooks.",
   "keywords": [
     "development-workflow",
