@@ -6,7 +6,10 @@ import path from 'node:path';
 import test from 'node:test';
 import './fixtures/isolated-state.mjs';
 import { runVerify, parseVerifyArgs } from './craft-verify.mjs';
-import { readTaskEvidence, writeTaskState } from './lib/task-state.mjs';
+import { readTaskEvidence, recordTaskEvidence, writeTaskState } from './lib/task-state.mjs';
+import { productStatus, recordDelivery } from './lib/delivery.mjs';
+import { computeTargetFingerprint } from './lib/diff-fingerprint.mjs';
+import { metrics } from './lib/outcomes.mjs';
 import { linkedAssertions, scanQuality, projectFile } from './test-quality-check.mjs';
 import { observeAssertions, runSelective, mutationReport, parsePit, parseStryker } from './mutation-gate.mjs';
 import { assertionOffsets, collectAssertions } from './lib/assertion-evidence.mjs';
@@ -133,6 +136,171 @@ test('replays the same boundary assertion against real Git base and fixed source
   assert.notEqual(missed.code, 0);
   assert.equal(missed.report.regression.previous, 'passed');
   assert.notEqual(receipt().checks.behavior, 'pass');
+});
+
+function mappedTests(t, setup) {
+  const env = fixture(t);
+  const { root, write, verify, receipt } = env;
+  write('test-upper.mjs', imports + `test('above', () => assert.equal(allowed(2), true));`);
+  const tests = ['test-limit.mjs', 'test-upper.mjs'];
+  const files = ['limit.mjs'];
+  setup?.(env, files);
+  const task = { taskId: 'behavior', lifecycle: true, approved: true, scopeFiles: [...files, ...tests], acceptanceItems: ['bounds'] };
+  writeTaskState(root, task);
+  recordDelivery(root, task.taskId, 'map', process.env.SC_SESSION_ID || 'author', [
+    { item: 'bounds', files, tests, entry: 'allowed(n)', expected: 'accept one and above' },
+  ]);
+  const status = () => productStatus(root, task.taskId, computeTargetFingerprint(root)).stages.localVerification;
+  const normal = verify({ command: `node --test ${tests.join(' ')}`, antiGaming: true });
+  assert.equal(normal.ok, true, normal.text);
+  assert.equal(status(), 'pass');
+  const replay = (options, deps) => verify({ regression: 'limit.mjs', antiGaming: true, ...options }, deps);
+  return { ...env, task, normal: receipt(), status, replay };
+}
+
+test('anti-gaming regression of A keeps the real A+B run intact and records only A in the replay', t => {
+  const { root, cli, normal, status, receipt } = mappedTests(t);
+  const result = cli('craft-verify', '--task-id', 'behavior', '--cmd', command, '--regression', 'limit.mjs', '--anti-gaming');
+  assert.equal(result.code, 0, result.error || result.report.text);
+  assert.equal(result.report.regression.status, 'pass');
+  assert.equal(status(), 'pass');
+  assert.deepEqual(receipt(), normal);
+  const replay = readTaskEvidence(root, 'regression', { taskId: 'behavior' });
+  assert.deepEqual(replay.regression, result.report.regression);
+  assert.deepEqual(replay.commands, [command]);
+  assert.deepEqual(replay.nodeExecution, []);
+  assert.deepEqual(replay.executed.map(run => run.command), [command]);
+});
+
+function separateSource({ write }, files) {
+  files.push('upper.mjs');
+  write('upper.mjs', 'export function upper(n) { return n <= 2; }');
+  write('test-upper.mjs', imports.replace('./limit.mjs', './upper.mjs').replace('allowed', 'upper') +
+    `test('upper', () => assert.equal(upper(2), true));`);
+}
+
+test('anti-gaming regression keeps B coverage separate when A and B exercise different sources', t => {
+  const { normal, receipt, status, replay } = mappedTests(t, separateSource);
+  const result = replay();
+  assert.equal(result.ok, true, result.text);
+  assert.equal(result.checks.behavior, 'unverified');
+  assert.deepEqual(result.quality.missing, ['upper.mjs']);
+  assert.deepEqual(receipt(), normal);
+  assert.equal(status(), 'pass');
+});
+
+function bothSources(env, files) {
+  separateSource(env, files);
+  env.write('test-upper.mjs', imports + `import { upper } from './upper.mjs';
+    test('bounds', () => { assert.equal(upper(2), true); assert.equal(allowed(2), true); });`);
+}
+
+for (const [lost, setup] of [['shared source link'], ['separate source link', separateSource],
+  ['only link to upper', bothSources], ['worker source', bothSources]]) {
+  test(`anti-gaming regression rejects A when B loses its ${lost}`, t => {
+    const { root, normal, replay, receipt, status } = mappedTests(t, setup);
+    const file = setup ? 'upper.mjs' : 'limit.mjs';
+    const sibling = 'test-upper.mjs';
+    const link = normal.behaviorLinks.find(row => row.test === sibling && row.file === file);
+    assert.ok(link);
+    if (lost === 'worker source') normal.nodeExecution[0].workers.find(worker => worker.test === sibling).files = ['limit.mjs'];
+    else normal.behaviorLinks = normal.behaviorLinks.filter(row => row !== link);
+    recordTaskEvidence(root, 'verify', normal, { taskId: 'behavior' });
+    const result = replay();
+    assert.equal(result.regression.status, 'pass');
+    assert.equal(result.exitCode, 2);
+    assert.equal(result.reason, 'regression_without_matching_verification');
+    assert.equal(receipt().status, 'unverified');
+    assert.equal(status(), 'unverified');
+  });
+}
+
+test('anti-gaming regression allows an additional worker that never loaded a changed source', t => {
+  const { normal, receipt, replay } = mappedTests(t, ({ write }) => {
+    write('test-upper.mjs', `import assert from 'node:assert/strict'; import { basename } from 'node:path';
+      assert.equal(basename('lib/name'), 'name');`);
+  });
+  assert.deepEqual(normal.behaviorLinks.map(link => link.test), ['test-limit.mjs']);
+  assert.equal(replay().ok, true);
+  assert.deepEqual(receipt(), normal);
+});
+
+test('anti-gaming regression rejects an unexecuted sibling on the same diff', t => {
+  const { replay, receipt, status } = mappedTests(t, ({ write }) => {
+    write('test-other.mjs', imports + `test('other', () => assert.strictEqual(allowed(1), true));`);
+  });
+  const result = replay({ command: 'node --test test-other.mjs' });
+  assert.equal(result.regression.status, 'pass');
+  assert.equal(receipt().status, 'unverified');
+  assert.equal(status(), 'unverified');
+});
+
+test('anti-gaming regression cannot substitute a successful isolated mutation for a measured worker', t => {
+  const { verify, receipt } = fixture(t);
+  const mutation = verify({ mutate: 'limit.mjs', antiGaming: true, maxMutants: 1 });
+  assert.equal(mutation.ok, true, mutation.text);
+  assert.deepEqual(mutation.nodeExecution, []);
+  const replay = verify({ regression: 'limit.mjs', antiGaming: true });
+  assert.equal(replay.regression.status, 'pass');
+  assert.equal(receipt().status, 'unverified');
+});
+
+test('anti-gaming regression checks the original A+B test contents even outside the Git diff', t => {
+  const { root, replay, normal, write, status } = mappedTests(t, ({ write }) => write('.gitignore', 'test-upper.mjs\n'));
+  write('test-upper.mjs', imports + `test('above', () => assert.equal(allowed(3), true));`);
+  assert.equal(computeTargetFingerprint(root).digest, normal.diffHash);
+  assert.equal(replay().regression.status, 'pass');
+  assert.equal(status(), 'unverified');
+});
+
+test('anti-gaming regression failure blocks A+B even after a later green replay', t => {
+  const { root, replay, receipt, status } = mappedTests(t);
+  const missed = replay({ command: 'node --test test-upper.mjs' });
+  assert.equal(missed.exitCode, 1);
+  assert.equal(receipt().regression.previous, 'passed');
+  assert.equal(readTaskEvidence(root, 'regression', { taskId: 'behavior' }).status, 'fail');
+  assert.equal(status(), 'unverified');
+  assert.equal(replay().regression.status, 'pass');
+  assert.equal(receipt().status, 'fail');
+  assert.equal(status(), 'unverified');
+  assert.equal(metrics(root)[0].passed, 0);
+});
+
+test('anti-gaming regression cannot promote a different task or plan to a normal run', t => {
+  const { root, task, replay, normal, receipt } = mappedTests(t);
+  writeTaskState(root, { ...task, taskId: 'another' });
+  assert.equal(replay({ taskId: 'another' }).regression.status, 'pass');
+  assert.notEqual(readTaskEvidence(root, 'verify', { taskId: 'another' })?.status, 'pass');
+  assert.deepEqual(receipt(), normal);
+  writeTaskState(root, { ...task, planSummary: 'replanned' });
+  assert.equal(replay().regression.status, 'pass');
+  assert.notEqual(receipt()?.status, 'pass');
+});
+
+test('anti-gaming regression cannot credit a plan changed during the replay', t => {
+  const { root, task, replay, receipt } = mappedTests(t);
+  const result = replay({}, { beforePersist() { writeTaskState(root, { ...task, planSummary: 'replanned' }); } });
+  assert.equal(result.regression.status, 'pass');
+  assert.equal(result.status, 'unverified');
+  assert.notEqual(receipt()?.status, 'pass');
+  assert.notEqual(readTaskEvidence(root, 'regression', { taskId: task.taskId })?.status, 'pass');
+});
+
+test('anti-gaming regression rejects a different scope even with the same files staged', t => {
+  const { git, verify, receipt } = fixture(t);
+  git('add', 'limit.mjs', 'test-limit.mjs');
+  assert.equal(verify({ antiGaming: true }).checks.behavior, 'pass');
+  const result = verify({ antiGaming: true, regression: 'limit.mjs', scope: 'staged' });
+  assert.equal(result.regression.status, 'pass');
+  assert.equal(receipt().status, 'unverified');
+});
+
+test('anti-gaming regression cannot reuse A+B after diff drift', t => {
+  const { replay, write, receipt, status } = mappedTests(t);
+  write('test-upper.mjs', imports + `test('above', () => assert.equal(allowed(3), true));`);
+  assert.equal(replay().regression.status, 'pass');
+  assert.notEqual(receipt()?.status, 'pass');
+  assert.equal(status(), 'unverified');
 });
 
 test('selective mutations report kills and survivors; runtime errors do not kill a mutant', t => {

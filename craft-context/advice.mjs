@@ -1,7 +1,9 @@
 import { govern } from './knowledge.mjs';
 import { check, rows, token, resolveClaims } from '../../craft-common/craft-common-base/advice.mjs';
+import { assessGoal } from '../shared/goal.mjs';
 
 export function advise(input) {
+  if (input.kind === 'goal') return assessGoal(input, { check, rows, token });
   const claims = resolveClaims(input);
   const valid = new Set(claims.filter((c) => ['supported', 'observed'].includes(c.state)).map((c) => c.id));
   const candidates = new Map();

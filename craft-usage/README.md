@@ -6,22 +6,35 @@ summary 按宿主和模型汇总。trace --plugin craft-slim 计算含页脚的�
 
 在目标目录运行 `craft-usage trace --focus --host codex --days 7`。可换为 claude 或 antigravity，加 `--json` 查看六个插件的测量数和缺失项。只显示前三个异常提示。按目录名筛选，可能混入同名目录和测试。无记录不能证明插件未启用或保护生效。只有宿主记忆展示时不会提示绑定项目经验。展示、采用、反馈不能用无关联的计数相除。
 
+`trace --focus --json` 的 `plugins[].highlights` 按固定命令名列出次数、累计耗时和 P95。例如 `write_guard_calls`、`write_guard_sum_ms`、`write_guard_p95_ms`。没有计时样本时省略时长。已经熔断、没有真正执行的 verify 只计调用，不拿占位的零毫秒算 P95。区分 `delivery_exit_2`、`delivery_exit_3` 和 `delivery_exit_unknown`，退出码 3 可能是尚未满足交付条件，也可能是异常。DataSec 的 `allowed` 只计正常允许，`error_allow` 表示异常时返回了允许，需核查事件和宿主接线，不能直接认定发生泄漏。各命令可并行，累计耗时不是人的等待时间。
+
+## 先确认能看到哪些会话
+
+```bash
+craft-usage summary --days 7 --host all --json
+craft-usage review 72 SESSION.jsonl SECOND.jsonl
+craft-usage audit SESSION.jsonl --json
+```
+
+`summary.sources` 只列所选宿主。`unavailable` 表示日志根均不可读或不存在，`no_samples` 表示读得到目录但没有可计量请求，`partial` 表示有日志无法读取，`observed` 表示读到了请求且未遇到读取错误。缺少可选安装目录不算读取错误。`requests: null` 不是实测零用量。`unreadable` 是读取问题数，不包括每条未识别记录。报告只用 `permission_denied: true` 标记权限问题，不列受限路径。
+
+`review` 是按事件时间回看指定文件，不会自动遍历所有会话。它排除可识别的子任务、工具回执、技能展开和系统续接，保留提醒后的短输入。`users` 是按规则识别的发言条数，不是人数或任务数。`errors` 按事件计，分为 `assistantApiErrors`、`systemApiErrors`、`codexErrorEvents`、`antigravityErrorMessages`。同一次请求可以发生多个错误。`retryInMs` 是 `retryDelayEvents` 条明确记录的计划延迟之和，不是实测等待。最多传 512 个文件，主会话合计不超过 512 MiB。
+
+`audit` 给出单个文件内的重复请求、失败、回读和缓存变化。`topPrompts` 使用已观测的用量，正文只显示长度。Claude 用量按请求合并，工具块分别保留。仅凭主日志无法把下一次请求算给某个子任务，`subagentTypes` 只报调用数，`tokens` 留空。缓存分母缺失时不报命中率。`UNDERUSED`、`OVERUSED` 是复核提示，不是增减派工的指令。详见[如何验证提效](../docs/research/agent-efficiency-2027-01-01.md)。
+
 ## 定位长会话
 
 Codex 同时读取活动和归档目录，按响应身份去重。缺少完整输入计量时，`incompleteLargeInputs` 单列已知分量之和达到 15 万的请求，不混入完整计数。
 
 运行 `craft-usage summary --days 7 --json`。优先看 `pressure.hosts` 的分端计量。Codex 输入已含缓存读取，Claude 和 Antigravity 顶层 PLANNER_RESPONSE、CHECKPOINT 分列输入与缓存，Gemini usageMetadata 的 promptTokenCount 已含缓存。缺项时只使用 observed 作为已知下界，value 为 null。原始字段保留用于排查，不可跨端直接求和或换算成订阅额度。
 
+`pressure.hosts.claude.byRole` 按主文件 `main`、`subagents` 子目录 `subagent` 和来源不确定 `unknown` 分组。同一请求出现在主、子两边只计一次，归入 `unknown`。每组的 `requests` 是请求数，`largeInputs / measuredInputs` 是完整输入中长请求的比例；`uncached` 和 `output` 各自缺测时为 `null`。角色只依据日志位置，不从模型名称或提问内容猜测。
+
 `pressure.sessions` 按已观察输入列出前十个会话文件，用匿名标识和首个请求时间定位。`largeInputs` 只统计总输入完整且达到 15 万的请求，分母为 measuredInputs。`longTurns` 只统计有轮次标识且至少 50 次请求的 Codex 轮次。associatedRequests 是可能重叠的插件关联请求数，不代表插件自身的额外费用。排查本机后台任务时对照运行时段和模型，不根据文件名推断任务归属。
 
 # @craft/capability-usage
 
-只读的宿主 token 用量统计能力包：从 Claude Code 与 Codex 的本地日志计算三类口径。
-
-- 作为 npm 库：`@craft/capability-usage`，零运行时依赖（仅 `node:` 内建模块），可被 Craft 内核通过 npm 依赖。
-- 作为宿主 plugin：仓库内提供 `.claude-plugin/plugin.json` 与 `.codex-plugin/plugin.json`，metadata-only（无 commands/skills/hooks），核心价值仍是通过 npm 导出 API。
-- 纯函数 + 可注入 `env` / `tzOffsetMinutes` / `charsPerToken`，便于单测。
-- 不打开 Craft store、不写宿主日志、无网络。
+从 Claude Code、Codex 和 Antigravity 的本地日志读取用量，不写宿主日志，不联网。库入口 `dist/index.js` 由 TypeScript 编译；`dist/cli.js` 使用工作区已有的 esbuild 打包共享模块。独立插件由上层 `scripts/build-cli-plugins.mjs` 从源码生成，不需要手动复制文件。构建不会替换宿主中已经安装的插件。
 
 ## 安装
 
@@ -52,7 +65,7 @@ const report = buildUsageReport({ logs, tzOffsetMinutes: -480 }); // craft.usage
 
 ## 正确性约束
 
-- Claude 同一 `requestRef` 的多 block 重复 usage 按最早时间戳去重，未去重会虚高约一倍。
+- Claude 的请求标识依次取 `requestRef`、消息 ID、`requestId`、`requestID`、`uuid`。同一请求的多个内容块按最早时间戳去重。相同计数只取一次，缺项可由一致的记录补全，冲突字段保留未知。超过或等于 1 MiB 的 Claude 文件按块读取到开始时的文件大小，跨块的单行仍需要完整解析。
 - Codex 只累加 `token_usage_record.payload.usage`；`turn_token_usage` / `thread_token_usage` 是累计值，绝不跨轮相加。
 - 分桶按本地时区（`tzOffsetMinutes` 使用 JS `getTimezoneOffset()` 约定，UTC+8 为 `-480`）。CLI 内部统一用 `new Date().getTimezoneOffset()` 取值；`report --period` 的周/月分组也按同一本地墙钟偏移换算。`--from/--to` 边界始终是 UTC 时间戳。
 - 缺失字段为 `null` 并进入 `unavailable_metrics`，不填 0。
@@ -101,7 +114,7 @@ craft-usage otel --input records.json --from 2026-12-01T00:00:00Z --to 2026-12-0
 独立评测执行器（craft-eval）已为本包建立 regression suite：`craft-eval/{suite,subject,runtime}.json` + `runner.mjs` + 两个 grade script，覆盖 `npm test` 与真实日志 smoke。本机结果（2026-12-07）：`validate valid (2 cases)`、`audit passed`、`run 2/2 passed`。`craft-eval/` 为开发资产，随 plugin 根目录分发；`outputs/` 已 gitignore。
 
 ```bash
-npm test   # 99 tests；transcripts/aggregate/report 三个核心文件 100% 行/分支/函数覆盖率
+npm test   # transcripts/aggregate/report 三个核心文件 100% 行/分支/函数覆盖率
 node --experimental-strip-types --test tests/cli-upgrade.test.ts tests/otel.test.ts tests/pricing.test.ts tests/task.test.ts tests/antigravity.test.ts tests/latest.test.ts
 npm run build
 node scripts/smoke-real-logs.mjs --from "2026-12-01T00:00:00Z"  # 只读真实日志 smoke，只打印聚合计数

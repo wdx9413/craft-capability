@@ -6,7 +6,7 @@
 
 | 插件 | 入口 | 用途 |
 | --- | --- | --- |
-| craft-context | craft-ctx | 统一管理记忆、知识、经验和档案，核对来源、修订和采用反馈。宿主同步和本机环境用 `sync-hosts` / `env` |
+| craft-context | craft-goal、craft-ctx | 接续当前任务，按原目标核对结果。另可召回知识、复盘经验并核实采用效果 |
 | craft-super-code | craft-classify、craft-verify、craft-coverage、craft-review、craft-worktree、craft-handoff | 默认增量验证、本机环境自学习、多模块覆盖率合并、一步工作树、安全/DDL 门禁与反过度设计澄清 |
 | craft-codebase | craft-cb | 符号级切片、依赖、调用影响面与热点扫描（索引隔离于 `~/.craft_data/`） |
 | craft-slim | craft-slim | 命令输出脱水压缩，保留关键错误与退出码（原文缓存隔离于 `~/.craft_data/`） |
@@ -14,6 +14,12 @@
 | craft-datasec | hook | 默认仅自动脱敏手机号与邮箱（不阻塞；设计范围见 [ADR-0004](docs/adr/0004-datasec-default-contact-pii-scope.md)），支持自定义规则与 TTL 暂停 |
 
 自动工作文件（门禁、日志、循环、交接、索引）默认写到 `~/.craft_data/`（可用 `CRAFT_DATA_DIR` 指定私有目录），不在项目下创建 `.craft/tmp` 或 `.tmp/craft`。临时项目使用 `runtime/ephemeral/`。Git 工作树注册表和用于恢复暂存区的快照仍绑定 Git 公共目录；会话状态可由 `XDG_STATE_HOME` 指定。旧仓库状态只作兼容读取。详见[存储规格](docs/storage-and-memory-spec.md)。
+
+## 不写代码时怎么用
+
+只装 Context 就可以直接说「用 `craft-goal` 接着整理讲义。两份同名文件都要保留，逐份核对内容，最多再试两轮」。助手会先查原任务，沿用已确认的决定。若只看到文件列表，原件内容仍记为未验证。只要求验收时直接报告结果，不再启动另一轮任务。
+
+`craft-goal` 是技能名。Claude Code 可指定 `/craft-context:craft-goal`，Codex 可指定 `$craft-goal`，其他宿主直接点名技能。进度、待答问题和轮次由原会话、工单或工作台保存。想复用经过验证的方法时，再按 [Context 单装流程](craft-context/standalone.md) 处理。
 
 ## 第一次使用仓库配置
 
@@ -63,7 +69,7 @@ node scripts/eval-context-memory.mjs
 node --test --test-concurrency=3 scripts/test-*.mjs shared/*.test.mjs craft-context/tests/*.test.ts craft-codebase/tests/*.test.ts craft-usage/tests/*.test.ts craft-datasec/tests/*.test.ts craft-super-code/scripts/test-*.mjs
 ```
 
-构建将六个插件写入 `dist/plugins`，同时生成 `dist/agent-skills/<技能名>/`。后者可按需复制到宿主技能目录，每项自带 `SKILL.md`、`scripts/` 和必要的 `references/`，不会自动安装 Hook。自定义导出目录 `CRAFT_AGENT_SKILLS_DIR` 应为空，已有同名技能会被保护。不要同时安装同名插件和便携技能。
+正式插件的三端版本都取自仓库根 `package.json`。子包版本、旧缓存和宿主当前加载的版本分别核对。构建将六个插件写入 `dist/plugins`，同时生成 `dist/agent-skills/<技能名>/`。后者可按需复制到宿主技能目录，每项自带 `SKILL.md`、`scripts/` 和必要的 `references/`，不会自动安装 Hook。自定义导出目录 `CRAFT_AGENT_SKILLS_DIR` 应为空，已有同名技能会被保护。不要同时安装同名插件和便携技能。
 
 可选 `node scripts/build-cli-plugins.mjs --with-mcp` 为 Context、Codebase 添加指向已有 `craft-mcp --product context|codebase` 的 stdio 声明。只在宿主 PATH 中已有可信 `craft-mcp` 时使用；默认构建没有此依赖。Claude 的 Super Code 清单将可选 `review_api_key` 标记为敏感配置；仅在配置评审模型及可信端点后使用，不写入仓库。构建和本地同步都不会安装到宿主或推送远端。
 

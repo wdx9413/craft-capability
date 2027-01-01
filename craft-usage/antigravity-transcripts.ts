@@ -11,7 +11,7 @@
  */
 import { privateKey } from './request-metadata.ts';
 import { taskMetadata } from './transcripts.ts';
-import { readdir, readFile, stat } from "node:fs/promises";
+import { readdir, readFile, lstat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type {
@@ -182,27 +182,34 @@ export async function readAntigravityLogs(
   const unavailable: UnavailableReason[] = [];
 
   for (const root of roots) {
-    let entries: string[];
+    let entries;
     try {
-      entries = await readdir(root);
+      entries = await readdir(root, { withFileTypes: true });
     } catch (error) {
       unavailable.push({ host: "antigravity", path: root, reason: error instanceof Error ? error.message : String(error) });
       continue;
     }
-    for (const convId of entries) {
-      const logPath = join(root, convId, ".system_generated", "logs", "transcript.jsonl");
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const convId = entry.name;
+      const generated = join(root, convId, '.system_generated');
+      const logs = join(generated, 'logs');
+      const logPath = join(logs, 'transcript.jsonl');
       try {
-        const st = await stat(logPath);
-        if (fromMs !== undefined && Number.isFinite(fromMs)) {
-          if (st.isFile() && st.mtimeMs < fromMs - 86_400_000) continue;
-        }
+        if (!(await lstat(generated)).isDirectory() || !(await lstat(logs)).isDirectory()) throw Error('Invalid log directory');
+        const st = await lstat(logPath);
+        if (!st.isFile() || st.nlink !== 1) throw Error('Invalid transcript');
+        if (fromMs !== undefined && st.mtimeMs < fromMs - 86_400_000) continue;
         const content = await readFile(logPath, "utf8");
         const parsed = parseAntigravityLines(content.split(/\r?\n/u), convId, new Date(st.mtimeMs).toISOString());
         allUsage.push(...parsed.usage);
         allCosts.push(...parsed.contextCosts);
         allInstructions.push(...parsed.instructions);
-      } catch {
-        // Conversation directory may not have a transcript file yet
+      } catch (error) {
+        // A conversation may not have a transcript yet. Other failures affect coverage.
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          unavailable.push({ host: 'antigravity', path: logPath, reason: String(error) });
+        }
       }
     }
   }

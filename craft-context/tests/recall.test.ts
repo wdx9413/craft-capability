@@ -567,6 +567,18 @@ test('standalone file checks bind a specific action across sessions without trea
   assert.equal(run(...args.slice(0,-1), left).exitCode,1);
   assert.equal(check(left,root).exitCode,1);
   assert.equal(check(left,write(path.join(root,'..','other'),'another')).exitCode,1);
+  assert.equal(check(left,fs.realpathSync.native(left)).exitCode,1);
+  assert.equal(check(left,path.join(root,'missing')).exitCode,1);
+  const mirror = path.join(root, 'mirror.txt');
+  fs.linkSync(right,mirror);
+  assert.equal(check(left,mirror).exitCode,1);
+  fs.unlinkSync(mirror);
+  const alias = path.join(root, 'alias');
+  fs.symlinkSync(path.dirname(right),alias,'junction');
+  assert.equal(check(left,path.join(alias,'receipt.txt')).exitCode,1);
+  process.env.CRAFT_CTX_PRIVATE_DIRS=path.dirname(right);
+  assert.equal(check(left,right).exitCode,1);
+  delete process.env.CRAFT_CTX_PRIVATE_DIRS;
   const moved = path.join(root,'renamed.txt');
   fs.renameSync(right,moved);
   assert.equal(check(moved,left).exitCode,0);

@@ -13,7 +13,8 @@ import { consumeVerifications, recurrenceKey, rememberVerification, VERIFICATION
 import { isolateRecovery, recoveryReceipt } from './recovery-fixture.ts';
 
 test('Stop and the next prompt settle overwritten recoveries and distinct adoptions exactly once', t => {
-  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'context-check-')));
+  // Both independent CLI processes must use the same spelling of the trace's project identity.
+  const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'context-check-')));
   t.after(() => fs.rmSync(home, {recursive:true, force:true}));
   isolateRecovery(t,home);
   process.env.HOME = home;
@@ -216,7 +217,20 @@ test('the bounded task queue retries interruptions and rejects unrelated or unsa
   const file=path.join(dir,VERIFICATION_QUEUE);
   const row=recoveryReceipt('one','node --test sample.test.js');
   for (let i=0;i<21;i++) rememberVerification(dir,{...row,diffHash:String(i)});
-  assert.equal(fs.statSync(file).mode & 0o077,0);
+  if (process.platform === 'win32') {
+    // Windows reports 0666 regardless of the inherited DACL. Verify access on the real receipt file.
+    const system=process.env.SystemRoot!;
+    execFileSync(path.join(system,'System32','WindowsPowerShell','v1.0','powershell.exe'),['-NoProfile','-NonInteractive','-Command',`
+      $ErrorActionPreference='Stop'
+      $user=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+      $acl=[IO.File]::GetAccessControl($env:RECEIPT)
+      $rules=$acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])
+      if (!$rules.Count) { exit 1 }
+      foreach ($rule in $rules) {
+        if ($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Value -notin @($user,'S-1-5-18','S-1-5-32-544')) { exit 1 }
+      }
+    `],{env:{SystemRoot:system,RECEIPT:file},windowsHide:true,timeout:10000});
+  } else assert.equal(fs.statSync(file).mode & 0o077,0);
   assert.throws(()=>consumeVerifications(dir,'one',()=>{throw Error('interrupted');}),/interrupted/);
   const saved:string[]=[];
   consumeVerifications(dir,'one',r=>{ saved.push(r.diffHash!); });

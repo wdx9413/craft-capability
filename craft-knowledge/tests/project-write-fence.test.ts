@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequire } from "node:module";
@@ -26,6 +26,33 @@ async function fixture() {
   store.create("evidence", "evidence", { source_type: "program", confidence: "bounded", claim: "Sanitized verification." });
   return { root, project, store, other };
 }
+
+test("discovery rejects malformed and linked parents of conventional project sources", async () => {
+  const f = await fixture();
+  const parent = join(f.project, ".serena");
+  const registry = new KnowledgeSourceRegistry(f.store);
+  const discover = () => registry.discoverProjectSources({ project_root: f.project, scope_kind: "project", scope_id: "craft" });
+  try {
+    await mkdir(join(f.project, "README.md"));
+    await writeFile(parent, "not a directory");
+    assert.equal(discover().skipped_sources, 2);
+    await unlink(parent);
+    const alternate = join(f.project, "alternate");
+    await mkdir(join(alternate, "memories"), { recursive: true });
+    await symlink(alternate, parent, process.platform === "win32" ? "junction" : "dir");
+    const linked = discover();
+    assert.equal(linked.skipped_sources, 2);
+    assert.equal(linked.sources_registered, 0);
+    await unlink(parent);
+    await mkdir(join(parent, "memories"), { recursive: true });
+    // path.relative returns an absolute path, not ../..., across Windows volumes.
+    const outside = process.platform === 'win32' ? (f.project.charAt(0).toUpperCase() === 'Z' ? 'Y:/elsewhere' : 'Z:/elsewhere') : join(f.root,'elsewhere');
+    const redirected = new KnowledgeSourceRegistry(f.store, path => path === f.project ? path : outside);
+    const result = redirected.discoverProjectSources({project_root:f.project, scope_kind:'project', scope_id:'craft'});
+    assert.equal(result.skipped_sources,2);assert.equal(result.sources_registered,0);
+    assert.equal(discover().sources_registered, 1);
+  } finally { f.other.close(); f.store.close(); await rm(f.root, { recursive: true, force: true }); }
+});
 
 for (const operation of ["claim", "source", "session"] as const) {
   test(`${operation} holds the project fence through Markdown and catalog publication`, async () => {

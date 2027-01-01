@@ -2,6 +2,10 @@
 
 按需将单个 JSON 对象通过标准输入送给本插件的 bin/craft-插件名-advice.mjs。只使用已授权的本地材料。上限 1 MiB、每个数组 256 项、读取 5 秒。task 与 revision 必填，均为不含个人信息的代号，和其他标识一样只能含英文字母、数字、下划线和短横线，最长 80 字符。不可传入凭据或用户原文。输出仅供决策，不能代替验收、修改权限或自动执行外部命令。
 
+## 核对当前目标
+
+`craft-context-advice.mjs` 和 `craft-super-code-advice.mjs` 接受 `kind` 为 `goal` 的独立输入。示例见 Context 包的 `craft-goal` 或 Super Code 主技能的 `references/goal.md`。默认只报告缺项和不符项。需要多轮决策时还要给出已用轮次、上限和下一步性质。该输入只能单独交给建议命令。研发计划的顶层和 `sources` 下都不能放 `kind: "goal"`，即使节点标为已完成或另有可用的来源也会拒绝。
+
 ## 在交付中使用
 
 从 Super Code 插件根目录运行 `node bin/craft-delivery.mjs run --root 项目目录 --task-id demo --json`，取得当前 revision。它绑定提交、工作区差异和计划。把下例中的 revision 替换为返回值，在项目内 .craft 下保存，使用同一命令加 `--file .craft/plan.json`。不能同时传 --run-mapped。工作区变更后须重新核对材料。单独使用时，从对应包根目录执行 `node bin/craft-super-code-advice.mjs < plan.json`。

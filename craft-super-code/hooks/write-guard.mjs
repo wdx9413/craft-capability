@@ -172,7 +172,7 @@ export function decideWriteGuard(input, options = {}) {
     }
     const enforceStrictLifecycle = gate?.strictLifecycle === true || Boolean(gate?.requirementsBaseline) || env.SC_STRICT_LIFECYCLE === '1';
     if (gate?.lifecycle && enforceStrictLifecycle && state.effectiveApproved) {
-      const evidence = evaluateDeliveryEvidence(root, { taskId: gate.taskId });
+      const evidence = evaluateDeliveryEvidence(root, { taskId: gate.taskId, strictLifecycle: enforceStrictLifecycle });
       if (evidence.blockingCheck?.name === 'requirements_source') {
         return deny(evidence.blockingCheck.reason);
       }

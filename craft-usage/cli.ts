@@ -20,7 +20,7 @@ import { fileURLToPath } from "node:url";
 import { taskSignals, type TracePlugin } from 'craft-common-base/trace';
 import { auditSessionFile, formatSessionAudit } from "./session-audit.ts";
 import { readHostLogs, resolveHostLogRoots } from "./transcripts.ts";
-import { buildUsageReport, recordsFromLogs, totalTokens } from "./report.ts";
+import { recordsFromLogs, totalTokens } from "./report.ts";
 import { readAntigravityLogs, resolveAntigravityLogRoots } from "./antigravity-transcripts.ts";
 import {
   addUsage,
@@ -216,16 +216,17 @@ export async function runCraftUsage(argv: readonly string[], env: Record<string,
     }
     const report = { ...auditSessionFile(auditFile), ...(selected ? { selectedBy: selected.source } : {}) };
     if (htmlPath) {
+      const cache = report.cacheHitRatePct === null ? 'unknown' : `${report.cacheHitRatePct}%`;
       const findings: HtmlFindingItem[] = report.recommendations.map((rec) => ({
         kind: rec.includes("healthy") ? "good" : "bad",
-        figure: `${report.cacheHitRatePct}%`,
+        figure: cache,
         text: rec,
       }));
       writeUsageHtmlReport(
         htmlPath,
         renderUsageHtmlReport({
           title: `Craft Session Audit — ${path.basename(report.file)}`,
-          subtitle: `host=${report.host} | peak=${report.peakUsagePct}% | cache_hit=${report.cacheHitRatePct}% | cache_breaks=${report.cacheBreaks.length}`,
+          subtitle: `host=${report.host} | peak=${report.peakUsagePct}% | cache_hit=${cache} | cache_breaks=${report.cacheBreaks.length}`,
           data: report as unknown as Record<string, unknown>,
           findings,
         }),
@@ -296,9 +297,10 @@ export async function runCraftUsage(argv: readonly string[], env: Record<string,
     claude: host === "all" || host === "claude" ? roots.claude : [],
     codex: host === "all" || host === "codex" ? roots.codex : [],
   }, { from, to });
+  const agyRoots = resolveAntigravityLogRoots(env);
   const agy = host === "claude" || host === "codex"
     ? { parsed: { usage: [], contextCosts: [], instructions: [] }, unavailable: [] }
-    : await readAntigravityLogs(resolveAntigravityLogRoots(env), { from });
+    : await readAntigravityLogs(agyRoots, { from });
 
   const agyUsage = agy.parsed.usage.filter(row => Date.parse(row.at) >= fromMs && Date.parse(row.at) <= toMs);
   const allCcRecords = recordsFromLogs(logs);
@@ -369,16 +371,14 @@ export async function runCraftUsage(argv: readonly string[], env: Record<string,
           forecast: forecast(budget.observedInputOutput, env.CRAFT_TASK_PROGRESS_PCT, budget.tokenLimit) }, null, 2) };
     } catch { return { exitCode: 2, output: 'Invalid, missing or conflicting request links, budget or pricing history' }; }
   }
-  const ccReport = buildUsageReport({
-    logs,
-    host: host === "claude" || host === "codex" ? host : "both",
-    tzOffsetMinutes,
-  });
-  const aggOpts = { tzOffsetMinutes, granularity: "day" as const, charsPerToken: 3.5 };
-  const agyOverview = aggregateOverview(agyUsage, aggOpts);
-  const agyContext = aggregateCraftContext(agyUsage, aggOpts);
-  const agyCodebase = aggregateCraftCodebase(agyUsage, aggOpts);
-  const agySuperCode = aggregateCraftSuperCode(agyUsage, aggOpts);
+  // Summary needs only the four totals, not a second dedupe or per-file/hourly reports.
+  const totals = (rows: UsageRecord[]) => {
+    const opts = { tzOffsetMinutes, granularity: 'day' as const, charsPerToken: 3.5 };
+    return { total: totalTokens(aggregateOverview(rows, opts)),
+      craft_context: totalTokens(aggregateCraftContext(rows, opts)),
+      craft_codebase: totalTokens(aggregateCraftCodebase(rows, opts)),
+      craft_super_code: totalTokens(aggregateCraftSuperCode(rows, opts)) };
+  };
 
   const records = [...allCcRecords, ...agyUsage];
   const byModel = summarizeByModel(records, pricing);
@@ -387,7 +387,19 @@ export async function runCraftUsage(argv: readonly string[], env: Record<string,
   const estimateLabel = costTotals.total_est_usd === null ? "unpriced" :
     `$${costTotals.total_est_usd.toFixed(4)}${estimateState === 'partial' ? ' (partial)' : ''}`;
 
-  const permissionDenied = [...logs.unavailable, ...agy.unavailable].filter((u) => /EPERM|EACCES|operation not permitted|permission denied/iu.test(u.reason));
+  const failures = [...logs.unavailable, ...agy.unavailable];
+  const pressure = summarizePressure(records);
+  const sources = Object.fromEntries(Object.entries({ ...roots, antigravity: agyRoots })
+    .filter(([name]) => host === 'all' || host === name).map(([name, dirs]) => {
+      const issues = failures.filter(issue => issue.host === name);
+      const absent = issues.filter(issue => dirs.includes(issue.path) && /\bENOENT\b/u.test(issue.reason)).length;
+      const unavailable = issues.filter(issue => dirs.includes(issue.path)).length === dirs.length;
+      // Missing alternative installation roots are normal; an unreadable file is not.
+      const unreadable = issues.length - (unavailable ? 0 : absent);
+      const requests = pressure.hosts[name]?.requests ?? null;
+      const state = unavailable ? 'unavailable' : unreadable ? 'partial' : requests ? 'observed' : 'no_samples';
+      return [name, { state, requests, unreadable }] as const;
+    }));
 
   const gitReceipt: GitReceiptSummary | null = withGit
     ? collectGitReceipt(root ?? process.cwd(), { days })
@@ -397,28 +409,17 @@ export async function runCraftUsage(argv: readonly string[], env: Record<string,
     days,
     host,
     metering: summarizeMetering(records),
-    pressure: summarizePressure(records),
+    pressure, sources,
     estimate_state: estimateState,
     estimated_usd_total: costTotals.total_est_usd,
     unpriced_models: costTotals.unpriced_models,
     pricing_source: pricingSource,
     pricing_note: PRICING_NOTE,
     by_model: byModel,
-    claude_codex: {
-      total: totalTokens(ccReport.overview.daily),
-      craft_context: totalTokens(ccReport.craft_context.daily.by_model),
-      craft_codebase: totalTokens(ccReport.craft_codebase.daily.by_model),
-      craft_super_code: totalTokens(ccReport.craft_super_code.daily.by_model),
-    },
-    antigravity: {
-      responses: agyUsage.length,
-      total: totalTokens(agyOverview),
-      craft_context: totalTokens(agyContext),
-      craft_codebase: totalTokens(agyCodebase),
-      craft_super_code: totalTokens(agySuperCode),
-    },
+    claude_codex: totals(allCcRecords),
+    antigravity: { responses: agyUsage.length, ...totals(agyUsage) },
     ...(gitReceipt ? { git_receipt: gitReceipt } : {}),
-    ...(permissionDenied.length > 0 ? { permission_denied_roots: permissionDenied.map((u) => u.path) } : {}),
+    ...(failures.some(issue => /EACCES|EPERM|permission denied|operation not permitted/iu.test(issue.reason)) && { permission_denied: true }),
   };
 
   if (htmlPath) {
@@ -459,10 +460,13 @@ export async function runCraftUsage(argv: readonly string[], env: Record<string,
 
   const lines = [
     `craft-usage (${days}d, host=${host}, est_usd=${estimateLabel})`,
+    'sources | ' + Object.entries(sources).map(([name, s]) => `${name}: ${s.state} (req=${fmtMetric(s.requests)}, unreadable=${s.unreadable})`).join(' | '),
+    ...Object.entries(pressure.hosts.claude?.byRole ?? {}).map(([role, row]) =>
+      `claude ${role} | req=${row.requests} uncached=${fmtMetric(row.uncached)} out=${fmtMetric(row.output)} large=${row.largeInputs}/${row.measuredInputs}`),
     `normalized input | observed=${fmtMetric(summary.metering.total_input_tokens.observed)} (${summary.metering.total_input_tokens.state}) | uncached=${fmtMetric(summary.metering.uncached_input_tokens.observed)} | cache read=${fmtMetric(summary.metering.cache_read_tokens.observed)}`,
     `pressure | large inputs ≥150k: ${summary.pressure.largeInputs} (complete), ${summary.pressure.incompleteLargeInputs} (lower bound) | Codex turns ≥50 requests: ${summary.pressure.longTurns} (${summary.pressure.longTurnRequests} requests)`,
-    `claude+codex | total: ${fmtTokens(summary.claude_codex.total)} | ctx: in=${fmtMetric(summary.claude_codex.craft_context.input_tokens)} cb: in=${fmtMetric(summary.claude_codex.craft_codebase.input_tokens)} sc: in=${fmtMetric(summary.claude_codex.craft_super_code.input_tokens)}`,
-    `antigravity  | responses=${summary.antigravity.responses} | total: ${fmtTokens(summary.antigravity.total)} | ctx: in=${fmtMetric(summary.antigravity.craft_context.input_tokens)} cb: in=${fmtMetric(summary.antigravity.craft_codebase.input_tokens)} sc: in=${fmtMetric(summary.antigravity.craft_super_code.input_tokens)}`,
+    ...(allCcRecords.length ? [`claude+codex | total: ${fmtTokens(summary.claude_codex.total)} | ctx: in=${fmtMetric(summary.claude_codex.craft_context.input_tokens)} cb: in=${fmtMetric(summary.claude_codex.craft_codebase.input_tokens)} sc: in=${fmtMetric(summary.claude_codex.craft_super_code.input_tokens)}`] : []),
+    ...(agyUsage.length ? [`antigravity  | responses=${summary.antigravity.responses} | total: ${fmtTokens(summary.antigravity.total)} | ctx: in=${fmtMetric(summary.antigravity.craft_context.input_tokens)} cb: in=${fmtMetric(summary.antigravity.craft_codebase.input_tokens)} sc: in=${fmtMetric(summary.antigravity.craft_super_code.input_tokens)}`] : []),
   ];
   if (gitReceipt) {
     const commitDisplay = gitReceipt.gitUnavailable ? "?" : (gitReceipt.commitsWithOurWork === null ? "–" : String(gitReceipt.commitsWithOurWork));
@@ -478,9 +482,7 @@ export async function runCraftUsage(argv: readonly string[], env: Record<string,
       lines.push(`  ${m.host} | ${m.model} (req=${m.requests}) | ${fmtTokens(m.tokens)} | est=${priceLabel}`);
     }
   }
-  if (permissionDenied.length > 0) {
-    lines.push(`note: log roots blocked by sandbox/permissions (${permissionDenied.map((u) => u.path).join(", ")})`);
-  }
+  if (summary.permission_denied) lines.push('note: log roots blocked by sandbox/permissions');
   return { exitCode: 0, output: lines.join("\n") };
 }
 

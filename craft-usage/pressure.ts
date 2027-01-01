@@ -42,6 +42,13 @@ export function summarizePressure(records: readonly UsageRecord[]) {
       measuredTurnRequests++;
     }
   }
+  const byRole = (rows: UsageRecord[]) => Object.fromEntries([...Map.groupBy(rows, row => row.logRole ?? 'unknown')]
+    .map(([role, group]) => {
+      const m = summarizeMetering(group);
+      return [role, { requests: group.length, measuredInputs: m.total_input_tokens.known,
+        largeInputs: group.filter(row => (normalizeTokens(row).total_input_tokens ?? 0) >= largeInput).length,
+        uncached: m.uncached_input_tokens.value, output: m.total_output_tokens.value }];
+    }));
   const heavy = [...turns.values()].filter(n => n >= longTurn);
   const ranked = [...sessions].map(([key, rows]) => {
     const m = summarizeMetering(rows);
@@ -53,7 +60,8 @@ export function summarizePressure(records: readonly UsageRecord[]) {
     measuredInputs, largeInputs, incompleteInputs:records.length-measuredInputs, incompleteLargeInputs, measuredTurnRequests, longTurns: heavy.length,
     longTurnRequests: heavy.reduce((sum,n) => sum+n, 0),
     associatedRequests: Object.fromEntries(associations),
-    hosts: Object.fromEntries([...hosts].map(([host,rows]) => [host, { requests:rows.length, metering:summarizeMetering(rows) }])),
+    hosts: Object.fromEntries([...hosts].map(([host,rows]) => [host, { requests:rows.length, metering:summarizeMetering(rows),
+      ...(host === 'claude' && { byRole: byRole(rows) }) }] as const)),
     sessions: ranked.sort((a,b) => (b.input ?? -1) - (a.input ?? -1)).slice(0,10),
   };
 }

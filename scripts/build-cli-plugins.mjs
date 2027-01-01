@@ -21,6 +21,7 @@ import { fileURLToPath } from "node:url";
 
 const CAP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const CONTEXT_SKILL_BODY = fs.readFileSync(path.join(CAP_ROOT, 'craft-context', 'skill-body.md'), 'utf8').trim();
+const GOAL_GUIDE = fs.readFileSync(path.join(CAP_ROOT, 'shared/goal.md'), 'utf8').trim();
 const CONTEXT_SETTLEMENT_ENTRY = path.join(CAP_ROOT, 'craft-super-code', 'scripts', 'settle-context.mjs');
 const DOCTOR_ENTRY = path.resolve(CAP_ROOT, '../craft-common/craft-common-base/doctor.mjs');
 const OUT_ROOT = path.join(CAP_ROOT, "dist", "plugins");
@@ -102,7 +103,8 @@ function writeTriHostManifests(pluginDir, { name, description, commands, hasHook
   }
   // Antigravity native manifest: enforce strict allowlist so unknown fields are never silently dropped.
   const antigravity = {
-    ...(name === 'craft-super-code' ? { suggestedPrompts: ['使用 craft-clarify 澄清模糊需求与方案权衡', '使用 craft-rollover 准备交接，保留当前会话'] } : {}),
+    ...(name === 'craft-super-code' ? { suggestedPrompts: ['使用 craft-clarify 澄清研发需求与方案权衡', '使用 craft-rollover 准备研发交接，保留当前会话'] } : {}),
+    ...(name === 'craft-context' ? { suggestedPrompts: ['使用 craft-goal 接着整理上次的讲义，核对原件和份数', '用 craft-context 复核上次采用的方法'] } : {}),
     name,
     version: VERSION,
     description,
@@ -318,6 +320,8 @@ Invoke the bundled CLI from \`<plugin_root>/bin/craft-cb.mjs\` (\`\${CLAUDE_PLUG
       "ecosystem-routing.md": fs.readFileSync(path.join(CAP_ROOT,"craft-super-code/references/ecosystem-routing.md"),"utf8"),
       'orchestration-protocol.md': readSuperCodeRef('orchestration-protocol.md'),
       'lifecycle.md': readSuperCodeRef('lifecycle.md'),
+      'goal.md': GOAL_GUIDE,
+      'learning.md': readSuperCodeRef('learning.md'),
       'clarify.md': readSuperCodeRef('clarify.md'),
       'checks.md': readSuperCodeRef('checks.md'),
       'standards.md': readSuperCodeRef('standards.md'),
@@ -325,7 +329,7 @@ Invoke the bundled CLI from \`<plugin_root>/bin/craft-cb.mjs\` (\`\${CLAUDE_PLUG
     extraSkills: [
       {
         name: "craft-clarify",
-        description: "Brainstorming and grill-with-docs requirement clarification — verify facts from code and docs first, explore trade-offs, ask all independent design-frontier questions per round with recommended answers, check counterexamples, and update CONTEXT.md / domain docs / ADR as needed. 需求澄清、头脑风暴、方案发散、拷问需求、设计前沿提问与领域建模。",
+        description: '软件研发中的需求澄清、头脑风暴、方案发散、契约冲突与领域术语对齐。Brainstorming and grill-with-docs for ambiguous software requirements, CONTEXT.md and domain docs.',
         references: {
           'clarify.md': readSuperCodeRef('clarify.md'),
         },
@@ -349,7 +353,7 @@ Invoke the bundled CLI from \`<plugin_root>/bin/craft-cb.mjs\` (\`\${CLAUDE_PLUG
       },
       {
         name: "craft-rollover",
-        description: "准备交接、换个会话继续、自动交接提醒、接管已有快照。Continue the same task in a fresh session.",
+        description: '研发交接、分支租约、接管工作树、恢复代码变更与验证快照。Resume an engineering task in its original Git worktree.',
         body: readPluginSkill('craft-rollover'),
       },
     ],
@@ -358,11 +362,12 @@ Invoke the bundled CLI from \`<plugin_root>/bin/craft-cb.mjs\` (\`\${CLAUDE_PLUG
   },
   {
     name: "craft-context",
-    description: "Zero-LLM local memory, knowledge, experience, and notes recall/upsert CLI (craft-ctx) with 4 write redlines, consistency check, and auto-stale decay.",
+    description: '用 craft-goal 澄清并核对当前任务，用 craft-context 召回知识、复盘经验和验证采用。可单独使用。',
     codexInterface: {
       displayName: "Craft Context",
-      shortDescription: "零 LLM 跨会话记忆、知识、经验与档案统一入口（craft-ctx）。",
-      longDescription: "个人、项目本地和团队分层存储、四条写入红线、查重合并（UPDATE/SUPERSEDE）、正负反馈自动降级 stale 与一致性校验。",
+      shortDescription: '接续任务、核对交付物，按需召回知识和复验经验。',
+      longDescription: 'craft-goal 只核对当前目标和证据，进度留在原会话或工单。craft-context 维护有出处的记忆、知识、经验与档案。',
+      defaultPrompt: ['用 craft-goal 接续上次的资料整理，逐份核对讲义和原件。'],
       developerName: "wdx9413",
       category: "Productivity",
       capabilities: ["Zero-LLM weighted recall", "Redline-gated Upsert", "Auto-stale self-evolution loop"],
@@ -399,6 +404,11 @@ Invoke the bundled CLI from \`<plugin_root>/bin/craft-cb.mjs\` (\`\${CLAUDE_PLUG
     skillDesc: "Recall cross-session memory, knowledge, experience and decision archives via craft-ctx. Use to verify adoption, correct misleading lessons, collect local notes after work or reading, review feedback, and audit AGENTS.md and CLAUDE.md quality. 跨端记忆、知识、经验、档案的召回、复盘和纠错。",
     references: { 'standalone.md': fs.readFileSync(path.join(CAP_ROOT, 'craft-context/standalone.md'), 'utf8'), 'knowledge.md': fs.readFileSync(path.join(CAP_ROOT, 'craft-super-code/references/knowledge.md'), 'utf8'), 'branch-roles.md': fs.readFileSync(path.join(CAP_ROOT, 'craft-super-code/references/branch-roles.md'), 'utf8') },
     skillBody: CONTEXT_SKILL_BODY,
+    extraSkills: [{
+      name: 'craft-goal',
+      description: '面向非研发任务。目标澄清、任务接续、结果验收、有界执行。整理资料、会议跟进、核对交付物或按轮次上限继续工作时使用。Clarify goals, resume work and verify outcomes.',
+      body: `# craft-goal\n\n无需项目、工作台或其他插件。建议命令为 \`node ../../bin/craft-context-advice.mjs\`，路径相对本技能目录。\n\n${GOAL_GUIDE}`,
+    }],
   },
   {
     name: "craft-datasec",
@@ -541,8 +551,9 @@ node "<plugin_root>/bin/craft-usage.mjs" audit <session.jsonl|--latest> [--html 
 \`\`\`
 
 - For cross-host comparisons use normalized \`metering\` and its completeness flags. Cache reads are part of total input. Missing counters and costs stay unknown. Snapshots without timings produce INTERNAL spans.
-- Summary JSON includes pressure by hashed session, large inputs, long Codex turns and overlapping plugin-associated requests. Use normalized metering for totals.
-- \`audit\` surfaces \`cacheBreaks\`, \`topPrompts\` (% of session tokens), \`subagentTypes\` (>1M tok/call alerts), and compaction warnings.
+- Check \`sources\` for missing logs before comparing hosts. \`pressure.hosts.claude.byRole\` splits main, subagent and unknown requests. Plugin-associated requests can overlap.
+- \`audit\` reports cache breaks, prompt shares and subagent calls. A parent log cannot price a child. \`review\` counts error events and scheduled retry delays, not elapsed time.
+- \`trace --focus --json\` reports command counts and P95 by repository name. Check \`error_allow\` separately from successful DataSec decisions.
 - \`--with-git\` cross-references local \`git log\` (zero network) for SHA-deduplicated \`commitsWithOurWork\` and distinguishes \`?\` (git error) from \`–\` (honest zero).
 - \`--html\` writes a self-contained single-file HTML report with embedded JSON & CSV export.`,
   },
@@ -764,6 +775,9 @@ process.stdout.write(JSON.stringify(processRawSlimHook(raw, host ? { host } : {}
 // The source commands point to development-only sc-* skills. Published aliases use product skills.
 function publishedCommand(file, source) {
   const alias = file.slice(0, -3);
+  if (alias === 'sc-learn' || alias === 'sc-retro') {
+    return source.replace('${CLAUDE_PLUGIN_ROOT}/references/learning.md', '${CLAUDE_PLUGIN_ROOT}/skills/craft-super-code/references/learning.md');
+  }
   const skill = { 'sc-review': 'craft-code-review', 'sc-audit': 'craft-code-review', 'sc-grill': 'craft-clarify' }[alias] || 'craft-super-code';
   const tool = { 'sc-orchestrate': 'craft-orchestrate', 'sc-implement-graph': 'craft-orchestrate',
     'sc-loop': 'craft-loop', 'sc-autopilot': 'craft-autopilot', 'sc-classify': 'craft-classify' }[alias];
@@ -790,7 +804,7 @@ function exportSkills(pluginDir, destination) {
     fs.cpSync(path.join(skills, name), target, { recursive: true });
     const scripts = path.join(target, 'scripts');
     fs.mkdirSync(scripts, { recursive: true });
-    const extra = { 'craft-code-review': ['craft-review.mjs'], 'craft-security': ['craft-security.mjs'],
+    const extra = { 'craft-goal': ['craft-context-advice.mjs'], 'craft-code-review': ['craft-review.mjs'], 'craft-security': ['craft-security.mjs'],
       'craft-product-qa': ['craft-delivery.mjs'], 'craft-rollover': ['craft-handoff.mjs'], 'craft-clarify': [] }[name];
     const bin = path.join(pluginDir, 'bin');
     for (const file of extra ?? fs.readdirSync(bin)) {

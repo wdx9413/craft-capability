@@ -60,6 +60,17 @@ export function addUsage(totals: MetricTotals, usage: TokenUsage): MetricTotals 
   return totals;
 }
 
+/** Only a single, consistent observation can supply a missing counter. */
+export function mergeClaudeUsage(group: readonly { usage: TokenUsage }[]): TokenUsage {
+  const usage = { ...group[0].usage };
+  if (group.length > 1) for (const key of METRIC_KEYS) {
+    const values = new Set(group.map(block => block.usage[key]).filter(v => v !== undefined));
+    if (values.size === 1) usage[key] = values.values().next().value;
+    else if (values.size > 1) delete usage[key];
+  }
+  return usage;
+}
+
 /**
  * De-duplicate Claude content blocks that repeat one API response's usage.
  *
@@ -93,9 +104,10 @@ export function dedupeClaude(blocks: readonly ClaudeUsageBlock[]): UsageRecord[]
       id,
       at: first.at,
       model: first.model,
-      usage: first.usage,
+      usage: mergeClaudeUsage(group),
       ...attributionFor(group),
     };
+    if (first.logRole && group.every(b => b.logRole === first.logRole)) record.logRole = first.logRole;
     if (plugin) record.plugin = plugin;
     if (buckets.size > 0) record.plugins = [...buckets];
     records.push(record);

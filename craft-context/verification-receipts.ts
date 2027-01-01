@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { EXTENDED_RULES, Sanitizer } from '@craft/capability-datasec/rules';
-import type { VerifyReceipt } from './context-cli-store.ts';
+import type { ContextDraftRecord, VerifyReceipt } from './context-cli-store.ts';
 import { acquireLockDir, atomicWriteWithFsync, releaseLockDir } from './fs-lock.ts';
 
 export const VERIFICATION_QUEUE = 'ctx-verifications.json';
@@ -30,13 +30,50 @@ export function collectionPaused(cwd: string) {
   const configured = process.env.CRAFT_CTX_PRIVATE_DIRS;
   if (!configured) return false;
   try {
-    const current = fs.realpathSync(cwd);
+    const current = fs.realpathSync.native(cwd);
     return configured.split(path.delimiter).some(dir => {
       if (!path.isAbsolute(dir)) return true;
-      const rel = path.relative(fs.realpathSync(dir), current);
+      const rel = path.relative(fs.realpathSync.native(dir), current);
       return !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep);
     });
   } catch { return true; }
+}
+
+// Share the review identity across deliveries, distillation and draft cleanup.
+export function retrospectiveKey(row: Partial<ContextDraftRecord>) {
+  const type = row.errorType?.toLowerCase();
+  return JSON.stringify(['retrospective', type && type !== 'unknown_error' ? type : 'retrospective',
+    row.headline?.trim().toLowerCase(), row.scope?.trim() ?? '', row.validation?.trim() ?? '', row.invalidation?.trim() ?? '']);
+}
+
+// A retrospective is a candidate for review, never a successful adoption.
+export function rememberRetrospective(root: string, file: string, draft: {
+  taskId: string; planHash: string; at: string; headline: string; evidence: string[];
+}) {
+  if (process.env.CRAFT_CTX_AUTO_LEARN === 'off' || collectionPaused(process.cwd()) || collectionPaused(root)) return 'skipped';
+  const { taskId, at, headline, evidence: [scope, validation, invalidation] } = draft;
+  const row = { at, taskId, headline, command: 'retro', file: 'project', errorType: 'retrospective',
+    scope, validation, invalidation, source: 'retrospective' };
+  const key = retrospectiveKey(row);
+  const evidenceId = hash(JSON.stringify([taskId, key]));
+  const lock = acquireLockDir(path.join(path.dirname(file), '.context-writer.lock'));
+  try {
+    const info = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (info && (!info.isFile() || info.size > MAX_BYTES)) throw Error('Invalid draft ledger');
+    const previous = info ? fs.readFileSync(file, 'utf8') : '';
+    try {
+      for (const line of previous.split(/\r?\n/u)) {
+        if (!line.trim()) continue;
+        const prior = JSON.parse(line) as Partial<ContextDraftRecord>;
+        // Older evidence IDs included the plan and omitted the review conditions.
+        if (prior.source === 'retrospective' && prior.taskId === taskId && retrospectiveKey(prior) === key) return 'duplicate';
+      }
+    } catch { throw Error('Invalid draft ledger'); }
+    const next = previous.trimEnd() + (previous ? '\n' : '') + JSON.stringify({ ...row, evidenceId }) + '\n';
+    if (Buffer.byteLength(next) > MAX_BYTES) throw Error('Maintain the pending draft ledger first');
+    atomicWriteWithFsync(file, next);
+    return 'queued';
+  } finally { releaseLockDir(lock); }
 }
 
 export interface TaskScope {

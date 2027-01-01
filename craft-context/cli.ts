@@ -15,7 +15,7 @@
  *   craft-ctx note --subject <device|directory|file> --path <P> --scope <global|team|local>
  *                  --summary <text> [--conclusion <text> --boundary <text> --verify <text>] [--draft] [--verified]
  *   craft-ctx use --id <ID> --task <taskId> --action <actionId> [--revision N] [--recall-id ID] [--root DIR] [--json]
- *   craft-ctx feedback (--use-id <ID> | --id <ID> | --from-session [--ids <a,b>] | --from-verify [--ids <a,b>])
+ *   craft-ctx feedback (--use-id <ID> | --id <ID> | --from-session [--id <ID> | --ids <a,b>] | --from-verify [--id <ID> | --ids <a,b>])
  *                      [--outcome <hit|fail|misleading|unknown>] [--evidence-id ID] [--task ID] [--counter-example <text>]
  *                      [--narrow-boundary <text>] [--root DIR] [--json]
  *   craft-ctx distill [--reject <candidateId>] [--promote <candidateId>] [--root DIR] [--json]
@@ -152,9 +152,18 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
   const relations: ContextRelation[] = [];
   let inputJson = "";
   const positional: string[] = [];
+  const feedbackFlags = new Set<string>();
 
   for (let i = 1; i < argv.length; i += 1) {
     const arg = argv[i]!;
+    if (cmd === 'feedback') {
+      if (feedbackFlags.has(arg)) return { exitCode: 2, output: 'Repeated feedback option' };
+      feedbackFlags.add(arg);
+      if (['--id', '--ids', '--use-id', '--outcome', '--task', '--counter-example', '--narrow-boundary', '--evidence-id', '--revision'].includes(arg)) {
+        const value = argv[i + 1]?.trim();
+        if (!value || value.startsWith('--')) return { exitCode: 2, output: `Expected a value for ${arg}` };
+      }
+    }
     if (arg === '--root') explicitRoot = argv[++i] ?? '';
     else if (arg === "--global-dir") globalDir = argv[++i] ?? "";
     else if (cmd === 'review-legacy' && arg === '--plan') legacyPlan = argv[++i];
@@ -193,7 +202,7 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
     else if (arg === "--candidate" || arg === "--promote") candidateId = argv[++i] ?? "";
     else if (arg === "--reject") rejectId = argv[++i] ?? "";
     else if (arg === "--event") eventId = argv[++i] ?? "";
-    else if (arg === "--ids") onlyIds = String(argv[++i]).split(",").map((v) => v.trim()).filter(Boolean);
+    else if (arg === "--ids") onlyIds = (argv[++i] ?? '').split(',').map(v => v.trim());
     else if (arg === "--from-session") fromSession = true;
     else if (arg === "--from-verify") fromVerify = true;
     else if (arg === "--stale-days") staleDays = Number(argv[++i]);
@@ -227,6 +236,21 @@ export function runCraftCtx(argv: readonly string[], defaultRoot = process.cwd()
     else positional.push(arg);
   }
 
+  if (cmd === 'feedback') {
+    const fromReceipt = fromSession || fromVerify;
+    if (positional.length || (fromSession && fromVerify) || [id, useId, onlyIds].filter(Boolean).length > 1 ||
+        (fromReceipt && useId) || (!fromReceipt && onlyIds)) {
+      return { exitCode: 2, output: 'Choose one feedback source and at most one selector (--id ID or --ids A,B)' };
+    }
+    if (id.includes(',') || onlyIds?.some(v => !v || v.startsWith('--'))) {
+      return { exitCode: 2, output: 'Expected --id ID or a non-empty list of IDs with --ids A,B' };
+    }
+    if (fromReceipt && revision !== undefined) return { exitCode: 2, output: 'Receipt feedback uses the recorded revision' };
+    if (fromVerify && (feedbackFlags.has('--outcome') || counterExample || narrowBoundary || evidenceId)) {
+      return { exitCode: 2, output: '--from-verify uses the recorded outcome and evidence' };
+    }
+    if (fromReceipt && id) onlyIds = [id.trim()];
+  }
   const directory = explicitRoot ?? defaultRoot;
   const root = directoryCommands.has(cmd) ? directory
     : selectContextProject(directory, explicitRoot === undefined ? process.env.CRAFT_CTX_HOOK_ROOT : undefined);

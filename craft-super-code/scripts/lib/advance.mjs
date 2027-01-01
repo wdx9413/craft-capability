@@ -7,7 +7,7 @@ import { artifacts } from './artifacts.mjs';
 import { continuation } from './continuation.mjs';
 import { steer } from './steering.mjs';
 import { report } from './report.mjs';
-import { advise, recovery } from '../../advice.mjs';
+import { advise, isEngineeringPlan, recovery } from '../../advice.mjs';
 import { dispatch, taskGoal } from './dispatch.mjs';
 import { expansionAdvice } from '../../../craft-usage/trace-report.ts';
 import { taskSignals } from 'craft-common-base/trace';
@@ -156,14 +156,22 @@ export function prepareMapped(root, taskId) {
   return { ...next, validateOwner };
 }
 
-export function runDelivery(root, taskId, expected, ctxUseId, file) {
-  if (file !== undefined && report(root, file).flows !== undefined) {
-    return planned(root, taskId, expected, ctxUseId, file, 'manual');
-  }
-  return runStep(root, taskId, expected, ctxUseId, file);
+function readPlan(root, file) {
+  if (file === undefined) return undefined;
+  const evidence = report(root, file);
+  requireInput(isEngineeringPlan(evidence), 'Expected an engineering plan. Use the advice CLI for goal checks.');
+  return evidence;
 }
 
-function runStep(root, taskId, expected, ctxUseId, file, checkPlan) {
+export function runDelivery(root, taskId, expected, ctxUseId, file) {
+  const evidence = readPlan(root, file);
+  if (evidence?.flows !== undefined) {
+    return planned(root, taskId, expected, ctxUseId, file, 'manual', evidence);
+  }
+  return runStep(root, taskId, expected, ctxUseId, evidence);
+}
+
+function runStep(root, taskId, expected, ctxUseId, evidence, checkPlan) {
   const validateOwner = deliveryGuard(root, taskId);
   let state = evaluateDeliveryEvidence(root, { taskId });
   validateOwner();
@@ -178,7 +186,7 @@ function runStep(root, taskId, expected, ctxUseId, file, checkPlan) {
     }
     return { code: 3, action: 'pause', pending, ...budget };
   }
-  if (file !== undefined) requireInput(expected === undefined, 'Planning cannot execute mapped tests');
+  if (evidence !== undefined) requireInput(expected === undefined, 'Planning cannot execute mapped tests');
   let verificationExit;
   if (expected !== undefined) {
     ({ verificationExit } = advance(root, taskId, expected, ctxUseId, checkPlan));
@@ -191,8 +199,7 @@ function runStep(root, taskId, expected, ctxUseId, file, checkPlan) {
   const revision = digest(JSON.stringify([
     state.fingerprint.headSha, state.fingerprint.digest, state.taskState.task?.planHash,
   ]));
-  if (file !== undefined) {
-    const evidence = report(root, file);
+  if (evidence !== undefined) {
     requireInput(state.fingerprint.ok && evidence.task === taskId && evidence.revision === revision,
       'Refresh task evidence');
     flows = evidence.flows;
@@ -286,7 +293,7 @@ export function driveDelivery(root, taskId, expected, ctxUseId, file) {
   return planned(root, taskId, expected, ctxUseId, file, 'auto');
 }
 
-function planned(root, taskId, expected, ctxUseId, file, mode) {
+function planned(root, taskId, expected, ctxUseId, file, mode, evidence) {
   const current = evaluateDeliveryEvidence(root, { taskId });
   requireInput(current.taskState.effectiveApproved && current.taskState.task.mode === mode,
     `Expected an approved ${mode} task`);
@@ -294,12 +301,15 @@ function planned(root, taskId, expected, ctxUseId, file, mode) {
   if (prior?.fileRequired && file === undefined) {
     requireInput(false, 'Refresh drive binding with the current planning file');
   }
-  if (file !== undefined && !prior?.fileRequired) {
+  if (file !== undefined) {
     deliveryGuard(root, taskId);
-    recordTaskEvidence(root, 'drive', { fileRequired: true }, { taskId });
-    requireInput(readTaskEvidence(root, 'drive', { taskId })?.fileRequired, 'Drive checkpoint unavailable');
+    evidence ??= readPlan(root, file);
+    if (!prior?.fileRequired) {
+      recordTaskEvidence(root, 'drive', { fileRequired: true }, { taskId });
+      requireInput(readTaskEvidence(root, 'drive', { taskId })?.fileRequired, 'Drive checkpoint unavailable');
+    }
   }
-  const step = runStep(root, taskId, undefined, ctxUseId, file);
+  const step = runStep(root, taskId, undefined, ctxUseId, evidence);
   if (step.action === 'pause') return step;
   const { planning, protection } = step;
   if (protection?.blocked) {

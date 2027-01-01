@@ -16,6 +16,13 @@ export const SKILL_TRIGGER_BENCHMARK = [
   // craft-super-code
   { skill: "craft-super-code", query: "implement checkout feature with auto mode, git worktree, verify and 100% diff coverage", shouldTrigger: true },
   { skill: "craft-super-code", query: "what is the capital of France?", shouldTrigger: false },
+  // General work and engineering handoff have different owners.
+  { skill: 'craft-goal', query: '整理资料 任务接续 核对交付物', shouldTrigger: true },
+  { skill: 'craft-goal', query: '目标澄清 会议跟进 结果验收 有界执行', shouldTrigger: true },
+  { skill: 'craft-goal', query: '研发交接 分支租约 接管工作树', shouldTrigger: false },
+  { skill: 'craft-rollover', query: '研发交接 分支租约 接管工作树', shouldTrigger: true },
+  { skill: 'craft-rollover', query: '整理资料 任务接续 核对交付物', shouldTrigger: false },
+  { skill: 'craft-clarify', query: '目标澄清 会议跟进 结果验收', shouldTrigger: false },
   // craft-clarify
   { skill: "craft-clarify", query: "brainstorming and grill-with-docs to clarify ambiguous requirements and align CONTEXT.md domain docs", shouldTrigger: true },
   { skill: "craft-clarify", query: "需求澄清 头脑风暴 方案发散 设计前沿提问", shouldTrigger: true },

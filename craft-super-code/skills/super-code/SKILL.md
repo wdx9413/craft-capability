@@ -69,7 +69,7 @@ description: Routes a software task to the right Super Code stage (classify, gri
 | 要反复迭代直到完成 | `sc-loop` |
 | 整份已确认计划无人值守执行 | `sc-autopilot` |
 | 多个已确认的交付项 要并行分发（满足下面清单） | `sc-orchestrate` |
-| 已合并，要沉淀 | `sc-retro` → `sc-learn` |
+| 研发复盘或记录具体教训 | 按[经验移交](../../references/learning.md)处理一次，两个兼容入口不串调 |
 | 范围不明 | 先核对仓库和调用方，仍有关键歧义时只问影响验收的问题 |
 
 进入 `sc-orchestrate` 前只做建议，不自动启动；确认清单：交付项依赖图 无环、需求和验证入口已明确、每个 worker 有独立 `pathsAllowed` 与 acceptance、有统一 `integrationBranch`、`finalReviewOwner` 为 `human`、用户明确接受更高 token 成本与更慢反馈。缺任一项就按默认单 dispatcher 走。该清单在 `sc-orchestrate` 的 `plan.json eligibility` 中由脚本强制。
@@ -93,8 +93,8 @@ sc-review     Standards 轴 + Spec 轴（可选 Model drift / Security 轴）
 sc-audit      分支深度审计：风险轴 + 健康轴并行，汇总去重
 sc-loop       有界自迭代循环（默认 10 轮，硬上限 50）
 sc-orchestrate 按 交付项依赖图 编排 worker/verifier
-sc-retro      提取 1–3 条学习候选
-sc-learn      写 defect / learning record，按门槛晋升
+sc-retro      复盘本轮结果，最多提出三条改进
+sc-learn      核实具体教训，与复盘共用同一条 Context 移交路径
 ```
 
 ## Common Rationalizations

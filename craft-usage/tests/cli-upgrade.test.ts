@@ -369,6 +369,98 @@ test('native archive inclusion counts the same response once across active and a
   assert.equal(JSON.parse(res.output).pressure.hosts.codex.requests,2);
 });
 
+test('summary reuses the same daily totals as the full report including overlapping plugin requests', async t => {
+  const { buildUsageReport, totalTokens } = await import('../report.ts');
+  const { readHostLogs, resolveHostLogRoots } = await import('../transcripts.ts');
+  const { dir, env, writeCodex } = makeEnv(t);
+  const at = '2026-12-24T10:00:00Z';
+  writeCodex([{ id:'one', at, usage:{input_tokens:10,output_tokens:2} }]);
+  const root = path.join(dir, 'claude/projects');
+  fs.mkdirSync(root, { recursive: true });
+  const row = { type:'assistant', timestamp:at, requestRef:'test', attributionPlugin:'craft-context', message:{ model:'demo',
+    usage:{ input_tokens:12, output_tokens:3 }, content:[{ type:'tool_use', name:'Bash', id:'a',
+      input:{command:'node bin/craft-cb.mjs outline a.ts && node bin/craft-verify.mjs'} }] } };
+  fs.writeFileSync(path.join(root,'test.jsonl'), [row,row].map(x=>JSON.stringify(x)).join('\n'));
+  const logs = await readHostLogs(resolveHostLogRoots(env));
+  const report = buildUsageReport({logs,tzOffsetMinutes:new Date().getTimezoneOffset()});
+  const quick = JSON.parse((await runCraftUsage(['summary','--json'],env)).output).claude_codex;
+  assert.deepEqual(quick.total, totalTokens(report.overview.daily));
+  assert.equal(quick.total.input_tokens, 22);
+  for (const key of ['craft_context','craft_codebase','craft_super_code'] as const) {
+    assert.deepEqual(quick[key],totalTokens(report[key].daily.by_model));
+    assert.equal(quick[key].input_tokens,12);
+  }
+  fs.linkSync(path.join(root,'test.jsonl'), path.join(dir,'mirror'));
+  const alias = JSON.parse((await runCraftUsage(['summary','--json','--host','claude'],env)).output);
+  assert.deepEqual(alias.sources.claude,{state:'partial',requests:null,unreadable:1});
+});
+
+test('summary reports blocked roots without a sensitive error message or directory', async t=>{
+  const {env} = makeEnv(t);
+  const original = fs.promises.readdir;
+  const {syncBuiltinESMExports} = await import('node:module');
+  const mock = t.mock.method(fs.promises,'readdir',async()=>{ throw new Error('EACCES private-location'); });
+  syncBuiltinESMExports();
+  try {
+    const json = await runCraftUsage(['summary','--host','claude','--json'],env);
+    assert.equal(JSON.parse(json.output).permission_denied,true);
+    assert.doesNotMatch(json.output,/private-location|craft-usage-cli-upg-/);
+    const text = await runCraftUsage(['summary','--host','claude'],env);
+    assert.match(text.output,/blocked by sandbox/);
+    assert.doesNotMatch(text.output,/private-location|craft-usage-cli-upg-/);
+  } finally {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+    assert.equal(fs.promises.readdir,original);
+  }
+});
+
+test('summary distinguishes an unavailable host, an empty readable root and partial observations without paths',async t=>{
+  const {dir,env,writeCodex}=makeEnv(t);
+  fs.mkdirSync(path.join(dir,'agy/brain'),{recursive:true});
+  writeCodex([{id:'one',at:'2026-12-24T10:00:00Z',usage:{input_tokens:0,output_tokens:0,cached_input_tokens:0}}]);
+  fs.writeFileSync(path.join(dir,'sessions/private-session.jsonl.zst'),'unavailable');
+  const output=(await runCraftUsage(['summary','--json'],env)).output;
+  const {sources,metering}=JSON.parse(output);
+  assert.deepEqual(sources.claude,{state:'unavailable',requests:null,unreadable:1});
+  assert.deepEqual(sources.antigravity,{state:'no_samples',requests:null,unreadable:0});
+  assert.deepEqual(sources.codex,{state:'partial',requests:1,unreadable:1});
+  assert.equal(metering.total_tokens.value,0);
+  assert.doesNotMatch(output,/private-session|craft-usage-cli-upg-/u);
+  const text=(await runCraftUsage(['summary'],env)).output;
+  assert.match(text,/claude: unavailable/);assert.match(text,/antigravity: no_samples/);
+  assert.doesNotMatch(text,/antigravity\s+\| responses=0/);
+  fs.mkdirSync(path.join(dir,'agy/brain/one/.system_generated/logs/transcript.jsonl'),{recursive:true});
+  const single=await runCraftUsage(['summary','--host','antigravity','--json'],env);
+  assert.deepEqual(JSON.parse(single.output).sources,{antigravity:{state:'partial',requests:null,unreadable:1}});
+});
+
+test('Claude pressure distinguishes primary and child logs after de-duplication, leaving conflicting sources unassigned',async t=>{
+  const {dir,env}=makeEnv(t);
+  const top=path.join(dir,'claude/projects/private-root'),child=path.join(top,'one/subagents');
+  fs.mkdirSync(child,{recursive:true});
+  const at='2026-12-24T10:00:00Z';
+  const block=(id:string,input:number,read:number)=>JSON.stringify({type:'assistant',timestamp:at,requestRef:id,
+    message:{model:'sample',usage:{input_tokens:input,cache_read_input_tokens:read,cache_creation_input_tokens:0,output_tokens:2}}});
+  const shared=block('shared',1,0);
+  fs.writeFileSync(path.join(top,'one.jsonl'),[block('first',3,10),shared].join('\n'));
+  fs.writeFileSync(path.join(child,'agent-private.jsonl'),[block('nested',4,175000),block('nested',4,175000),shared].join('\n'));
+  const report=await runCraftUsage(['summary','--json','--host','claude'],env);
+  const {pressure,sources}=JSON.parse(report.output);
+  assert.deepEqual(sources.claude,{state:'observed',requests:3,unreadable:0});
+  assert.equal(pressure.hosts.claude.requests,3);
+  const {main,subagent,unknown}=pressure.hosts.claude.byRole;
+  assert.deepEqual(main,{requests:1,measuredInputs:1,largeInputs:0,uncached:3,output:2});
+  assert.deepEqual(subagent,{requests:1,measuredInputs:1,largeInputs:1,uncached:4,output:2});
+  assert.deepEqual(unknown,{requests:1,measuredInputs:1,largeInputs:0,uncached:1,output:2});
+  const partial = summarizePressure([{id:'test',model:'sample',at,host:'claude',logRole:'main',usage:{input_tokens:150000}}]);
+  assert.deepEqual(partial.hosts.claude.byRole?.main,{requests:1,measuredInputs:0,largeInputs:0,uncached:150000,output:null});
+  assert.doesNotMatch(report.output,/agent-private|private-root|shared/);
+  const text=(await runCraftUsage(['summary','--host','claude'],env)).output;
+  assert.match(text,/subagent.*uncached=4/);
+  assert.doesNotMatch(text,/antigravity\s+\|/);
+});
+
 test('incomplete separate counters can establish a large input lower bound only',()=>{
   const pressure=summarizePressure([{id:'1',model:'agy',at:'',host:'antigravity',inputKind:'separate',
     usage:{input_tokens:30000,cache_read_tokens:140000}}]);

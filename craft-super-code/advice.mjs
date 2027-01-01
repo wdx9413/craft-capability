@@ -1,3 +1,4 @@
+import { assessGoal } from '../shared/goal.mjs';
 import { advise as context } from '../craft-context/advice.mjs';
 import { advise as codebase } from '../craft-codebase/advice.mjs';
 import { advise as slim } from '../craft-slim/advice.mjs';
@@ -17,7 +18,14 @@ export function recovery({ action, stop, failures, failureKind }) {
   return action;
 }
 
+// Check before provider selection: even a completed node must not consume a goal as evidence.
+export function isEngineeringPlan(input) {
+  return input.kind !== 'goal' && !Object.values(input.sources ?? {}).some(source => source?.kind === 'goal');
+}
+
 export function advise(input) {
+  if (input.kind === 'goal') return assessGoal(input, { check, rows, token });
+  check(isEngineeringPlan(input));
   const claims = resolveClaims(input);
   const states = new Map(claims.map((row) => [row.id, row.state]));
   const pending = new Map();

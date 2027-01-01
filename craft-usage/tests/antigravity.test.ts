@@ -78,6 +78,30 @@ test("Antigravity transcript parser attributes CLI & MCP buckets and deduplicate
   }
 });
 
+test('missing AGY transcripts stay empty and linked or non-directory log locations are not counted', async t => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-layout-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const root = path.join(tmp, 'brain');
+  const target = path.join(tmp, 'outside');
+  fs.mkdirSync(target);
+  const raw = path.join(target, 'transcript.jsonl');
+  fs.writeFileSync(raw, JSON.stringify({ type: 'PLANNER_RESPONSE', input_tokens: 234, step_index: 1 }));
+  fs.mkdirSync(path.join(root, 'empty'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'index'), '');
+  assert.deepEqual((await readAntigravityLogs([root])).unavailable, []);
+  const generated = (id: string) => path.join(root, id, '.system_generated');
+  fs.mkdirSync(path.join(root, 'bad'));
+  fs.writeFileSync(generated('bad'), '');
+  fs.mkdirSync(generated('linked'), { recursive: true });
+  fs.symlinkSync(target, path.join(generated('linked'), 'logs'), 'junction');
+  const logs = path.join(generated('aliased'), 'logs');
+  fs.mkdirSync(logs, { recursive: true });
+  fs.linkSync(raw, path.join(logs, 'transcript.jsonl'));
+  const result = await readAntigravityLogs([root]);
+  assert.equal(result.unavailable.length, 3);
+  assert.deepEqual(result.parsed.usage, []);
+});
+
 test("Claude and Codex parsers attribute short CLI plugin calls and pricing/trace CLI work end-to-end", async () => {
   // Claude Bash tool_use invoking craft-cb.mjs + craft-verify.mjs
   const claudeLine = JSON.stringify({

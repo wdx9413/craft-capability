@@ -40,11 +40,32 @@ function boolMetric(e: TraceEvent, key: string): boolean {
   return e.metrics[key] === true;
 }
 
+// Only the plugin's fixed command names may become report keys. Trace cmd can contain free text.
+function commandHighlights(events: readonly TraceEvent[], commands: readonly string[]): Record<string, number> {
+  const result: Record<string, number> = {};
+  for (const cmd of commands) {
+    const calls = events.filter(e => e.cmd === cmd);
+    if (!calls.length) continue;
+    const key = cmd.replaceAll('-', '_').replace(/([a-z])([A-Z])/gu, '$1_$2').toLowerCase();
+    result[`${key}_calls`] = calls.length;
+    // An already-open breaker records a zero placeholder without running verify commands.
+    const timed = cmd === 'verify' ? calls.filter(e => e.outcome !== 'tripped' || e.duration_ms > 0 ||
+      typeof e.metrics.compression_pct === 'number') : calls;
+    if (timed.length !== calls.length) result.verify_measured_calls = timed.length;
+    if (!timed.length) continue;
+    const durations = timed.map(e => e.duration_ms).sort((a, b) => a - b);
+    result[`${key}_sum_ms`] = durations.reduce((sum, ms) => sum + ms, 0);
+    result[`${key}_p95_ms`] = percentile(durations, 95);
+  }
+  return result;
+}
+
 function summarizeHighlights(plugin: TracePlugin, events: readonly TraceEvent[]): Record<string, number | string> {
   if (plugin === "craft-slim") {
     const raw = events.reduce((n, e) => n + numMetric(e, "raw_chars"), 0);
     const saved = raw - events.reduce((n, e) => n + numMetric(e, 'slim_chars') + numMetric(e, 'expanded_chars'), 0);
-    return { total_raw_chars: raw,
+    return { ...commandHighlights(events, ['slim', 'compress', 'expand']),
+      total_raw_chars: raw,
       total_saved_chars: saved,
       expansions: events.filter(e => e.cmd === 'expand').length,
       expanded_chars: events.reduce((n, e) => n + numMetric(e, 'expanded_chars'), 0),
@@ -58,6 +79,7 @@ function summarizeHighlights(plugin: TracePlugin, events: readonly TraceEvent[])
     const lspFallback = events.filter((e) => boolMetric(e, "lsp_fallback")).length;
     const totalLines = events.reduce((acc, e) => acc + numMetric(e, "output_lines"), 0);
     return {
+      ...commandHighlights(events, ['outline', 'symbol', 'read', 'impact', 'deps', 'diff-impact', 'hotspots']),
       avg_output_lines: events.length ? Number((totalLines / events.length).toFixed(1)) : 0,
       truncated,
       escalated_gt5: escalated,
@@ -75,7 +97,18 @@ function summarizeHighlights(plugin: TracePlugin, events: readonly TraceEvent[])
     const breakerTrips = verifies.filter((e) => boolMetric(e, "breaker_tripped")).length;
     const guardDenies = events.filter((e) => e.cmd === "bash-guard" && (e.outcome === "denied" || e.outcome === "asked")).length;
     const reviewFindings = events.filter((e) => e.cmd === "review" && e.outcome === "fail").length;
+    const deliveryExits: Record<string, number> = {};
+    for (const event of events) {
+      if (event.cmd !== 'delivery') continue;
+      // Exit 3 covers both a pending delivery and caught exceptions. Keep the original outcome.
+      const code = event.metrics.exit_code;
+      const exit = typeof code === 'number' && Number.isInteger(code) && code >= 0 && code <= 255 ? code : 'unknown';
+      const key = `delivery_exit_${exit}`;
+      deliveryExits[key] = (deliveryExits[key] ?? 0) + 1;
+    }
     return {
+      ...commandHighlights(events, ['write-guard', 'bash-guard', 'stop-gate', 'verify', 'delivery']),
+      ...deliveryExits,
       verify_calls: verifies.length,
       verify_pass_rate: verifies.length ? `${Math.round((verifyPass / verifies.length) * 100)}%` : "n/a",
       avg_dehydrate_pct: `${avgComp}%`,
@@ -96,6 +129,7 @@ function summarizeHighlights(plugin: TracePlugin, events: readonly TraceEvent[])
     const dupBlocks = upserts.filter((e) => e.outcome === "duplicate").length;
     const conflicts = upserts.reduce((acc, e) => acc + numMetric(e, "conflict_count"), 0);
     return {
+      ...commandHighlights(events, ['hook-recall', 'search']),
       recalls: recalls.length,
       automatic: hooks.length,
       measured_hooks: measured.length,
@@ -124,9 +158,13 @@ function summarizeHighlights(plugin: TracePlugin, events: readonly TraceEvent[])
     const denied = events.filter((e) => e.outcome === "denied").length;
     const asked = events.filter((e) => e.outcome === "asked").length;
     const redacted = events.filter((e) => e.metrics.decision === "redacted").length;
-    const allowed = events.filter((e) => e.metrics.decision === "allow").length;
-    const errors = events.filter((e) => e.outcome === "error").length;
-    return { denied, asked, redacted, allowed, errors };
+    const allowed = events.filter(e => e.outcome === 'ok' && e.metrics.decision === 'allow').length;
+    const errors = events.filter(e => e.outcome === 'error');
+    return {
+      ...commandHighlights(events, ['PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'PreInvocation', 'UserPromptSubmit', 'SessionEnd', 'Stop']),
+      denied, asked, redacted, allowed, errors: errors.length,
+      error_allow: errors.filter(e => e.metrics.decision === 'allow').length,
+    };
   }
   return {};
 }

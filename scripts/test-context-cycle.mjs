@@ -20,8 +20,8 @@ test('the packaged learning cycle survives a host switch, overwritten receipt an
   assert.match(guide,/pipeline --task TASK/);
   assert.match(guide, /sources doctor --source ID/);
   assert.match(guide, /upsert --action update --target ID --expected-revision N/);
-  const env = { PATH: process.env.PATH, HOME: home, USERPROFILE: home, TMPDIR: home, CRAFT_TRACE: 'off',
-    CRAFT_DATA_DIR: path.join(home,'data'), GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1' };
+  const env = { PATH: process.env.PATH, HOME: home, USERPROFILE: home, TMPDIR: home, TEMP: home, TMP: home, CRAFT_TRACE: 'off',
+    CRAFT_DATA_DIR: path.join(home,'data'), GIT_CONFIG_GLOBAL: path.join(home, '.gitconfig'), GIT_CONFIG_NOSYSTEM: '1' };
   const cwd = path.join(home, 'library');
   execFileSync('git', ['init','-q',cwd], {env});
   execFileSync('git', ['-c','user.name=fixture','-c','user.email=test@local','commit','--allow-empty','-qm','fixture'], {cwd,env});

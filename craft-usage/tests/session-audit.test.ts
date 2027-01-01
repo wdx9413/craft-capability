@@ -6,6 +6,39 @@ import test from "node:test";
 import { auditSessionContent, auditSessionFile, formatSessionAudit } from "../session-audit.ts";
 import { runCraftUsage } from "../cli.ts";
 
+test('audit charges a Claude response once, preserves tool blocks and never assigns the next request to a child', () => {
+  const block = (id: string, usage: object, content: object[] = []) => ({type:'assistant',requestId:id,message:{model:'test',usage,content}});
+  const prompt = (text:string) => ({type:'user',message:{role:'user',content:[{type:'text',text}]}});
+  const rows = [prompt('read'), block('first',{input_tokens:12,output_tokens:2},[
+    {type:'tool_use',name:'Agent',input:{subagent_type:'research'}}]),
+    {type:'system',subtype:'compact_boundary'}, prompt('<system-reminder>ignore</system-reminder>'),
+    block('first',{input_tokens:12,cache_read_input_tokens:40,output_tokens:2},[
+      {type:'tool_use',name:'Agent',input:{subagent_type:'__proto__'}}]),
+    {...prompt('resume'),isCompactSummary:true},block('second',{input_tokens:5}),
+    prompt('ok'),block('third',{input_tokens:7,output_tokens:3}),block('third',{input_tokens:7,output_tokens:6}),
+    {type:'assistant',message:{model:'<synthetic>',usage:{input_tokens:9999}}},null];
+  const data=auditSessionContent(rows.map(r=>JSON.stringify(r)).join('\n'));
+  assert.deepEqual(data.topPrompts.map(p=>[p.promptIndex,p.totalTokens,p.preview]),[[1,59,'[prompt 4 chars]'],[2,7,'[prompt 2 chars]']]);
+  assert.equal(data.compactions,1);
+  assert.equal(data.subagentCalls,2);
+  assert.equal(data.subagentTypes.research.tokens,null);
+  assert.equal(data.subagentTypes.__proto__.calls,1);
+  assert.equal(Object.hasOwn(Object.prototype,'calls'),false);
+  const unsafe=auditSessionContent(JSON.stringify(block('separate',{},[{type:'tool_use',name:'Agent',input:{subagent_type:'private/path'}}])));
+  assert.equal(unsafe.subagentTypes.subagent.calls,1);
+  assert.doesNotMatch(JSON.stringify(unsafe),/private\/path/u);
+});
+
+test('contradictory Claude inputs cannot be counted as a fully cached turn', () => {
+  const lines = [9000,10000].map(input_tokens => JSON.stringify({type:'assistant',requestRef:'r',message:{
+    usage:{input_tokens,cache_read_input_tokens:2000,cache_creation_input_tokens:0,output_tokens:50}}}));
+  const report = auditSessionContent(lines.join('\n'));
+  assert.equal(report.cacheHitRatePct, null);
+  assert.deepEqual(report.cacheBreaks, []);
+  assert.match(formatSessionAudit(report), /cache_hit=unknown/u);
+  assert.equal(report.topPrompts[0].totalTokens,2050);
+});
+
 test("craft-usage audit analyzes Codex, Antigravity, and Claude sessions with subagent/cache/hook diagnostics", async () => {
   // 1) Heavy Codex session: 0 subagents, compaction, truncated outputs, 0 hooks -> UNDERUSED + all recommendations
   const codexLines = [
@@ -85,12 +118,12 @@ test("craft-usage audit analyzes Codex, Antigravity, and Claude sessions with su
   assert.equal(claudeRep.subagentCalls, 1);
   assert.equal(claudeRep.subagentVerdict, "BALANCED");
   assert.equal(claudeRep.recommendations.length, 0);
-  assert.match(formatSessionAudit(claudeRep), /healthy session/);
+  assert.match(formatSessionAudit(claudeRep), /no warning from observed signals/);
 
   // 4) Empty / unknown session + CLI integration (`craft-usage audit`)
   const emptyRep = auditSessionContent("");
   assert.equal(emptyRep.host, "unknown");
-  assert.equal(emptyRep.cacheHitRatePct, 0);
+  assert.equal(emptyRep.cacheHitRatePct, null);
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "craft-audit-"));
   try {
@@ -221,7 +254,12 @@ test('review separates hosts, times, user intent and evidence without exposing s
   const a=write('agy',[{type:'USER_INPUT',content:'<USER_REQUEST>在什么分支</USER_REQUEST>',created_at:timestamp},
     {type:'ERROR_MESSAGE',created_at:timestamp}]);
   const agent=write('agent',[{type:'session_meta',payload:{source:{subagent:{}}}},message('user','为什么')]);
-  const result=await runCraftUsage(['review','10',c,l,a,c,agent]);
+  const blank=path.join(tmp,'empty.jsonl');
+  fs.writeFileSync(blank,'');
+  const invalid=path.join(tmp,'not-a-file.jsonl');
+  fs.mkdirSync(invalid);
+  assert.equal((await runCraftUsage(['review','10',invalid])).exitCode,2);
+  const result=await runCraftUsage(['review','10',c,l,a,c,agent,blank]);
   assert.equal(result.exitCode,0);
   assert.doesNotMatch(result.output,/fixture|为什么|session-/);
   const report=JSON.parse(result.output);
@@ -237,6 +275,112 @@ test('review separates hosts, times, user intent and evidence without exposing s
   assert.equal(report.excludedAgents,1);
   assert.equal(report.malformed,3);
   for(const args of [['review','0',c],['review','1'],['review','1',tmp]]) assert.equal((await runCraftUsage(args)).exitCode,2);
+});
+
+function reviewFixture(t: test.TestContext) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'private-review-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  const timestamp = new Date(Date.now() - 1000).toISOString();
+  const write = (name: string, rows: object[]) => {
+    const file = path.join(root, name + '.jsonl');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, rows.map(row => JSON.stringify(row)).join('\n'));
+    return file;
+  };
+  return { timestamp, write };
+}
+
+test('review keeps human text after reminders and beside tool results, excluding Claude automation', async t => {
+  const { timestamp, write } = reviewFixture(t);
+  const user = (content: unknown) => ({ type: 'user', timestamp, message: { content } });
+  const reminder = '<system-reminder>我说的是\nprivate-reminder</system-reminder>';
+  const notification = '<task-notification>\n为什么 private-task\n</task-notification>';
+  const tool = { type: 'tool_result', content: '我说的是', text: '我说的是' };
+  const file = write('claude', [
+    ...[{ isMeta: true }, { isSidechain: true }, { isCompactSummary: true }, { isVisibleInTranscriptOnly: true },
+      { sourceToolAssistantUUID: 'private-id' }, { toolUseResult: {} }].map(flag => ({ ...user('我说的是'), ...flag })),
+    user([tool]), user({text:'private-invalid'}), user(reminder), user(notification), user(reminder + '\n' + notification),
+    user('Base directory for this skill: private-dir\n为什么'), user('<command-message>private-skill</command-message>'),
+    user('<local-command-stdout>为什么</local-command-stdout>'), user('[Request interrupted by user for tool use]'),
+    user('This session is being continued from a previous conversation that ran out of context.\n为什么'),
+    user(reminder + '\n' + reminder + '好'), user([{ type: 'text', text: reminder }, { type: 'text', text: '进展如何' }]),
+    user([tool, { type: 'text', text: '在什么分支' }]), user('为什么会出现 ' + notification),
+    { ...user('继续'), isSidechain: false, isMeta: false },
+    { type: 'assistant', timestamp, isSidechain: true, message: { content: 'private-answer' } },
+  ]);
+  const result = await runCraftUsage(['review', '1', file]);
+  assert.equal(result.exitCode, 0);
+  assert.doesNotMatch(result.output, /private-|为什么|进展如何/u);
+  const { users, correction, status, boundary, explanation, other, answers } = JSON.parse(result.output).hosts.claude;
+  assert.deepEqual({ users, correction, status, boundary, explanation, other, answers },
+    { users: 5, correction: 0, status: 1, boundary: 1, explanation: 1, other: 2, answers: 0 });
+});
+
+test('review counts error events by source and only explicit retry delays within the main session window', async t => {
+  const { timestamp, write } = reviewFixture(t);
+  const error = { type: 'system', subtype: 'api_error', timestamp, error: 'private-error' };
+  const response = { type: 'assistant', timestamp, message: { content: 'private-error?' } };
+  const claude = write('claude', [response, { ...response, isApiErrorMessage: true },
+    { ...response, isApiErrorMessage: true, message: undefined }, { ...error, retryInMs: 250 },
+    { ...error, retryInMs: 0 }, { ...error, retryInMs: -100 }, { ...error, retryInMs: '500' }, error,
+    { ...error, retryInMs: 900, isSidechain: true }, { ...error, retryInMs: 900, timestamp: '2000-01-01T00:00:00Z' },
+    { ...error, timestamp: undefined }, { ...error, subtype: 'other', retryInMs: 500 }]);
+  const retry = write('retry', [{ ...error, retryInMs: 750 }]);
+  const codex = write('codex', [{ type: 'event_msg', timestamp, payload: { type: 'error', message: 'private-event' } },
+    { type: 'event_msg', timestamp, payload: { type: 'warning' } },
+    { type: 'response_item', timestamp, payload: { type: 'message', role: 'developer', content: 'private-role' } }]);
+  const agy = write('agy', [{ type: 'ERROR_MESSAGE', created_at: timestamp, content: 'private-agy' },
+    { type: 'USER_INPUT', created_at: timestamp, content: '<CONTEXT_SUMMARY>private-summary</CONTEXT_SUMMARY>' }]);
+  const result = await runCraftUsage(['review', '1', claude, retry, codex, agy, claude]);
+  assert.equal(result.exitCode, 0);
+  assert.doesNotMatch(result.output, /private-|\b[0-9a-f]{64}\b/u);
+  const { hosts, missingTime } = JSON.parse(result.output);
+  const c = hosts.claude;
+  assert.deepEqual([c.sessions, c.answers, c.repeatedQuestions, c.errors, missingTime], [2, 1, 0, 8, 1]);
+  assert.deepEqual([c.assistantApiErrors, c.systemApiErrors, c.retryDelayEvents, c.retryInMs], [2, 6, 3, 1000]);
+  assert.deepEqual([hosts.codex.errors, hosts.codex.codexErrorEvents, hosts.codex.answers], [1, 1, 0]);
+  const ag = hosts.antigravity;
+  assert.deepEqual([ag.errors, ag.antigravityErrorMessages, ag.answers, ag.users], [1, 1, 0, 0]);
+  assert.equal((await runCraftUsage(['review', '1', write('mixed', [error, { type: 'ERROR_MESSAGE', timestamp }])])).exitCode, 2);
+});
+
+test('review keeps distinct files with adjacent 64-bit indices and deduplicates an actual mirror', async t => {
+  const { timestamp, write } = reviewFixture(t);
+  const files=['first','second','copy'].map(name=>write(name,[{type:'user',timestamp,message:{content:'ok'}}]));
+  const stat=fs.statSync;
+  t.mock.method(fs,'statSync',(file:string,options:{bigint:true})=>{
+    const info=stat(file,options);
+    const ino=2n**53n + (path.normalize(file) === files[1] ? 1n : 0n);
+    return Object.assign(info,{ino:options?.bigint ? ino : Number(ino)});
+  });
+  const result = await runCraftUsage(['review','1',...files]);
+  assert.equal(result.exitCode,0);
+  assert.equal(JSON.parse(result.output).hosts.claude.sessions,2);
+});
+
+test('review excludes identified agents before charging the size limit and still rejects oversized main files', async t => {
+  const { timestamp, write } = reviewFixture(t);
+  const main = write('main', [{ type: 'user', timestamp, message: { content: '好' } }]);
+  const child = write('subagents/agent', [{}]);
+  const codex = write('worker', [{ type: 'session_meta', payload: { source: { subagent: {} } } }]);
+  const oversized = write('oversized', [{ type: 'session_meta', payload: { source: 'cli' } }]);
+  const limit = 512 * 1024 * 1024;
+  const stat = fs.statSync;
+  // Simulate large files at the filesystem boundary without allocating hundreds of MiB.
+  t.mock.method(fs, 'statSync', (file: string, options: {bigint:true}) => {
+    const info = stat(file,options);
+    if ([child, codex, oversized].includes(path.normalize(file))) info.size = BigInt(limit + 1);
+    if (path.normalize(file) === main) info.size = BigInt(limit);
+    return info;
+  });
+  const result = await runCraftUsage(['review', '1', child, child, main, main, codex]);
+  assert.equal(result.exitCode, 0);
+  const report = JSON.parse(result.output);
+  assert.equal(report.excludedAgents, 2);
+  assert.equal(report.hosts.claude.users, 1);
+  assert.equal((await runCraftUsage(['review', '1', oversized])).exitCode, 2);
+  assert.equal((await runCraftUsage(['review', '1', main, write('extra', [{}])])).exitCode, 2);
+  assert.equal((await runCraftUsage(['review', '1', ...Array(513).fill(main)])).exitCode, 2);
 });
 
 test('review counts mirrored transcripts once and separates child work and missing time',async t=>{

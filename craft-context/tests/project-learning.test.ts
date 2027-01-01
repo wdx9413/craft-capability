@@ -31,7 +31,7 @@ test('project storage follows the git common directory and migrates only on appl
   assert.ok(entry);
   const git = (...args: string[]) => execFileSync('git', args, { cwd: main });
   git('init', '-q');
-  git('commit', '--allow-empty', '-qm', 'init');
+  git('-c', 'user.name=Fixture', '-c', 'user.email=test-local', 'commit', '--allow-empty', '-qm', 'init');
   git('worktree', 'add', '-q', '-b', 'demo', wt);
   const migrate = (...args: string[]) => runCraftCtx(['migrate-project', '--global-dir', globalDir, ...args], main);
   assert.equal(migrate().exitCode, 0);

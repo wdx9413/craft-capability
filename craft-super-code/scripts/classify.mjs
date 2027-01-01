@@ -22,6 +22,7 @@ import { documentImpact } from './lib/document-impact.mjs';
 import { readBaseline } from './lib/source-baseline.mjs';
 import { lifecyclePlan } from './lib/lifecycle.mjs';
 import { implementationFiles } from './lib/progress.mjs';
+import { classifyChangedFiles } from './lib/diff-fingerprint.mjs';
 import { productStatus } from './lib/delivery.mjs';
 import {currentTaskId} from './lib/continuity.mjs';
 import { settleTaskContext } from './lib/context-settlement.mjs';
@@ -44,7 +45,7 @@ const SCHEMA = 'super-code.classify.v1';
 const DEFAULT_PROTECTED = ['infra/**', 'schema/**', 'migrations/**', '.github/workflows/**'];
 const PUBLIC_API = /\bpublic[- ]api\b|(?:公开|公共|对外)\s*(?:接口|API)/iu;
 const STATE_CHANGE = /并发|状态转换|状态迁移|状态机|\b(?:concurrency|concurrent|state[- ]transition)\b/iu;
-const SECURITY_TOPIC = /鉴权|认证|授权|权限|租户隔离|个人信息|隐私数据|不可信输入|\b(?:auth|oauth2?|authentication|authorization|permissions?|tenant[- ]isolation|pii|untrusted[-_ ]input)\b/iu;
+const SECURITY_TOPIC = /鉴权|认证|授权|权限|租户隔离|数据隔离|个人信息|隐私数据|不可信输入|资金|支付|扣款|退款|删除|外发|\b(?:auth|oauth2?|authentication|authorization|permissions?|(?:tenant|data)[- ]isolation|pii|untrusted[-_ ]input|payments?|refunds?|delet(?:e|ion)|purge|egress)\b/iu;
 const CORE_ARTIFACTS = ['CONTEXT.md', 'CONTEXT-MAP.md'];
 const ARTIFACT_KEYS = [
   'CONTEXT.md',
@@ -68,6 +69,8 @@ const TEST_CONFIG_PREFIXES = ['jest.config.', 'vitest.config.', 'pytest.ini'];
 
 /** 关键词 -> 阶段建议；按数组顺序取第一个命中的规则，仅建议不决策。 */
 const STAGE_SIGNALS = [
+  { stage: 'sc-retro', re: /^(?:\/?sc-retro\b|(?:请|帮我)?复盘(?:这次|本次|上次|这轮|一下|$))/iu },
+  { stage: 'sc-learn', re: /^(?:\/?sc-learn\b|(?:请|帮我)?(?:记录|沉淀)(?:这次|本次|这条)?(?:教训|经验))/iu },
   { stage: 'sc-plan', re: /实施计划|拆分交付|交付依赖/u },
   { stage: 'sc-requirements', re: /需求说明|验收场景/u },
   { stage: 'craft-clarify', re: /(模糊|不清|不明|澄清|发散|探讨|头脑风暴|拷问|ambiguous|vague|unclear|clarify|clarification|brainstorm|grill)/i },
@@ -202,7 +205,7 @@ function usage() {
   --help           显示本帮助
 
 输出：stack、artifacts、ci、tests、protectedHits、riskHits、checks、
-reasonCodes、nextStageSuggestion、human_confirmation_required。
+reasonCodes、nextStageSuggestion、verificationHints（仅建议）、human_confirmation_required。
 按 checks 检查变更。READY 仅表示本地可交付，不授予外部操作权限。
 
 退出码：0 成功，1 检查失败/拒绝，2 用法/IO 错误。`;
@@ -431,9 +434,10 @@ export function collectSignals(root, options = {}) {
   const hasRisk = (text) => PUBLIC_API.test(words(text)) || SECURITY_TOPIC.test(words(text))
     || topics.some((topic) => text.toLowerCase().includes(topic));
   const riskHits = [...new Set(keywords.filter(hasRisk))];
-  const summary = options.planSummary || '';
-  const riskDetected = riskHits.length > 0 || hasRisk(summary);
-  const signals = [...keywords, summary].map(words);
+  const acceptanceItems = Array.isArray(options.acceptanceItems) ? options.acceptanceItems : [];
+  const requirements = [options.planSummary || '', ...acceptanceItems];
+  const riskDetected = riskHits.length > 0 || requirements.some(hasRisk);
+  const signals = [...keywords, ...requirements].map(words);
   const callers = Number.isSafeInteger(options.callers) ? options.callers : 0;
   const publicApiChange = options.publicApiChange === true
     || signals.some((text) => PUBLIC_API.test(text));
@@ -461,7 +465,6 @@ export function collectSignals(root, options = {}) {
   const resolvedRoot = path.resolve(root);
   const branch = getCurrentBranch(resolvedRoot);
   const updatedAt = new Date().toISOString();
-  const acceptanceItems = Array.isArray(options.acceptanceItems) ? options.acceptanceItems : [];
   const thresholds = options.thresholds;
   const planHash = computePlanHash({
     configuration: options.configuration,
@@ -560,6 +563,27 @@ function replanReasons(root, previous, report, files) {
   return reasons;
 }
 
+// Suggestions are not plan requirements, execution receipts or permission to operate a host.
+function verificationHints(report, { files, keywords, planSummary, acceptance }) {
+  const { hasAnyChanges, isPureDocs, hasExecutableChanges } = classifyChangedFiles(report.root, { files });
+  if (!hasAnyChanges) return ['先按验收条件确定入口和改动范围'];
+  if (isPureDocs) return ['核对原始来源、链接和示例，按需试跑文档中的命令'];
+  const hints = [hasExecutableChanges ? '运行项目静态检查和增量单测，保留能复现问题的反例' : '校验配置并从实际入口试用'];
+  const text = [...keywords, planSummary, ...acceptance].join(' ');
+  const contract = report.contractHints.length > 0;
+  if (contract) hints.push('用现有调用方复验契约，覆盖旧输入和不兼容输入');
+  if (contract || /跨层|跨端|跨进程|端到端|\b(?:e2e|end-to-end)\b/iu.test(text)) hints.push('从用户入口做端到端检查，独立回读结果');
+  if (/界面|页面|布局|桌面窗口|\b(?:ui|gui|layout)\b/iu.test(text) || files.some(f => /\.(?:[jt]sx|vue|svelte|html|css|scss)$/iu.test(f))) {
+    hints.push('在获准的真实界面检查渲染和交互，覆盖窄屏与错误状态');
+  }
+  if (/解析|转换|往返|序列化|导入导出|\b(?:parser|codec|round[- ]trip)\b/iu.test(text)) hints.push('用属性测试检查边界输入、往返一致性或幂等性');
+  if (report.checks.includes('状态与并发')) hints.push('做有限状态枚举，检查中断、乱序回执和重复提交');
+  if (report.checks.includes('安全边界') || report.coveragePlan.some(p => p.risk === 'critical')) {
+    hints.push('验证越权请求被拒绝，核对没有写入或外发副作用');
+  }
+  return hints;
+}
+
 function formatText(report) {
   const yesNo = (value) => (value ? 'YES' : 'NO');
   const lines = [
@@ -574,6 +598,7 @@ function formatText(report) {
     `riskHits: ${report.riskHits.join(', ') || '(none)'}`,
     `reasonCodes: ${report.reasonCodes.join(', ') || '(none)'}`,
     `nextStageSuggestion: ${report.nextStageSuggestion}`,
+    `验证建议（未执行）：${report.verificationHints.join('；')}`,
     `执行方式：${report.mode === 'auto' ? '自动完成' : '手动确认'} · ${report.checks.join('、')}`,
     `human_confirmation_required: ${report.human_confirmation_required}`,
   ];
@@ -732,6 +757,7 @@ export function main(argv = process.argv.slice(2)) {
   });
   report.configuration = configuration;
   report.coveragePlan = options.files.map(file => ({ file, ...coverageForPath(configuration, file) }));
+  report.verificationHints = verificationHints(report, options);
   const entries = ['AGENTS.md','README.md',...Object.values(configuration.docs)];
   const present = knowledgeEntries(root,options.files,Object.values(configuration.docs));
   const detected = detect(root);

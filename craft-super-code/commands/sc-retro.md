@@ -1,9 +1,7 @@
 ---
-description: Extract 1-3 process improvement candidates after a session.
+description: 复盘已结束的研发任务，把有证据的改进候选交给 craft-context。
 ---
 
 # /sc-retro
 
-Retrospective after merge — sinks learnings back into the system.
-
-Invoke the `sc-retro` skill: see `${CLAUDE_PLUGIN_ROOT}/skills/sc-retro/SKILL.md`. This skill is model-invoked and can also be called directly by the user.
+按 `${CLAUDE_PLUGIN_ROOT}/references/learning.md` 复盘这轮研发任务。可复用的方法交给 `craft-context`。不可用时只给候选。

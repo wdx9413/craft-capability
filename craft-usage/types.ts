@@ -47,6 +47,8 @@ export interface RequestAttribution {
 export interface RequestMetadata {
   readonly inputKind?: 'separate';
   readonly sessionKey?: string;
+  /** File placement, never inferred from the model or from words in a prompt. */
+  readonly logRole?: 'main' | 'subagent';
   readonly turnKey?: string;
   readonly attribution?: RequestAttribution;
   readonly provider?: string;

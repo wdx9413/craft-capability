@@ -136,6 +136,18 @@ test("dedupeClaude collapses repeated usage blocks to the earliest timestamp", (
   assert.equal(second?.plugin, "craft-context");
 });
 
+test('a repeated Claude block can fill a missing counter but contradictory values stay unknown',()=>{
+  const block=claudeBlock({id:'one',at:'2026-12-06T10:00:00Z',logRole:'subagent'});
+  assert.equal(dedupeClaude([block,{...block,logRole:'main'}])[0].logRole,undefined);
+  assert.equal(dedupeClaude([block,block])[0].logRole,'subagent');
+  const [result]=dedupeClaude([{...block,usage:{}},
+    {...block,usage:{output_tokens:5,input_tokens:0}},
+    {...block,usage:{output_tokens:9,input_tokens:0,cache_read_tokens:1}},
+    {...block,usage:{output_tokens:5,cache_read_tokens:1}}]);
+  assert.equal(result.at,block.at);assert.equal(result.usage.input_tokens,0);
+  assert.equal(result.usage.cache_read_tokens,1);assert.equal(result.usage.output_tokens,undefined);
+});
+
 test("dedupeClaude survives an empty list", () => {
   assert.deepEqual(dedupeClaude([]), []);
 });

@@ -33,6 +33,19 @@ test('MCP export is opt-in and portable exports preserve existing skill folders'
       if (fs.existsSync(path.join(dir, keep))) assert.deepEqual(fs.readFileSync(path.join(dir, keep)), fs.readFileSync(path.join(dest, keep)));
     }
   }
+  const sc = path.join(root, 'plugins/craft-super-code');
+  const learning = 'skills/craft-super-code/references/learning.md';
+  for (const command of ['sc-learn', 'sc-retro']) {
+    const published = fs.readFileSync(path.join(sc, `commands/${command}.md`), 'utf8');
+    assert.ok(published.includes('${CLAUDE_PLUGIN_ROOT}/' + learning), published);
+    assert.match(published, /craft-context/u);
+    assert.doesNotMatch(published, /\/skills\/sc-|\/craft-super-code\/SKILL\.md/u);
+  }
+  const guide = fs.readFileSync(path.join(sc, learning), 'utf8');
+  assert.match(guide, /collect/u);
+  assert.match(guide, /不可用/u);
+  assert.doesNotMatch(guide, /\.tmp\/craft|promote-learnings|\/sc-(learn|retro)/u);
+  assert.equal(fs.readFileSync(path.join(ag, 'craft-super-code', learning), 'utf8'), guide);
   assert.equal(fs.readdirSync(path.join(ag, 'craft-super-code/agents')).length, 4);
   assert.ok(fs.existsSync(path.join(ag, 'craft-super-code/hooks/loop-tick-bridge.mjs')));
   assert.throws(() => exportAntigravity(all, ag), /Refusing to replace/);
@@ -47,10 +60,73 @@ test('MCP export is opt-in and portable exports preserve existing skill folders'
   assert.equal(fs.readFileSync(own, 'utf8'), 'personal');
 });
 
+test('goal checks work from either isolated package without a repository or a memory store', t => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'goal-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
+  const plugins = path.join(root, 'plugins');
+  const built = buildAllCliPlugins(plugins);
+  const ag = path.join(root, 'antigravity');
+  exportAntigravity(built, ag);
+  const cwd = path.join(root, 'work');
+  fs.mkdirSync(cwd);
+  const env = { HOME: cwd, USERPROFILE: cwd, CRAFT_DATA_DIR: path.join(cwd, 'data') };
+  const scope = { task: 'handouts', revision: 'r2' };
+  const copies = { ...scope, id: 'copies', entry: 'folder', observed: 'two', source: 'listing' };
+  const original = { ...scope, id: 'original', entry: 'reader', observed: 'unchanged', source: 'comparison' };
+  const input = { kind: 'goal', ...scope, criteria: [
+    { id: 'copies', entry: 'folder', expected: 'two' }, { id: 'original', entry: 'reader', expected: 'unchanged' },
+  ], observations: [copies, original] };
+  for (const name of ['craft-context', 'craft-super-code']) {
+    const dir = path.join(root, name, 'only');
+    fs.cpSync(path.join(plugins, name), dir, { recursive: true });
+    const cli = JSON.parse(fs.readFileSync(path.join(dir, '.codex-plugin/plugin.json'))).cli;
+    const binary = cli.find(row => row.name === `${name}-advice`).path;
+    const run = (patch, file = path.join(dir, binary)) => {
+      const result = spawnSync(process.execPath, [file], { cwd, env, input: JSON.stringify({ ...input, ...patch }), encoding: 'utf8' });
+      assert.equal(result.status, 0, result.stderr);
+      const report = JSON.parse(result.stdout);
+      assert.equal(report.advisory, true);
+      return report.result;
+    };
+    assert.deepEqual(run({}), { status: 'pass', failed: [], missing: [], action: 'report' });
+    for (const invalid of [{ task: 'other' }, { revision: 'r1' }, { entry: 'preview' }, { source: undefined }, { observed: undefined }]) {
+      const result = run({ observations: [copies, { ...original, ...invalid, pass: true }] });
+      assert.deepEqual(result, { status: 'unverified', failed: [], missing: ['original'], action: 'report' });
+    }
+    assert.deepEqual(run({ observations: [copies, original, { ...copies, observed: 'one' }] }),
+      { status: 'fail', failed: ['copies'], missing: [], action: 'report' });
+    const work = { mode: 'work', rounds: 1, limit: 2, stalled: 0, next: 'reversible', observations: [copies] };
+    assert.equal(run(work).action, 'continue');
+    assert.equal(run({ ...work, rounds: 2 }).action, 'handoff');
+    assert.equal(run({ ...work, mode: 'review' }).action, 'report');
+    assert.equal(run({ ...work, next: 'waiting' }).action, 'wait');
+    assert.equal(run(work, path.join(ag, name, binary)).action, 'continue');
+  }
+  const nested = { ...scope, sources: { context: { ...input, observations: [{ ...copies, observed: 'one' }, original] } },
+    nodes: [{ id: 'sort', roles: ['context'], needs: [], resources: [], claims: [], done: true }] };
+  const refused = spawnSync(process.execPath, [path.join(root, 'craft-super-code/only/bin/craft-super-code-advice.mjs')],
+    { cwd, env, input: JSON.stringify(nested), encoding: 'utf8' });
+  assert.equal(refused.status, 2, refused.stdout);
+  assert.equal(refused.stdout, '');
+  assert.match(refused.stderr, /Expected bounded task evidence/);
+  const skill = path.join(root, 'agent-skills/craft-goal');
+  const guide = fs.readFileSync(path.join(skill, 'SKILL.md'), 'utf8');
+  assert.match(guide, /scripts\/craft-context-advice\.mjs/);
+  assert.deepEqual(fs.readdirSync(path.join(skill, 'scripts')), ['craft-context-advice.mjs']);
+  const example = JSON.parse(guide.match(/```json\s+([\s\S]*?)```/u)[1]);
+  const result = execFileSync(process.execPath, [path.join(skill, 'scripts/craft-context-advice.mjs')],
+    { cwd, env, input: JSON.stringify(example), encoding: 'utf8' });
+  assert.equal(JSON.parse(result).result.status, 'unverified');
+  assert.deepEqual(fs.readdirSync(cwd), []);
+});
+
 test("shipped Super Code hook generates a usable handoff outside the source tree", t => {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "craft-package-")));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const fixtureEnv = { ...process.env, XDG_STATE_HOME: root, HOME: root, USERPROFILE: root, CRAFT_DATA_DIR: path.join(root, "craft-data") };
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'craft-package-')));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  // Give the project its own lease boundary and keep handoff receipts outside its diff.
+  const root = path.join(home, 'project');
+  execFileSync('git', ['init', '-q', '-b', 'main', root]);
+  const fixtureEnv = { ...process.env, XDG_STATE_HOME: home, HOME: home, USERPROFILE: home, CRAFT_DATA_DIR: path.join(home, 'craft-data') };
   for (const name of ['SC_TASK_ID', 'SC_SESSION_ID', 'CODEX_THREAD_ID', 'CRAFT_TRUST_ALL']) delete fixtureEnv[name];
   const plugins = path.join(root, "plugins");
   buildAllCliPlugins(plugins);
@@ -76,7 +152,9 @@ test("shipped Super Code hook generates a usable handoff outside the source tree
   }
   const dir = path.join(plugins, "craft-super-code");
   const portable = path.join(root, 'agent-skills');
-  assert.equal(fs.readdirSync(portable).length, 11);
+  assert.equal(fs.readdirSync(portable).length, 12);
+  assert.ok(fs.existsSync(path.join(plugins, 'craft-context/skills/craft-goal/SKILL.md')));
+  assert.equal(fs.existsSync(path.join(dir, 'skills/craft-goal')), false);
   for (const name of fs.readdirSync(portable)) {
     const skill = path.join(portable, name);
     const body = fs.readFileSync(path.join(skill, 'SKILL.md'), 'utf8');
@@ -420,14 +498,29 @@ test('isolated Context package keeps project learning across host adapters, remo
   const bundle = path.join(root,'isolated');
   const built = path.join(root,'built');
   buildAllCliPlugins(built,{skillsRoot:null});
-  for (const dir of [project,other]) fs.mkdirSync(dir);
+  // A temporary directory may sit below a checkout. Keep the two fixture projects independent.
+  for (const dir of [project, other]) execFileSync('git', ['init', '-q', dir]);
   const copy = () => fs.cpSync(path.join(built,'craft-context'),bundle,{recursive:true});
   copy();
   const env = {HOME:root,USERPROFILE:root,CRAFT_DATA_DIR:path.join(root,'data'),CRAFT_TRACE:'off'};
   const run = (file,args,input={},cwd=project) => JSON.parse(execFileSync(process.execPath,
     [path.join(bundle,'bin',file+'.mjs'),...args],{cwd,env,input:JSON.stringify(input),encoding:'utf8',timeout:10000}));
   const ctx = (...args)=>run('craft-ctx',[...args,'--json']);
-  assert.ok(fs.existsSync(path.join(bundle,'skills/craft-context/references/standalone.md')));
+  const standalone = fs.readFileSync(path.join(bundle, 'skills/craft-context/references/standalone.md'), 'utf8');
+  const example = JSON.parse(standalone.match(/```json\s+([\s\S]*?)```/u)[1]);
+  assert.deepEqual(run('craft-ctx', ['collect'], example), { mode: 'plan', count: 1 });
+  assert.equal(fs.existsSync(env.CRAFT_DATA_DIR), false);
+  const question = kind => ctx('attention', kind, '--task', 'handouts', '--id', 'replace', '--action', 'original').route;
+  assert.equal(question('blocked'), 'ask');
+  assert.equal(question('asked'), 'waiting');
+  assert.equal(question('blocked'), 'waiting');
+  assert.equal(question('resolved'), 'check-source');
+  assert.equal(question('blocked'), 'check-source');
+  const lesson = run('craft-ctx', ['collect', '--apply'], example).results[0];
+  const candidate = ctx('show', lesson.id).entry;
+  assert.equal(candidate.member, 'experience');
+  assert.equal(candidate.trustState, 'draft');
+  assert.deepEqual(ctx('search', example.items[0].summary, '--read-only').items, []);
   const items = ['archive','memory','knowledge','experience'].map((member,i)=>({
     member,summary:['日期归档决定','阅读先查目录','植物根系吸收水分','重复提交核对回执'][i],
     source:'现场记录',boundary:'资料整理练习',verify:'核对原始记录',...(i===0?{subject:'decision'}:{})
@@ -458,6 +551,13 @@ test('isolated Context package keeps project learning across host adapters, remo
   assert.equal(ctx('check-files','--task',use.taskId,'--use-id',use.useId,'left','copy').status,'preserved');
   assert.equal(ctx('pipeline').events.fileChecks,1);
   assert.equal(ctx('pipeline').events.unknownUses,0);
+  fs.writeFileSync(path.join(project, 'copy'), 'left');
+  for (const [task, expected] of [[use.taskId, 'changed'], ['other', 'unavailable']]) {
+    const check = spawnSync(process.execPath, [path.join(bundle, 'bin/craft-ctx.mjs'), 'check-files', '--task', task,
+      '--use-id', use.useId, 'left', 'copy', '--json'], { cwd: project, env, encoding: 'utf8' });
+    assert.equal(check.status, 1);
+    assert.equal(JSON.parse(check.stdout).status, expected);
+  }
   assert.equal(run('craft-ctx',['search','orchid','--json'],{},other).items.length,0);
   assert.equal(ctx('search','fixed export replacement').items.length,0);
   ctx('forget','--id',entry.id,'--apply');
@@ -477,7 +577,10 @@ test('each independent CLI performs its core action with no sibling plugins or m
     fs.mkdirSync(cwd);
     fs.writeFileSync(path.join(cwd,'example.ts'),'export function summarizeReceipt() { return 1; }');
     fs.writeFileSync(path.join(cwd,'receipt.test.mjs'),"import test from 'node:test'; import assert from 'node:assert/strict'; test('preserve both',()=>assert.equal(new Set(['left','right']).size,2));");
-    const env = {PATH:path.dirname(process.execPath),HOME:home,USERPROFILE:home,CRAFT_DATA_DIR:path.join(home,'data'),CRAFT_TRACE:'off'};
+    const paths = [path.dirname(process.execPath)];
+    if (process.platform === 'win32') paths.push(path.join(process.env.SystemRoot, 'System32'));
+    const env = { PATH: paths.join(path.delimiter), HOME: home, USERPROFILE: home, TEMP: home, TMP: home,
+      CRAFT_DATA_DIR: path.join(home, 'data'), CRAFT_TRACE: 'off' };
     return spawnSync(process.execPath,[path.join(destination,'bin',command+'.mjs'),...args],
       {cwd,env,input,encoding:'utf8',timeout:15000});
   };

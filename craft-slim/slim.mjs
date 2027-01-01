@@ -1096,7 +1096,8 @@ function compressChecked(rawText, options) {
   const scope = taskId ? taskMetric.task_hash.slice(0, 12) + createHash('sha256').update(JSON.stringify([kind, options.command])).digest('hex').slice(0, 12) + '-' : '';
   const hash = scope + createHash('sha256').update(taskId ? taskId + '\0' + clean : clean).digest('hex').slice(0, 8);
   let stamp = nowMs;
-  while (saveRaw && fs.lstatSync(path.join(dir, `${stamp}-${hash}.log`), { throwIfNoEntry: false })) stamp++;
+  const rawFileName = () => `${stamp}-${hash}.log`;
+  while (saveRaw && fs.lstatSync(path.join(dir, rawFileName()), { throwIfNoEntry: false })) stamp++;
   if (strategy !== 'fidelity') {
     const evidence = evidenceFor(clean);
     const fits = !options.failures && fitsBudget(clean, maxLines, maxChars);
@@ -1176,33 +1177,55 @@ function compressChecked(rawText, options) {
   else if (kind === "list") body = compressList(lines, maxLines);
   else body = compressLog(lines, maxLines);
 
-  // Conservative fallback: never slice off critical error evidence. Compress non-essential
-  // parts first; if critical lines still cannot fit, return the full cleaned text.
-  if (!structural?.handled && body.length > maxChars) {
+  const gitignoreHint = checkSlimGitIgnore(root);
+  const buildFooter = (slimLines, pct) => {
+    const parts = [`[craft-slim] ${lines.length}L->${slimLines}L (-${pct}%, kind=${kind})`];
+    if (saveRaw) parts.push(`raw: ${path.join(dir, rawFileName())}`);
+    if (gitignoreHint) parts.push(gitignoreHint);
+    return parts.join(" | ");
+  };
+
+  const retainedLines = (rows) => new Set(rows.map(line => line.trim().replace(/ \(x\d+\)$/u, '')));
+  // Reserve space for the summary even when deduplication alone brings the body under the limit.
+  // Each retained line, including the truncation notice, pays for its own newline.
+  const budget = maxChars - buildFooter(lines.length + 1, 100).length;
+  if (!structural?.handled && body.length + 1 > budget) {
     const bodyLines = body.split(/\r?\n/u);
-    const criticalLines = bodyLines.filter((line) => isFailureLine(line) || /^\[ndjson\]|"error_item"/u.test(line));
-    const essential = criticalLines.join("\n");
-    if (essential.length + 60 <= maxChars) {
-      const nonEssential = bodyLines.filter((line) => !criticalLines.includes(line));
-      const footer = `\n... [truncated to ${maxChars} chars; expand --contains TEXT]`;
-      const budget = maxChars - essential.length - footer.length;
-      let head = "";
-      let tail = "";
-      for (const line of nonEssential) {
-        if (head.length + tail.length + line.length + 1 > budget) break;
-        head += `${line}\n`;
-      }
-      for (let i = nonEssential.length - 1; i >= head.split("\n").length - 1; i -= 1) {
-        const line = nonEssential[i];
-        if (head.length + tail.length + line.length + 1 > budget) continue;
-        tail = `${line}\n${tail}`;
-      }
-      body = `${head}${essential}${footer}`;
-    } else if (structural?.handled || kind === "json" || kind === "ndjson") {
+    const notice = `... [truncated to ${maxChars} chars; expand --contains TEXT]`;
+    let remaining = budget;
+    // The final evidence check restores failures omitted by the line limit.
+    if (critical.size) {
+      const shown = retainedLines(bodyLines);
+      for (const line of critical) if (!shown.has(line.trim())) remaining -= line.length + 1;
+    }
+    const kept = bodyLines.map((line) => {
+      const required = isFailureLine(line) || STACK_FRAME_RE.test(line) || /^\[ndjson\]|"error_item"/u.test(line);
+      if (required) remaining -= line.length + 1;
+      return required;
+    });
+    if (remaining >= 0) {
+      const showNotice = remaining > notice.length;
+      if (showNotice) remaining -= notice.length + 1;
+      const take = (i) => {
+        if (kept[i]) return true;
+        const cost = bodyLines[i].length + 1;
+        if (cost > remaining) return false;
+        remaining -= cost;
+        kept[i] = true;
+        return true;
+      };
+      let headEnd = 0;
+      while (headEnd < bodyLines.length && take(headEnd)) headEnd++;
+      for (let i = bodyLines.length - 1; i > headEnd; i--) take(i);
+      const selected = bodyLines.filter((_, i) => kept[i]);
+      if (showNotice) selected.push(notice);
+      body = selected.join("\n");
+    } else if (kind === "log" || kind === "json" || kind === "ndjson") {
+      // Never truncate failure evidence to make room for a summary.
       body = clean;
     } else {
       body = compressLog(lines, maxLines, 0);
-      if (body.length > maxChars) body = clean;
+      if (body.length + 1 > budget) body = clean;
     }
   }
 
@@ -1250,12 +1273,13 @@ function compressChecked(rawText, options) {
       }
     }
   }
+  let retained = retainedLines(body.split(/\r?\n/u));
   if (focus && !structural?.errors) {
     const hits = [];
     let remaining = maxChars;
     for (const line of lines) {
       const index = line.indexOf(focus);
-      if (index < 0) continue;
+      if (index < 0 || retained.has(line.trim())) continue;
       if (line.length >= remaining) {
         if (hits.length) continue;
         const start = Math.max(0, index - Math.max(0, Math.floor((remaining - focus.length) / 2)));
@@ -1276,9 +1300,9 @@ function compressChecked(rawText, options) {
         const keptBody = body.split("\n").filter((line) => line.length <= reserve).join("\n");
         body = `${prefix}\n${keptBody}`.slice(0, maxChars);
       }
+      retained = retainedLines(body.split(/\r?\n/u));
     }
   }
-  const retained = new Set(body.split(/\r?\n/u).map(line => line.trim().replace(/ \(x\d+\)$/, '')));
   const missing = [...critical].filter(line => !retained.has(line.trim()));
   if (missing.length && missing.length <= maxLines && body.length + missing.join('\n').length < maxChars) {
     body += '\n' + missing.join('\n');
@@ -1297,26 +1321,15 @@ function compressChecked(rawText, options) {
       savedChars: 0,
       reason: 'missing-critical-evidence' };
   }
-  const fileName = `${stamp}-${hash}.log`;
-  const candidateRawPath = saveRaw ? path.join(dir, fileName) : null;
-  const gitignoreHint = checkSlimGitIgnore(root);
-
   const slimLines = body.split(/\r?\n/u).length;
-  const buildFooter = (pct) => {
-    const parts = [`[craft-slim] ${lines.length}L->${slimLines}L (-${pct}%, kind=${kind})`];
-    if (candidateRawPath) parts.push(`raw: ${candidateRawPath}`);
-    if (gitignoreHint) parts.push(gitignoreHint);
-    return parts.join(" | ");
-  };
-
-  let estTotal = body.length + 1 + buildFooter(0).length;
+  const estTotal = body.length + 1 + buildFooter(slimLines, 0).length;
   let savedPct = Math.max(0, Math.round((1 - estTotal / Math.max(1, clean.length)) * 100));
-  let footer = buildFooter(savedPct);
+  let footer = buildFooter(slimLines, savedPct);
   let text = `${body}\n${footer}`;
   // Recompute once with actual footer length so net savings is exact.
   const netSavedChars = Math.max(0, clean.length - text.length);
   savedPct = Math.max(0, Math.round((netSavedChars / Math.max(1, clean.length)) * 100));
-  footer = buildFooter(savedPct);
+  footer = buildFooter(slimLines, savedPct);
   text = `${body}\n${footer}`;
 
   if (text.length >= clean.length) {
@@ -1338,7 +1351,7 @@ function compressChecked(rawText, options) {
   let rawPath = null;
   let rawTruncated = false;
   if (saveRaw) {
-    const saved = persistRawLog(dir, fileName, clean, { ...options, nowMs });
+    const saved = persistRawLog(dir, rawFileName(), clean, { ...options, nowMs });
     rawPath = saved.rawPath;
     rawTruncated = saved.rawTruncated;
   }

@@ -1,10 +1,10 @@
-import { existsSync } from "node:fs";
-import { readdir, readFile, stat } from "node:fs/promises";
+import { createReadStream, existsSync } from "node:fs";
+import { readdir, readFile, lstat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { count } from './metering.ts';
 import { privateKey, requestMetadata as taskMetadata } from './request-metadata.ts';
 export { taskMetadata };
-import { join } from "node:path";
+import { join, relative, sep } from "node:path";
 import type {
   ContextCostEvent,
   HostLogRoots,
@@ -111,7 +111,11 @@ export function normalizeModel(model: string): string {
   return model.replace(/\[[^\[\]]*\]/gu, "").trim();
 }
 
-function claudeUsage(raw: unknown): TokenUsage | undefined {
+export function claudeRequestId(obj: Record<string, unknown>, message: Record<string, unknown>) {
+  return asString(obj.requestRef) ?? asString(message.id) ?? asString(obj.requestId) ?? asString(obj.requestID) ?? asString(obj.uuid);
+}
+
+export function claudeUsage(raw: unknown): TokenUsage | undefined {
   if (!isRecord(raw)) return undefined;
   const details = isRecord(raw.output_tokens_details) ? raw.output_tokens_details : {};
   return {
@@ -213,7 +217,7 @@ export function parseClaudeLine(
     if (!model || model === "<synthetic>") return undefined;
     const usage = claudeUsage(message.usage);
     if (!usage) return undefined;
-    const id = asString(obj.requestRef) ?? asString(message.id) ?? asString(obj.uuid);
+    const id = claudeRequestId(obj, message);
     const at = asString(obj.timestamp);
     if (!id || !at) return undefined;
 
@@ -312,15 +316,14 @@ export function parseClaudeLine(
   return undefined;
 }
 
-/** Parse a whole Claude transcript file's lines. */
-export function parseClaudeLines(lines: readonly string[]): ParsedClaude {
+function claudeTranscript() {
   const usage: ClaudeUsageBlock[] = [];
   const contextCosts: ContextCostEvent[] = [];
   const toolResults: { toolUseId: string; at: string; chars: number }[] = [];
   const instructions: InstructionInjection[] = [];
-  for (const line of lines) {
+  function add(line: string) {
     const event = parseClaudeLine(line);
-    if (!event) continue;
+    if (!event) return;
     if (event.kind === "usage") usage.push(event.block);
     else if (event.kind === "context") contextCosts.push(event.event);
     else if (event.kind === "tool_results") toolResults.push(...event.results);
@@ -329,7 +332,13 @@ export function parseClaudeLines(lines: readonly string[]): ParsedClaude {
       for (const extra of event.extra ?? []) instructions.push(extra);
     }
   }
-  return { usage, contextCosts, toolResults, instructions };
+  return { add, parsed: { usage, contextCosts, toolResults, instructions } };
+}
+
+export function parseClaudeLines(lines: readonly string[]): ParsedClaude {
+  const { add, parsed } = claudeTranscript();
+  for (const line of lines) add(line);
+  return parsed;
 }
 
 function messageText(payload: Record<string, unknown>): string {
@@ -598,7 +607,7 @@ async function collectJsonlFiles(
     if (entry.isDirectory()) {
       if (entry.name.endsWith(".jsonl")) {
         // A transcript half-materialised as a directory is not readable as a
-        // file; let readLines surface the failure instead of recursing.
+        // file; let readTranscript surface the failure instead of recursing.
         found.push(path);
         continue;
       }
@@ -612,23 +621,34 @@ async function collectJsonlFiles(
   return found;
 }
 
-async function readLines(
-  path: string,
-  unavailable: UnavailableReason[],
-  host: "claude" | "codex",
-  fromMs?: number,
-): Promise<string[] | undefined> {
+async function readTranscript<T>(path: string, unavailable: UnavailableReason[], host: 'claude' | 'codex',
+  fromMs: number | undefined, read: (size: number) => Promise<T>): Promise<T | undefined> {
   try {
-    if (fromMs !== undefined) {
-      const st = await stat(path);
-      // Fast-path prune files whose mtime is >24h older than the requested lower bound.
-      if (st.isFile() && st.mtimeMs < fromMs - 86_400_000) return [];
-    }
-    return (await readFile(path, "utf8")).split("\n");
+    const st = await lstat(path);
+    if (!st.isFile() || st.nlink !== 1) throw Error('Expected a single regular transcript');
+    if (fromMs !== undefined && st.mtimeMs < fromMs - 86_400_000) return;
+    return await read(st.size);
   } catch (error) {
     unavailable.push({ host, path, reason: `unreadable: ${(error as Error).message}` });
     return undefined;
   }
+}
+
+// Parse large, growing Claude transcripts one chunk at a time up to the observed file size.
+async function readClaude(path: string, size: number) {
+  if (size < 1024 * 1024) return parseClaudeLines((await readFile(path, 'utf8')).split('\n'));
+  const { add, parsed } = claudeTranscript();
+  const stream = createReadStream(path, { encoding: 'utf8', highWaterMark: 256 * 1024, end: size - 1 });
+  let remaining = '';
+  for await (const chunk of stream) {
+    const lines = (chunk as string).split('\n');
+    if (lines.length === 1) { remaining += chunk; continue; }
+    add(remaining + lines[0]);
+    for (let i = 1; i < lines.length - 1; i++) add(lines[i]);
+    remaining = lines[lines.length - 1];
+  }
+  add(remaining);
+  return parsed;
 }
 
 function rangeBound(value: string | undefined, field: "from" | "to"): number | undefined {
@@ -668,13 +688,14 @@ export async function readHostLogs(roots: HostLogRoots, range?: UsageRange): Pro
   const craftCodebaseToolIds = new Set<string>();
   for (const root of roots.claude) {
     for (const path of await collectJsonlFiles(root, unavailable, "claude")) {
-      const lines = await readLines(path, unavailable, "claude", fromMs);
-      if (!lines) continue;
-      const parsed = parseClaudeLines(lines);
+      const parsed = await readTranscript(path, unavailable, 'claude', fromMs, size => readClaude(path, size));
+      if (!parsed) continue;
+      const sessionKey = privateKey(path);
+      const logRole = relative(root, path).split(sep).includes('subagents') ? 'subagent' : 'main';
       for (const block of parsed.usage) {
         for (const callId of block.craftToolCallIds) craftToolIds.add(callId);
         for (const callId of block.craftCodebaseToolCallIds) craftCodebaseToolIds.add(callId);
-        if (inRange(block.at, fromMs, toMs)) claudeUsage.push({ ...block, sessionKey: privateKey(path) });
+        if (inRange(block.at, fromMs, toMs)) claudeUsage.push({ ...block, sessionKey, logRole });
         else if (fromMs !== undefined && Date.parse(block.at) < fromMs) earlierClaudeIds.add(block.id);
       }
       for (const event of parsed.contextCosts) if (inRange(event.at, fromMs, toMs)) claudeContext.push(event);
@@ -708,7 +729,7 @@ export async function readHostLogs(roots: HostLogRoots, range?: UsageRange): Pro
   const codexInstructions: InstructionInjection[] = [];
   for (const root of roots.codex) {
     for (const path of await collectJsonlFiles(root, unavailable, "codex")) {
-      const lines = await readLines(path, unavailable, "codex", fromMs);
+      const lines = await readTranscript(path, unavailable, 'codex', fromMs, async () => (await readFile(path, 'utf8')).split('\n'));
       if (!lines) continue;
       let nativeId: string | undefined;
       for (const line of lines.slice(0,4)) {

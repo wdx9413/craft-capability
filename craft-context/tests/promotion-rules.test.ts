@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,9 +8,13 @@ import test, { type TestContext } from 'node:test';
 import { runCraftCtx } from '../cli.ts';
 import { collect } from '../collect.ts';
 import { CraftContextStore } from '../context-cli-store.ts';
+import { collectionPaused, rememberRetrospective } from '../verification-receipts.ts';
+import { projectSearchPath, selectContextProject } from '../project-selection.ts';
 
 function fixture(t: TestContext) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'promotion-')));
+  // The CLI resolves the enclosing Git root, even for a fixture below the source checkout.
+  execFileSync('git', ['init', '-q', root]);
   const previous = process.env;
   process.env = { ...previous, CRAFT_DATA_DIR: path.join(root, 'data'), CRAFT_TRACE: 'off' };
   delete process.env.CRAFT_CTX_GLOBAL_DIR;
@@ -21,7 +26,11 @@ function fixture(t: TestContext) {
     fs.mkdirSync(path.dirname(location), { recursive: true });
     fs.writeFileSync(location, text);
   };
-  const cli = (...args: string[]) => JSON.parse(runCraftCtx([...args, '--json'], root).output);
+  const cli = (...args: string[]) => {
+    const { output } = runCraftCtx([...args, '--json'], root);
+    assert.doesNotMatch(output, /^craft-ctx:/u);
+    return JSON.parse(output);
+  };
   const save = (options: Record<string, unknown> = {}) => collect(JSON.stringify({ task: 'reading', items: [{
     member: 'experience', summary: '重试前查旧回执', source: '练习记录', boundary: '重复申请', verify: '模拟超时', ...options,
   }] }), true, root, runCraftCtx);
@@ -29,6 +38,25 @@ function fixture(t: TestContext) {
     '--task', 'reading', '--evidence-id', 'review');
   return { root, store, write, cli, save, approve };
 }
+
+test('Git and Context agree on Windows short paths without widening a private folder or following an explicit link',t=>{
+  const {root}=fixture(t);
+  const native=fs.realpathSync.native(root),sub=path.join(root,'docs');fs.mkdirSync(sub);
+  const longSub=fs.realpathSync.native(sub);
+  for (const cwd of [sub,longSub]) {
+    assert.equal(selectContextProject(cwd),native);
+    assert.equal(selectContextProject(cwd,native),native);
+    assert.equal(projectSearchPath(native,cwd),longSub);
+  }
+  const link=path.join(root,'linked');fs.symlinkSync(sub,link,'junction');
+  assert.equal(selectContextProject(root,link),undefined);
+  process.env.CRAFT_CTX_PRIVATE_DIRS=longSub;
+  assert.equal(collectionPaused(sub),true);assert.equal(collectionPaused(root),false);
+  process.env.CRAFT_CTX_PRIVATE_DIRS=sub;
+  assert.equal(collectionPaused(longSub),true);
+  assert.equal(runCraftCtx(['distill'],longSub).exitCode,2);
+  assert.equal(runCraftCtx(['distill'],sub).exitCode,2);
+});
 
 test('candidate review requires confirmation for decisions and accepts confirmed corrections', t => {
   const { store, write, cli } = fixture(t);
@@ -47,6 +75,174 @@ test('candidate review requires confirmation for decisions and accepts confirmed
       assert.doesNotMatch(store.show(saved.id).body!, /pending decision confirmation/);
     }
   }
+});
+
+test('disabled learning, a read-only host and a private project leave no retrospective on disk',t=>{
+  const {root,store}=fixture(t);
+  const file=path.join(store.runtimeTmpDir(),'ctx-drafts.jsonl');
+  const draft={taskId:'pause',planHash:'one',at:new Date().toISOString(),headline:'只读核对',evidence:['scope','check','stop']};
+  for(const [key,value] of [['CRAFT_CTX_AUTO_LEARN','off'],['CRAFT_CTX_READ_ONLY','1'],['CRAFT_CTX_PRIVATE_DIRS',fs.realpathSync.native(root)]]){
+    process.env[key]=value;
+    assert.equal(rememberRetrospective(root,file,draft),'skipped');
+    assert.equal(fs.existsSync(file),false);assert.equal(fs.existsSync(path.join(path.dirname(file),'.context-writer.lock')),false);
+    delete process.env[key];
+  }
+});
+
+test('retrospective delivery deduplicates retries and never overwrites rejected input', t => {
+  const { root, store } = fixture(t);
+  const file = path.join(store.runtimeTmpDir(), 'ctx-drafts.jsonl');
+  const draft = { taskId: 'sort', planHash: 'first', at: new Date().toISOString(), headline: '归档前核对同名原件',
+    evidence: ['同名讲义', '逐份核对内容', '固定名称的导出'] };
+  assert.equal(rememberRetrospective(root, file, draft), 'queued');
+  const original = fs.readFileSync(file, 'utf8');
+  assert.equal(rememberRetrospective(root, file, { ...draft, at: new Date().toISOString() }), 'duplicate');
+  assert.equal(fs.readFileSync(file, 'utf8'), original);
+  const another = { ...draft, planHash: 'second', headline: '归档后再检查份数' };
+  assert.equal(rememberRetrospective(root, file, another), 'queued');
+  assert.deepEqual(store.readPendingDrafts().map(item => item.headline), [draft.headline, another.headline]);
+  assert.deepEqual(store.distill().candidates.map(item => [item.summary, item.trustState]).sort(),
+    [[draft.headline, 'candidate'], [another.headline, 'candidate']].sort());
+  fs.writeFileSync(file, '{privateMarker');
+  assert.throws(() => rememberRetrospective(root, file, draft), { message: 'Invalid draft ledger' });
+  assert.equal(fs.readFileSync(file, 'utf8'), '{privateMarker');
+  for (const length of [256 * 1024, 256 * 1024 + 1]) {
+    const full = JSON.stringify({ headline: 'x'.repeat(length - 15) });
+    fs.writeFileSync(file, full);
+    assert.throws(() => rememberRetrospective(root, file, draft), /draft ledger/);
+    assert.equal(fs.readFileSync(file, 'utf8'), full);
+  }
+});
+
+test('retrospective identity includes each review condition and retries remain one task', t => {
+  const { root, store } = fixture(t);
+  const file = path.join(store.runtimeTmpDir(), 'ctx-drafts.jsonl');
+  const original = ['首次申请', '模拟超时', '协议变更'];
+  const variants = [original, ['重复申请', original[1], original[2]],
+    [original[0], '复验回执', original[2]], [original[0], original[1], '回执过期']];
+  const send = (evidence: string[], taskId = 'check', planHash = 'first') => rememberRetrospective(root, file,
+    { headline: '申请前核对回执', taskId, planHash, at: new Date().toISOString(), evidence });
+  for (const conditions of variants) assert.equal(send(conditions), 'queued');
+  assert.equal(send(original, 'check', 'retry'), 'duplicate');
+  assert.equal(send(original, 'other'), 'queued');
+  assert.equal(new Set(store.readPendingDrafts().map(row => row.evidenceId)).size, 5);
+  const { candidates } = store.distill();
+  assert.equal(candidates.length, 4);
+  const ids = variants.map(([scope, validation, invalidation], i) => {
+    const row = candidates.find(c => c.boundary === scope && c.verification === validation && c.invalidation === invalidation)!;
+    assert.equal(row.evidenceCount, i === 0 ? 2 : 1);
+    assert.equal(row.trustState, 'candidate');
+    return row.candidateId;
+  });
+  assert.equal(new Set(ids).size, 4);
+  assert.ok(store.rejectCandidate(ids[1]).ok);
+  assert.deepEqual(store.distill().candidates.map(c => c.candidateId).sort(), [ids[0], ids[2], ids[3]].sort());
+  assert.equal(store.promote({ candidateId: ids[2], confirmedByUser: true }).entry?.trustState, 'trial');
+  assert.deepEqual(store.distill().candidates.map(c => c.candidateId).sort(), [ids[0], ids[3]].sort());
+  assert.deepEqual(store.readPendingDrafts().map(r => [r.scope, r.validation, r.invalidation]),
+    [original, variants[1], variants[3], original]);
+});
+
+test('retrospective legacy rows rebuild separate candidates without replaying a prior decision', t => {
+  const { root, store, write } = fixture(t);
+  const file = path.join(store.runtimeTmpDir(), 'ctx-drafts.jsonl');
+  const headline = '先核对回执';
+  const digest = (key: string) => createHash('sha256').update(key).digest('hex');
+  const priorId = 'cand_' + digest('retrospective|retrospective|' + headline).slice(0, 12);
+  const draft = { headline, taskId: 'check', planHash: 'one', at: new Date().toISOString(), evidence: ['申请', '回放', '过期'] };
+  const row = { headline, source: 'retrospective', errorType: 'retrospective', taskId: draft.taskId,
+    command: 'retro', scope: '申请', validation: '回放', invalidation: '过期',
+    evidenceId: digest(JSON.stringify([draft.taskId, draft.planHash, headline])) };
+  write('ctx-drafts.jsonl', JSON.stringify(row));
+  assert.equal(rememberRetrospective(root, file, draft), 'duplicate');
+  const legacy = store.distill().candidates[0];
+  write('ctx-distill-state.json', JSON.stringify({ candidates: { [priorId]: { ...legacy, candidateId: priorId } } }));
+  write('ctx-drafts.jsonl', [row, { ...row, evidenceId: 'retry' }, { ...row, taskId: 'other', scope: '撤销',
+    evidenceId: 'new' }].map(r => JSON.stringify(r)).join('\n'));
+  const { candidates } = store.distill();
+  assert.deepEqual(candidates.map(c => [c.boundary, c.evidenceCount, c.evidenceRefs.length]), [['申请', 1, 1], ['撤销', 1, 1]]);
+  assert.ok(candidates.every(c => c.candidateId !== priorId));
+  write('ctx-drafts.jsonl', JSON.stringify(row));
+  for (const state of [{ rejectedIds: [priorId] }, { promotedIds: { [priorId]: 'old-entry' } }]) {
+    write('ctx-distill-state.json', JSON.stringify(state));
+    assert.equal(store.distill().count, 0);
+  }
+  const fingerprint = digest(`${priorId}|${row.taskId}|${row.evidenceId}`);
+  write('ctx-distill-state.json', JSON.stringify({ rejectedIds: [priorId], seenFingerprints: { [fingerprint]: priorId } }));
+  assert.equal(rememberRetrospective(root, file, { ...draft, evidence: ['撤销', '回放', '过期'] }), 'queued');
+  const remaining = store.distill().candidates;
+  assert.deepEqual(remaining.map(c => c.boundary), ['撤销']);
+  assert.deepEqual(store.distill().candidates.map(c => c.candidateId), [remaining[0].candidateId]);
+});
+
+test('legacy retrospective decisions cover both explicit and generated evidence but leave new conditions open', t => {
+  const { store, write } = fixture(t);
+  const digest = (key: string) => createHash('sha256').update(key).digest('hex');
+  const row = { headline: ' 核对"回执" ', source: 'retrospective', errorType: 'retrospective', file: 'project',
+    command: 'retro', at: '2026-06-01', validation: '回放', invalidation: '过期' };
+  const priorId = 'cand_' + digest("retrospective|retrospective|核对'回执'").slice(0, 12);
+  const generated = 'ev_' + digest("retrospective|project|retro|2026-06-01|核对'回执'").slice(0, 12);
+  const seenFingerprints = { [digest(`${priorId}|first|proof`)]: priorId, [digest(`${priorId}|second|${generated}`)]: priorId };
+  write('ctx-drafts.jsonl', [{ ...row, taskId: 'first', scope: '申请', evidenceId: 'proof' },
+    { ...row, taskId: 'second', scope: '撤销' }, { ...row, taskId: 'third', scope: '补发' }].map(r => JSON.stringify(r)).join('\n'));
+  for (const decision of [{ rejectedIds: [priorId] }, { promotedIds: { [priorId]: 'old-entry' } }]) {
+    write('ctx-distill-state.json', JSON.stringify({ ...decision, seenFingerprints }));
+    assert.deepEqual(store.distill().candidates.map(c => c.boundary), ['补发']);
+  }
+});
+
+test('maintain keeps separately confirmed retrospective boundaries and demotes only an actual duplicate', t => {
+  const { store, write, cli } = fixture(t);
+  delete process.env.SC_TASK_ID;
+  const headline = '申请前核对回执';
+  const scopes = ['首次申请', '重复申请', '再次申请'];
+  write('ctx-drafts.jsonl', scopes.map(scope => JSON.stringify({ source: 'retrospective', errorType: 'retrospective',
+    taskId: 'check', headline, scope, validation: '模拟超时', invalidation: '协议变更' })).join('\n'));
+  const { candidates } = store.distill();
+  const ids = scopes.map((scope, i) => {
+    const candidate = candidates.find(c => c.boundary === scope)!;
+    const override = i === 2 ? ['--boundary', scopes[1]] : [];
+    const saved = cli('promote', '--candidate', candidate.candidateId, '--confirm-user', ...override);
+    assert.equal(saved.status, 'promoted');
+    return saved.entry.id;
+  });
+  const result = cli('maintain', '--apply');
+  assert.deepEqual(result.demotedIds, [ids[2]]);
+  assert.equal(result.staleCandidates[0].reason, 'duplicate_summary');
+  assert.equal(cli('show', ids[2]).entry.trustState, 'stale');
+  for (const [i, id] of ids.slice(0, 2).entries()) {
+    const saved = cli('show', id);
+    assert.equal(saved.entry.trustState, 'trial');
+    assert.ok(saved.body.includes(scopes[i]));
+  }
+  assert.deepEqual(store.search(headline).items.map(item => item.entry.id).sort(), ids.slice(0, 2).sort());
+});
+
+test('legacy feedback without task or conditions stays separate from inline corrections and complete recipes', t => {
+  const { store, write } = fixture(t);
+  const headline = '先核对回执';
+  const bare = { headline, source: 'retrospective', errorType: 'retrospective', evidenceId: 'old' };
+  const priorId = 'cand_' + createHash('sha256').update('retrospective|retrospective|' + headline).digest('hex').slice(0, 12);
+  const fingerprint = createHash('sha256').update(`${priorId}||old`).digest('hex');
+  write('ctx-drafts.jsonl', [bare, { ...bare, taskId: 'new', scope: '撤销', validation: '回放', invalidation: '过期', evidenceId: 'next' },
+    { headline, source: 'user_correction', taskId: 'user', evidenceId: 'correction' }].map(row => JSON.stringify(row)).join('\n'));
+  write('ctx-distill-state.json', JSON.stringify({ rejectedIds: [priorId], seenFingerprints: { [fingerprint]: priorId } }));
+  const { candidates } = store.distill();
+  assert.equal(candidates.length, 2);
+  assert.equal(candidates.find(c => c.source === 'retrospective')?.boundary, '撤销');
+  assert.equal(candidates.find(c => c.source === 'user_correction')?.member, 'memory');
+});
+
+test('retrospective retries without task attribution cannot manufacture independent evidence', t => {
+  const { store, write } = fixture(t);
+  const old = { source: 'retrospective', headline: '核对回执', scope: '续期', validation: '回放', invalidation: '撤销' };
+  const rows = [{ evidenceId: 'unbound' }, { evidenceId: 'retry' }, { taskId: 'first' },
+    { taskId: 'first', at: '2026-06-01' }, { taskId: 'second' }];
+  write('ctx-drafts.jsonl', rows.map(r => JSON.stringify({ ...old, ...r })).join('\n'));
+  const { candidates } = store.distill();
+  assert.equal(candidates.length, 1);
+  assert.equal(candidates[0].evidenceCount, 2);
+  assert.deepEqual(candidates[0].evidenceRefs.map(r => r.taskId), ['first', 'second']);
 });
 
 test('a headline cannot imply a verified recovery and a retrospective keeps all review conditions', t => {
@@ -71,6 +267,88 @@ test('a headline cannot imply a verified recovery and a retrospective keeps all 
   assert.equal(saved.trustState, 'trial');
   const body = store.show(saved.id).body!;
   for (const value of [retro.scope, retro.validation, retro.invalidation]) assert.ok(body.includes(value));
+});
+
+function feedbackSession(t: TestContext) {
+  const { root, store, write } = fixture(t);
+  delete process.env.SC_TASK_ID;
+  const items = ['重试前查旧回执', '归档前核对发布日期'].map(summary => {
+    const entry = store.upsert({ member: 'knowledge', concept: 'rule', scopeTier: 'local', scopeTag: store.defaultRepoScope,
+      tags: [], summary, verified: true, confirmedByUser: true, sections: { conclusion: summary, boundary: '申请归档', verification: '核对原件' } }).entry!;
+    return { id: entry.id, revision: entry.revision! };
+  });
+  store.recordDisplayEvent({ query: '核对', items });
+  const feedback = (...args: string[]) => runCraftCtx(['feedback', '--json', ...args], root);
+  const receipt = () => fs.readFileSync(path.join(store.runtimeTmpDir(), 'ctx-session.json'), 'utf8');
+  return { store, write, feedback, receipt, items, a: items[0].id, b: items[1].id };
+}
+
+test('session feedback with --id settles only the requested entry, even on retry', t => {
+  const { store, feedback, receipt, a, b } = feedbackSession(t);
+  const report = () => JSON.parse(feedback('--from-session', '--id', a, '--outcome', 'misleading').output);
+  assert.deepEqual(report().results.map((r: {id: string}) => r.id), [a]);
+  assert.equal(report().skipped, true);
+  assert.equal(store.show(a).entry?.trustState, 'paused');
+  assert.deepEqual(Object.keys(JSON.parse(receipt()).settledIds), [a]);
+  assert.equal(JSON.parse(receipt()).consumed, false);
+  assert.notEqual(feedback('--from-session', '--outcome', 'misleading').exitCode, 0);
+  assert.equal(store.show(b).entry?.trustState, 'active');
+  assert.equal(store.history(b).feedbacks.length, 0);
+  assert.equal(feedback('--from-session', '--ids', b, '--outcome', 'hit').exitCode, 0);
+  assert.equal(JSON.parse(receipt()).consumed, true);
+});
+
+test('session feedback rejects conflicting sources, empty selectors and ambiguous negatives without settling anything', t => {
+  const { store, feedback, receipt, a, b } = feedbackSession(t);
+  const before = receipt();
+  for (const flags of [
+    ['--id', a, '--ids', b], ['--id', a, '--id', b], ['--ids', a, '--ids', b],
+    ['--use-id', 'other'], ['--from-verify'], ['--id', ' '], ['--ids', ''], ['--ids', ' , '],
+    ['--ids', a + ',, ' + b], ['--id', `${a},${b}`], ['--ids', `${a},absent`], ['--revision', '2'],
+    ['--ids'], ['--id'], ['--id', 'absent'], ['--outcome', 'fail'],
+    ['--outcome', 'misleading'], ['--counter-example', '出现了反例'], ['--narrow-boundary', '仅限新请求'],
+  ]) {
+    assert.notEqual(feedback('--from-session', ...flags).exitCode, 0, flags.join(' '));
+  }
+  for (const flags of [['--id', a, '--use-id', 'other'], ['--id', a, '--ids', b], ['--from-verify', '--ids', ' ']]) {
+    assert.equal(feedback(...flags).exitCode, 2, flags.join(' '));
+  }
+  assert.equal(store.feedbackFromSession('misleading').ok, false);
+  assert.equal(store.feedbackFromSession('hit', undefined, undefined, { counterExample: '反例' }).ok, false);
+  assert.equal(store.feedbackFromSession('fail', undefined, []).ok, false);
+  assert.equal(store.feedbackFromVerify(undefined, []).ok, false);
+  assert.equal(receipt(), before);
+  for (const id of [a, b]) assert.equal(store.history(id).feedbacks.length, 0);
+});
+
+test('session feedback allows explicit batches and unambiguous single-entry failures', t => {
+  const { store, feedback, items, a, b } = feedbackSession(t);
+  assert.equal(JSON.parse(feedback('--from-session', '--outcome', 'hit').output).results.length, 2);
+  store.recordDisplayEvent({ query: '申请', items });
+  const batch = JSON.parse(feedback('--from-session', '--ids', `${a}, ${b}`, '--outcome', 'fail').output);
+  assert.deepEqual(batch.results.map((r: {id: string}) => r.id), [a, b]);
+  store.recordDisplayEvent({ query: '归档', items: [items[1]] });
+  assert.equal(feedback('--from-session', '--counter-example', '日期已变更').exitCode, 0);
+  assert.equal(store.show(a).entry?.trustState, 'active');
+  assert.equal(store.show(b).entry?.trustState, 'paused');
+});
+
+test('verification feedback respects a single ID and never substitutes the bound action for a different selection', t => {
+  const { store, feedback, write, a, b } = feedbackSession(t);
+  const taskId = 'recheck';
+  const use = store.use({ id: a, taskId, actionId: 'inspect' });
+  assert.ok(use.useId);
+  write(`tasks/${taskId}/verify-last.json`, JSON.stringify({ taskId, ctxUseId: use.useId, ok: true,
+    at: new Date().toISOString(), evidenceId: 'inspection', checks: { behavior: 'pass', tests: 'pass' } }));
+  const verify = (...args: string[]) => feedback('--from-verify', '--task', taskId, ...args);
+  assert.equal(verify('--ids', '').exitCode, 2);
+  assert.equal(verify('--use-id', use.useId).exitCode, 2);
+  assert.equal(verify('--outcome', 'fail').exitCode, 2);
+  assert.equal(JSON.parse(verify('--id', b).output).skipped, true);
+  assert.equal(store.history(a).feedbacks.length, 0);
+  assert.equal(JSON.parse(verify('--id', a).output).results[0].id, a);
+  assert.equal(store.history(a).feedbacks.length, 1);
+  assert.equal(store.history(b).feedbacks.length, 0);
 });
 
 test('an exception describes scope while observed counterexamples suspend and revoke restores trial', t => {

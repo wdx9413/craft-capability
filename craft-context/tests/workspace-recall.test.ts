@@ -1,7 +1,8 @@
 import { strict as assert } from 'node:assert';
-import { execFileSync, spawnSync } from 'node:child_process';
+import childProcess, { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -13,7 +14,7 @@ import { isolateRecovery, recoveryReceipt } from './recovery-fixture.ts';
 import { rememberVerification } from '../verification-receipts.ts';
 
 test('a host can bind a parent workspace to exactly one real child repository', t => {
-  const top=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'workspace-ctx-')));
+  const top=fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'workspace-ctx-')));
   isolateRecovery(t,top);
   t.after(()=>fs.rmSync(top,{recursive:true,force:true}));
   delete process.env.CRAFT_CTX_HOOK_ROOT;
@@ -76,7 +77,7 @@ test('a host can bind a parent workspace to exactly one real child repository', 
 });
 
 function workspaceFixture(t: test.TestContext) {
-  const top = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'workspace-ctx-')));
+  const top = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'workspace-ctx-')));
   isolateRecovery(t, top);
   t.after(() => fs.rmSync(top, { recursive: true, force: true, maxRetries: 5 }));
   for (const key of ['CRAFT_CTX_HOOK_ROOT', 'SC_TASK_ID', 'SC_CONTINUITY', 'CRAFT_CTX_PRIVATE_DIRS', 'CRAFT_CTX_GLOBAL_DIR']) delete process.env[key];
@@ -132,6 +133,53 @@ test('parent project selection follows recall into CLI search, adoption and stdi
   assert.equal(use(desk).exitCode, 2);
   assert.equal(stdin(['collect', '--apply'], batch).status, 2);
   assert.equal(search(desk).exitCode, 0);
+});
+
+test('hook recall selects the project only once when no live task has the session key', (t) => {
+  const { root, sub, store } = workspaceFixture(t);
+  const dir = path.join(root, '.git', 'craft');
+  fs.mkdirSync(dir, { recursive: true });
+  const register = (tasks: unknown[]) => fs.writeFileSync(path.join(dir, 'worktrees.json'), JSON.stringify({ version: 1, tasks }));
+  const lease = { key: createHash('sha256').update('session').digest('hex').slice(0, 24), host: 'codex', until: new Date(Date.now() + 60000).toISOString() };
+  const task = { taskId: 'task-abc', branch: 'feat/test', worktreePath: root, lease };
+  const foreign = { ...task, taskId: 'task-def', lease: { ...lease, key: '0'.repeat(24) } };
+  const unbound = { task: undefined, capture: false };
+  const before = store.readLocalEvents();
+  const spawn = t.mock.method(childProcess, 'spawnSync');
+  const exec = t.mock.method(childProcess, 'execFileSync');
+  syncBuiltinESMExports();
+  try {
+    const misses = [[], [foreign], [{ ...task, archivedAt: '2026-01-01' }], [{ ...task, lease: undefined }]];
+    const counts = misses.map(tasks => {
+      register(tasks);
+      assert.deepEqual(store.hookBinding('session', 'codex'), unbound);
+      spawn.mock.resetCalls();
+      exec.mock.resetCalls();
+      assert.deepEqual(handleContextHookPayload({ cwd: root, prompt: 'unrelated', session_id: 'session' }, undefined, 'codex'), {});
+      const git = [...spawn.mock.calls, ...exec.mock.calls].filter(call => call.arguments[0] === 'git');
+      assert.ok(exec.mock.calls.some(({ arguments: [file, args] }) => file === 'git' && args?.includes('--show-toplevel')));
+      return { total: git.length, selections: git.filter(call => call.arguments[1]?.includes('--absolute-git-dir')).length };
+    });
+    t.diagnostic(`Git calls per miss (empty, foreign, archived, unleased) ${counts.map(c => c.total).join(', ')}`);
+    assert.deepEqual(counts.map(c => c.selections), [1, 1, 1, 1]);
+  } finally {
+    spawn.mock.restore();
+    exec.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(store.readLocalEvents(), before);
+  for (const tasks of [
+    [task, foreign],
+    [{ ...task, worktreePath: sub }, foreign],
+    [{ ...task, lease: { ...lease, until: '2000-01-01' } }],
+    [{ ...task, branch: 'feat/other' }],
+  ]) {
+    register(tasks);
+    assert.deepEqual(store.hookBinding('session', 'codex'), unbound);
+  }
+  register([task]);
+  assert.deepEqual(store.hookBinding('session', 'claude'), unbound);
+  assert.deepEqual(store.hookBinding('session', 'codex'), { task: task.taskId, capture: true });
 });
 
 test('a subdirectory uses its verified worktree lease and preserves private boundaries', (t) => {

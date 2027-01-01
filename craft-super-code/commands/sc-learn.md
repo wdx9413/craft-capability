@@ -1,11 +1,7 @@
 ---
-description: Record a defect or learning record and check promotion gates.
+description: 核对具体缺陷或教训，把可复用的方法交给 craft-context 复验。
 ---
 
 # /sc-learn
 
-记录一条 defect 或 learning record；按门槛晋升，不自动改规则。
-
-Invoke the `sc-learn` skill: see `${CLAUDE_PLUGIN_ROOT}/skills/sc-learn/SKILL.md`.
-
-This skill is model-invoked and can also be called directly by the user. It requires a human for trust promotion.
+按 `${CLAUDE_PLUGIN_ROOT}/references/learning.md` 处理这条教训。缺陷留在原任务，经验交给 `craft-context`。不可用时只给候选。

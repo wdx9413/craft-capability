@@ -7,8 +7,56 @@ import { advise as context } from '../craft-context/advice.mjs';
 import { advise as codebase } from '../craft-codebase/advice.mjs';
 import { advise as protection } from '../craft-datasec/advice.mjs';
 import { advise as plan, recovery } from '../craft-super-code/advice.mjs';
+import { nextAction } from '../shared/goal.mjs';
 
 const scope = { task: 't', revision: 'r' };
+test('only current, sourced observations count and a review never starts another round', () => {
+  const item = { id: 'copies', entry: 'shelf', expected: 'two' };
+  const proof = { ...scope, id: 'copies', entry: 'shelf', observed: 'two', source: 'inventory' };
+  const goal = { ...scope, kind: 'goal', criteria: [item] };
+  const work = { ...goal, mode: 'work', next: 'reversible', rounds: 2, limit: 4, stalled: 1 };
+  const resumed = { ...work, next: 'waiting', observations: [{ ...proof, revision: 'old' }] };
+  assert.deepEqual(context(resumed), { status: 'unverified', failed: [], missing: ['copies'], action: 'wait' });
+  assert.equal(nextAction({ ...resumed, mode: 'review' }, 'unverified'), 'report');
+  assert.equal(nextAction({ ...work, next: 'stop' }, 'pass'), 'stop');
+  assert.equal(context({ ...work, next: 'stop', observations: [proof] }).action, 'stop');
+  for (const advise of [plan, context]) {
+    assert.deepEqual(advise(goal), { status: 'unverified', failed: [], missing: ['copies'], action: 'report' });
+    const result = observations => advise({ ...work, observations });
+    assert.deepEqual(result([proof]), { status: 'pass', failed: [], missing: [], action: 'report' });
+    for (const patch of [{ id: 'other' }, { task: 'old' }, { revision: 'old' }, { entry: 'index' }, { source: '' }, { observed: '' }]) {
+      assert.deepEqual(result([{ ...proof, ...patch }]).missing, ['copies']);
+    }
+    const failure = { ...proof, observed: 'one' };
+    assert.deepEqual(result([failure, proof]), { status: 'fail', failed: ['copies'], missing: [], action: 'continue' });
+    for (const [next, action] of Object.entries({ decision: 'ask', waiting: 'wait', uncertain: 'reconcile', blocked: 'handoff', stop: 'stop' })) {
+      assert.equal(advise({ ...work, next }).action, action);
+      assert.equal(advise({ ...work, next, mode: 'review' }).action, 'report');
+    }
+    assert.equal(advise({ ...work, rounds: 4 }).action, 'handoff');
+    assert.equal(advise({ ...work, rounds: 3, stalled: 3 }).action, 'handoff');
+    for (const patch of [{ task: undefined }, { revision: '' }, { criteria: [] }, { criteria: [item, item] }, { mode: 'other' }, { next: 'send' },
+      { limit: 0 }, { limit: 1.5 }, { rounds: -1 }, { stalled: -1 }, { stalled: 3 }, { observations: [{ ...proof, source: 'secret text' }] }]) {
+      assert.throws(() => advise({ ...work, ...patch }), /Invalid task evidence/);
+    }
+  }
+});
+test('bounded goal states: only an unfinished reversible step with budget can continue', () => {
+  const choices = ['decision', 'waiting', 'uncertain', 'blocked', 'stop', 'reversible'];
+  for (const mode of ['review', 'work']) for (const next of choices) for (const status of ['pass', 'fail', 'unverified']) {
+    for (const limit of [1, 3, 5]) for (let rounds = 0; rounds <= limit + 1; rounds++) for (let stalled = 0; stalled <= rounds; stalled++) {
+      const input = { mode, next, limit, rounds, stalled };
+      const action = nextAction(input, status);
+      const active = mode === 'work' && status !== 'pass' && rounds < limit && stalled < 3;
+      assert.equal(action === 'continue', active && next === 'reversible');
+      if (mode === 'review') assert.equal(action, 'report');
+      if (active && next === 'uncertain') assert.equal(action, 'reconcile');
+      if (active && next === 'decision') assert.equal(action, 'ask');
+      if (mode === 'work' && next === 'stop') assert.equal(action, 'stop');
+    }
+  }
+});
+
 test('preserve failures, detect shifted overlapping reads and avoid skipping changed lines', () => {
   const first = { file: 'item', tool: 'cat', start: 1, lines: ['a', 'b', 'c'] };
   const second = { ...first, tool: 'read', start: 2, lines: ['b', 'error', 'x'] };
@@ -128,6 +176,19 @@ test('separate isolated tests from ordinary execution and lifecycle', () => {
 });
 const node = { id: 'a', needs: [], roles: [], resources: ['db'], done: false, claims: [] };
 const provider = { ...scope, role: 'slim', status: 'ok', source: 'third', durationMs: 3 };
+test('a goal check is not an engineering source even for a completed node or an explicit provider', () => {
+  const nodes = [{ ...node, roles: ['context'], done: true }];
+  const item = { id: 'copies', entry: 'folder' };
+  const goal = { ...scope, kind: 'goal', criteria: [{ ...item, expected: 'two' }],
+    observations: [{ ...scope, ...item, observed: 'one', source: 'listing' }] };
+  assert.equal(context(goal).status, 'fail');
+  assert.deepEqual(plan({ ...scope, nodes, sources: { context: memory } }).unavailable, []);
+  const mixed = { ...scope, nodes, sources: { context: goal } };
+  assert.throws(() => plan(mixed), /Invalid task evidence/);
+  assert.throws(() => plan({ ...mixed, providers: [{ ...provider, role: 'context' }] }), /Invalid task evidence/);
+  assert.throws(() => plan({ ...mixed, sources: { context: memory, slim: goal } }), /Invalid task evidence/);
+});
+
 test('replan only affected work, retain independent work and separate shared resources', () => {
   const nodes = [node, { ...node, id: 'b', done: true, needs: ['a'] }, { ...node, id: 'c', resources: ['DB'] },
     { ...node, id: 'd', resources: ['net'] }, { ...node, id: 'e', done: true }, { ...node, id: 'f', resources: [] }];

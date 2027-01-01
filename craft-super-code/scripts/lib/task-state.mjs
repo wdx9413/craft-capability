@@ -1,6 +1,7 @@
 import { coverageForPath, projectPolicy } from './project-policy.mjs';
 import { baselineProblem } from './source-baseline.mjs';
 import { recordRepair } from './repair-budget.mjs';
+import { readEvidence } from './report.mjs';
 import { targets } from './progress.mjs';
 import { inspectStages } from './lifecycle.mjs';
 import { productStatus } from './delivery.mjs';
@@ -128,6 +129,12 @@ export function getTaskDir(root, taskId, { deferCreate = false } = {}) {
     if (fs.lstatSync(cursor, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("Unsafe task directory");
   }
   return cursor;
+}
+
+// Bind exactly what a reviewer may see, without persisting the plan's raw classification keywords.
+export function reviewBinding({ taskId, branch, planHash, planVersion, planSummary, constraints, scopeFiles, acceptanceItems, requirementsBaseline }) {
+  return createHash('sha256').update(JSON.stringify([taskId, branch, planHash, planVersion,
+    planSummary, constraints, scopeFiles, acceptanceItems, requirementsBaseline])).digest('hex');
 }
 
 export function computePlanHash({
@@ -354,6 +361,8 @@ export function writeTaskState(root, input, options = {}) {
     updatedAt: nowIso,
   };
 
+  if (approved) state.approvedSpecDigest = options.approvePlan === true || input.approved === true
+    ? reviewBinding(state) : prev?.approvedSpecDigest;
   writeJsonAtomic(path.join(taskDir, "state.json"), state);
   writeJsonAtomic(path.join(tmpDir, "active-task.json"), {
     schema: ACTIVE_TASK_SCHEMA,
@@ -413,6 +422,7 @@ export function recordTaskEvidence(root, kind, receipt, options = {}) {
     ...receipt,
     planHash: activeState.task?.planHash,
     planVersion: activeState.task?.planVersion,
+    ...(taskId && !activeState.exists && kind === 'verify' && { standalone: true }),
     ...(taskId ? { taskId } : {}),
     ...(branch ? { branch } : {}),
   };
@@ -436,14 +446,33 @@ export function recordTaskEvidence(root, kind, receipt, options = {}) {
   return enriched;
 }
 
+function readTaskFile(dir, name) {
+  const info = fs.lstatSync(path.join(dir, name), { throwIfNoEntry: false });
+  if (!info) return null;
+  if (!info.isFile() || info.nlink !== 1) throw new Error('Unsafe task file');
+  const data = readEvidence(dir, name, 8 * 1024 * 1024);
+  try { return JSON.parse(data); } catch { throw new Error('Invalid task JSON'); }
+}
+
 export function readTaskEvidence(root, kind, options = {}) {
   const resolvedRoot = path.resolve(root);
   const taskId = options.taskId ? sanitizeTaskId(options.taskId) : null;
   if (taskId) {
-    const perTask = readJsonSafe(path.join(getTaskDir(resolvedRoot, taskId), `${kind}-last.json`));
-    if (!perTask) return null;
-    const task = readJsonSafe(path.join(getTaskDir(resolvedRoot, taskId), "state.json"));
-    return task?.planHash === perTask.planHash && task?.planVersion === perTask.planVersion && perTask.taskId === taskId ? perTask : null;
+    const dir = getTaskDir(resolvedRoot, taskId, { deferCreate: true });
+    const before = fs.lstatSync(dir, { bigint: true, throwIfNoEntry: false });
+    if (!before) return null;
+    const perTask = readTaskFile(dir, `${kind}-last.json`);
+    if (perTask?.taskId !== taskId) return null;
+    const task = readTaskFile(dir, 'state.json');
+    // Standalone verify has a task label for retest history, but no managed plan.
+    if (!task) {
+      if (kind !== 'verify' || perTask.standalone !== true || perTask.planHash !== undefined || perTask.planVersion !== undefined) return null;
+    } else if (task.taskId !== taskId || !task.planHash || !Number.isSafeInteger(task.planVersion) || task.planVersion < 1 ||
+        task.planHash !== perTask.planHash || task.planVersion !== perTask.planVersion) return null;
+    // Re-resolve after both reads. An identical plan can exist in another worktree.
+    if (dir !== getTaskDir(resolvedRoot, taskId, { deferCreate: true })) return null;
+    const after = fs.lstatSync(dir, { bigint: true });
+    return before.dev === after.dev && before.ino === after.ino ? perTask : null;
   }
   const legacy = readJsonSafe(findRuntimeFile(resolvedRoot, `${kind}-last.json`));
   if (!legacy) return null;
@@ -762,7 +791,7 @@ export function evaluateDeliveryEvidence(root, options = {}) {
     const product = hasChanges && !fileClasses.isPureDocs ? productStatus(resolvedRoot, taskId, fp) : { ready: true };
     if (product.author) mapping = product.rows;
     lifecycle = inspectStages(resolvedRoot, getTaskDir(resolvedRoot, taskId), task, fp,
-      { verify: verifyRec, coverage: covRec, review: reviewRec }, product);
+      { verify: verifyRec, coverage: covRec, review: reviewRec }, product, { strictLifecycle: options.strictLifecycle });
     const next = lifecycle.next;
     const items = lifecycle.progress?.items;
     if (product.author && review.status === 'pass' && (!reviewRec.actor || reviewRec.actor === product.author)) {

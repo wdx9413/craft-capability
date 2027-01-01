@@ -18,7 +18,7 @@
 import { randomUUID } from "node:crypto";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
-import { join, relative, resolve, sep } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { CraftStore, JsonObject } from 'craft-common-store-local/store';
 import type { ContentRef } from 'craft-common-store-local/content-store';
 import { noCredentialAssignment, parseScope, text } from 'craft-common-base/validation';
@@ -58,7 +58,7 @@ function knowledgeScenarioScope(record: JsonObject): string | undefined {
 }
 function within(root: string, candidate: string): boolean {
   const value = relative(root, candidate);
-  return value === "" || (!value.startsWith(`..${sep}`) && value !== ".." && !value.split(sep).includes(".."));
+  return !isAbsolute(value) && !value.split(sep).includes("..");
 }
 function files(root: string, limit: number): string[] {
   const result: string[] = []; const walk = (directory: string): void => {
@@ -145,7 +145,8 @@ export class KnowledgeSourceRegistry {
     for (const candidate of candidates) {
       const locator = join(root, candidate.relative_path);
       let current = root, safe = true, absent = false;
-      for (const part of candidate.relative_path.split(sep)) {
+      // The fixed discovery list uses forward slashes on every platform.
+      for (const part of candidate.relative_path.split("/")) {
         current = join(current, part);
         try {
           const stat = lstatSync(current);

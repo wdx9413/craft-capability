@@ -1,10 +1,14 @@
+import { rememberRetrospective } from '../../../craft-context/verification-receipts.ts';
 import { missingDocuments, documentImpact, substantive, relevantDocument } from './document-impact.mjs';
 import { localProof, provenTests } from './progress.mjs';
+import { classifyChangedFiles } from './diff-fingerprint.mjs';
+import { testPath } from './evidence-integrity.mjs';
+import { coverageForPath } from './project-policy.mjs';
 import { suggest, organize, schedule, assess, testSnapshot } from './delivery-plan.mjs';
 // Native checks keep their own receipts. Semantic work is dispatched to the host.
 import fs from 'node:fs';
 import path from 'node:path';
-import { atomic, digest, sensitive } from './worktree-snapshot.mjs';
+import { atomic, digest, git, sensitive } from './worktree-snapshot.mjs';
 import { requireInput, safePath, safeRuntimePath } from './tool-cli.mjs';
 
 const criteria = {
@@ -69,7 +73,69 @@ function read(root, file) {
   return JSON.parse(fs.readFileSync(target, 'utf8'));
 }
 
-export function inspectStages(root, dir, task, fp, receipts, product) {
+const planning = ['requirements', 'design', 'outcomes'];
+const standardChecks = ['验证', '增量覆盖率', '独立评审', '产品验收'];
+// A low coverage tier alone does not rule out a sensitive path or acceptance condition.
+const riskSignal = /(?:^|[^a-z\d])(?:auth|security|crypto|secret|token|permission|rbac|acl|payment|billing|sql|ddl|migration|schema|hook|guard|policy|prisma|dbproxy|tenant|concurren|read[-_ ]only)|权限|鉴权|授权|认证|租户|隐私|敏感|资金|支付|退款|迁移|状态机|并发|只读|禁止写入/iu;
+function concrete(value) {
+  if (typeof value !== 'string' || value.length > 500) return false;
+  const text = value.replace(/\[L[0-5]\]/giu, '').trim();
+  return text.length >= 4 && !sensitive(value) && !riskSignal.test(value) &&
+    !/^(?:todo|tbd|none|pass|passed|skip|done|ok|通过|待补充|符合预期|已完成)?$/iu.test(text.replace(/[\s\p{P}\p{S}]/gu, ''));
+}
+
+// Recheck the actual workspace on each inspection. Untracked files are absent from numstat.
+function smallWorkspace(root, fp, limit) {
+  if (fp.clean) return true;
+  let lines = 0;
+  const pending = new Set(fp.files);
+  for (const row of git(root, 'diff', '--numstat', '--no-renames', '-z', fp.baseSha, '--').split('\0')) {
+    if (!row) continue;
+    const match = /^(\d+)\t(\d+)\t(.+)$/u.exec(row);
+    if (!match || !pending.delete(match[3])) return false;
+    lines += Number(match[1]) + Number(match[2]);
+  }
+  for (const file of fp.untrackedHashed) {
+    if (!pending.delete(file)) return false;
+    const text = fs.readFileSync(safePath(root, file), 'utf8');
+    if (text) lines += text.split('\n', limit + 2).length - Number(text.endsWith('\n'));
+  }
+  return !pending.size && lines > 0 && lines <= limit;
+}
+
+function canReusePlan(root, task, fp, saved) {
+  const { configuration, scopeFiles: files, planSummary, acceptanceItems, checks } = task;
+  if (task.mode !== 'auto' || task.strictLifecycle !== false || process.env.SC_STRICT_LIFECYCLE === '1' ||
+      task.requirementsBaseline || planning.some(stage => Object.hasOwn(saved, stage)) ||
+      task.gate !== 'plan' || task.action !== 'IMPLEMENT' || task.approved !== true ||
+      !task.planHash || task.planHash !== task.approvedPlanHash) return false;
+  if (checks.length !== standardChecks.length || !standardChecks.every(check => checks.includes(check)) ||
+      task.constraints?.some(rule => rule !== 'scope-only') || acceptanceItems.length !== 1 ||
+      !concrete(planSummary) || !concrete(acceptanceItems[0])) return false;
+
+  const review = configuration?.review;
+  if (configuration?.invalid !== false || !review || review.maxSmallLines <= 0 ||
+      !files.length || files.length > Math.min(2, review.maxSmallFiles) ||
+      fp.scope !== 'workspace' || !fp.ok || !task.baseSha || fp.baseSha !== task.baseSha || fp.binaryFiles.length ||
+      fp.files.some(file => !files.includes(file))) return false;
+  const scope = classifyChangedFiles(root, { files });
+  const impact = documentImpact(files, `${planSummary}\n${acceptanceItems[0]}`);
+  if (scope.files.length !== files.length || scope.configOrCiFiles.length || scope.otherFiles.length ||
+      !scope.executableFiles.some(file => !testPath.test(file)) ||
+      impact.targets.some(key => ['domain', 'contracts'].includes(key) || configuration.authoritative.includes(key))) return false;
+  try {
+    for (const file of files) {
+      if (coverageForPath(configuration, file).risk !== 'low' || riskSignal.test(file) || /[*?\[\]{}]/u.test(file)) return false;
+      const full = safePath(root, file);
+      if (path.relative(root, full).split(path.sep).join('/') !== file || (fp.files.includes(file) && !fs.statSync(full).isFile())) return false;
+    }
+    return smallWorkspace(root, fp, Math.min(80, review.maxSmallLines));
+  } catch {
+    return false;
+  }
+}
+
+export function inspectStages(root, dir, task, fp, receipts, product, { strictLifecycle } = {}) {
   const plan = lifecyclePlan(task.checks, task.scopeFiles);
   const high = plan.some((r) => r.stage === 'audit');
   const file = path.join(dir, 'stages.json');
@@ -81,10 +147,17 @@ export function inspectStages(root, dir, task, fp, receipts, product) {
   let key = hash([task.taskId, task.branch, task.planVersion, task.planHash, task.baseSha]);
   const completed = [];
   let progress;
+  const reuse = !high && !strictLifecycle && !reasons.includes('replan') && canReusePlan(root, task, fp, saved);
+  if (reuse) {
+    const items = organize(task, [{ ...suggest(task)[0], goal: task.planSummary, check: task.acceptanceItems[0] }]);
+    progress = { items, assessment: assess(items) };
+    key = hash([key, items]);
+  }
   let candidate = false;
   let before = true;
   for (const row of plan) {
     const { stage } = row;
+    if (reuse && planning.includes(stage)) continue;
     if (stage === 'implement') {
       before = false;
       key = hash([key, fp.scope, fp.digest, fp.headSha, receipts]);
@@ -201,31 +274,15 @@ export function recordStage(root, task, inspection, input, actor, validate) {
   }
   validate();
   const file = safeRuntimePath(root, inspection.file);
-  if (stage === 'learn' && result === 'pass' && process.env.CRAFT_CTX_AUTO_LEARN !== 'off') {
-    const drafts = safeRuntimePath(root, 'ctx-drafts.jsonl');
-    fs.mkdirSync(path.dirname(drafts), { recursive: true });
-    const headline = saved.retro.lesson;
-    const evidenceId = hash([task.taskId, task.planHash, headline]);
-    const size = fs.statSync(drafts, { throwIfNoEntry: false })?.size ?? 0;
-    requireInput(size < 250000, 'Maintain the pending draft ledger first');
-    if (!size || !fs.readFileSync(drafts, 'utf8').includes(evidenceId)) {
-      fs.appendFileSync(drafts, JSON.stringify({ at: entry.at,
-        taskId: task.taskId,
-        headline,
-        evidenceId,
-        command: 'retro',
-        file: 'project',
-        errorType: 'retrospective',
-        scope: evidence[0],
-        validation: evidence[1],
-        invalidation: evidence[2],
-        source: 'retrospective' }) + '\n', { mode: 0o600 });
-    }
+  if (stage === 'learn' && result === 'pass') {
+    entry.contextDraft = rememberRetrospective(root, safeRuntimePath(root, 'ctx-drafts.jsonl'), {
+      taskId: task.taskId, planHash: task.planHash, at: entry.at, headline: saved.retro.lesson, evidence,
+    });
   }
   const history = stage === 'requirements' ? {} : saved;
   const payload = JSON.stringify({ ...history, [slot]: entry });
   requireInput(Buffer.byteLength(payload) <= 262144, '阶段证据过长，请缩短记录');
   atomic(file, payload);
   requireInput(read(path.dirname(file), file)[slot].binding === next.binding, 'Stage receipt missing');
-  return { recorded: stage, result };
+  return { recorded: stage, result, ...(entry.contextDraft && { contextDraft: entry.contextDraft }) };
 }

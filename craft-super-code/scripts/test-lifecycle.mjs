@@ -13,6 +13,7 @@ import { CraftContextStore } from '../../craft-context/context-cli-store.ts';
 import { decideWriteGuard } from '../hooks/write-guard.mjs';
 import { computeTargetFingerprint } from './lib/diff-fingerprint.mjs';
 import { recordDelivery } from './lib/delivery.mjs';
+import { runDelivery } from './lib/advance.mjs';
 import { runVerify } from './craft-verify.mjs';
 import { scanCodebase } from './craft-security.mjs';
 import { lifecyclePlan, recordStage } from './lib/lifecycle.mjs';
@@ -31,9 +32,9 @@ function repo(t) {
   write('app.js', 'old\n');
   git('add', '.');
   git('-c', 'user.name=test', '-c', 'user.email=fixture', 'commit', '-qm', 'init');
-  const run = (script, args, code = 0, session = 'author') => {
+  const run = (script, args, code = 0, session = 'author', env = {}) => {
     const res = spawnSync(process.execPath, [fileURLToPath(new URL(script + '.mjs', import.meta.url)), ...args, '--json'], {
-      cwd: root, encoding: 'utf8', env: { ...process.env, SC_TASK_ID: 'quality', SC_SESSION_ID: session } });
+      cwd: root, encoding: 'utf8', env: { ...process.env, ...env, SC_TASK_ID: 'quality', SC_SESSION_ID: session } });
     assert.equal(res.status, code, res.stderr + res.stdout);
     return res.stdout ? JSON.parse(res.stdout) : null;
   };
@@ -61,6 +62,139 @@ test('approved line and branch thresholds apply separately through the delivery 
   assert.equal(check(1).branchThreshold, 75);
   const lines = new Map([[1, 1], [2, 1], [3, 0]]);
   assert.equal(evaluateDiffCoverage(new Map([['x', { lines, branches: [] }]]), new Map([['x', new Set(lines.keys())]]), { lineThreshold: 66.67 }).ok, false);
+});
+
+test('approved low-risk auto plan reuses one outcome without recording stage decisions', t => {
+  const { root, plan, run, write } = repo(t);
+  const files = ['app.js', 'test-query.js'];
+  const goal = '改善订单查询';
+  const item = '查询空列表返回空数组';
+  const proposal = plan(['--coverage-risk', 'low', '--files', files.join(','), '--acceptance', item]);
+  assert.equal(proposal.approved, true);
+  const next = () => run('craft-delivery', ['advance']).action;
+  assert.equal(next(), 'implement');
+  const status = () => run('craft-delivery', ['status'], 3);
+  assert.deepEqual(status().progress.items, [{ id: 'main', goal, scenarios: [item], files, needs: [], check: item }]);
+  write('app.js', 'export const query = () => [];\n');
+  write('test-query.js', `import test from 'node:test';
+import assert from 'node:assert/strict';
+import {query} from './app.js';
+test('empty list', () => assert.deepEqual(query(), []));\n`);
+  assert.equal(next(), 'map');
+  assert.deepEqual(status().decisions, {});
+  assert.equal(fs.existsSync(path.join(getTaskDir(root, 'quality'), 'stages.json')), false);
+  recordDelivery(root, 'quality', 'map', 'author', [{ item, files: ['app.js'], tests: ['test-query.js'], entry: '查询列表', expected: '空数组' }]);
+  assert.equal(next(), 'verify');
+  assert.equal(runVerify({ root, taskId: 'quality', mode: 'test', antiGaming: true, command: 'node --test test-query.js' }).exitCode, 0);
+  assert.equal(next(), 'coverage');
+  const coverage = '.craft/query.info';
+  fs.mkdirSync(path.join(root, '.craft'), { recursive: true });
+  execFileSync(process.execPath, ['--test', '--experimental-test-coverage', '--test-reporter=lcov',
+    `--test-reporter-destination=${coverage}`, 'test-query.js'], {
+    cwd: root, env: { ...process.env, NODE_TEST_CONTEXT: undefined, NODE_V8_COVERAGE: undefined } });
+  run('craft-coverage', ['--coverage', coverage]);
+  assert.equal(evaluateDeliveryEvidence(root, { autoReviewMode: 'always' }).blockingCheck.name, 'review');
+  const { stage } = run('craft-delivery', ['advance']);
+  assert.equal(stage.stage, 'documentation');
+  run('craft-delivery', ['stage', '--data', JSON.stringify({ stage: stage.stage, binding: stage.binding, result: 'pass',
+    evidence: ['仅调整内部查询的空列表返回值', '空列表用例已从查询入口验证，无外部文档变化'] })]);
+  assert.equal(next(), 'qa');
+  assert.throws(() => recordDelivery(root, 'quality', 'qa', 'author', [{ item, result: 'blocked' }]), /Independent actor/u);
+  assert.equal(status().ready, false);
+  write('app.js', 'export const query = () => null;\n');
+  assert.equal(next(), 'map');
+});
+
+test('low-risk reuse rechecks added and removed lines, unknown changes and scope', t => {
+  const { root, plan, write } = repo(t);
+  plan(['--coverage-risk', 'low', '--plan-summary', '修复订单查询提示', '--files', 'app.js,test-query.js']);
+  const inspect = options => evaluateDeliveryEvidence(root, options);
+  write('app.js', 'line\n'.repeat(79)); // 79 additions and one deletion
+  assert.equal(inspect().stage.stage, 'documentation');
+  write('app.js', 'line\n'.repeat(80));
+  assert.equal(inspect().stage.stage, 'requirements');
+  write('app.js', 'new\n');
+  write('test-query.js', 'line\n'.repeat(78));
+  assert.equal(inspect().stage.stage, 'documentation');
+  write('test-query.js', 'line\n'.repeat(79));
+  assert.equal(inspect().stage.stage, 'requirements');
+  write('test-query.js', Buffer.alloc(10));
+  assert.equal(inspect().stage.stage, 'requirements');
+  assert.equal(inspect({ maxBytes: 1 }).blockingCheck.reason, 'target_unknown');
+  write('test-query.js', 'test\n');
+  fs.unlinkSync(path.join(root, 'app.js'));
+  assert.equal(inspect().stage.stage, 'requirements');
+  write('app.js', 'new\n');
+  write('extra.js', 'outside\n');
+  assert.equal(inspect().blockingCheck.reason, 'revise_scope');
+});
+
+test('strict lifecycle supplied only by the write guard prevents plan reuse', t => {
+  const { root, plan } = repo(t);
+  plan(['--coverage-risk', 'low', '--files', 'app.js']);
+  const guard = env => decideWriteGuard({ cwd: root, hook_event_name: 'PreToolUse', tool_name: 'Write',
+    tool_input: { file_path: path.join(root, 'app.js') } }, { env: { SC_TASK_ID: 'quality', ...env } });
+  assert.equal(guard().continue, true);
+  const denied = guard({ SC_STRICT_LIFECYCLE: '1' }).hookSpecificOutput;
+  assert.equal(denied?.permissionDecision, 'deny');
+  assert.match(denied.permissionDecisionReason, /需求说明/u);
+  assert.equal(guard().continue, true);
+});
+
+test('approved scope expansion cannot reuse the initial low-risk plan', t => {
+  const { plan, run } = repo(t);
+  const args = ['--coverage-risk', 'low', '--acceptance', '[L1] 返回订单'];
+  plan([...args, '--files', 'app.js']);
+  assert.equal(run('craft-delivery', ['advance']).action, 'implement');
+  const expanded = plan([...args, '--files', 'app.js,test-query.js', '--approve-plan']);
+  assert.equal(expanded.approved, true);
+  assert.equal(expanded.planVersion, 2);
+  const next = run('craft-delivery', ['advance']);
+  assert.equal(next.action, 'requirements');
+  assert.ok(next.stage.reasons.includes('replan'));
+});
+
+test('a level marker cannot make empty acceptance concrete enough for plan reuse', t => {
+  const { root, plan } = repo(t);
+  const items = ['[L1]', '[L1] TODO', '[L1] 符合预期', '[L1] 通过', '[L1] ...'];
+  const stages = items.map((item, i) => {
+    const taskId = `level-${i}`;
+    plan(['--task-id', taskId, '--coverage-risk', 'low', '--files', 'app.js', '--acceptance', item]);
+    return evaluateDeliveryEvidence(root, { taskId }).stage.stage;
+  });
+  assert.deepEqual(stages, items.map(() => 'requirements'));
+});
+
+test('strict lifecycle and an existing blocked decision take precedence over plan reuse', t => {
+  const { plan, run } = repo(t);
+  plan(['--coverage-risk', 'low', '--files', 'app.js']);
+  const strict = args => run('craft-delivery', args, 0, 'author', { SC_STRICT_LIFECYCLE: '1' });
+  const { stage } = strict(['advance']);
+  assert.equal(stage.stage, 'requirements');
+  strict(['stage', '--data', JSON.stringify({ stage: stage.stage, binding: stage.binding, result: 'blocked', evidence: ['查询条件尚未确认'] })]);
+  const pending = run('craft-delivery', ['advance']);
+  assert.equal(pending.action, 'requirements');
+  assert.equal(pending.stage.status, 'blocked');
+});
+
+test('approval alone cannot simplify manual, forced, ambiguous or elevated plans', t => {
+  const { root, run, write } = repo(t);
+  write('.craft/source.json', JSON.stringify([{ id: 'orders', acceptance: ['返回订单'], scopeFiles: ['app.js'] }]));
+  const cases = [
+    ['--mode', 'manual'], ['--strict-lifecycle'], ['--requirements-file', '.craft/source.json'],
+    ['--constraint', '只读'], ['--acceptance', '返回订单,显示错误'], ['--acceptance', 'TODO'],
+    ['--plan-summary', '待补充'], ['--files', 'app.js,test-query.js,extra.js'], ['--files', 'test-query.js'],
+    ['--files', 'app.js,config.json'], ['--files', '*.js'], ['--files', './app.js'], ['--coverage-risk', 'normal'], ['--public-api-change'],
+    ['--files', 'auth/pay.js'], ['--files', 'hooks/check.js'], ['--files', 'api/query.js'],
+    ['--plan-summary', '调整 SQL 查询'], ['--acceptance', '跨租户查询拒绝访问'],
+  ];
+  for (const [i, args] of cases.entries()) {
+    const taskId = `full-${i}`;
+    const report = run('classify', ['--gate', 'plan', '--task-id', taskId, '--approve-plan', '--coverage-risk', 'low',
+      '--plan-summary', '改善订单查询', '--files', 'app.js', '--acceptance', '返回订单', ...args]);
+    assert.equal(report.approved, true);
+    assert.equal(evaluateDeliveryEvidence(root, { taskId }).blockingCheck.name, 'requirements', args.join(' '));
+  }
 });
 
 test('risk escalates design review and branch audit before delivery', (t) => {
@@ -207,6 +341,49 @@ test('missing acceptance, forced review and plan changes keep previous receipts 
   assert.equal(advance().action, 'review');
 });
 
+test('drive requires a file only after accepting an engineering plan', t => {
+  const { plan, write, run } = repo(t);
+  plan(['--coverage-risk', 'low', '--files', 'app.js']);
+  const { revision } = run('craft-delivery', ['run']);
+  const file = '.craft/planning.json';
+  const input = { task: 'quality', revision, nodes: [] };
+  const drive = (data, code) => {
+    write(file, JSON.stringify(data));
+    return run('craft-delivery', ['drive', '--file', file], code);
+  };
+  const goal = { ...input, kind: 'goal' };
+  drive(goal, 2);
+  assert.equal(run('craft-delivery', ['drive']).action, 'implement');
+  drive({ ...input, sources: { context: goal } }, 2);
+  assert.equal(run('craft-delivery', ['drive']).action, 'implement');
+  assert.equal(drive(input, 0).action, 'implement');
+  drive(goal, 2);
+  run('craft-delivery', ['drive'], 2);
+  assert.equal(drive(input, 0).action, 'implement');
+});
+
+test('an advisory goal result cannot stand in for an engineering plan', t => {
+  const { root, plan, write, run } = repo(t);
+  write('.gitignore', 'planning.json\n');
+  plan();
+  const { revision } = run('craft-delivery', ['run']);
+  const input = { task: 'quality', revision, nodes: [] };
+  write('planning.json', JSON.stringify(input));
+  assert.deepEqual(runDelivery(root, 'quality', undefined, undefined, 'planning.json').planning.steps, []);
+  const entry = { id: 'copies', entry: 'folder' };
+  write('planning.json', JSON.stringify({ ...input, kind: 'goal', criteria: [{ ...entry, expected: 'two' }],
+    observations: [{ ...entry, task: 'quality', revision, observed: 'two', source: 'listing' }] }));
+  assert.throws(() => runDelivery(root, 'quality', undefined, undefined, 'planning.json'), /engineering plan/);
+  run('craft-delivery', ['run', '--file', 'planning.json'], 2);
+
+  const failure = { kind: 'goal', task: 'quality', revision, criteria: [{ ...entry, expected: 'two' }],
+    observations: [{ ...entry, task: 'quality', revision, observed: 'one', source: 'listing' }] };
+  const nodes = [{ id: 'sort', done: true, claims: [], needs: [], resources: [], roles: ['context'] }];
+  write('planning.json', JSON.stringify({ ...input, nodes, sources: { context: failure } }));
+  assert.throws(() => runDelivery(root, 'quality', undefined, undefined, 'planning.json'), /engineering plan/);
+  for (const command of ['run', 'drive']) run('craft-delivery', [command, '--file', 'planning.json'], 2);
+});
+
 test('local experience is idempotent and corrections require a retrospective', (t) => {
   const { root, plan } = repo(t);
   const { planHash } = plan();
@@ -226,10 +403,19 @@ test('local experience is idempotent and corrections require a retrospective', (
   const outside = path.join(root, 'stages.json');
   assert.throws(() => recordStage(root, task, { ...inspection, file: outside }, input, actor, () => {}), /unsafe path/u);
   assert.equal(fs.existsSync(outside), false);
-  submit(actor);
-  submit(actor);
+  const original = process.env;
+  try {
+    for (const config of [{ CRAFT_CTX_READ_ONLY: '1' }, { CRAFT_CTX_PRIVATE_DIRS: root }, { CRAFT_CTX_AUTO_LEARN: 'off' }]) {
+      process.env = { ...original, ...config };
+      assert.deepEqual(submit(actor), { recorded: 'learn', result: 'pass', contextDraft: 'skipped' });
+      assert.equal(fs.existsSync(resolveRuntimeStatePath(root, 'ctx-drafts.jsonl')), false, Object.keys(config)[0]);
+    }
+  } finally { process.env = original; }
+  assert.equal(submit(actor).contextDraft, 'queued');
+  assert.equal(submit(actor).contextDraft, 'duplicate');
   assert.equal(fs.existsSync(path.join(root, '.craft')), false);
-  const draft = fs.readFileSync(resolveRuntimeStatePath(root, 'ctx-drafts.jsonl'), 'utf8');
+  const file = resolveRuntimeStatePath(root, 'ctx-drafts.jsonl');
+  const draft = fs.readFileSync(file, 'utf8');
   assert.equal(draft.trim().split('\n').length, 1);
   assert.equal(JSON.parse(draft).headline, saved.retro.lesson);
 });

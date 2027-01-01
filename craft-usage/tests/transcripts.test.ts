@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile, rm, chmod } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, link, rm, chmod } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -601,6 +601,24 @@ test("readHostLogs walks nested directories and filters by range", async () => {
   assert.deepEqual(logs.unavailable, []);
 });
 
+test('archive copies with or without a native header and repeated Claude child blocks keep one request identity', async()=>{
+  const base=await tempRoot(), active=join(base,'current'),archive=join(base,'archive'),claude=join(base,'projects');
+  const nested=join(claude,'repo','session','subagents');
+  for(const d of [active,archive,nested])await mkdir(d,{recursive:true});
+  const at='2026-12-06T10:05:00Z';
+  const row=(key:string)=>JSON.stringify({type:'token_usage_record',timestamp:at,payload:{response_id:key,usage:{input_tokens:9}}});
+  const header=JSON.stringify({type:'session_meta',payload:{id:'s'}});
+  for(const d of [active,archive]){
+    await writeFile(join(d,'legacy.jsonl'),['incomplete',row('without')].join('\n'));
+    await writeFile(join(d,'native.jsonl'),[header,row('with')].join('\n'));
+  }
+  await writeFile(join(archive,'only-here.jsonl'),row('archive-only'));
+  await writeFile(join(nested,'worker.jsonl'),claudeAssistantLine({requestRef:'child',timestamp:at}));
+  const logs=await readHostLogs({claude:[claude],codex:[active,archive]});
+  assert.deepEqual(logs.codex.usage.map(x=>x.id).sort(),['archive-only','with','without']);
+  assert.equal(logs.claude.usage[0].logRole,'subagent');
+});
+
 test("readHostLogs reports unreadable roots, unreadable files and compressed rollouts", async () => {
   const root = await tempRoot();
   await mkdir(join(root, "x"), { recursive: true });
@@ -633,11 +651,30 @@ test("readHostLogs reports transcript files that cannot be read", async () => {
   // A session half-written as a directory (some hosts create the path before
   // flushing) surfaces as an unreadable transcript rather than a crash.
   await mkdir(join(root, "half-written.jsonl"), { recursive: true });
+  await writeFile(join(root, 'original'), claudeAssistantLine({requestRef:'linked'}));
+  await link(join(root, 'original'), join(root, 'alias.jsonl'));
   const logs = await readHostLogs({ claude: [root], codex: [root] });
   assert.equal(logs.claude.usage.length, 0);
   assert.equal(logs.codex.usage.length, 0);
-  assert.equal(logs.unavailable.length, 2);
-  assert.deepEqual(logs.unavailable.map((u) => u.host), ["claude", "codex"]);
+  assert.deepEqual(logs.unavailable.map((u) => u.host), ["claude", "claude", "codex", "codex"]);
+});
+
+test('large Claude transcripts retain split Unicode, CRLF, a final partial write and request identity without retaining file text',async()=>{
+  const root=await tempRoot(), timestamp='2026-12-06T10:00:00Z';
+  const row=(field:string,uuid:string)=>JSON.stringify({type:'assistant',timestamp,[field]:'shared',uuid,
+    message:{model:'sample',usage:{input_tokens:8,output_tokens:2}}});
+  const lines=[row('requestId','a'),row('requestID','b'),
+    JSON.stringify({type:'user',timestamp,message:{content:[{type:'tool_result',tool_use_id:'t',content:'资料🍊'.repeat(550000)}]}}),
+    claudeAssistantLine({requestRef:'last',timestamp}),'broken {'];
+  const file=join(root,'large.jsonl');
+  for(const ending of ['','\r\n']){
+    await writeFile(file,lines.join('\r\n')+ending);
+    const logs=await readHostLogs({claude:[root],codex:[]});
+    assert.deepEqual(logs.unavailable,[]);
+    assert.deepEqual(logs.claude.usage.map(x=>x.id),['shared','shared','last']);
+    assert.deepEqual(logs.claude.toolResults,[{toolUseId:'t',at:timestamp,chars:2200000}]);
+    assert.doesNotMatch(JSON.stringify(logs),/资料|large.jsonl/);
+  }
 });
 
 test("readHostLogs filters claude usage and context events by range", async () => {

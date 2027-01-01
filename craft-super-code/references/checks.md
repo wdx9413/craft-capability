@@ -6,11 +6,19 @@
 4. Confirm the review endpoint is authorized for the diff. Select a model with `--model ID` when multiple local models exist. Default diff covers unstaged tracked edits only. Use `--staged` for staged changes and `--base REF` for commits. Account separately for untracked files. Never count empty, truncated or unavailable reviews as complete.
 5. Follow the approved plan and applicable smart review policy. When independent review is required, use `craft-code-review` or an authorized isolated `node "<plugin_root>/bin/craft-review.mjs" --req "<3-5 sentence requirement>"`. Fix verified findings within scope and recheck the new diff. An unavailable reviewer blocks any mandatory review.
 
+## 选能发现错误的检查
+
+`craft-classify --files … --plan-summary … --acceptance … --json` 返回 `verificationHints`。这是建议，不会执行命令、改变授权、降低风险档或生成回执。先确认用户从哪个入口做什么、应看到什么、什么绝对不能发生。常规小改先跑项目静态检查和相关单测。改契约要从调用方验证；改界面要在允许的宿主看实际渲染；改解析器可测往返性质；改状态机要覆盖重复、乱序和中断。有限枚举只覆盖给定状态和步数，不等于形式化证明。缺少真实环境就列明未验证范围。
+
+已批准的工程任务用 `craft-review --task-id ID --dry-run` 核对脱敏后的目标、约束和每条验收项。`--req` 只能补充，不能改写已批准的要求。默认只生成本地审查包，缺失或过期的要求不能当作已评审。仅在获准把计划和差异交给指定后端后，才显式传 `--task-id ID --backend api|codex|claude --send-spec`。外发前核对两个版本的文件路径，任务外改动和额外的上下文文件不随包外发。本机专用安全指引和领域说明仅供本地审查。只评审部分文件不能签整份差异。旧任务缺审批时的内容摘要，需要先重新核实并批准计划，不能自行补签。自动化检查不替代独立验收。
+
+普通验证和隔离回归分别留证。先用 `craft-verify --mode test --anti-gaming` 核对所有相关测试，再对同一版本执行 `--regression FILE --anti-gaming --cmd "…"`。专项只证明那个断言在旧实现失败、当前实现通过，不得把它扩算为其他测试也执行过。计划、文件或断言不匹配时须重新验证。
+
 ## 验证记录与项目经验
 
 - 命令名是简称。没有加入 PATH 时，在目标项目运行 `node "<Super Code 插件目录>/bin/craft-verify.mjs"` 或 `node "<Context 插件目录>/bin/craft-ctx.mjs"`，后接对应参数。不同插件根目录不能混用。
 - 同一个真实任务保持 `SC_TASK_ID` 不变。保留能失败的用例，修复后以同一入口和用例执行 `--mode test --anti-gaming --cmd "…"`。同名测试替换输入、通过别的测试都不算恢复。原专项文件保持不变，新增边界另跑。测试条数、行为证据、回执和知识晋升分别核实。Python `-m unittest` 的非空、未跳过结果可作为测试执行证据，不等于行为断言已绑定。
-- 在另一项真实工作中，核对经验修订和边界后才用 `craft-ctx use --id ID --action ACTION`；专项复验增加 `--ctx-use-id USE_ID`，再用 `craft-ctx feedback --from-verify --json` 和 `craft-ctx history --id ID --json` 检查 `skipped`、修订与计分。重跑同一改动不是独立证据，实际效果留给独立样本验证。
+- 只有实际采用某条经验且允许记录时，按 Context 单装流程取得本任务的 `useId`。在对应专项复验传 `--task-id TASK --ctx-use-id USE`，由 Context 核对修订和计分。缺少 Context 时保留原验证证据，不推断经验有效。复盘见 [经验移交](learning.md)。
 
 ## 3-Strike Circuit Breaker
 For partial task usage after verification, run `node "<plugin_root>/bin/craft-delivery.mjs" measure --task-id ID --host HOST --usage FILE` on a local transcript containing explicit task IDs.

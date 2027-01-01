@@ -41,7 +41,7 @@ import { parseChangedLines, runCoverageGate } from "./craft-coverage.mjs";
 import { classifyChangedFiles, computeTargetFingerprint } from "./lib/diff-fingerprint.mjs";
 import { isTestFile, scanQuality } from './test-quality-check.mjs';
 import { mutationReport, runSelective } from './mutation-gate.mjs';
-import { sanitizeTaskId, getTaskDir, readTaskState, readTaskEvidence, recordTaskEvidence, updateDeliveryStatus } from "./lib/task-state.mjs";
+import { sanitizeTaskId, getTaskDir, hasBehavior, readTaskState, readTaskEvidence, recordTaskEvidence, updateDeliveryStatus } from "./lib/task-state.mjs";
 import { scanChanges as scanSecurityChanges } from "./craft-security.mjs";
 import { coverageForPath, projectPolicy } from "./lib/project-policy.mjs";
 import { refineCommandsIncrementally, scanDiffSimplicity } from "./lib/incremental-verify.mjs";
@@ -246,14 +246,17 @@ export function readActiveContextSession(repoRoot, taskId) {
 
 const MAX_CTX_DRAFTS = 20;
 
-function persistVerifyOutcome(repoRoot, outcome, taskId = null) {
+function persistVerifyOutcome(repoRoot, outcome, taskId, regression) {
   const paused = collectionPaused(process.cwd()) || collectionPaused(repoRoot);
-  const receipt = recordTaskEvidence(repoRoot, 'verify', paused ? {...outcome,ctxSessionIds:[],ctxUseId:undefined} : outcome, { taskId });
+  const entry = paused ? { ...outcome, ctxSessionIds: [], ctxUseId: undefined } : outcome;
+  // A replay never ran the normal suite. Only a blocker supersedes that run.
+  if (regression && !entry.ok) recordTaskEvidence(repoRoot, 'verify', entry, { taskId });
+  const receipt = recordTaskEvidence(repoRoot, regression ? 'regression' : 'verify', entry, { taskId });
   if (taskId && (receipt.ctxUseId || receipt.recovery) && process.env.CRAFT_CTX_AUTO_LEARN !== 'off' && !paused) {
     try { rememberVerification(getTaskDir(repoRoot, taskId), receipt); }
     catch { process.stderr.write('Context verification queue unavailable. Review the current result before rerunning.\n'); }
   }
-  recordAttempt(repoRoot, taskId, receipt);
+  if (!regression || !entry.ok) recordAttempt(repoRoot, taskId, receipt);
   return receipt;
 }
 
@@ -287,6 +290,51 @@ function contentIdentity(root, files) {
     }
     return hash.digest('hex');
   } catch { return undefined; } // Unreadable inputs must never establish a new change.
+}
+
+function nodeTestFiles(command) {
+  return command.split(/[\s'"]+/u).filter(token => /\.[cm]?[jt]sx?$/u.test(token));
+}
+
+// Match the failing assertion to its original command and measured worker. A
+// sibling worker, a command string alone or an isolated probe cannot prove it.
+function matchesRegression(root, task, fp, normal, probe, targets) {
+  const state = readTaskState(root, { taskId: task.taskId, currentBranch: fp.branch });
+  if (!fp.ok || !fp.branch || !task.planHash || normal.planHash !== task.planHash || normal.planVersion !== task.planVersion ||
+      !hasBehavior(normal, state, fp) || normal.antiGaming !== true || normal.regression || probe.baseSha !== fp.baseSha ||
+      normal.beforeDigest !== fp.digest || normal.afterDigest !== fp.digest ||
+      (fp.scope === 'commit' && normal.cleanHead !== fp.headSha)) return false;
+  if (![normal.executed, normal.testCommands, normal.nodeExecution, normal.behaviorLinks].every(Array.isArray)) return false;
+  const site = probe.assertion;
+  if (!normal.behaviorLinks.some(link => link?.test === probe.test && link.file === probe.file &&
+      link.line === site.line && link.column === site.column && link.method === site.method)) return false;
+  const runs = normal.executed.filter(run => /^node --test /u.test(run?.command));
+  if (!runs.length || runs.length !== normal.nodeExecution.length) return false;
+  const measured = new Map();
+  for (const [i, run] of runs.entries()) {
+    const group = normal.nodeExecution[i];
+    const files = nodeTestFiles(run.command);
+    if (run.kind !== 'tests' || run.status !== 'pass' || run.exitCode !== 0 || !normal.testCommands.includes(run.command) ||
+        !run.testSource || run.testSource !== contentIdentity(root, files) || normal.assertionEvidence?.[i]?.reason !== 'verified' ||
+        group?.truncated !== false || !Array.isArray(group.workers)) return false;
+    const workers = new Map(group.workers.map(worker => [worker?.test, worker?.files]));
+    for (const name of files) {
+      const test = name.replace(/^\.\//u, '');
+      const sources = workers.get(test);
+      if (!Array.isArray(sources)) return false;
+      measured.set(test, new Set(sources));
+    }
+  }
+  // A narrow replay relies on every changed source and its original workers.
+  const covered = new Set();
+  const linked = new Set();
+  for (const link of normal.behaviorLinks) {
+    if (!measured.get(link?.test)?.has(link.file)) return false;
+    covered.add(link.file);
+    linked.add(link.test);
+  }
+  return targets.every(file => covered.has(file)) && [...measured].every(([test, sources]) =>
+    linked.has(test) || !targets.some(file => sources.has(file)));
 }
 
 // A package manager can run a different test script under the same command.
@@ -387,17 +435,26 @@ export function runVerify(options, deps = {}) {
     return invalid('choose one isolated check and explicitly authorize --cmd "node --test test-file.mjs"');
   }
   if (options.maxMutants !== undefined && !options.mutate) return invalid('--max-mutants requires --mutate');
-  const saveOutcome = (root, outcome, id) => {
-    deps.beforePersist?.();
-    return persistVerifyOutcome(root, { ...proof, ...outcome }, id);
-  };
   const execFn = deps.exec ?? defaultExec;
   const craftConfig = loadCraftConfig(repoRoot);
+  const runAntiGaming = options.antiGaming ?? craftConfig.verify.antiGaming ?? false;
+  const separateRegression = Boolean(options.regression && runAntiGaming);
   const strikeLimit = craftConfig.verify.circuitBreakerLimit ?? DEFAULT_STRIKE_LIMIT;
   const scope = options.scope || "workspace";
   const baseRef = options.base || "HEAD";
   const selected = options.taskId || process.env.SC_TASK_ID || readTaskState(repoRoot).taskId;
   const taskId = selected ? sanitizeTaskId(selected) : null;
+  const task = readTaskState(repoRoot, { taskId }).task;
+  const saveOutcome = (root, outcome, id) => {
+    deps.beforePersist?.();
+    // recordTaskEvidence stamps the plan current at write time. Never rebind a
+    // test run to a plan approved while its commands were running.
+    if (runAntiGaming) {
+      const current = readTaskState(root, { taskId: id, currentBranch: outcome.branch }).task;
+      if (current?.taskId !== task?.taskId || current?.planHash !== task?.planHash || current?.planVersion !== task?.planVersion) return null;
+    }
+    return persistVerifyOutcome(root, { ...proof, ...outcome }, id, separateRegression);
+  };
 
   const taskMetric = taskId ? {
     task_hash: createHash("sha256").update(JSON.stringify([path.resolve(repoRoot), taskId])).digest("hex").slice(0, 24),
@@ -473,7 +530,6 @@ export function runVerify(options, deps = {}) {
       text: "craft-verify: no verification command configured (.craft/config.yaml) or detected",
     };
   }
-  const task = readTaskState(repoRoot, { taskId }).task;
   let config;
   try { config = projectPolicy(repoRoot, {}, task?.configuration); }
   catch (error) { return invalid(error.message); }
@@ -502,7 +558,6 @@ export function runVerify(options, deps = {}) {
   const maxLogLines = Number.isSafeInteger(options.maxLogLines) && options.maxLogLines > 0
     ? options.maxLogLines
     : (craftConfig.verify.maxLogLines ?? 35);
-  const runAntiGaming = options.antiGaming ?? craftConfig.verify.antiGaming ?? false;
 
   const beforeFp = computeTargetFingerprint(repoRoot, { scope, baseRef });
   const activeCtxIds = readActiveContextSession(repoRoot, taskId);
@@ -544,7 +599,7 @@ export function runVerify(options, deps = {}) {
     let cmd = commands[idx];
     let hash = commandHash(repoRoot, cmd);
     const testSource = /^node --test /u.test(cmd)
-      ? contentIdentity(repoRoot, cmd.split(/[\s'"]+/u).filter(token => /\.[cm]?[jt]sx?$/u.test(token))) : undefined;
+      ? contentIdentity(repoRoot, nodeTestFiles(cmd)) : undefined;
     // The isolated check already ran this exact test in a private copy. Never
     // fall through to executing it again in the user's working directory.
     let res = probe ? { exitCode: 0, durationMs: probe.durationMs, behaviorLinks: probe.assertions, assertionsRun: true }
@@ -787,7 +842,8 @@ export function runVerify(options, deps = {}) {
     evidenceMeta.cleanHead = beforeFp.headSha;
   }
   const nowIso = new Date().toISOString();
-  if (!afterFp.ok || evidenceMeta.mutatedDuringRun || beforeFp.branch !== afterFp.branch || beforeFp.baseSha !== afterFp.baseSha) checks.behavior = 'unverified';
+  const sameTarget = afterFp.ok && !evidenceMeta.mutatedDuringRun && beforeFp.branch === afterFp.branch && beforeFp.baseSha === afterFp.baseSha;
+  if (!sameTarget) checks.behavior = 'unverified';
   if (evidenceMeta.mutatedDuringRun) {
     saveOutcome(repoRoot, {
       at: nowIso,
@@ -824,9 +880,17 @@ export function runVerify(options, deps = {}) {
     saveOutcome(repoRoot, { at: nowIso, commands, ...evidenceMeta, ...result, testCommands, assertionEvidence, nodeExecution }, taskId);
     return { ...result, text: `UNVERIFIED | ${reason} | ${incrementalPlan.notes.join(' | ')}` };
   }
+  const normal = separateRegression && taskId && readTaskEvidence(repoRoot, 'verify', { taskId });
+  if (normal?.ok && (!sameTarget || !task || !matchesRegression(repoRoot, task, afterFp, normal, probe, selection.targets))) {
+    return stopEvidence('regression_without_matching_verification');
+  }
+  // A narrower replay may omit other targets only when the intact normal run
+  // already proved them. Keep this replay's own behavior check unverified.
+  const partialReplay = normal?.ok && checks.behavior === 'unverified' && proof.quality?.missing.length &&
+    !proof.quality.incomplete.length && !proof.quality.missing.includes(probe.file);
   // The legacy command result is distinct from delivery evidence. Preserve the
   // command's exit status, but never allow a partial test to certify a mapped change.
-  if (checks.tests === 'pass' && checks.behavior !== 'pass') {
+  if (checks.tests === 'pass' && checks.behavior !== 'pass' && !partialReplay) {
     if (config.testStrategy.requireBehaviorAssertions && (!selection || selection.targets.length)) testCommands.length = 0;
     if (isolated || options.mutationReport || requiredMutation || proof.quality?.findings.some(f => f.rule === 'production-test-branch')) {
       return stopEvidence(proof.quality?.findings[0]?.rule ?? 'missing_behavior_assertions', checks.behavior);
@@ -845,7 +909,7 @@ export function runVerify(options, deps = {}) {
   }
   const recovery = capturedDraft && recovered.length === 1 ? { evidenceId: capturedDraft.evidenceId,
     commandHash: recovered[0].failure.commandHash, caseIds: recovered[0].failure.caseIds } : undefined;
-  saveOutcome(repoRoot, {
+  const saved = saveOutcome(repoRoot, {
     at: nowIso,
     ok: true,
     exitCode: 0,
@@ -863,6 +927,7 @@ export function runVerify(options, deps = {}) {
     retirement,
     ctxUseId: checks.behavior === 'pass' ? options.ctxUseId : undefined,
   }, taskId);
+  if (!saved) return invalid('task plan changed during verification');
   const summary = summarizePassCount(combinedRaw, commands.length);
   const passBase = formatVerifyPass(summary, totalDurationMs);
   const passParts = [passBase, ...incrementalPlan.notes, ...envNotes];

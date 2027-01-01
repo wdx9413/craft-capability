@@ -342,6 +342,51 @@ test("craft-slim compressDiff outputs full summary first and distributes budget 
   }
 });
 
+for (const maxChars of [400, 6000]) {
+  test(`craft-slim preserves ordered log tails within ${maxChars} chars without saving raw logs`, (t) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "craft-slim-tail-"));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const env = { CRAFT_DATA_DIR: root, CRAFT_TRACE: "off" };
+    const compress = (text, options) => compressOutput(text, { root, hint: "log", maxChars, saveRaw: false, env, ...options });
+    const check = (lines, expected, options) => {
+      const result = compress(lines.join("\n"), options);
+      assert.equal(result.compressed, true);
+      assert.equal(result.rawPath, null);
+      assert.ok(result.text.length <= maxChars, `${result.text.length} > ${maxChars}`);
+      const output = result.text.split("\n");
+      assert.match(output.pop(), /^\[craft-slim\]/u);
+      if (output.at(-1)?.startsWith("... [truncated")) output.pop();
+      assert.deepEqual(output, expected);
+    };
+    const longLine = "x".repeat(7000);
+    const failure = "ERROR: build stopped";
+    const target = "Target: parser.test.ts:37";
+    const sample = ["boot", longLine, failure, target];
+    check(sample, ["boot", failure, target]);
+    check(sample, ["boot", failure, target], { env: { ...env, CRAFT_SLIM_FOCUS: "Target" } });
+    check([longLine, "summary", "done"], ["summary", "done"]);
+
+    const frame = "    at parse (parser.test.ts:37)";
+    // The padding would fit only if the final savings summary were not counted.
+    const padding = "p".repeat(maxChars - 170);
+    check(["boot", longLine, "phase 2", failure, frame, padding, target, target, "done"],
+      ["boot", "phase 2", failure, frame, `${target} (x2)`, "done"]);
+    check(["boot", "n".repeat(maxChars - 75), ...Array(100).fill("tick"), failure, target],
+      ["boot", "tick (x100)", failure, target]);
+
+    const largeFailure = "ERROR: " + "e".repeat(maxChars - 80);
+    check(["boot", longLine, largeFailure, target], ["boot", largeFailure, target]);
+    const failures = Array.from({ length: 8 }, (_, i) => `${failure} ${i}`);
+    const many = ["boot", longLine, ...failures, "p".repeat(maxChars - 270), "here", target];
+    const result = compress(many.join("\n"), { maxLines: 10 });
+    assert.ok(result.compressed && result.text.length <= maxChars);
+    for (const line of [...failures, target]) assert.ok(result.text.split("\n").includes(line));
+    const oversized = ["boot", longLine, `${failure} ${longLine}`, target].join("\n");
+    assert.equal(compress(oversized).text, oversized);
+    assert.deepEqual(fs.readdirSync(root), []);
+  });
+}
+
 test("craft-slim compressLog prioritizes fatal errors over warnings and accounts net savings with footer", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "craft-slim-log-"));
   try {

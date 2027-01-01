@@ -64,7 +64,7 @@ export function handleContextHookPayload(
       const host=hostHint || (payload.hookEventName ? 'antigravity' : process.env.CODEX_THREAD_ID ? 'codex' : 'claude');
       const {task}=store.hookBinding(session,host);
       if (task) store.captureAtStop(task);
-      else if (directory && realpathSync(directory) !== selected) {
+      else if (directory && realpathSync.native(directory) !== selected) {
         // Super Code's Stop may run outside the selected repo and never observe
         // this gate. Limit the fallback to the owner's existing task queue.
         const queued = store.sessionTask(session, host, 'queued');

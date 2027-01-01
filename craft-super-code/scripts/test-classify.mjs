@@ -13,6 +13,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
+import { collectSignals } from './classify.mjs';
 import { resolveRuntimeTmpDir } from './lib/runtime-paths.mjs';
 import './fixtures/isolated-state.mjs';
 
@@ -57,6 +58,28 @@ function runJson(root, extra = []) {
   assert.equal(result.stdout.split(/\r?\n/).filter(Boolean).length, 1, 'JSON 模式 stdout 必须只有一行');
   return JSON.parse(result.stdout);
 }
+
+test('验证建议按变更给出可证伪的检查，不把建议当作回执', () => {
+  const root = makeRoot();
+  const hints = (...args) => runJson(root, args).verificationHints.join('\n');
+  assert.match(hints(), /验收条件/);
+  assert.doesNotMatch(hints('--files', 'docs/ui.md', '--keywords', '页面,并发'), /单测|渲染|状态枚举/);
+  const small = hints('--files', 'src/label.ts');
+  assert.match(small, /增量单测/);
+  assert.doesNotMatch(small, /端到端|渲染|状态枚举|通过/);
+  const ui = runJson(root, ['--files', 'src/form.vue', '--plan-summary', '修复标题错位']);
+  assert.match(ui.verificationHints.join(' '), /渲染/);
+  assert.equal(ui.ecosystemHints.length, 0);
+  assert.equal(ui.deliveryStatus, undefined);
+  const state = hints('--files', 'src/retry.ts', '--state-or-concurrency', '--public-api-change');
+  assert.match(state, /状态枚举/);assert.match(state, /契约/);assert.match(state, /端到端/);
+  const security = hints('--files', 'src/auth.ts');
+  assert.match(security, /拒绝/);assert.match(security, /副作用/);
+  const data = hints('--files', 'src/codec.js', '--acceptance', '导入导出后保留空格,跨进程接续');
+  assert.match(data, /属性测试/);assert.match(data, /端到端/);
+  const text = run(['--root', root, '--files', 'src/view.js', '--keywords', '界面,权限']);
+  assert.equal(text.code, 0);assert.match(text.stdout, /验证建议（未执行）.*渲染.*拒绝/);
+});
 
 test('--help 输出用法并成功退出', () => {
   const result = run(['--help']);
@@ -188,18 +211,23 @@ test('CI 与测试基础设施按多种约定识别', () => {
 });
 
 test('阶段建议按关键词给出粗建议，无信号时回落到 sc-classify', () => {
+  const root = makeRoot();
+  assert.equal(collectSignals(root, { keywords: ['/sc-retro', '测试'] }).nextStageSuggestion, 'sc-retro');
+  assert.equal(collectSignals(root, { keywords: ['请记录这条经验'] }).nextStageSuggestion, 'sc-learn');
   const cases = [
     ['需求比较模糊，先澄清', 'craft-clarify'],
     ['头脑风暴一下方案权衡', 'craft-clarify'],
     ['schema 调整，新增 entity', 'sc-model'],
     ['修复一个 bug，补测试', 'sc-tdd'],
     ['做一次 review', 'sc-review'],
+    ['复盘这次 review 的教训', 'sc-retro'],
+    ['sc-learn 记录缺陷的复现步骤', 'sc-learn'],
+    ['修复复盘页面的 bug', 'sc-tdd'],
     ['实施计划', 'sc-plan'],
     ['验收场景', 'sc-requirements'],
     ['普通重构', 'sc-classify'],
   ];
   for (const [keyword, expected] of cases) {
-    const root = makeRoot();
     assert.equal(runJson(root, ['--keywords', keyword]).nextStageSuggestion, expected, keyword);
   }
 });
@@ -407,6 +435,22 @@ test('英文风险按完整词匹配，项目主题不接受截断词', () => {
   assert.deepEqual(runJson(root, ['--keywords', identifiers.join(',')]).riskHits, identifiers);
   const risks = ['OAuth', 'authorization', 'authentication', 'permissions', 'tenant_isolation', 'public API', 'PII', 'untrusted-input', 'reset billing-cycle'];
   assert.deepEqual(runJson(root, ['--keywords', risks.join(',')]).riskHits, risks);
+});
+
+test('验收项中的接口、并发、删除数据和外发约束不能被普通文件名掩盖', () => {
+  const root = makeRoot();
+  const plain = { files: ['app.js'], planSummary: '调整操作提示' };
+  const low = collectSignals(root, plain);
+  for (const item of ['删除客户记录必须二次确认', '不允许敏感数据外发', 'reject permanent deletion', '拒绝未授权退款']) {
+    const report = collectSignals(root, { ...plain, acceptanceItems: [item] });
+    assert.ok(report.checks.includes('安全边界'), item);
+    assert.ok(report.lifecycle.some(row => row.stage === 'design_review'));
+    assert.deepEqual(report.riskHits, []);
+    assert.doesNotMatch(JSON.stringify(report), new RegExp(item, 'u'));
+    assert.notEqual(low.planHash, report.planHash);
+  }
+  const state = collectSignals(root, { ...plain, acceptanceItems: ['公共接口支持并发重试'] });
+  assert.deepEqual(state.checks.slice(4), ['接口兼容', '状态与并发', '安全边界']);
 });
 
 test('方案摘要只补充检查，不将原文作为命中词输出', () => {

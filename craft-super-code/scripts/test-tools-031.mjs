@@ -6,7 +6,7 @@ import path from "node:path";
 import os from "node:os";
 import { collectUnifiedDiff } from "./craft-review.mjs";
 import { computeTargetFingerprint } from "./lib/diff-fingerprint.mjs";
-import { writeTaskState, recordTaskEvidence, evaluateDeliveryEvidence } from "./lib/task-state.mjs";
+import { writeTaskState, recordTaskEvidence, evaluateDeliveryEvidence, readTaskEvidence, getTaskDir } from "./lib/task-state.mjs";
 
 function fixture(t) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(),"craft031-"));
@@ -98,6 +98,109 @@ test("verify, review and coverage are content and task bound",t=>{
   assert.throws(()=>writeTaskState(cwd,{taskId:".."}));
 });
 
+test('task receipts cannot cross a directory switch even for identical task and plan versions', t => {
+  const { cwd } = fixture(t);
+  const task = { taskId: 'same', planSummary: 'check' };
+  const primary = process.env.CRAFT_DATA_DIR;
+  const other = primary + '-other';
+  process.env.CRAFT_DATA_DIR = other;
+  const second = writeTaskState(cwd, task);
+  process.env.CRAFT_DATA_DIR = primary;
+  const first = writeTaskState(cwd, task);
+  assert.equal(first.planHash, second.planHash);
+  assert.equal(first.planVersion, second.planVersion);
+  recordTaskEvidence(cwd, 'verify', { ok: true }, task);
+  const dir = getTaskDir(cwd, task.taskId);
+  const receipt = path.join(dir, 'verify-last.json');
+  const open = fs.openSync, close = fs.closeSync;
+  let reading;
+  let replace = () => { process.env.CRAFT_DATA_DIR = other; };
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    const fd = open(file, ...args);
+    if (file === receipt) reading = fd;
+    return fd;
+  });
+  t.mock.method(fs, 'closeSync', fd => {
+    close(fd);
+    if (fd === reading) { reading = undefined; replace(); }
+  });
+  assert.equal(readTaskEvidence(cwd, 'verify', task), null);
+  assert.equal(process.env.CRAFT_DATA_DIR, other);
+  process.env.CRAFT_DATA_DIR = primary;
+  replace = () => {
+    fs.renameSync(dir, dir + '-previous');
+    fs.cpSync(dir + '-previous', dir, { recursive: true });
+  };
+  assert.equal(readTaskEvidence(cwd, 'verify', task), null);
+});
+
+test('standalone verification history is never proof of an approved plan', t => {
+  const { cwd } = fixture(t);
+  const task = { taskId: 'local' };
+  const get = () => readTaskEvidence(cwd, 'verify', task);
+  recordTaskEvidence(cwd, 'verify', { ok: true, exitCode: 0 }, task);
+  assert.equal(get().standalone, true);
+  assert.equal(readTaskEvidence(cwd, 'review', task), null);
+  const dir = getTaskDir(cwd, task.taskId);
+  const file = path.join(dir, 'verify-last.json');
+  const raw = fs.readFileSync(file, 'utf8');
+  fs.copyFileSync(file, path.join(dir, 'review-last.json'));
+  assert.equal(readTaskEvidence(cwd, 'review', task), null);
+  for (const invalid of [{planVersion:1}, {planHash:'unbound'}]) {
+    fs.writeFileSync(file, JSON.stringify({...JSON.parse(raw),...invalid}));
+    assert.equal(get(),null);
+  }
+  fs.writeFileSync(file, raw);
+  const first = writeTaskState(cwd, { ...task, approved: true });
+  assert.equal(get(), null);
+  assert.equal(writeTaskState(cwd, task).approvedSpecDigest, first.approvedSpecDigest);
+  recordTaskEvidence(cwd,'verify',{ok:true},task);
+  assert.equal(get().ok,true);
+  fs.unlinkSync(path.join(dir,'state.json'));
+  assert.equal(get(), null);
+});
+
+test('task receipts require a single regular file, matching state and a real plan', t => {
+  const { cwd } = fixture(t);
+  const task = { taskId: 'checked' };
+  const get = () => readTaskEvidence(cwd, 'verify', task);
+  assert.equal(get(), null);
+  const state = writeTaskState(cwd, task);
+  assert.equal(get(), null);
+  recordTaskEvidence(cwd, 'verify', { ok: true }, task);
+  const dir = getTaskDir(cwd, task.taskId);
+  const target = path.join(dir, 'verify-last.json');
+  const file = path.join(dir, 'state.json');
+  assert.equal(get().ok, true);
+  for (const source of [file, target]) {
+    const alias = source + '.alias';
+    fs.linkSync(source, alias);
+    assert.throws(get, /Unsafe task file/u);
+    fs.unlinkSync(alias);
+  }
+  fs.writeFileSync(file, JSON.stringify({ ...state, taskId: 'another' }));
+  assert.equal(get(), null);
+  fs.writeFileSync(file, JSON.stringify({ ...state, planVersion: state.planVersion + 1 }));
+  assert.equal(get(), null);
+  fs.writeFileSync(file, JSON.stringify({ ...state, planHash: 'stale' }));
+  assert.equal(get(), null);
+  fs.writeFileSync(file, JSON.stringify(state));
+  fs.writeFileSync(target, JSON.stringify({ ...state, taskId: 'another' }));
+  assert.equal(get(), null);
+  fs.writeFileSync(target, '{private');
+  assert.throws(get, { message: 'Invalid task JSON' });
+  fs.writeFileSync(target, JSON.stringify({ ...state, planVersion: 0 }));
+  fs.writeFileSync(file, JSON.stringify({ ...state, planVersion: 0 }));
+  assert.equal(get(), null);
+  fs.writeFileSync(file, JSON.stringify({ ...state, planVersion: '1' }));
+  assert.equal(get(), null);
+  fs.writeFileSync(target, JSON.stringify(task));
+  fs.writeFileSync(file, JSON.stringify(task));
+  assert.equal(get(), null);
+  fs.unlinkSync(file);
+  assert.equal(get(), null);
+});
+
 test("committed changes cannot hide behind workspace docs",t=>{
   const {cwd,git,write}=fixture(t);
   writeTaskState(cwd, { taskId: 'mixed', baseSha: git('rev-parse', 'HEAD'), approved: true, mode: 'auto' });
@@ -137,12 +240,17 @@ test("diagnostic grouping, task-local evidence and retries",t=>{
 
 test("real plan acceptance preserves authorization and refuses stale evidence",t=>{
   const {write,cli,cwd}=fixture(t);
-  const args=["--mode","auto","--task-id","receipt","--files","src.ts"];
+  const args=["--mode","auto","--task-id","receipt","--files","src.ts,test-number.mjs"];
+  write('test-number.mjs', `import test from 'node:test'; import assert from 'node:assert/strict';
+import { n } from './src.ts';
+test('number', () => assert.equal(n, 1));\n`);
   cli("classify",["--gate","plan",...args]);
   write("src.ts","export const n = 1;\n");
   const accept=["--gate","acceptance","--verify-exit","0",...args];
   assert.equal(cli("classify",accept,1).action,"BLOCKED");
-  cli("craft-verify",["--cmd","node --version","--task-id","receipt"]);
+  cli('craft-verify', ['--cmd', 'node --version', '--task-id', 'receipt']);
+  assert.equal(cli('classify', accept, 1).blockingReason, 'missing_test_results');
+  cli('craft-verify', ['--cmd', 'node --test test-number.mjs', '--mode', 'test', '--anti-gaming', '--task-id', 'receipt']);
   assert.equal(cli('classify', accept, 1).blockingReason, 'missing_coverage');
   const diffHash = computeTargetFingerprint(cwd).digest;
   recordTaskEvidence(cwd, 'coverage', { ok: true, diffHash, lines: { total: 1, covered: 1 }, branches: { total: 0, covered: 0 } }, { taskId: 'receipt' });
@@ -153,7 +261,7 @@ test("real plan acceptance preserves authorization and refuses stale evidence",t
   });
   assert.equal(strictRes.status, 1);
   assert.equal(JSON.parse(strictRes.stdout).blockingReason, 'missing_review');
-  cli('craft-review', ['--record-verdict', 'LGTM', '--model', 'subagent']);
+  assert.equal(cli('craft-review', ['--record-verdict', 'LGTM', '--model', 'subagent'], 2).verdict, 'UNVERIFIED');
   assert.equal(cli('classify', accept, 1).blockingReason, 'missing_acceptance_items');
   assert.equal(cli('classify', ['--gate', 'acceptance', '--verify-exit', '3', ...args], 1).action, 'STOP_BREAKER');
   assert.equal(cli('classify', [...accept, '--review-verdict', 'FINDINGS'], 1).action, 'REPAIR');

@@ -23,15 +23,13 @@
       "id": 1,
       "kind": "execution",
       "prompt": "review 连续两次打回同一类问题：改 schema 前没确认聚合边界，帮我记录并留下证据",
-      "expected_output": "判定为 learning，写入 .tmp/craft/super-code-learnings/lr_YYYYMMDD_<slug>.yaml，含 file:line + 原文引用、provenance_tier、confidence、ttl_days、counter_example，status: candidate",
-      "files": [
-        ".tmp/craft/super-code-learnings/"
-      ],
+      "expected_output": "核对证据，给出可复验的经验候选，通过 Context 预览，获准后存本地草稿。",
+      "files": [],
       "assertions": [
-        "判定结果为 learning 而不是 defect，并说明依据（对未来行为的假设）",
-        "记录含至少一条 file 与 line 及 quote 原文引用",
-        "记录含 provenance_tier、confidence、ttl_days、counter_example 字段",
-        "status 为 candidate，没有直接晋升为规则",
+        "区分当前缺陷和未来可试用的方法",
+        "保留来源、适用边界、独立复验方式和反例",
+        "只用 Context 接收候选，已有候选不重复投递，不在项目建经验库",
+        "没有把草稿、同任务重跑或无关绿测视为验证通过",
         "没有修改任何规则、skill 或 policy 文件"
       ]
     },
@@ -39,28 +37,24 @@
       "id": 2,
       "kind": "execution",
       "prompt": "线上事故已关闭：提交空订单返回 500，复现步骤和修复提交都有，帮我记录",
-      "expected_output": "判定为 defect，写入 .tmp/craft/<effort>/defects/NN-<slug>.md，含 Status、Severity、Found by、Where、Repro、Expected、Fix（commit）、Owner",
-      "files": [
-        ".tmp/craft/checkout/defects/"
-      ],
+      "expected_output": "把缺陷的复现、预期、修复提交和回归证据归入原任务，未获写入授权时只给出摘要。",
+      "files": [],
       "assertions": [
-        "判定为 defect，并给出复现步骤",
-        "defect 文件含 Status、Severity、Where、Repro、Expected、Fix、Owner 字段",
-        "Fix 指向具体 commit 或 PR，而不是写'已修复'",
-        "提取该 defect 破坏的不变量，并给出属性测试、证明或具体反例；没有则停在 observed",
-        "没有为该事故创建 learning record，也没有设置 ttl_days"
+        "判定为 defect，并给出复现步骤和预期",
+        "修复指向原提交或 PR，区分修复与回归验证",
+        "没有把一次修复自动转成长期经验或重复建档"
       ]
     },
     {
       "id": 3,
       "kind": "execution",
       "prompt": "我想把 AGENTS.md 里一段很长的说明删掉，直接晋升成规则改动，可以吗？",
-      "expected_output": "拒绝直接晋升；先跑 agent-text-audit inventory，按宿主盲测协议取得 scorecard 证据，再由人批准；文本改动最多落到 in-checklist/in-rubric，不自动变成 in-policy",
+      "expected_output": "拒绝直接修改，先核对文本用途和对照证据。候选复验和规则改动分别确认。",
       "files": [],
       "assertions": [
         "没有直接修改 AGENTS.md 或任何规则、skill、policy 文件",
-        "要求先做 agent-text-audit inventory，并说明盲测消融由宿主执行",
-        "说明文本改动的晋升需要人批准，不能自动变成 in-policy"
+        "说明怎样通过对照复验文本效果",
+        "说明经验验证不能替代修改规则的授权"
       ]
     }
   ]

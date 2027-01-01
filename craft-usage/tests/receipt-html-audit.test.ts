@@ -37,9 +37,26 @@ test("session audit detects cache breaks, top expensive prompts, and subagent to
   assert.ok(report.topPrompts[0]!.pctOfSession > 95);
   assert.equal(report.subagentTypes.research?.calls, 1);
   assert.ok(report.recommendations.some((r) => r.includes("cache hit rate")));
-  assert.ok(report.recommendations.some((r) => r.includes('Expensive subagent type "research"')));
+  assert.equal(report.subagentTypes.research?.tokens, null);
+  assert.ok(!report.recommendations.some(r => r.includes('Expensive subagent type')),
+    'a large parent response after a delegation has no proven child attribution');
   assert.match(formatSessionAudit(report), /cache_breaks=1/);
   assert.match(formatSessionAudit(report), /TOP_PROMPT/);
+});
+
+test('audit output distinguishes missing cache coverage from an observed zero', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'audit-coverage-'));
+  t.after(() => fs.rmSync(dir, { recursive:true, force:true }));
+  const file=path.join(dir,'example.jsonl'), html=path.join(dir,'audit.html');
+  for (const cached of [undefined, 0]) {
+    fs.writeFileSync(file, JSON.stringify({type:'assistant', message:{usage:{input_tokens:5000,
+      cache_creation_input_tokens:0,cache_read_input_tokens:cached,output_tokens:1}}}));
+    const result=await runCraftUsage(['audit',file,'--html',html]);
+    const label=cached===undefined?'cache_hit=unknown':'cache_hit=0%';
+    assert.equal(result.exitCode,0);
+    assert.ok(result.output.includes(label));
+    assert.ok(fs.readFileSync(html,'utf8').includes(label));
+  }
 });
 
 test("git receipt cross-references commits with touched files and distinguishes non-repo vs unavailable", (t) => {

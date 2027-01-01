@@ -2,7 +2,14 @@
 
 跨端统一记忆总线（`craft-ctx`），围绕 **热知识（`Knowledge`）**、**冷档案（`SessionArchive`）** 与 **本机环境画像（`EnvProfile`）** 管理个人跨会话资产，统一收口于 `~/.craft_data/{global,projects/<name>-<8位hash>,runtime}`，**不在代码仓库或 worktree 内自动建 `.craft/`**（详见 [GLOSSARY.md](../GLOSSARY.md) 与 [storage-and-memory-spec.md](../docs/storage-and-memory-spec.md)）。
 
-常用命令：
+## 只想接着做一件事
+
+直接说「用 craft-goal 接着整理两份同名的讲义，保留原件，核对两份内容。只整理本地文件，不发给别人」。助手从原任务找目标和约定，核对实物后说明完成了什么、还有什么没核实。不需要 Git、工作台或研发插件。
+
+`craft-goal` 随本插件分发，只使用当前任务材料。按需将[示例](../shared/goal.md)通过标准输入交给 `node <插件目录>/bin/craft-context-advice.mjs`，命令只返回判断建议。若希望将可复用的方法留到以后，另按[单装流程](standalone.md)预览和复核。进度与临时授权留在原任务。
+
+## 常用命令
+
 - `craft-ctx search "<query>" [--history] [--host codex|claude|antigravity] [--semantic] [--json]` 查热知识。宿主记忆按正文去重，排除同源宿主。项目内可读取合法父工作区的记忆，缺少工作目录或使用临时目录时只能召回全局宿主知识。`--history` 另查 Codex 冷层历史摘要。
 - `craft-ctx sync-hosts [--from codex,claude] [--dry-run]` 只读采集 Codex（`~/.codex/memories_v2/`）和 Claude（`~/.claude/projects/*/memory/`）。单独选一个来源只刷新该来源。删除和改名会清理对应的缓存和副本。同步后保存的是经过规则脱敏的本地明文。
 - `craft-ctx review-unattributed [--limit N] [--json]` 查看无法归属正式项目的 Claude 记忆预览。它们只保存在数据目录的 `runtime/unattributed-claude/` 下，最多保留 200 条，不自动注入。
@@ -112,6 +119,12 @@ ctx history ENTRY
 
 note 和 upsert 支持 --draft。手动跨层晋升需 --confirm-share。check 检查一致性，maintain 先预览，--apply 执行。forget --id ENTRY 预览派生范围，确认后加 --apply。遗忘不负责删除仓库外备份。migrate --from DIR 仅处理已知旧数据格式。先在副本验证后再切换。
 迁移前用 craft-ctx migrate --from DIR --dry-run --json 核对候选数量、范围及转换后正文摘要。去掉 --dry-run 才写入。仅接受旧目录内的文件引用，解析失败时整批停止，索引快照保存在目标层的 .snapshots 下。
+
+### 只纠正出错的那一条
+
+同一次显示 A 和 B，只有 A 误导了判断时，用 `craft-ctx feedback --from-session --task TASK --id A --outcome misleading --counter-example "反例"`。确实涉及多条时改用 `--ids A,B`，不要同时传两种选择器。多条记录的负反馈不能省略范围；重试也不会转到 B。自动验证反馈按 `--from-verify` 取原始回执，不手填结果。显示过、采用过、行为验证通过是三件不同的事。
+
+跨宿主检索把 Codex 的 General Tips 拆成单独的列表项或段落。遗忘时兼顾旧的整节记录。来源里仍有原文不代表可以再次召回；Context 也不会替用户删除其他宿主的原始笔记。同名复盘若适用范围、验证方法或失效条件不同，分别审查，不能互借证据。
 
 ### 纠正已记录的反馈
 

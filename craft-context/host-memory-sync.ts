@@ -9,6 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Sanitizer, EXTENDED_RULES } from "@craft/capability-datasec/rules";
+import { isStaticCodeFact } from 'craft-common-ontology';
 import { ensureProjectMeta, resolveCraftDataRoot, resolveProjectAnchor } from "../shared/project-anchor.mjs";
 import { wrapUntrustedBlock, sanitizeBodyForContext } from "../shared/untrusted.mjs";
 import { fitUntrustedBlocks } from "./recall.ts";
@@ -36,6 +37,8 @@ export interface HotHostItem {
   quarantined?: boolean;
   expiresAt?: string;
   sourceContentHash?: string;
+  /** Also match the marked list item and the original, possibly shortened, General Tips section. */
+  tipAliases?: string[];
   sourceHostUpdatedAt?: string;
   sourceHostMtimeMs?: number;
   sourceHostSize?: number;
@@ -325,8 +328,70 @@ function publishState(dataRoot: string, previous: HostSyncState, next: HostSyncS
   atomicWriteWithFsync(syncStatePath({ dataDir: dataRoot }), JSON.stringify(next, null, 2) + '\n');
 }
 
+const HOT_BODY_LIMIT = 1500;
+const TIP_MARKER = /^(?:[-+*]|\d+[.)])[ \t]+/u;
+const MASKED_TEXT = /\[REDACTED(?:_|\])|\*@/u;
+const PROJECT_STACK = /^(?:(?:本|该|这个|当前)?(?:仓库|代码库|项目)\s*(?:目前)?(?:使用|采用|基于)\s*|(?:this |the )?(?:repo(?:sitory)?|project) uses\s+)/iu;
+
+function tipParts(text: string): string[] {
+  const parts: string[] = [];
+  let lines: string[] = [];
+  for (const line of text.split(/\r?\n/u)) {
+    if (lines.length && (!line.trim() || TIP_MARKER.test(line.trimStart()))) {
+      parts.push(lines.join('\n').trim());
+      lines = [];
+    }
+    if (line.trim()) lines.push(line);
+  }
+  if (lines.length) parts.push(lines.join('\n').trim());
+  return parts;
+}
+
+function isTipsSection(item: HotHostItem) {
+  return item.sourceHost === 'codex' && item.title.toLowerCase() === 'codex general tips' && !item.tipAliases;
+}
+
+function tipSections(raw: string) {
+  return parseMarkdownSections(raw).filter(s => s.heading.toLowerCase() === 'general tips')
+    .map(({ body }) => ({ original: body, clean: redactText(body).slice(0, HOT_BODY_LIMIT), hash: hostBodyHash(body) }));
+}
+
+function legacyTipRows(item: HotHostItem, sections: ReturnType<typeof tipSections>) {
+  const matches = sections.filter(s => item.sourceContentHash ? s.hash === item.sourceContentHash : s.clean === item.body);
+  if (matches.length !== 1) return [];
+  return hotRows(item, matches[0].original, matches[0].clean);
+}
+
+/** Expand v1 sections as well as new input. Only text redacted at section level may become a tip. */
+function hotRows(item: HotHostItem, original?: string, clean = item.body): HotHostItem[] {
+  if (!isTipsSection(item)) return [item];
+  const shortened = item.body.length === HOT_BODY_LIMIT;
+  if (!original && !item.sourceContentHash && (shortened || MASKED_TEXT.test(item.body))) return [];
+  if (!item.quarantined && containsInstructionInjection(item.body)) item = { ...item, quarantined: true };
+  const parts = tipParts(item.body);
+  const verified = clean === item.body ? parts : tipParts(clean);
+  const raw = original === undefined || original === item.body ? parts : tipParts(original);
+  const section = hostBodyHash(item.body);
+  const aliases = [item.sourceContentHash ?? hostBodyHash(original ?? item.body), section];
+  return parts.flatMap((part, index) => {
+    const body = part.replace(TIP_MARKER, '');
+    if (!body || isStaticCodeFact(body.replace(PROJECT_STACK, '本项目使用 '))) return [];
+    // A clipped or masked v1 fragment cannot prove its original hash until the next verified sync.
+    const clipped = shortened && index === parts.length - 1;
+    if (!original && item.sourceContentHash !== section && (clipped || MASKED_TEXT.test(part))) return [];
+    const marked = raw[index];
+    if (verified[index] !== part || !marked || (!marked.startsWith(part) && !redactText(marked).startsWith(part))) return [];
+    const sourceContentHash = hostBodyHash(marked.replace(TIP_MARKER, ''));
+    return [{ ...item, body, sourceContentHash,
+      id: parts.length === 1 ? item.id : item.id + '-' + sourceContentHash.slice(0, 12),
+      tipAliases: [...new Set([...aliases, sourceContentHash, hostBodyHash(marked), hostBodyHash(part)])],
+    }];
+  });
+}
+
 function revoked(item: HotHostItem | SessionArchiveItem, tombstones: readonly SharedTombstone[]) {
   return hashMatchesTombstone(item.sourceContentHash ?? '', tombstones)
+    || ('body' in item && item.tipAliases?.some(hash => hashMatchesTombstone(hash, tombstones)))
     || isTombstonedText('body' in item ? item.body : item.excerpt, tombstones) || isTombstonedText(item.title, tombstones);
 }
 
@@ -336,9 +401,22 @@ function withSyncLock<T>(dataRoot: string, work: () => T) {
   try { return work(); } finally { releaseLockDir(lock); }
 }
 
+function revocationRows(state: HostSyncState, tombstones: readonly SharedTombstone[]) {
+  const summaries = new Map<string, ReturnType<typeof tipSections>>();
+  return state.hotItems.flatMap(item => {
+    // A v1 section may match as a whole even when none of its fragments can be recalled.
+    if (!isTipsSection(item) || revoked(item, tombstones)) return [item];
+    const file = item.sourceFile;
+    const stamp = state.files[file];
+    if (!stamp || trackedHost(file, stamp) !== 'codex' || path.basename(file) !== 'memory_summary.md') return [];
+    if (!summaries.has(file)) summaries.set(file, tipSections(readCurrentSource(state, file) ?? ''));
+    return legacyTipRows(item, summaries.get(file)!);
+  });
+}
+
 export function hostRevocationImpact(tombstones: readonly SharedTombstone[]) {
   const state = readHostSyncState();
-  return [...state.hotItems, ...state.sessionArchives].filter(item => revoked(item, tombstones))
+  return [...revocationRows(state, tombstones), ...state.sessionArchives].filter(item => revoked(item, tombstones))
     .map(item => ({ id: item.id, scope: item.projectSlug, hash: item.sourceContentHash })).sort((a, b) => a.id.localeCompare(b.id));
 }
 
@@ -347,9 +425,10 @@ export function pruneHostMemories(tombstones: readonly SharedTombstone[]): void 
   if (!fs.existsSync(syncStatePath({ dataDir: dataRoot }))) return;
   withSyncLock(dataRoot, () => {
     const state = readHostSyncState({ dataDir: dataRoot });
-    const hotItems = state.hotItems.filter(i => !revoked(i, tombstones));
+    const expanded = revocationRows(state, tombstones);
+    const hotItems = expanded.filter(i => !revoked(i, tombstones));
     const sessionArchives = state.sessionArchives.filter(i => !revoked(i, tombstones));
-    if (hotItems.length !== state.hotItems.length || sessionArchives.length !== state.sessionArchives.length) {
+    if (hotItems.length !== expanded.length || sessionArchives.length !== state.sessionArchives.length) {
       publishState(dataRoot, state, { ...state, hotItems, sessionArchives }, new Set(['codex', 'claude']));
     }
   });
@@ -403,6 +482,7 @@ export function syncHostMemories(options: SyncHostOptions = {}) {
     const tombstones = readSharedTombstones(options);
     const files: HostSyncState['files'] = {};
     const reused = new Set<string>();
+    const legacyTips = new Map<string, ReturnType<typeof tipSections>>();
     const activeReviews = new Set<string>();
     const hotItems: HotHostItem[] = [];
     const sessionArchives: SessionArchiveItem[] = [];
@@ -428,6 +508,10 @@ export function syncHostMemories(options: SyncHostOptions = {}) {
       const unchanged = prev?.sourceHost === sourceHost && prev.projectSlug === projectSlug
         && prev.mtimeMs === st.mtimeMs && prev.sha256 === digest;
       if (unchanged && !(encoded && !anchor)) {
+        // Rebuild tip hashes without losing quarantine, expiry or scope from the cached row.
+        if (source.kind === 'summary' && state.hotItems.some(isTipsSection)) {
+          legacyTips.set(file, tipSections(raw));
+        }
         reused.add(file);
         skipped++;
         continue;
@@ -440,7 +524,7 @@ export function syncHostMemories(options: SyncHostOptions = {}) {
       const sections = encoded ? [{ heading: path.basename(file, '.md'), body: raw }]
         : parseMarkdownSections(raw).filter(s => HOT_CODEX_SECTIONS.has(s.heading.toLowerCase()));
       for (const { heading, body } of sections) {
-        const clean = redactText(body).slice(0, 1500);
+        const clean = redactText(body).slice(0, HOT_BODY_LIMIT);
         const title = encoded ? heading : 'Codex ' + heading;
         if (!clean || isTombstonedText(body, tombstones) || isTombstonedText(clean, tombstones) || isTombstonedText(title, tombstones)) continue;
         if (encoded && !anchor) {
@@ -454,18 +538,20 @@ export function syncHostMemories(options: SyncHostOptions = {}) {
         const injected = containsInstructionInjection(title + '\n' + clean);
         if (injected) quarantined++;
         if (anchor && !options.dryRun && !injected && !fs.existsSync(anchor.projectMetaFile)) ensureProjectMeta(anchor);
-        hotItems.push({
+        const item: HotHostItem = {
           id: encoded ? 'claude-' + sha256(file).slice(0, 12) : 'codex-global-' + heading.toLowerCase().replace(/[^a-z0-9]+/gu, '-'),
           sourceHost, scope: encoded ? 'project' : 'global', projectSlug, title, body: clean, sourceFile: file,
           sourceContentHash: hostBodyHash(body),
           updatedAt: new Date(st.mtimeMs).toISOString(), ...(injected ? { quarantined: true } : {}),
-        });
+        };
+        hotItems.push(...hotRows(item, body).filter(i => !revoked(i, tombstones)));
       }
     }
     const updatedHot = hotItems.length, updatedCold = sessionArchives.length;
     const retain = (item: HotHostItem | SessionArchiveItem) => !sources.has(item.sourceHost)
       || (reused.has(item.sourceFile) && !revoked(item, tombstones));
-    hotItems.push(...state.hotItems.filter(retain));
+    hotItems.push(...state.hotItems.flatMap(i => isTipsSection(i) && reused.has(i.sourceFile)
+      ? legacyTipRows(i, legacyTips.get(i.sourceFile) ?? []) : [i]).filter(retain));
     sessionArchives.push(...state.sessionArchives.filter(retain));
     const retainedIds = new Set([...hotItems, ...sessionArchives].map(i => i.id));
     const removed = [...state.hotItems, ...state.sessionArchives].filter(i => !retainedIds.has(i.id)).length;
@@ -490,6 +576,7 @@ export function maybeThrottledHostSync(options: SyncHostOptions & { minIntervalM
 }
 
 export function hasHostMemoryFileChanges(state: HostSyncState, codexDir: string, claudeDir: string, sources = new Set(ALL_HOSTS)): boolean {
+  if (sources.has('codex') && state.hotItems.some(isTipsSection)) return true;
   const pending = new Set(Object.keys(state.files).filter(file => sources.has(trackedHost(file, state.files[file]))));
   for (const { file, sourceHost } of hostFiles(codexDir, claudeDir, sources)) {
     const prev = state.files[file];
@@ -549,14 +636,19 @@ export function formatHostRecallDocument(hits: readonly HostHit[], budget = 20_0
 }
 
 // An in-place edit or a missing source invalidates an old result even between syncs.
-function currentSource(state: HostSyncState, file: string) {
+function readCurrentSource(state: HostSyncState, file: string): string | undefined {
   const stamp = state.files[file];
-  if (!stamp || !path.isAbsolute(file)) return false;
+  if (!stamp || !path.isAbsolute(file)) return;
   try {
     const stat = fs.lstatSync(file, { throwIfNoEntry: false });
-    return stat?.isFile() && stat.mtimeMs === stamp.mtimeMs && (stamp.size === undefined || stat.size === stamp.size)
-      && sha256(fs.readFileSync(file, 'utf8')) === stamp.sha256;
-  } catch { return false; }
+    if (!stat?.isFile() || stat.mtimeMs !== stamp.mtimeMs || (stamp.size !== undefined && stat.size !== stamp.size)) return;
+    const raw = fs.readFileSync(file, 'utf8');
+    if (sha256(raw) === stamp.sha256) return raw;
+  } catch { return; }
+}
+
+function currentSource(state: HostSyncState, file: string) {
+  return readCurrentSource(state, file) !== undefined;
 }
 
 export interface SearchHostKnowledgeOptions {
@@ -594,19 +686,23 @@ export function searchHostKnowledge(
   const excludeHashes = new Set((options.excludeBodies ?? []).map(hostBodyHash));
   const byBodyHash = new Map<string, HotHostItem & { score: number; sourceHosts: string[] }>();
 
-  for (const item of state.hotItems) {
+  const sourceChecks = new Map<string, boolean>();
+  for (const item of state.hotItems.flatMap(i => hotRows(i))) {
     if (!ALL_HOSTS.includes(item.sourceHost) || item.sourceHost === host || item.quarantined || (item.expiresAt && !(Date.parse(item.expiresAt) > nowMs))) continue;
     // Claude memories never have global provenance, including legacy undecodable snapshots.
     if (item.scope === 'project') {
       if (!item.projectSlug || !allowedSlugs.has(item.projectSlug)) continue;
     } else if (item.scope !== 'global' || item.sourceHost !== 'codex' || item.projectSlug) continue;
-    const base = scoreText(tokens, item.title + '\n' + item.body);
-    if (base < MIN_HOST_SCORE || !currentSource(state, item.sourceFile) || revoked(item, tombstones)) continue;
+    const base = scoreText(tokens, item.tipAliases ? item.body : item.title + '\n' + item.body);
+    if (base < MIN_HOST_SCORE || revoked(item, tombstones)) continue;
+    if (!sourceChecks.has(item.sourceFile)) sourceChecks.set(item.sourceFile, currentSource(state, item.sourceFile));
+    if (!sourceChecks.get(item.sourceFile)) continue;
     const boost = item.projectSlug && anchor?.slug === item.projectSlug ? 1.25 : 1;
     const finalScore = Number((base * boost).toFixed(3));
 
     const bodyHash = hostBodyHash(item.body);
-    if (excludeHashes.has(bodyHash) || options.seenBodyHashes?.has(bodyHash)) continue;
+    if (excludeHashes.has(bodyHash) || options.seenBodyHashes?.has(bodyHash)
+        || item.tipAliases?.some(hash => excludeHashes.has(hash) || options.seenBodyHashes?.has(hash))) continue;
     const existing = byBodyHash.get(bodyHash);
     if (existing) {
       if (!existing.sourceHosts.includes(item.sourceHost)) existing.sourceHosts.push(item.sourceHost);

@@ -7,7 +7,9 @@
 | 自动完成（默认） | 直接提出开发任务 | 先按 `craft-clarify` 自查事实与歧义（无歧义直接推进，有实质决策缺口停下按设计前沿提问），在授权范围内执行、复测、独立评审并报告 |
 | 手动确认 | “先给方案，等我确认” | 方案和验收时确认，已确认的决定不重复询问 |
 
-两种模式共用验证和评审标准，按实际变更补充检查。合并和发布须有明确授权。
+两种模式共用验证和评审标准。明确的小改可以复用已批准的目标和验收项，不反复写需求、方案与计划。涉及公共接口、状态、权限或范围变化时重新核对。合并和发布须有明确授权。
+
+`craft-classify` 的 `verificationHints` 告诉你什么检查能发现这次错误，不代表已经执行。普通验证和隔离回归分别留证。用 `craft-review --task-id ID --dry-run` 查看包含已批准验收项的本地审查包；默认不把计划发给外部模型。参见[怎样选择检查和复核 Spec](references/checks.md)。
 
 ## 长任务提醒
 
@@ -86,7 +88,9 @@ Go / Rust 目前只做额外探测，不属于承诺范围。
 这个需求需要先写方案吗
 ```
 
-也可以直接点名某个阶段（`/sc-grill`、`/sc-model`、`/sc-requirements`、`/sc-plan`、`/sc-tdd`、`/sc-review`、`/sc-retro`、`/sc-learn`、`/sc-classify`）。
+Claude Code 保留阶段命令。`/sc-grill` 使用 `craft-clarify` 的研发澄清流程。`/sc-implement-graph` 与 `/sc-orchestrate` 复用同一份计划和调度状态。`/sc-retro` 复盘整轮工作，`/sc-learn` 核实一条教训，都按[经验移交](references/learning.md)处理一次。其他宿主直接点名 `craft-super-code` 和要做的阶段。
+
+单装时可按[通用步骤](../shared/goal.md)核对目标，建议命令为 `node <插件目录>/bin/craft-super-code-advice.mjs`。研发快照、分支租约、代码评审、安全与独立 QA 仍由 Super Code 负责。没有 Context 入口时只报告可复验候选，保留研发证据。一般资料整理和会后跟进可单装 [Context](../craft-context/README.md) 使用 `craft-goal`。
 
 ## 自动交接和手动接续
 
@@ -297,8 +301,7 @@ node scripts/init-docs.mjs --root .
 - 文档产物分三类：**派生型**（物理 ERD、渲染文档）由脚本生成，禁止手写；**综合型**（逻辑 ER、数据字典、聚合目录、上下文地图）由 AI 起草、人确认语义；**决策型**（术语、ADR、契约）只能人拍板。
 - 强约束分五层：context、principle、policy、hook、platform。
 - 所有阶段 skill 用 `sc-*` 命名空间（本机 `~/.agents/skills` 的 115 个目录里有 15 个与上游流程同名）。前缀只解决命令名冲突，路由冲突靠「不要同时启用两个 router」。
-- 人和 AI 的发现分两种记录：defect 记录事实（需修复），learning record 记录假设（带 provenance、可撤销、按门槛晋升）。
-- 晋升只能人做。append-only 且不可撤销的规则比没有规则更糟。
+- 缺陷事实和修复证据留在原任务。可复验的方法交给 Context。复盘记录不证明经验有效，写入规则需另行确认。
 
 ## 还没做
 

@@ -18,7 +18,7 @@
 
 CRAFT_SLIM_INTENT 可设为 review、diagnose、search，分别优先处理差异、日志和检索结果。显式 --hint 优先。CRAFT_SLIM_CONTEXT_PCT 达到 70 时收紧输出预算，关键失败无法保留时返回完整的已清洗文本。可用相同 SC_TASK_ID 在 Usage trace 核对重复输出和回读。
 
-同一任务重复读取普通日志时，显式给出的 CRAFT_SLIM_FOCUS 优先于相同内容提示。压缩预算紧张时会再次检查关键错误和堆栈是否齐全。
+同一任务重复读取普通日志时，显式给出的 CRAFT_SLIM_FOCUS 优先于相同内容提示。压缩时先为错误、堆栈和页脚留出空间，过长的普通行放不下时，仍会从末尾找能保留的短行，例如失败位置 `parser.test.ts:37`。选中的行按原顺序输出。关键错误无法放下时，宁可超过预算也不静默删掉失败证据。
 
 错误提取、压缩校验和重复读取共用失败识别规则：覆盖中文（失败/错误/异常/超时/崩溃/拒绝/权限不足/段错误/内存不足）、日文（エラー/失敗）、韩文（오류/실패）、常见异常类名（AssertionError、RuntimeError、NullPointerException、TypeError 等）、`FATAL/SEVERE/CRITICAL/CRIT/EMERG/PANIC`、`✗/✘/❌` 标记和非零退出码。`✔/✓/√/PASS` 开头的通过行即使测试名含 "Error" 也不会被误判为失败。高压缩时若无法保留关键行，返回清洗后的完整输出。规则可能保留“无错误”等否定描述。字符估算不用于核账。
 

@@ -21,7 +21,7 @@ import { pipelineQuality, scoredFeedback, suggestCases } from "./memory-quality.
  *   - Full self-evolution loop: `distill` (`## Decided` & `## Decisions`, verify drafts, diagnose ledger, corrections) -> `promote` (stable candidateId, independent-task evidence, `--confirm-share`) -> `use` -> `feedback` (per-entry settlement, counter-example pause & narrow/split) -> `revoke`
  */
 import { recordTrace, taskSignals } from 'craft-common-base/trace';
-import { collectionPaused, consumeVerifications, currentTaskScope, matchesTaskScope, sameScope, pendingFailures, recurrenceKey, VERIFICATION_QUEUE, VERIFY_FRESHNESS_MS,
+import { collectionPaused, consumeVerifications, currentTaskScope, matchesTaskScope, sameScope, pendingFailures, recurrenceKey, retrospectiveKey, VERIFICATION_QUEUE, VERIFY_FRESHNESS_MS,
   type PendingVerification } from './verification-receipts.ts';
 export { collectionPaused };
 import { spawnSync } from "node:child_process";
@@ -314,10 +314,12 @@ interface SearchOptions {
 type RetrievalResult = Awaited<ReturnType<RetrievalPort['search']>>;
 
 const verifiedInternally = Symbol('verified by promotion workflow');
+const promotedRetrospective = Symbol('promoted retrospective candidate ID');
 type RecoveryTarget = { targetDigest: string; changeDigest: string };
 const recoveryProof = Symbol('matched recovery receipt');
 export interface ContextUpsertInput {
   readonly [verifiedInternally]?: true;
+  readonly [promotedRetrospective]?: string;
   readonly [recoveryProof]?: RecoveryTarget & RecoveryHints & { caseIds: string[] };
   readonly confirmedByUser?: boolean;
   readonly confirmShare?: boolean;
@@ -366,14 +368,16 @@ function fileSetDigest(root: string, files: readonly string[], useId: string) {
   if (files.length < 2 || files.length > 32) return;
   const seen = new Set<string>();
   const hashes = [];
-  const base = fs.realpathSync(root);
+  const base = fs.realpathSync.native(root);
   for (const file of files) {
     const target = path.resolve(base, file);
-    if (!target.startsWith(base + path.sep) || collectionPaused(path.dirname(target))) return;
     const stat = fs.lstatSync(target, {throwIfNoEntry:false});
-    if (!stat?.isFile() || fs.realpathSync(target) !== target || seen.has(target)) return;
-    seen.add(target);
-    const digest = sourceDigest(root, target);
+    // Reject links before expanding Windows short names. Deduplicate by the physical name.
+    if (!stat?.isFile() || stat.nlink !== 1 || fs.realpathSync(target) !== target) return;
+    const physical = fs.realpathSync.native(target);
+    if (!physical.startsWith(base + path.sep) || seen.has(physical) || collectionPaused(path.dirname(physical))) return;
+    seen.add(physical);
+    const digest = sourceDigest(base, physical);
     if (!digest) return;
     hashes.push(digest);
   }
@@ -443,6 +447,14 @@ export interface SessionFeedbackResult {
   readonly skipped: boolean;
   readonly results: readonly { id: string; ok: boolean; demoted: boolean; paused?: boolean; skipped?: boolean; message: string }[];
   readonly message: string;
+}
+
+function invalidFeedbackSelection(message: string): SessionFeedbackResult {
+  return { ok: false, skipped: true, results: [], message: `FEEDBACK | ${message}` };
+}
+
+function emptyFeedbackSelection(ids?: readonly string[]) {
+  return ids !== undefined && (!ids.length || ids.some(id => !id.trim()));
 }
 
 export interface ContextShowResult {
@@ -737,6 +749,18 @@ function makeShortId(prefix: string, seed: string): string {
   return `${prefix}_${createHash("sha256").update(seed).digest("hex").slice(0, 12)}`;
 }
 
+function draftSummary(headline: string) {
+  return sanitizeNoteText(headline).replace(/"/gu, "'").trim().slice(0, 100);
+}
+
+function legacyDraftEvidenceId(draft: ContextDraftRecord, source: string, summary?: string) {
+  return draft.evidenceId ?? makeShortId('ev', `${source}|${draft.file}|${draft.command}|${draft.at}|${summary ?? draftSummary(draft.headline)}`);
+}
+
+function retrospectiveCandidateId(draft: Partial<ContextDraftRecord>) {
+  return makeShortId('cand', retrospectiveKey(draft));
+}
+
 function recoverySummary(candidateId: string) {
   return `回归验证已从失败恢复，复用前请核对触发条件（${candidateId}）`;
 }
@@ -770,7 +794,8 @@ export function computeRepoIdentity(repoRoot: string): { repoId: string; repoNam
     repoName = path.basename(commonDir) === ".git" ? path.basename(path.dirname(commonDir)) : path.basename(commonDir);
   }
   try {
-    identityPath = fs.realpathSync(identityPath);
+    // Use the same physical Windows path as project selection, including 8.3 aliases.
+    identityPath = fs.realpathSync.native(identityPath);
   } catch {
     // keep resolved path if symlink resolution fails
   }
@@ -1274,8 +1299,11 @@ export class CraftContextStore {
       const stat = fs.lstatSync(file,{throwIfNoEntry:false});
       if (!stat?.isFile() || stat.size > 8*1024*1024 || fs.realpathSync(file)!==file) return;
       const registry = JSON.parse(fs.readFileSync(file,'utf8'));
-      if (registry?.version !== 1 || !Array.isArray(registry.tasks)) return;
+      if (registry?.version !== 1 || !Array.isArray(registry.tasks) || !registry.tasks.length) return;
       const key = createHash('sha256').update(session).digest('hex').slice(0,24);
+      // Only rule out impossible bindings here. Other sessions still count toward worktree ambiguity below.
+      if (!registry.tasks.some((task: { archivedAt?: unknown; lease?: { key?: unknown } }) =>
+        !task.archivedAt && task.lease?.key === key)) return;
       const root = selectContextProject(this.repoRoot);
       if (!root) return;
       const matches = registry.tasks.filter((task:Record<string,unknown>) =>
@@ -3021,7 +3049,7 @@ export class CraftContextStore {
         ...(input.taskId ? { taskId: input.taskId } : {}),
         ...(input.evidenceId ? { evidenceId: input.evidenceId } : {}),
       });
-      const consumedDrafts = this.consumeMatchingDrafts(updated, redline.formattedBody, input.taskId);
+      const consumedDrafts = this.consumeMatchingDrafts(updated, redline.formattedBody, input.taskId, input[promotedRetrospective]);
       const warnings = this.collectConsistencyWarnings(updated);
       return {
         ok: true,
@@ -3125,7 +3153,7 @@ export class CraftContextStore {
       ...(input.taskId ? { taskId: input.taskId } : {}),
       ...(input.evidenceId ? { evidenceId: input.evidenceId } : {}),
     });
-    const consumedDrafts = this.consumeMatchingDrafts(created, redline.formattedBody, input.taskId);
+    const consumedDrafts = this.consumeMatchingDrafts(created, redline.formattedBody, input.taskId, input[promotedRetrospective]);
     const warnings = this.collectConsistencyWarnings(created);
     return {
       ok: true,
@@ -3269,6 +3297,7 @@ export class CraftContextStore {
     onlyIds?: readonly string[],
     options: Omit<ContextFeedbackOptions, "source"> = {},
   ): SessionFeedbackResult {
+    if (emptyFeedbackSelection(onlyIds) || options.useId) return invalidFeedbackSelection('expected session entry IDs');
     const receiptPath = this.inputPath('ctx-session.json', options.taskId);
     if (!fs.existsSync(receiptPath)) {
       return { ok: true, skipped: true, results: [], message: "FEEDBACK | no active ctx-session.json receipt" };
@@ -3291,9 +3320,14 @@ export class CraftContextStore {
     let ids = Array.isArray(receipt.injectedIds)
       ? [...new Set(receipt.injectedIds.filter((v): v is string => typeof v === "string" && v.trim().length > 0))]
       : [];
-    if (onlyIds && onlyIds.length > 0) {
+    // Check the entire receipt before excluding settled entries. A retry must never target a sibling.
+    if (options.counterExample?.trim()) outcome = 'misleading';
+    if (onlyIds) {
       const allow = new Set(onlyIds);
-      ids = ids.filter((id) => allow.has(id));
+      ids = ids.filter(id => allow.has(id));
+      if (ids.length !== allow.size) return invalidFeedbackSelection('requested IDs are not in this session');
+    } else if (ids.length !== 1 && (outcome === 'fail' || outcome === 'misleading' || options.narrowBoundary || options.splitScenario)) {
+      return invalidFeedbackSelection('select the affected session entries with --id ID or --ids A,B');
     }
     if (ids.length === 0) {
       return { ok: true, skipped: true, results: [], message: "FEEDBACK | no matching injected note IDs in session receipt" };
@@ -3327,8 +3361,8 @@ export class CraftContextStore {
     return { ok, skipped: skippedAll, results, message: results.map((r) => r.message).join("\n") };
   }
 
-  /** Remove consumed recovery drafts from `ctx-drafts.jsonl` once captured into a verified note. */
-  private consumeMatchingDrafts(entry: ContextIndexEntry, body: string, taskId?: string): number {
+  /** Remove only drafts captured into the verified note. */
+  private consumeMatchingDrafts(entry: ContextIndexEntry, body: string, taskId?: string, retrospectiveId?: string): number {
     const draftsPath = this.inputPath('ctx-drafts.jsonl', taskId, true);
     if (!fs.existsSync(draftsPath)) return 0;
     const rawLines = fs.readFileSync(draftsPath, "utf8").split(/\r?\n/u).filter((l) => l.trim());
@@ -3345,6 +3379,13 @@ export class CraftContextStore {
       let matched = false;
       try {
         const draft = JSON.parse(line) as Partial<ContextDraftRecord>;
+        // Retrospectives share a tag and file. Only the reviewed candidate can consume one.
+        if (retrospectiveId || draft.source === 'retrospective') {
+          if (draft.source === 'retrospective' && (!draft.taskId || draft.taskId === taskId) &&
+              retrospectiveId === retrospectiveCandidateId(draft)) removed++;
+          else kept.push(line);
+          continue;
+        }
         const err = typeof draft.errorType === "string" ? draft.errorType.trim().toLowerCase() : "";
         const file = typeof draft.file === "string" ? draft.file.trim().toLowerCase() : "";
         const headline = typeof draft.headline === "string" ? draft.headline.trim().toLowerCase() : "";
@@ -3389,6 +3430,7 @@ export class CraftContextStore {
     onlyIds?: readonly string[],
     options: { taskId?: string } = {},
   ): SessionFeedbackResult {
+    if (emptyFeedbackSelection(onlyIds)) return invalidFeedbackSelection('expected non-empty verification entry IDs');
     const verifyPath = this.inputPath('verify-last.json', options.taskId, true);
     if (!fs.existsSync(verifyPath)) {
       return { ok: true, skipped: true, results: [], message: "FEEDBACK | no verify-last.json outcome found" };
@@ -3404,7 +3446,7 @@ export class CraftContextStore {
       // The explicit --from-verify path must not promote before a pending
       // recurrence for another action on this same entry has been checked.
       const use = this.readLocalEvents().find(e=>e.type==='use' && e.taskId===task && e.useId===verifyData.ctxUseId);
-      if (use?.entryId && (!onlyIds?.length || onlyIds.includes(use.entryId))) {
+      if (use?.entryId && (!onlyIds || onlyIds.includes(use.entryId))) {
         const dir = path.dirname(this.sessionReceiptPath(task));
         for (const row of pendingFailures(dir,task)) {
           this.scoreVerification(path.join(dir,VERIFICATION_QUEUE),row,nowIso,[use.entryId],options,row);
@@ -3550,12 +3592,8 @@ export class CraftContextStore {
     if ((queued && !verified) || events.some(e=>e.type==='feedback' && e.useId===use.useId
         && e.evidenceId===evidenceId && revoked.has(e.eventId))) return skip;
     const outcome: ContextFeedbackOutcome = verifyData.ok ? "hit" : "fail";
-    let candidateIds = [use.entryId];
+    const candidateIds = [use.entryId].filter(id => !onlyIds || onlyIds.includes(id));
     const revById = new Map([[use.entryId, use.revision]]);
-    if (onlyIds && onlyIds.length > 0) {
-      const allow = new Set(onlyIds);
-      candidateIds = candidateIds.filter((id) => allow.has(id));
-    }
     if (candidateIds.length === 0) {
       return { ok: true, skipped: true, results: [], message: "FEEDBACK | no bound note IDs to score from verify-last.json" };
     }
@@ -4529,7 +4567,9 @@ export class CraftContextStore {
         if (!candidate && entry.tags.includes("migrated") && /^#\s+/u.test(entry.summary)) {
           candidate = { id: entry.id, scopeTier: tier, reason: "readme_bloat", detail: "migrated Markdown README heading excerpt" };
         }
-        const summaryKey = `${entry.scopeTag.toLowerCase()}::${entry.summary.trim().toLowerCase()}`;
+        // Promotion can override the candidate's conditions. Compare the actual reviewed note.
+        const reviewBody = entry.sourceSummary?.startsWith('distilled from retrospective (') ? this.readBody(entry) : undefined;
+        const summaryKey = JSON.stringify([entry.scopeTag.toLowerCase(), entry.summary.trim().toLowerCase(), reviewBody]);
         if (!candidate && seenSummaryKeys.has(summaryKey)) {
           candidate = { id: entry.id, scopeTier: tier, reason: "duplicate_summary", detail: `duplicate summary in ${entry.scopeTag}` };
         }
@@ -4984,11 +5024,27 @@ export class CraftContextStore {
     };
 
     // 1. Verify recovery drafts & inline corrections from ctx-drafts.jsonl
-    for (const draft of this.readPendingDrafts(selectedTask)) {
+    const drafts = this.readPendingDrafts(selectedTask);
+    const priorReviews = new Map<string, Set<string>>();
+    const priorDecisionApplies = (priorId: string, candidateId: string) => {
+      // A legacy decision only covers conditions seen when it was made. Without a
+      // matching ledger fingerprint we cannot safely narrow that decision.
+      let reviewed = priorReviews.get(priorId);
+      if (!reviewed) {
+        reviewed = new Set(drafts.filter(row => {
+          if (row.source !== 'retrospective') return false;
+          const evidenceId = legacyDraftEvidenceId(row, row.source);
+          return state.seenFingerprints[hashNormalizedText(`${priorId}|${row.taskId ?? ''}|${evidenceId}`)] === priorId;
+        }).map(retrospectiveCandidateId));
+        priorReviews.set(priorId, reviewed);
+      }
+      return !reviewed.size || reviewed.has(candidateId);
+    };
+    for (const draft of drafts) {
       if (selectedTask && draft.taskId && draft.taskId !== selectedTask) continue;
       if (recoveryEvidence && (draft.taskId !== selectedTask || draft.evidenceId !== recoveryEvidence ||
           (draft.source && draft.source !== 'verify_draft'))) continue;
-      const safeSummary = sanitizeNoteText(draft.headline).replace(/"/gu, "'").trim().slice(0, 100);
+      const safeSummary = draftSummary(draft.headline);
       if (!safeSummary) continue;
       const isCorrection = draft.source === "user_correction";
       const retrospective = draft.source === 'retrospective';
@@ -4997,12 +5053,18 @@ export class CraftContextStore {
       const keySeed = `${source}|${draft.errorType.toLowerCase()}|${safeSummary.toLowerCase()}`;
       const priorId = makeShortId("cand", keySeed);
       const file = draft.file.replace(/\\/gu, '/').replace(/^\.\//u, '');
-      const candidateId = source === 'verify_draft' ? makeShortId('cand', JSON.stringify([keySeed, file])) : priorId;
-      if (source === 'verify_draft') {
-        // A prior candidate could pool evidence from unrelated files. Rebuild from the
-        // ledger, but never reinterpret a rejection, promotion or erasure as permission.
+      const candidateId = retrospective ? retrospectiveCandidateId(draft) :
+        source === 'verify_draft' ? makeShortId('cand', JSON.stringify([keySeed, file])) : priorId;
+      if (retrospective || source === 'verify_draft') {
+        // Rebuild pooled evidence from the ledger, preserving decisions made with the old ID.
         candidatesById.delete(priorId);
-        if (rejectedSet.has(priorId) || state.promotedIds[priorId]) continue;
+        if ((rejectedSet.has(priorId) || state.promotedIds[priorId]) &&
+            (!retrospective || priorDecisionApplies(priorId, candidateId))) {
+          candidatesById.delete(candidateId);
+          continue;
+        }
+      }
+      if (source === 'verify_draft') {
         if (this.isTombstoned(tombstones, undefined, recoverySummary(priorId)) ||
             this.isTombstoned(tombstones, undefined, recoverySummary(candidateId))) {
           skippedTombstoned++;
@@ -5011,7 +5073,9 @@ export class CraftContextStore {
       }
       if (rejectInjection([draft.headline, draft.command, draft.file, draft.errorType, draft.scope,
           draft.validation, draft.invalidation].join('\n'), candidateId)) continue;
-      const evidenceId = draft.evidenceId ?? makeShortId("ev", `${source}|${draft.file}|${draft.command}|${draft.at}|${safeSummary}`);
+      const evidenceId = retrospective
+        ? draft.evidenceId?.trim() || makeShortId('ev', JSON.stringify([candidateId, draft.taskId]))
+        : legacyDraftEvidenceId(draft, source, safeSummary);
       const fp = hashNormalizedText(`${candidateId}|${draft.taskId ?? ""}|${evidenceId}`);
       const recovery = source === 'verify_draft' && !!draft.command.trim() && !!draft.evidenceId?.trim() && !!draft.taskId?.trim();
       const incomplete = source === 'verify_draft' && !recovery;
@@ -5035,7 +5099,7 @@ export class CraftContextStore {
           tags: [draft.errorType],
           scenarioKey: draft.errorType,
           ...(!retrospective && draft.file && draft.file !== 'unknown' ? { targetPath: draft.file } : {}),
-          evidenceRefs: incomplete ? [] : [{
+          evidenceRefs: incomplete || (retrospective && !draft.taskId?.trim()) ? [] : [{
             evidenceId,
             ...(draft.taskId ? { taskId: draft.taskId } : {}),
             ...(retrospective ? {} : { kind: isCorrection ? 'user_confirmed' as const : 'fail_to_pass' as const }),
@@ -5314,6 +5378,7 @@ export class CraftContextStore {
         : "active";
 
       const upsertRes = this.persistVerified({
+        [promotedRetrospective]: cand.source === 'retrospective' ? cand.candidateId : undefined,
         member: cand.member,
         confirmedByUser: confirmation && input.confirmedByUser,
         concept: cand.concept,
